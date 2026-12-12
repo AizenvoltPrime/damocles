@@ -6,9 +6,9 @@ import { promptRefusable, RunRefused } from '../run-refusal';
 import { heldSettleSessions } from './held-settle-fixture';
 
 /**
- * The run lifecycle read against a real pi 1.8.0 session, whose user extension holds each window open: the
+ * The run lifecycle read against a real pi 1.10.0 session, whose user extension holds each window open: the
  * `agent_before_settle` handlers (pi still streams), the `agent_settled` handlers (pi is idle but defers a prompt,
- * agent-session.js:757-761, :1719-1721), and the run pi opens after a settle from a prompt it deferred into it (:767-775).
+ * agent-session.js:757-761, :1740-1742), and the run pi opens after a settle from a prompt it deferred into it (:767-775).
  */
 
 const sessions = heldSettleSessions();

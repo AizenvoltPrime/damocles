@@ -70,7 +70,7 @@ describe('cheapModelValueForProvider', () => {
     ['minimax', 'MiniMax-M3.1-Flash'],
     ['xai', 'grok-4.7'],
     ['kimi-coding', 'kimi-for-coding'],
-    ['meta', 'muse-spark-1.3'],
+    ['meta', 'muse-ember-1.1'],
   ])('maps a %s main model to its own cheap model', (provider, cheap) => {
     const reg: ModelLookup = {
       getModel: (p, id) => (p === provider && id === cheap ? ({ provider: p, id, name: id, contextWindow: 500_000 } as unknown as Model<Api>) : undefined),

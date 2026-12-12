@@ -1,4 +1,5 @@
 // Messages between a launcher client and the thread that starts its processes; no electron or vscode import.
+import type { MemberAnchor } from '../pi-session/tools/process-table';
 
 export const LAUNCHER_WORKER_MARKER = 'damocles-process-launcher';
 
@@ -29,6 +30,9 @@ export interface SpawnSpec {
   readonly exitOutputIdleMs?: number;
   // at close, report whether a descendant still runs in the process's call job (Windows) or detached group (POSIX)
   readonly reportsLeftRunning?: boolean;
+  // at close, unless a tree kill was requested, end what the process left: its call job (Windows), SIGTERM to its detached group
+  // while a member read at the exit is still in it (POSIX)
+  readonly endsTreeAtClose?: boolean;
   readonly job?: number;
 }
 
@@ -48,6 +52,8 @@ export interface ReapTarget {
   readonly group: boolean;
   // the process's own job object (Windows)
   readonly job?: bigint;
+  // the leader exited: its group's members read at the exit, of which one must still be in the group for any signal
+  readonly anchors?: readonly MemberAnchor[];
 }
 
 export type LauncherRequest =
@@ -55,8 +61,8 @@ export type LauncherRequest =
   // answered by one `written` per write, in order
   | { readonly type: 'write'; readonly id: number; readonly chunk: Uint8Array }
   | { readonly type: 'end'; readonly id: number }
-  // `whileRunning`: refused once the worker saw the process exit
-  | { readonly type: 'kill'; readonly id: number; readonly tree: boolean; readonly signal?: NodeJS.Signals; readonly whileRunning?: boolean }
+  // `whileRunning`: refused once the worker saw the process exit; `closeOutput`: the output pipes close after the kill
+  | { readonly type: 'kill'; readonly id: number; readonly tree: boolean; readonly signal?: NodeJS.Signals; readonly whileRunning?: boolean; readonly closeOutput?: boolean }
   | { readonly type: 'ack'; readonly id: number; readonly bytes: number }
   | { readonly type: 'createSessionJob'; readonly job: number }
   | { readonly type: 'closeSessionJob'; readonly job: number; readonly handle?: bigint }
@@ -78,6 +84,8 @@ export type LauncherEvent =
   | { readonly type: 'error'; readonly id: number; readonly error: SpawnErrorInfo }
   | { readonly type: 'data'; readonly id: number; readonly stream: OutputStream; readonly chunk: ArrayBuffer }
   | { readonly type: 'exit'; readonly id: number; readonly code: number | null; readonly signal: NodeJS.Signals | null }
+  // POSIX, a detached start that names no session job: its group's members read at its exit, after `exit` and before `close`
+  | { readonly type: 'anchors'; readonly id: number; readonly anchors: readonly MemberAnchor[] }
   // `leftRunning` only for a start with `reportsLeftRunning`
   | { readonly type: 'close'; readonly id: number; readonly leftRunning?: boolean }
   // a write reached the process's stdin, or failed with `error`

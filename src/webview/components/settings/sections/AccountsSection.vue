@@ -37,7 +37,7 @@ import ProvidersSkeleton from '../models/ProvidersSkeleton.vue';
 import RoutedChip from '../models/RoutedChip.vue';
 import UserProviderRow from '../models/UserProviderRow.vue';
 import UserModelRoleNote from '../models/UserModelRoleNote.vue';
-import HostAddSubrow, { type HostAddState } from '../models/HostAddSubrow.vue';
+import HostAddSubrow, { type HostAddReason, type HostAddState } from '../models/HostAddSubrow.vue';
 import { useScopeHost } from '../models/scope-host';
 import { newRequestId } from '../models/endpoint-presets';
 import { useModelsJsonEditor, useModelsJsonSave, type ModelsJsonDraft } from '../models/models-json-editor';
@@ -400,20 +400,51 @@ const providerRowsShown = computed(() => (listShown.value || hostListShown.value
     || (hostListShown.value && definedBuiltins.value.length > 0)));
 
 // A remote chat's User tab: this computer's built-in extras the chat's host does not have yet, which Add to <host> copies
-// into the host's own list. An add's answer stays on the row until the page changes.
+// into the host's own list, or which its daemon is too old to take until Update. An answer stays on the row until the page changes.
 const hostAdds = ref<Partial<Record<string, HostAddState>>>({});
+// shown only while the row still needs the update
+const hostUpdateFailures = ref<Partial<Record<string, HostAddState>>>({});
 const hostEntries = computed(() => new Map((userModels.value?.builtins ?? [])
   .filter((entry) => entry.hostReason !== undefined || hostAdds.value[entry.provider] !== undefined)
   .map((entry) => [entry.account, {
     entry,
     models: [...entry.extras.map((model) => model.id), ...entry.overrides.map((override) => override.modelId)],
-    reason: entry.hostReason && { text: rt(entry.hostReason.text), action: rt(entry.hostReason.action) },
+    reason: hostReasonView(entry),
+    state: entry.hostReason?.reason !== 'needs-update' ? hostAdds.value[entry.provider]
+      : scopeHost.value?.updating.value === true ? { state: 'busy' as const } : hostUpdateFailures.value[entry.provider],
   }])));
+
+// Update is main's, so only the overlay of a remote chat whose host this computer saved offers it, as a provider row's reason does
+function hostReasonView(entry: BuiltinProviderModels): HostAddReason | undefined {
+  const reason = entry.hostReason;
+  if (reason === undefined) return undefined;
+  if (reason.reason === 'add-to-host') return { kind: 'add-to-host', text: rt(reason.text), action: rt(reason.action) };
+  if (scopeHost.value?.hostId() === undefined) return { kind: 'needs-update', text: rt(reason.text) };
+  const action = rt(reason.action);
+  return { kind: 'needs-update', text: rt(reason.text), action, label: t('settingsModal.models.actionLabel', { action, name: reason.host }) };
+}
+
+function runHostAction(entry: BuiltinProviderModels): void {
+  if (entry.hostReason?.reason === 'needs-update') void updateHost(entry);
+  else void addToHost(entry);
+}
+
+async function updateHost(entry: BuiltinProviderModels): Promise<void> {
+  const reason = entry.hostReason;
+  const host = scopeHost.value;
+  if (!host || reason?.reason !== 'needs-update') return;
+  const { [entry.provider]: _cleared, ...rest } = hostUpdateFailures.value;
+  hostUpdateFailures.value = rest;
+  const answer = await host.update();
+  if (answer?.outcome === 'failed') {
+    hostUpdateFailures.value = { ...hostUpdateFailures.value, [entry.provider]: { state: 'failed', error: answer.error ?? { key: 'settingsModal.models.hosts.updateFailed', named: { host: reason.host } } } };
+  }
+}
 
 async function addToHost(entry: BuiltinProviderModels): Promise<void> {
   const reason = entry.hostReason;
   const host = scopeHost.value;
-  if (!host || !reason || hostAdds.value[entry.provider]?.state === 'busy') return;
+  if (!host || reason?.reason !== 'add-to-host' || hostAdds.value[entry.provider]?.state === 'busy') return;
   hostAdds.value = { ...hostAdds.value, [entry.provider]: { state: 'busy' } };
   const answer = await host.addToHost(entry.provider);
   if (answer === undefined) {
@@ -428,6 +459,7 @@ async function addToHost(entry: BuiltinProviderModels): Promise<void> {
 }
 watch(subPageKey, () => {
   hostAdds.value = {};
+  hostUpdateFailures.value = {};
 });
 const builtinAccount = computed(() => {
   const shown = subPage.value;
@@ -1064,9 +1096,9 @@ const judgeWarning = computed(() => {
             v-if="hostEntries.get(account.provider)"
             :models="hostEntries.get(account.provider)!.models"
             :reason="hostEntries.get(account.provider)!.reason"
-            :add="hostAdds[hostEntries.get(account.provider)!.entry.provider]"
+            :add="hostEntries.get(account.provider)!.state"
             :disabled="!scopeHost || !scopeHost.connected()"
-            @add="addToHost(hostEntries.get(account.provider)!.entry)"
+            @act="runHostAction(hostEntries.get(account.provider)!.entry)"
           />
         </template>
         <SettingAccount

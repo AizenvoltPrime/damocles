@@ -147,7 +147,11 @@ describe('routed APIs drift against pi-ai', () => {
   });
 
   it('leaves out Bedrock\'s stream, which never uses a custom fetch, and Vertex\'s, whose sign-in fetches tokens outside it', async () => {
-    expect(await api('bedrock-converse-stream')).not.toMatch(/options\??\.fetch/);
+    // pi-ai 1.10.0 reads a custom fetch only to refuse it (#12746)
+    const rejection = /if \(options\.fetch && options\.fetch !== globalThis\.fetch\) \{\s*throw new Error\("Custom fetch is not supported by the Amazon Bedrock adapter"\);/;
+    const bedrock = await api('bedrock-converse-stream');
+    expect(bedrock).toMatch(rejection);
+    expect(bedrock.replace(rejection, '')).not.toMatch(/options\??\.fetch/);
     expect(ROUTED_APIS.has('bedrock-converse-stream')).toBe(false);
     expect(ROUTED_APIS.has('google-vertex')).toBe(false);
   });

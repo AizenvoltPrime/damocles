@@ -85,7 +85,7 @@ describe('provider keys', () => {
     expect(fake.setRuntimeApiKey).toHaveBeenCalledWith('minimax', 'sk-cp-x', expect.anything());
     expect(await providerAuthStatus(platform, 'minimax')).toEqual({ ...base, configured: true, external: null, active: 'apiKey' });
 
-    // pi reports its runtime key ahead of an environment key (model-runtime.js:441-450), so the environment shows once the stored key is gone.
+    // pi reports its runtime key ahead of an environment key (model-runtime.js:452-465), so the environment shows once the stored key is gone.
     const runtimeStatus = fake.getProviderAuthStatus;
     fake.getProviderAuthStatus = (p: string) => (p === 'minimax' && !runtimeStatus(p).configured ? { configured: true, source: 'environment' } : runtimeStatus(p));
     await deleteProviderKey(platform, 'minimax');

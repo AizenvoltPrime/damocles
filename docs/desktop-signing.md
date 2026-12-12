@@ -21,7 +21,7 @@ The trade off: SignPath Foundation, not the maintainer, is the publisher Windows
 1. Turn on two-factor authentication for the GitHub account that owns the repository (GitHub > Settings > Password and authentication).
 2. Publish the first desktop release, unsigned, from a `v*` tag, so the application can point at a released artifact.
 3. Put the "Code signing policy" section of the README in its final form, using the policy text and privacy statement below, and keep the release notes linking to it. SignPath checks that these are public before it approves.
-4. Confirm the privacy statement is still true (see "Privacy statement" below): the app must make no automatic network connection other than the ones it names. Check pi's version check in particular: pi reads `PI_SKIP_VERSION_CHECK`, and the desktop end-to-end harness turns it off, so confirm that the pi session path Damocles uses never runs it, or turn it off in the app and say so in the statement. pi 1.8.0 has no install telemetry.
+4. Confirm the privacy statement is still true (see "Privacy statement" below): the app must make no automatic network connection other than the ones it names. Check pi's version check in particular: pi reads `PI_SKIP_VERSION_CHECK`, and the desktop end-to-end harness turns it off, so confirm that the pi session path Damocles uses never runs it, or turn it off in the app and say so in the statement. pi 1.10.0 has no install telemetry.
 
 ### Applying
 

@@ -34,6 +34,7 @@ import { deferredGroupInert, deferredInertReasons, deferredToolExclusions, fullA
 import type { ToolGroupInertReason } from '../tools/inert-reason';
 import { designRuleSet } from '../../design/rule-set';
 import type { CompassService } from '../../compass';
+import { managerWithFake, specOf } from '../mcp/__tests__/fake-server-manager';
 
 /** The n-th entry of a name list, failing loudly rather than widening to `undefined`. */
 function nth(names: readonly string[], i: number): string {
@@ -1206,5 +1207,32 @@ describe('createToolSearchTool — names why a built-in group cannot load', () =
     const { text } = await run(['compass', 'CompassSearch'], snapshot({ names: [...BROWSER_PI_TOOL_NAMES], mcpGroups: new Map(), nested: true }));
     expect(text).toContain("Not available in this session: compass, CompassSearch. This agent's tool list does not include it.");
     expect(text).not.toContain('Unknown entries');
+  });
+
+  it('neither lists nor loads an MCP tool whose input schema has a property name a model refuses', async () => {
+    const { manager } = managerWithFake({
+      db: [{ name: 'count', description: 'Count documents' }, { name: 'aggregate', description: 'Aggregate', inputSchema: { type: 'object', properties: { $vectorSearch: { type: 'object' } } } }],
+    });
+    await manager.reconcile({ db: specOf({ command: 'x' }) });
+    try {
+      // the menu and the loadable set come only from the MCP manager's descriptors
+      const deps = statusDeps({ mcpToolNames: manager.allToolNames(), mcpDeferrableToolNames: manager.deferrableToolNames() });
+      const eligible = fullActiveToolNames(deps);
+      const names = deferredToolNames(eligible, mcpDeferrableNames(deps));
+      const mcpDescriptions = new Map(manager.getAllToolDescriptors().map((d): [string, McpToolMenuEntry] => [d.piName, { description: d.description, group: mcpToolSearchGroup(d.serverName) }]));
+      const snap = (): DeferrableSnapshot => snapshot({ names, loaded: new Set(), mcpGroups: mcpGroupsOf(names, mcpDescriptions), mcpDescriptions, inert: deferredInertReasons(deps, eligible, new Set()) });
+
+      const description = createToolSearchTool({ ...fakePort(snap()).port, inventory: () => ({ names, mcpDescriptions }) }).description;
+      expect(description).toContain('mcp__db__count');
+      expect(description).not.toContain('aggregate');
+
+      const group = await run(['db'], snap());
+      expect(group.activate.mock.calls.flatMap(([, activated]) => activated)).toEqual(['mcp__db__count']);
+      const exact = await run(['mcp__db__aggregate'], snap());
+      expect(exact.activate).not.toHaveBeenCalled();
+      expect(exact.text).toContain('mcp__db__aggregate');
+    } finally {
+      await manager.dispose();
+    }
   });
 });

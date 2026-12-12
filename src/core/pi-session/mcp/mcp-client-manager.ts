@@ -5,7 +5,13 @@ import type {
   Resource,
   ResourceTemplate,
 } from '@earendil-works/pi-mcp';
-import type { McpServerErrorInfo, McpServerStatusInfo, McpToolExposureSetting, McpToolInfo } from '../../../shared/types/mcp';
+import type {
+  McpServerErrorInfo,
+  McpServerStatusInfo,
+  McpToolExposureSetting,
+  McpToolInfo,
+  McpToolUnavailableReason,
+} from '../../../shared/types/mcp';
 import {
   normalizeServerConfig,
   type McpServerDefinition,
@@ -15,7 +21,7 @@ import {
   type McpContent,
   type McpElicitationHandler,
 } from './types';
-import { loadMcpClient, type McpClientBundle, type McpOAuthModule } from './mcp-client-loader';
+import { loadMcpClient, type McpClientBundle, type McpModule, type McpOAuthModule } from './mcp-client-loader';
 import { failureForLog, McpServerConnectError } from './connect-failure';
 import {
   McpServerManager,
@@ -59,6 +65,9 @@ const MAX_SERVER_DESCRIPTION_CHARS = 120;
 
 let managerCount = 0;
 
+/** A descriptor's name, or a tool no model is ever sent and why. */
+type ToolRow = { piName: string } | { tool: McpTool; unavailable: McpToolUnavailableReason };
+
 export interface McpClientManagerOptions {
   /** Damocles' version, sent to every server as `clientInfo.version`. */
   clientVersion: string;
@@ -98,11 +107,11 @@ export interface McpToolNameEntry {
 }
 
 /**
- * A server's ToolSearch menu line: its config `description`, else the first line of its instructions.
+ * A server's ToolSearch menu line: pi-mcp's `mcpServerSummary` of its config `description`, else of its instructions.
  * The menu is one line per server, so control and bidi characters are stripped and the line is capped.
  */
-function serverDescriptionOf(def: McpServerDefinition, instructions: string | undefined): string | undefined {
-  const source = def.description?.trim() || instructions?.split(/\r?\n/).find((line) => line.trim().length > 0);
+function serverDescriptionOf(mcp: McpModule | undefined, def: McpServerDefinition, instructions: string | undefined): string | undefined {
+  const source = mcp?.mcpServerSummary(def.description, instructions);
   if (!source) return undefined;
   const chars = Array.from(stripBidiControls(stripControlChars(source)));
   if (chars.length === 0) return undefined;
@@ -130,6 +139,8 @@ export class McpClientManager implements McpToolSource {
   private servers = new Map<string, McpServerSpec>();
   private definitions = new Map<string, McpServerDefinition>();
   private descriptors = new Map<string, McpToolDescriptor>();
+  /** Per server, its tools in the server's own list order, each once. */
+  private toolRows = new Map<string, ToolRow[]>();
 
   private failureAt = new Map<string, number>();
   private lastError = new Map<string, { message: string; errorInfo?: McpServerErrorInfo; stderrTail?: string }>();
@@ -220,7 +231,7 @@ export class McpClientManager implements McpToolSource {
     return createElicitationHandler(ui)(params, serverName);
   };
 
-  /** Eager-connect enabled servers (background). Cached tool defs register immediately. */
+  /** Eager-connect enabled servers (background). Cached tools get descriptors once pi-mcp has loaded, before any connect settles. */
   initialize(servers: Record<string, McpServerSpec>): void {
     if (this.initialized) {
       void this.reconcile(servers);
@@ -253,9 +264,12 @@ export class McpClientManager implements McpToolSource {
     if (!bundle) {
       this.clientUnavailable = true;
       log('[McpClientManager] MCP disabled: @earendil-works/pi-mcp unavailable');
+      this.emitToolsChanged();
       return;
     }
     this.bundle = bundle;
+    this.rebuildDescriptors();
+    this.emitToolsChanged();
     const authProviderFactory = this.authProviderFactoryBuilder
       ? this.authProviderFactoryBuilder(bundle.oauth)
       : this.authProviderFactory;
@@ -616,24 +630,39 @@ export class McpClientManager implements McpToolSource {
   /**
    * Names follow pi's `createMcpToolName`. Servers are visited in sorted order and every name already
    * held (by another manager or an earlier server) counts as taken, so a name stays put across rebuilds.
+   * No descriptor exists until pi-mcp has loaded, since only it can tell which input schemas a model may be sent.
    */
   private rebuildDescriptors(): void {
     const next = new Map<string, McpToolDescriptor>();
+    const toolRows = new Map<string, ToolRow[]>();
     const taken = new Set<string>(this.reservedToolNames?.());
-    for (const name of [...this.servers.keys()].sort()) {
+    const mcp = this.bundle?.mcp;
+    for (const name of mcp ? [...this.servers.keys()].sort() : []) {
       const def = this.definitions.get(name)!;
       const serverId = this.serverIdOf(name);
       const { tools } = this.metadataFor(name, def);
       const connection = this.serverManager?.getConnection(name);
-      const serverDescription = serverDescriptionOf(def, connection?.status === 'connected' ? connection.instructions : undefined);
+      const serverDescription = serverDescriptionOf(mcp, def, connection?.status === 'connected' ? connection.instructions : undefined);
 
       const namedTools = tools.filter((tool) => tool.name);
       const piNames = assignServerToolNames(name, namedTools.map((tool) => tool.name), taken);
+      const rows: ToolRow[] = [];
+      toolRows.set(name, rows);
+      const seen = new Set<string>();
 
       for (const tool of namedTools) {
         const piName = piNames.get(tool.name)!;
-        if (next.has(piName)) continue;
+        if (seen.has(piName)) continue;
+        seen.add(piName);
         taken.add(piName);
+        const unavailable = tool.schemaTooDeep
+          ? 'schemaTooDeep'
+          : mcp!.isMcpInputSchemaDeclarable(tool.inputSchema) ? undefined : 'undeclarableSchema';
+        if (unavailable) {
+          rows.push({ tool, unavailable });
+          continue;
+        }
+        rows.push({ piName });
         const exposure = configToolExposure(def, tool.name);
         next.set(piName, {
           piName,
@@ -657,6 +686,7 @@ export class McpClientManager implements McpToolSource {
       }
     }
     this.descriptors = next;
+    this.toolRows = toolRows;
     setRelayedToolNames(this.managerId, new Map([...next.values()].filter((d) => this.isRelayed(d.serverName)).map((d) => [d.piName, { server: d.serverName, tool: d.rawToolName }])));
   }
 
@@ -862,6 +892,7 @@ export class McpClientManager implements McpToolSource {
   }
 
   pendingDirectServers(): string[] {
+    if (this.clientLoading()) return this.enabledServerNames();
     return this.connectingServerNames().filter(
       (name) =>
         this.serverConfigMayExposeDirect(name) ||
@@ -873,6 +904,11 @@ export class McpClientManager implements McpToolSource {
   /** Whether a server with this resource exposure may make the resource tools Always loaded once its capability is known. */
   mayExposeResourcesDirect(name: string, exposure: McpToolExposureSetting): boolean {
     return exposure === 'direct' && this.serverHasResources(name) !== false;
+  }
+
+  /** Whether pi-mcp is still loading for enabled servers, so none of their tools has a descriptor yet; tools-changed fires once it has loaded. */
+  clientLoading(): boolean {
+    return this.servers.size > 0 && !this.bundle && !this.clientUnavailable && !this.disposed;
   }
 
   /** Enabled servers neither connected, failed, waiting for sign-in nor connect-on-use. */
@@ -961,7 +997,10 @@ export class McpClientManager implements McpToolSource {
     return this.servers.has(name) ? this.statusFor(name) : undefined;
   }
 
-  /** Every known tool's name under both schemes; a server not connected yet contributes its cached tools. */
+  /**
+   * Every tool with a descriptor, under both names: a server not connected yet contributes its cached tools once
+   * pi-mcp has loaded, and a tool no model is sent never appears.
+   */
   toolNameEntries(): McpToolNameEntry[] {
     return [...this.descriptors.values()].map((d) => ({ serverName: d.serverName, rawToolName: d.rawToolName, piName: d.piName }));
   }
@@ -1004,7 +1043,7 @@ export class McpClientManager implements McpToolSource {
     if (def && supportsOAuth(def)) info.supportsOAuth = true;
     // a relayed server's initialize is answered on this host from its descriptor, which carries no server info
     if (connection?.serverInfo && this.servers.get(name)?.relay === undefined) info.serverInfo = connection.serverInfo;
-    const description = def ? serverDescriptionOf(def, connection?.status === 'connected' ? connection.instructions : undefined) : undefined;
+    const description = def ? serverDescriptionOf(this.bundle?.mcp, def, connection?.status === 'connected' ? connection.instructions : undefined) : undefined;
     if (description) info.description = description;
     if (status === 'needs-auth' && connection?.errorInfo) info.errorInfo = connection.errorInfo;
     if (this.clientUnavailable) info.error = l('The MCP client library failed to load, so no MCP server can connect.');
@@ -1026,19 +1065,22 @@ export class McpClientManager implements McpToolSource {
   }
 
   private toolInfosFor(name: string): McpToolInfo[] {
-    const infos: McpToolInfo[] = [];
-    for (const descriptor of this.descriptors.values()) {
-      if (descriptor.serverName !== name) continue;
-      infos.push({
+    return (this.toolRows.get(name) ?? []).flatMap((row): McpToolInfo[] => {
+      if ('unavailable' in row) {
+        const { tool, unavailable } = row;
+        return [{ name: tool.name, ...(tool.description ? { description: tool.description } : {}), unavailable }];
+      }
+      const descriptor = this.descriptors.get(row.piName);
+      if (!descriptor) return [];
+      return [{
         name: descriptor.rawToolName,
         description: descriptor.description,
         annotations: { readOnly: descriptor.readOnly },
         exposure: descriptor.exposure,
         exposureSource: descriptor.exposureSource,
         configExposure: descriptor.configExposure,
-      });
-    }
-    return infos;
+      }];
+    });
   }
 
   async dispose(): Promise<void> {
@@ -1052,6 +1094,7 @@ export class McpClientManager implements McpToolSource {
       await this.serverManager.closeAll();
     }
     this.descriptors.clear();
+    this.toolRows.clear();
     setRelayedToolNames(this.managerId, new Map());
     this.toolsChangedListeners.clear();
   }

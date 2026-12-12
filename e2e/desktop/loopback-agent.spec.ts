@@ -936,11 +936,11 @@ test('a loopback chat\'s sign-in opens the settings overlay on the User tab, ser
       const menu = tab.getByTestId('composer-model-menu');
       const options = menu.locator('[data-testid="composer-model-option"]');
       // the picker lists every model until the chat's account state arrives, the GitHub Copilot copies included
-      await expect(options.filter({ hasText: 'Gemini 4 Argon' })).toHaveCount(0);
+      await expect(options.filter({ hasText: 'Gemini 4 Carbon' })).toHaveCount(0);
       await options.filter({ hasText: model }).click();
       await expect(menu).toBeHidden();
     };
-    await pick('GPT-6.2 Astra');
+    await pick('GPT-6.3 Astra');
     await expect.poll(async () => (await hostMessages(tab, 'openaiAuthRequired')).length, { timeout: 30_000 }).toBeGreaterThan(0);
     const overlay = await readyOverlay(app);
     await expect(overlay.getByTestId('settings-modal')).toBeVisible({ timeout: 30_000 });

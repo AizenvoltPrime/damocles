@@ -30,7 +30,7 @@ import { Label } from '@/components/ui/label';
 import type { HostColor } from '@shared/host-colors';
 import { canDeleteMcpServer, canEditMcpServer, type McpCollisionServer } from './mcp-server-form-logic';
 
-const { t } = useI18n();
+const { t, te } = useI18n();
 
 const props = defineProps<{
   servers: McpServerStatusInfo[];
@@ -530,16 +530,23 @@ function toolsSummary(server: McpServerStatusInfo): string {
   if (tools.length === 0) return showsResources(server) ? t('overlays.mcp.resourcesNoTools') : t('overlays.mcp.noTools');
   const direct = tools.filter((tool) => tool.exposure === 'direct').length;
   const off = tools.filter((tool) => tool.exposure === 'off').length;
+  const unavailable = tools.filter((tool) => tool.unavailable).length;
   return [
     t('mcp.tools', { n: tools.length }, tools.length),
     direct > 0 ? t('overlays.mcp.alwaysLoadedCount', { n: direct }) : null,
     off > 0 ? t('overlays.mcp.offCount', { n: off }) : null,
+    unavailable > 0 ? t('overlays.mcp.unavailableCount', { n: unavailable }) : null,
   ].filter(Boolean).join(' · ');
 }
 
 function availableSummary(server: McpServerStatusInfo): string {
   const tools = server.tools ?? [];
-  return t('overlays.mcp.available', { n: tools.filter((tool) => tool.exposure !== 'off').length, total: tools.length });
+  return t('overlays.mcp.available', { n: tools.filter((tool) => !tool.unavailable && tool.exposure !== 'off').length, total: tools.length });
+}
+
+function unavailableReason(tool: McpToolInfo): string {
+  const key = `mcp.toolUnavailableReason.${tool.unavailable}`;
+  return te(key) ? t(key) : t('mcp.toolUnavailable');
 }
 
 function expanderLabel(server: McpServerStatusInfo): string {
@@ -1048,12 +1055,17 @@ const collisionServers = computed<McpCollisionServer[]>(() =>
                 >
                   <div
                     class="flex min-w-0 flex-wrap items-center gap-1.5 transition-opacity duration-200"
-                    :class="tool.exposure === 'off' && 'opacity-55'"
+                    :class="(tool.unavailable || tool.exposure === 'off') && 'opacity-55'"
                   >
                     <span
                       class="font-mono text-11.5 break-all"
-                      :class="tool.exposure === 'off' && 'line-through'"
+                      :class="!tool.unavailable && tool.exposure === 'off' && 'line-through'"
                     >{{ tool.name }}</span>
+                    <span
+                      v-if="tool.unavailable"
+                      data-testid="mcp-tool-unavailable"
+                      class="flex-none rounded-full border border-(--d-border) bg-(--d-hover) px-1.5 text-10/4 text-(--d-faint-text)"
+                    >{{ t('mcp.toolUnavailable') }}</span>
                     <span
                       v-if="tool.annotations?.readOnly"
                       class="flex-none rounded-full border border-[color-mix(in_srgb,var(--tone,currentColor)_30%,transparent)] bg-[color-mix(in_srgb,var(--tone,currentColor)_13%,transparent)] px-1.5 text-10/4 d-tone-success"
@@ -1067,7 +1079,17 @@ const collisionServers = computed<McpCollisionServer[]>(() =>
                       class="flex-none rounded-full border border-[color-mix(in_srgb,var(--tone,currentColor)_30%,transparent)] bg-[color-mix(in_srgb,var(--tone,currentColor)_13%,transparent)] px-1.5 text-10/4 d-tone-accent"
                     >{{ t('mcp.toolNetwork') }}</span>
                   </div>
-                  <div class="flex flex-wrap items-center gap-1.5">
+                  <p
+                    v-if="tool.unavailable"
+                    data-testid="mcp-tool-unavailable-reason"
+                    class="text-11 text-(--d-faint) text-pretty"
+                  >
+                    {{ unavailableReason(tool) }}
+                  </p>
+                  <div
+                    v-else
+                    class="flex flex-wrap items-center gap-1.5"
+                  >
                     <SegmentedToggle
                       :model-value="tool.exposure ?? 'deferred'"
                       :options="exposureOptions"

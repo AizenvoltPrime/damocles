@@ -76,12 +76,14 @@ describe('migrateLegacyModelValue', () => {
     expect(migrateLegacyModelValue('gpt-5.6-luna')).toBe('gpt-6-luna');
     expect(migrateLegacyModelValue('gpt-5.6-terra')).toBe('gpt-6.1-terra');
     expect(migrateLegacyModelValue('gpt-6-sol')).toBe('gpt-6.2-sol');
-    expect(migrateLegacyModelValue('gpt-6-astra')).toBe('gpt-6.2-astra');
+    expect(migrateLegacyModelValue('gpt-6-astra')).toBe('gpt-6.3-astra');
+    expect(migrateLegacyModelValue('gpt-6.2-astra')).toBe('gpt-6.3-astra');
     expect(migrateLegacyModelValue('gpt-6.1-sol')).toBe('gpt-6.2-sol');
   });
 
   // Copilot entries are keyed by their own values, so retiring the direct ids leaves Copilot's GPT-6 models offered.
   it('leaves the GitHub Copilot GPT-6 entries unmapped', () => {
+    expect(migrateLegacyModelValue('github-copilot/gpt-6.2-astra')).toBe('github-copilot/gpt-6.2-astra');
     expect(migrateLegacyModelValue('github-copilot/gpt-6-astra')).toBe('github-copilot/gpt-6-astra');
     expect(migrateLegacyModelValue('github-copilot/gpt-6.1-sol')).toBe('github-copilot/gpt-6.1-sol');
   });
@@ -114,9 +116,14 @@ describe('migrateLegacyModelValue', () => {
     expect(migrateLegacyModelValue('step-3.7-flash')).toBe('step-5-preview');
   });
 
-  it('covers exactly the nineteen retired ids and nothing else', () => {
+  it('maps the retired GitHub Copilot Gemini models to their same-tier successors', () => {
+    expect(migrateLegacyModelValue('github-copilot/gemini-4-argon')).toBe('github-copilot/gemini-4-carbon');
+    expect(migrateLegacyModelValue('github-copilot/gemini-3.8-flash')).toBe('github-copilot/gemini-4-hydrogen');
+  });
+
+  it('covers exactly the twenty-two retired ids and nothing else', () => {
     expect(Object.keys(LEGACY_MODEL_MAP).sort()).toEqual(
-      ['claude-fable-5', 'claude-fable-5-1', 'claude-haiku-4-5-20251001', 'claude-opus-4-8', 'claude-opus-5', 'claude-sonnet-5', 'deepseek-v4-flash', 'gpt-5.2', 'gpt-5.3-codex', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.5', 'gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6.1-sol', 'step-3.7-flash'],
+      ['claude-fable-5', 'claude-fable-5-1', 'claude-haiku-4-5-20251001', 'claude-opus-4-8', 'claude-opus-5', 'claude-sonnet-5', 'deepseek-v4-flash', 'github-copilot/gemini-3.8-flash', 'github-copilot/gemini-4-argon', 'gpt-5.2', 'gpt-5.3-codex', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.5', 'gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-astra', 'step-3.7-flash'],
     );
   });
 
@@ -157,7 +164,7 @@ describe('migrateLegacyModelSetting — damocles.model rewrite', () => {
     ]);
   });
 
-  it('rewrites stored GPT-6.1 Sol and GPT-6 Astra selections, and their effort entries, to GPT-6.2 Sol and GPT-6.2 Astra', async () => {
+  it('rewrites stored GPT-6.1 Sol and GPT-6 Astra selections, and their effort entries, to GPT-6.2 Sol and GPT-6.3 Astra', async () => {
     const { settings, updates } = stub({
       model: { global: 'gpt-6.1-sol', workspace: 'gpt-6-astra' },
       team: { 'team.leadModel': { global: 'gpt-6-astra' } },
@@ -167,9 +174,37 @@ describe('migrateLegacyModelSetting — damocles.model rewrite', () => {
 
     expect(updates).toEqual([
       { key: 'model', value: 'gpt-6.2-sol', target: G },
-      { key: 'team.leadModel', value: 'gpt-6.2-astra', target: G },
-      { key: 'effortByModel', value: { 'gpt-6.2-sol': 'xhigh', 'gpt-6.2-astra': 'low' }, target: G },
-      { key: 'model', value: 'gpt-6.2-astra', target: W },
+      { key: 'team.leadModel', value: 'gpt-6.3-astra', target: G },
+      { key: 'effortByModel', value: { 'gpt-6.2-sol': 'xhigh', 'gpt-6.3-astra': 'low' }, target: G },
+      { key: 'model', value: 'gpt-6.3-astra', target: W },
+    ]);
+  });
+
+  it('rewrites a stored GPT-6.2 Astra selection and its effort entry to GPT-6.3 Astra, and leaves Copilot\'s alone', async () => {
+    const { settings, updates } = stub({
+      model: { global: 'gpt-6.2-astra', workspace: 'github-copilot/gpt-6.2-astra' },
+      effortByModel: { global: { 'gpt-6.2-astra': 'max', 'github-copilot/gpt-6.2-astra': 'high' } },
+    });
+    await migrateLegacyModelSetting(settings);
+
+    expect(updates).toEqual([
+      { key: 'model', value: 'gpt-6.3-astra', target: G },
+      { key: 'effortByModel', value: { 'gpt-6.3-astra': 'max', 'github-copilot/gpt-6.2-astra': 'high' }, target: G },
+    ]);
+  });
+
+  it('rewrites a stored Copilot Gemini 4 Argon or Gemini 3.8 Flash selection, and its effort entry, to Gemini 4 Carbon or Gemini 4 Hydrogen', async () => {
+    const { settings, updates } = stub({
+      model: { global: 'github-copilot/gemini-3.8-flash' },
+      team: { 'team.leadModel': { global: 'github-copilot/gemini-4-argon' } },
+      effortByModel: { global: { 'github-copilot/gemini-4-argon': 'high', 'github-copilot/gemini-3.8-flash': 'low' } },
+    });
+    await migrateLegacyModelSetting(settings);
+
+    expect(updates).toEqual([
+      { key: 'model', value: 'github-copilot/gemini-4-hydrogen', target: G },
+      { key: 'team.leadModel', value: 'github-copilot/gemini-4-carbon', target: G },
+      { key: 'effortByModel', value: { 'github-copilot/gemini-4-carbon': 'high', 'github-copilot/gemini-4-hydrogen': 'low' }, target: G },
     ]);
   });
 

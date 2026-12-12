@@ -107,6 +107,59 @@ describe('the process launcher pool', () => {
     expect(reaps(workers)).toEqual([[{ pid: 4343, group: false, job: 7n }], [{ pid: 4444, group: false }]]);
   });
 
+  it('reaps an exited POSIX group only with the members read at its exit, never before they arrived, and never a session job\'s', () => {
+    const realPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      const { launcher, workers } = fakePool();
+      const job = launcher.createSessionJob();
+      const run = (pid: number, exited: boolean, anchors?: Array<{ pid: number; startedAt: string }>, shell = false): void => {
+        launcher.launch({ ...spec, detached: true, ...(shell ? { job: job.id } : {}) });
+        const worker = workers.at(-1)!;
+        if (shell) worker.answer({ type: 'sessionJob', job: job.id, owned: true });
+        const id = worker.spawnIds()[0]!;
+        worker.answer({ type: 'spawned', id, pid });
+        if (exited) worker.answer({ type: 'exit', id, code: 0, signal: null });
+        if (anchors) worker.answer({ type: 'anchors', id, anchors });
+        worker.emit('exit', 1);
+      };
+
+      run(4242, true);
+      run(4343, true, []);
+      run(4444, true, undefined, true);
+      expect(reaps(workers)).toEqual([]);
+
+      run(4545, true, [{ pid: 601, startedAt: 'a' }]);
+      run(4646, false);
+      run(4747, false, undefined, true);
+      expect(reaps(workers)).toEqual([
+        [{ pid: 4545, group: true, anchors: [{ pid: 601, startedAt: 'a' }] }],
+        [{ pid: 4646, group: true }],
+        [{ pid: 4747, group: true }],
+      ]);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true });
+    }
+  });
+
+  it('reads the exits a worker posted while it ended before it picks what a dispose reaps', async () => {
+    const { launcher, workers } = fakePool();
+    launcher.launch(spec);
+    const worker = workers[0]!;
+    const id = worker.spawnIds()[0]!;
+    worker.answer({ type: 'spawned', id, pid: 4242 });
+    // Node delivers what a worker posted before its exit event
+    worker.terminate = () => {
+      worker.answer({ type: 'exit', id, code: 0, signal: null });
+      worker.emit('exit', 1);
+      return Promise.resolve(1);
+    };
+
+    await launcher.dispose();
+
+    expect(workers).toHaveLength(1);
+  });
+
   it('makes a session job living on one worker again on another once that worker died', () => {
     const { launcher, workers } = fakePool();
     const job = launcher.createSessionJob();

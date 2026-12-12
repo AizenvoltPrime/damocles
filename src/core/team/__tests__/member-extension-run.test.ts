@@ -198,8 +198,8 @@ describe("a run a user's pi extension opens in a member's session", () => {
     expect(member.order).toEqual(['agent_settled', 'forget']);
 
     start.release();
-    // The run's request setup rejects under the aborted signal before any request, an aborted stop (`model-runtime.js:467-471`
-    // in pi-coding-agent 1.8.0, `lazy.js:57-65` in pi-ai 1.8.0).
+    // The run's request setup rejects under the aborted signal before any request, an aborted stop (`model-runtime.js:471-475`
+    // in pi-coding-agent 1.10.0, `lazy.js:57-65` in pi-ai 1.10.0).
     await vi.waitFor(() => expect(ends).toEqual(['aborted: This operation was aborted']), { timeout: 10_000 });
   }, 30_000);
 

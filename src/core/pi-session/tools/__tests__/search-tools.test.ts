@@ -628,7 +628,7 @@ describe('fdGlobMatcher', () => {
   });
 });
 
-/** pi 1.8.0's `test/suite/regressions/12066-find-ancestor-glob.test.ts`, run against Damocles' find. */
+/** pi 1.10.0's `test/suite/regressions/12066-find-ancestor-glob.test.ts`, run against Damocles' find. */
 describe('pi find ancestor glob regressions', () => {
   let tempRoot: string;
 
@@ -699,7 +699,7 @@ describe('pi find ancestor glob regressions', () => {
   });
 });
 
-/** pi 1.8.0's `test/suite/regressions/3302-find-path-glob.test.ts`, run against Damocles' find. */
+/** pi 1.10.0's `test/suite/regressions/3302-find-path-glob.test.ts`, run against Damocles' find. */
 describe('pi find path glob regressions', () => {
   let tempRoot: string;
 

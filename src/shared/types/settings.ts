@@ -2,7 +2,7 @@ import type { ASSET_SOURCE_PRECEDENCES, CACHE_WARMING_MODES } from "./constants"
 import type { ModelVendor } from "../model-vendor";
 import type { AccountProviderId } from "../settings-sections";
 import type { LocalizedText } from '../localized-text';
-import type { EndpointPreset, UserModelUnavailableReason } from '../user-models';
+import type { EndpointPreset, RouterModelKind, UserModelUnavailableReason } from '../user-models';
 
 export const PERMISSION_MODES = ["default", "acceptEdits", "plan"] as const;
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
@@ -172,10 +172,10 @@ export interface ModelInfo {
    *  default. Must be a member of `supportedEffortLevels`. */
   defaultEffort?: EffortLevel;
   /** pi thinks on this model whatever level is requested, so the disable-thinking control is a no-op.
-   *  True exactly when pi's metadata has `compat.supportsMidConvoEffort` or `thinkingLevelMap.off: null`
-   *  in every catalog serving the model (drift-guarded by pi-models.test.ts); every StepFun, MiniMax, xAI, Kimi Code
-   *  and Meta entry has it. GitHub Copilot's GPT-6 Luna and Gemini entries have it without either, because pi sends
-   *  them no reasoning parameter for `off` and the model reasons at its own default. */
+   *  True exactly when pi's metadata has `thinkingLevelMap.off: null` in every catalog serving the model
+   *  (drift-guarded by pi-models.test.ts); every StepFun, MiniMax, xAI, Kimi Code and Meta entry has it. GitHub Copilot's
+   *  GPT-6 Luna has it although pi maps its `off` to `none`, because pi sends GitHub Copilot no reasoning parameter for
+   *  `off` (`api/openai-responses.js:295` in pi-ai 1.10.0) and the model reasons at its own default. */
   thinkingAlwaysOn?: boolean;
   /** Backend dispatcher. Omitted defaults to "anthropic" for backwards compatibility. */
   backend?: "anthropic" | "openai";
@@ -215,6 +215,8 @@ export interface ModelInfo {
   routedThrough?: string;
   /** A llama.cpp router model's state: `progress` 0..100 while loading, `detail` the picker's state line, `tooltip` a sleeping model's "Wakes on the next message." */
   routerState?: { state: "unloaded" | "loading" | "loaded" | "sleeping" | "failed"; progress?: number; detail?: LocalizedText; tooltip?: LocalizedText };
+  /** A llama.cpp router model's kind as its router's latest discovery classified it; a preset id it names is escaped display text. */
+  routerKind?: RouterModelKind;
   /** How the chat reaches a model whose endpoint lives on a machine of its own (docs/custom-models.md "Reach"); absent while `unavailable`. */
   reach?: LocalizedText;
   /** The short form of `reach` the picker's group head shows: `Through this computer`, `Through <host>`. */

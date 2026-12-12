@@ -2744,6 +2744,7 @@
   "This chat runs on {0} and reaches the model through this computer.": "This chat runs on {0} and reaches the model through this computer.",
   "This chat runs on {0}.": "This chat runs on {0}.",
   "Add to {0}": "Add to {0}",
+  "Update": "Update",
   "From {0}'s list": "From {0}'s list",
   "Only a chat on a host adds your models to that host's list.": "Only a chat on a host adds your models to that host's list.",
   "Your computer no longer lists extra models for {0}.": "Your computer no longer lists extra models for {0}.",

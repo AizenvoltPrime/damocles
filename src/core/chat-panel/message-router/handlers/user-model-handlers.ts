@@ -491,7 +491,6 @@ export function createUserModelHandlers(deps: HandlerDependencies): UserModelHan
         ...route,
         apiKey: () => routerRequestKey(providerId, serverUrl),
         names: new Map(models.flatMap((model): [string, string][] => (typeof model["id"] === "string" && typeof model["name"] === "string" ? [[model["id"], escapeControlText(model["name"])]] : []))),
-        reasoningKnown: new Set(models.flatMap((model) => (typeof model["id"] === "string" && typeof model["reasoning"] === "boolean" ? [model["id"]] : []))),
       }];
     }));
   }
@@ -661,7 +660,7 @@ export function createUserModelHandlers(deps: HandlerDependencies): UserModelHan
   /** The state a remote chat's User tab shows: this computer's list with that chat's host's reasons. */
   function remoteChatState(state: UserModelsState, chat: NonNullable<AttachedView["remoteChat"]>): UserModelsState {
     const runtime = PiRuntime.get();
-    return remoteChatModelsState(state, chat, runtime.hostModelVerdicts(chat.hostId), runtime.modelHosts(), os.hostname(), runtime.relayedUserIds());
+    return remoteChatModelsState(state, chat, runtime.hostModelVerdicts(chat.hostId), runtime.modelHosts(), os.hostname(), runtime.relayedUserIds(), runtime.templateVarIds());
   }
 
   /** Posts `state` to each attached remote chat User tab, or only to `only`. */

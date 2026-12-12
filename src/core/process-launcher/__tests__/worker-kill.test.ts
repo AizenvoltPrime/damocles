@@ -5,7 +5,7 @@ import { killProcessTree } from '../../pi-session/tools/process-tree';
 import type { LauncherEvent } from '../protocol';
 import { createLauncherHost } from '../worker';
 
-// A group whose leader has exited can hold only processes this user may not signal, and kill(-pgid) then fails with EPERM.
+// A tree kill can fail with EPERM (a group whose members all run under another uid); the worker logs it and serves on.
 vi.mock('../../pi-session/tools/process-tree', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../pi-session/tools/process-tree')>()),
   killProcessTree: vi.fn(() => {

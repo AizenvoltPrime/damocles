@@ -1,10 +1,11 @@
 /**
- * A fake of pi 1.8.0's `AgentSession` for the team suites, held to a real session by
+ * A fake of pi 1.10.0's `AgentSession` for the team suites, held to a real session by
  * `fake-session.contract.test.ts`. A plain `prompt()` on an idle session starts a run: the session is busy from
  * `_startRun` until `_emitAgentSettled` clears it, and `prompt()` resolves after `agent_settled`
- * (`agent-session.js:1509-1559`, `:755-778`). Each model call waits for the test to answer it (`endTurn`,
- * `callTools`, `failCall`, or an abort); the fake then makes pi-agent-core's turn decision (`agent-loop.js:84-213`)
- * and the session's continue-or-settle decision (`agent-session.js:1617-1675`) itself.
+ * (`agent-session.js:1530-1580`, `:755-778` in pi-coding-agent 1.10.0). Each model call waits for the test to answer it
+ * (`endTurn`, `callTools`, `failCall`, or an abort); the fake then makes pi-agent-core's turn decision
+ * (`agent-loop.js:84-213` in pi-agent-core 1.10.0) and the session's continue-or-settle decision
+ * (`agent-session.js:1638-1696`) itself.
  */
 import type { AgentTurnContext, AgentTurnDecision, FinishTurn } from '@earendil-works/pi-agent-core';
 import { contentText, isRetryableAssistantError, type AssistantMessage, type ImageContent } from '@earendil-works/pi-ai';
@@ -63,11 +64,11 @@ export interface FakePromptOptions {
   streamingBehavior?: 'steer' | 'followUp';
   expandPromptTemplates?: boolean;
   images?: ImageContent[];
-  /** Called once pi has queued the prompt, or right before the run it opens starts (`agent-session.js:1816`, `:1527`); never recorded. */
+  /** Called once pi has queued the prompt, right before the run it opens starts, or once an input handler handled it (`agent-session.js:1837`, `:1548`, `:1797` in pi-coding-agent 1.10.0); never recorded. */
   preflightResult?: (disposition: 'handled' | 'queued' | 'started') => void;
 }
 
-/** An Agent listener, which pi-agent-core awaits for each run event in subscription order (`agent.js:436-437`). */
+/** An Agent listener, which pi-agent-core awaits for each run event in subscription order (`agent.js:436-437` in pi-agent-core 1.10.0). */
 type AgentListener = (event: unknown) => void | Promise<void>;
 
 /** The writes of pi's `SessionManager` a mirrored fake session repeats. */
@@ -109,7 +110,7 @@ export const endTurnAtOnce = (_call: FakeModelCall, fake: FakeSession): void => 
   void fake.endTurn();
 };
 
-/** The text pi matches a started user message against its queue mirror by (`agent-session.js:805`). */
+/** The text pi matches a started user message against its queue mirror by (`agent-session.js:805` in pi-coding-agent 1.10.0). */
 const textOf = (content: unknown): string => contentText((content ?? []) as Parameters<typeof contentText>[0], '');
 
 const toolCallsOf = (message: FakeMessage): unknown[] =>
@@ -122,26 +123,34 @@ export class FakeSession {
   /** Options for each prompt, index-aligned with `prompts`. */
   readonly promptOptions: Array<FakePromptOptions | undefined> = [];
   /**
-   * Runs right after `_handlePostAgentRun` found the queues empty (`agent-session.js:1650`). A steer prompted here reads
+   * Runs right after `_handlePostAgentRun` found the queues empty (`agent-session.js:1671` in pi-coding-agent 1.10.0). A steer prompted here reads
    * the busy flag after the before-settle boundary's queue check and before the settle clears it, so it stays queued and
-   * undelivered (`:1543`, `:1654`, `:757`).
+   * undelivered (`:1564`, `:1675`, `:757`).
    */
   atPostRunCheck: (() => void) | null = null;
   /**
    * Runs right after the before-settle boundary decided to settle the run. A steer prompted here reads the busy flag
-   * after the settle cleared it (`agent-session.js:757`), so it starts a run of its own.
+   * after the settle cleared it (`agent-session.js:757` in pi-coding-agent 1.10.0), so it starts a run of its own.
    */
   atLastQueueCheck: (() => void) | null = null;
-  /** An `agent_before_settle` handler, which pi awaits after the run's last turn and before it settles (`agent-session.js:1652-1675`). */
+  /** An `agent_before_settle` handler, which pi awaits after the run's last turn and before it settles (`agent-session.js:1673-1696` in pi-coding-agent 1.10.0). */
   beforeSettle: (() => Promise<void>) | null = null;
-  /** An extension `input` handler, which pi awaits in `prompt()` before it reads the busy flag (`agent-session.js:1774`, `:1747`). */
-  inputHandler: ((text: string) => Promise<void>) | null = null;
+  /**
+   * Awaited between a queued prompt's push and its `queued` report, a window pi opens for a microtask
+   * (`agent-session.js:1831-1837` in pi-coding-agent 1.10.0), held open so the run can deliver the message before pi reports it queued.
+   */
+  whileQueueing: (() => Promise<void>) | null = null;
+  /**
+   * An extension `input` handler, which pi awaits in `prompt()` before it reads the busy flag (`agent-session.js:1795`, `:1768` in pi-coding-agent 1.10.0);
+   * `'handled'` consumes the prompt.
+   */
+  inputHandler: ((text: string) => Promise<void | 'handled'>) | null = null;
   /** `AgentSession.model`, whose provider and id pi-ai writes on every assistant message (`AssistantMessage.provider`, `.model`). */
   model: { provider: string; id: string } | undefined = undefined;
 
   private readonly listeners = new Set<Listener>();
   private readonly agentListeners = new Set<AgentListener>();
-  /** `dispose()` disconnected the session from its agent (`agent-session.js:1077-1082`, `:1099`). */
+  /** `dispose()` disconnected the session from its agent (`agent-session.js:1077-1082`, `:1099` in pi-coding-agent 1.10.0). */
   private disposed = false;
   private readonly onModelCall: FakeSessionOptions['onModelCall'];
   private readonly maxRetries: number;
@@ -153,7 +162,7 @@ export class FakeSession {
   /** `_isBeforeSettle` and `_abortDuringBeforeSettle`. */
   private inBeforeSettle = false;
   private abortDuringBeforeSettle = false;
-  /** `_isEmittingAgentSettled` and `_deferredSettledActions` (`agent-session.js:755-778`, `:1719-1722`). */
+  /** `_isEmittingAgentSettled` and `_deferredSettledActions` (`agent-session.js:755-778`, `:1740-1743` in pi-coding-agent 1.10.0). */
   private emittingSettled = false;
   private readonly deferredSettled: Array<() => Promise<void>> = [];
   private abortRequested = false;
@@ -173,7 +182,7 @@ export class FakeSession {
   /** pi's session mirror, which `pendingMessageCount` counts. */
   private readonly steeringMirror: string[] = [];
   private readonly followUpMirror: string[] = [];
-  /** The agent's own queues, both drained whole under `withSettingsPolicy`'s mode `all` (pi-agent-core `agent.js:72-81`). */
+  /** The agent's own queues, both drained whole under `withSettingsPolicy`'s mode `all` (`agent.js:72-81` in pi-agent-core 1.10.0). */
   private agentSteering: FakeMessage[] = [];
   private agentFollowUp: FakeMessage[] = [];
 
@@ -216,34 +225,51 @@ export class FakeSession {
       this.deferredSettled.push(() => this.prompt(text, options));
       return;
     }
-    // pi reads the busy flag after `_preparePrompt` and again after `_validateModelAndAuth` (`agent-session.js:1747`, `:1760`).
-    await this.preparePrompt(text);
-    if (this.runActive) return this.queuePrompt(text, options);
+    // pi reads the busy flag after `_preparePrompt` and again after `_validateModelAndAuth` (`agent-session.js:1768`, `:1781` in pi-coding-agent 1.10.0).
+    if (!(await this.preparePrompt(text, options))) return;
+    if (this.runActive) {
+      await this.queuePrompt(text, options);
+      return;
+    }
     await this.validateModelAndAuth();
-    if (this.runActive) return this.queuePrompt(text, options);
+    if (this.runActive) {
+      await this.queuePrompt(text, options);
+      return;
+    }
     this.accept(text, options);
     await this.startRun(this.userMessage(text, options?.images), options?.preflightResult);
   }
 
-  /** `_preparePrompt`, which awaits `_runInputHandlers` (`agent-session.js:1770-1774`). */
-  private async preparePrompt(text: string): Promise<void> {
-    await this.runInputHandlers(text);
+  /** `_preparePrompt`, which awaits `_runInputHandlers` and reports a handled prompt, false then (`agent-session.js:1791-1799` in pi-coding-agent 1.10.0). */
+  private async preparePrompt(text: string, options: FakePromptOptions | undefined): Promise<boolean> {
+    if ((await this.runInputHandlers(text)) !== 'handled') return true;
+    options?.preflightResult?.('handled');
+    return false;
   }
 
-  /** `_runInputHandlers`, which returns at once when no `input` handler is registered (`agent-session.js:1676-1678`). */
-  private async runInputHandlers(text: string): Promise<void> {
-    if (this.inputHandler) await this.inputHandler(text);
+  /** `_runInputHandlers`, which returns at once when no `input` handler is registered (`agent-session.js:1697-1709` in pi-coding-agent 1.10.0). */
+  private async runInputHandlers(text: string): Promise<void | 'handled'> {
+    if (!this.inputHandler) return;
+    const action = await this.inputHandler(text);
+    return action;
   }
 
-  /** `_validateModelAndAuth`, which awaits nothing for a provider with configured auth (`agent-session.js:1789-1795`). */
+  /** `_validateModelAndAuth`, which awaits nothing for a provider with configured auth (`agent-session.js:1810-1816` in pi-coding-agent 1.10.0). */
   private async validateModelAndAuth(): Promise<void> {}
 
-  /** `_queuePrompt` (`agent-session.js:1806`). */
-  private queuePrompt(text: string, options: FakePromptOptions | undefined): void {
+  /**
+   * `_queuePrompt` (`agent-session.js:1827-1838` in pi-coding-agent 1.10.0), which awaits `_queueSteer` or `_queueFollowUp`: both push at once, so
+   * pi reports `queued` a microtask after the message entered the agent's queue.
+   */
+  private async queuePrompt(text: string, options: FakePromptOptions | undefined): Promise<void> {
     if (!options?.streamingBehavior) throw new Error(BUSY_PROMPT_ERROR);
     this.accept(text, options);
-    if (options.streamingBehavior === 'followUp') this.queueFollowUp(text, options.images);
-    else this.queueSteer(text, options.images);
+    const { streamingBehavior, images } = options;
+    await (async () => {
+      if (streamingBehavior === 'followUp') this.queueFollowUp(text, images);
+      else this.queueSteer(text, images);
+    })();
+    if (this.whileQueueing) await this.whileQueueing();
     options.preflightResult?.('queued');
   }
 
@@ -286,21 +312,21 @@ export class FakeSession {
     void this.answer({ kind: 'error', errorMessage, ...opts });
   }
 
-  /** A steer queued in pi as `_queueSteer` does (`agent-session.js:1918`), which `session.steer()` does even while idle. */
+  /** A steer queued in pi as `_queueSteer` does (`agent-session.js:1939` in pi-coding-agent 1.10.0), which `session.steer()` does even while idle. */
   queueSteer(text: string, images?: ImageContent[]): void {
     this.steeringMirror.push(text);
     this.emitQueueUpdate();
     this.agentSteering.push(this.userMessage(text, images));
   }
 
-  /** A follow-up queued in pi as `_queueFollowUp` does (`agent-session.js:1933`). */
+  /** A follow-up queued in pi as `_queueFollowUp` does (`agent-session.js:1954` in pi-coding-agent 1.10.0). */
   queueFollowUp(text: string, images?: ImageContent[]): void {
     this.followUpMirror.push(text);
     this.emitQueueUpdate();
     this.agentFollowUp.push(this.userMessage(text, images));
   }
 
-  /** A custom message queued the way a busy `sendCustomMessage` does: onto the agent, never the mirror (`agent-session.js:2003`). */
+  /** A custom message queued the way a busy `sendCustomMessage` does: onto the agent, never the mirror (`agent-session.js:2024` in pi-coding-agent 1.10.0). */
   queueCustomMessage(text: string): void {
     this.agentSteering.push({ role: 'custom', customType: 'fake', content: [{ type: 'text', text }] });
   }
@@ -337,7 +363,7 @@ export class FakeSession {
     hasQueuedMessages: () => boolean;
     subscribe: (listener: AgentListener) => () => void;
     abort: () => void;
-    /** `Agent.state.isStreaming`: true while an agent loop runs (`runWithLifecycle`, `agent.js:355-386` in pi-agent-core 1.8.0). */
+    /** `Agent.state.isStreaming`: true while an agent loop runs (`runWithLifecycle`, `agent.js:355-386` in pi-agent-core 1.10.0). */
     readonly state: { readonly isStreaming: boolean };
     /** `Agent.signal`: the running loop's abort signal, undefined while none runs. */
     signal: AbortSignal | undefined;
@@ -495,9 +521,9 @@ export class FakeSession {
   private async emitRunEvent(event: Record<string, unknown>): Promise<void> {
     await Promise.resolve();
     if (!this.disposed && event['type'] === 'agent_start' && this.abortRequested) this.agentRun?.abort();
-    // Only the session's copy of `agent_end` carries `willRetry` (`agent-session.js:829`).
+    // Only the session's copy of `agent_end` carries `willRetry` (`agent-session.js:829` in pi-coding-agent 1.10.0).
     this.dispatch(event['type'] === 'agent_end' ? { ...event, willRetry: this.willRetry(event['messages'] as FakeMessage[]) } : event);
-    // The session subscribed to its agent first, so agent listeners hear each event after it (`agent-session.js:246`).
+    // The session subscribed to its agent first, so agent listeners hear each event after it (`agent-session.js:246` in pi-coding-agent 1.10.0).
     for (const listener of [...this.agentListeners]) await listener(event);
   }
 
@@ -559,7 +585,7 @@ export class FakeSession {
 
   /**
    * `_runBeforeSettleBoundary`: pi awaits the `agent_before_settle` handlers, settles a run an abort landed on meanwhile,
-   * then checks its queues a last time (`agent-session.js:1652-1675`).
+   * then checks its queues a last time (`agent-session.js:1673-1696` in pi-coding-agent 1.10.0).
    */
   private async beforeSettleBoundary(): Promise<boolean> {
     const continues = await this.beforeSettleDecision();
@@ -673,13 +699,13 @@ export class FakeSession {
     throw new Error('Cannot continue from message role: assistant');
   }
 
-  /** `runAgentLoop` and `runLoop` (`agent-loop.js:48-213`), under the agent's own abort signal. */
+  /** `runAgentLoop` and `runLoop` (`agent-loop.js:48-213` in pi-agent-core 1.10.0), under the agent's own abort signal. */
   private async agentLoop(prompts: FakeMessage[], skipInitialSteeringPoll: boolean): Promise<void> {
     const run = new AbortController();
     this.agentRun = run;
     this.agent.signal = run.signal;
     this.runMessages = [];
-    // `createLoopConfig` (`agent.js:306-322` in pi-agent-core 1.8.0): a decider installed mid-loop applies from the next loop.
+    // `createLoopConfig` (`agent.js:306-322` in pi-agent-core 1.10.0): a decider installed mid-loop applies from the next loop.
     const finishTurn = this.agent.finishTurn;
     try {
       await this.emitRunEvent({ type: 'agent_start' });
@@ -747,7 +773,7 @@ export class FakeSession {
   ): Promise<{ message: FakeMessage; toolResults: FakeMessage[]; decided?: PendingCall['decided']; terminate?: boolean }> {
     const index = this.callCount++;
     // The request's setup rejects on the aborted signal before any provider streams, which pi-ai reports as an aborted
-    // stop (`model-runtime.js:529-533` in pi-coding-agent 1.8.0, `lazy.js:57-65` in pi-ai 1.8.0).
+    // stop (`model-runtime.js:533-537` in pi-coding-agent 1.10.0, `lazy.js:57-65` in pi-ai 1.10.0).
     if (signal.aborted) {
       this.notifyCallWaiters();
       return { message: await this.endResponse(null, this.abortedRequestStop, 'This operation was aborted'), toolResults: [] };
@@ -797,7 +823,7 @@ export class FakeSession {
       await this.emitRunEvent({ type: 'message_end', message });
     }
     const toolResults = [...call.toolResults];
-    // pi-agent-core's parallel execution: every call starts, every call ends, then each result message (`agent-loop.js:414-461`).
+    // pi-agent-core's parallel execution: every call starts, every call ends, then each result message (`agent-loop.js:414-461` in pi-agent-core 1.10.0).
     const calls = answer.toolCalls ?? [];
     for (const c of calls) await this.emitRunEvent({ type: 'tool_execution_start', toolCallId: c.id, toolName: c.name, args: c.arguments ?? {} });
     const results = calls.map((c) => ({ role: 'toolResult', toolCallId: c.id, toolName: c.name, content: [], isError: c.isError === true }));
@@ -807,12 +833,12 @@ export class FakeSession {
       await this.emitRunEvent({ type: 'message_end', message: r });
       toolResults.push(r);
     }
-    // The batch ends the turn only when every result terminates (`agent-loop.js:172`, `:462-464` in pi-agent-core 1.8.0).
+    // The batch ends the turn only when every result terminates (`agent-loop.js:172`, `:462-464` in pi-agent-core 1.10.0).
     const terminate = calls.length > 0 && calls.every((c) => c.terminate === true);
     return { message, toolResults, decided: call.decided, terminate };
   }
 
-  /** Each running tool throws on the abort, and pi records its error result (`agent-loop.js:414-461`). */
+  /** Each running tool throws on the abort, and pi records its error result (`agent-loop.js:414-461` in pi-agent-core 1.10.0). */
   private async endAbortedTools(running: Map<string, string>): Promise<FakeMessage[]> {
     const results = [...running].map(([toolCallId, toolName]) => ({
       role: 'toolResult', toolCallId, toolName, content: [{ type: 'text', text: 'Operation aborted' }], isError: true,

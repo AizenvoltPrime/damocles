@@ -10,6 +10,8 @@ import { loadPiAi } from '../../pi-loader';
 import { installLogSink } from '../../../logger';
 import { resolvePiModel, type ModelLookup } from '../../pi-models';
 import {
+  extensionModelInfos,
+  extensionProviderRows,
   piProviderAuthStatus,
   piProviderRows,
   piProviderSecretKey,
@@ -17,12 +19,13 @@ import {
   shownModelIds,
   shownModelInfos,
   syncPiProviderKeys,
+  takesShownSelection,
   type PiProviderRowInputs,
 } from '../pi-providers';
 import { USER_MODEL_BOUNDS } from '../../../../shared/user-models';
 
 // pi's catalog ids plus the account ids, as PiRuntime reads them at init
-const BUILTIN_IDS: ReadonlySet<string> = new Set<string>([...getProviders(), 'radius', ...ACCOUNT_PROVIDER_IDS]);
+const BUILTIN_IDS: ReadonlySet<string> = new Set<string>([...getProviders(), ...ACCOUNT_PROVIDER_IDS]);
 const envVars = providerEnvVarsOf(findEnvKeys);
 const GROQ_MODEL = 'openai/gpt-oss-120b';
 const made: string[] = [];
@@ -95,6 +98,36 @@ describe("rows of pi's other providers", () => {
     const saved = Array.from({ length: 600 }, (_, i) => `m-${i}`);
     const every = { getModel: () => ({}) } as unknown as Pick<ModelRuntime, 'getModel'>;
     expect(shownModelIds(every, 'groq', { groq: saved })).toEqual(saved.slice(0, USER_MODEL_BOUNDS.modelsPerProvider));
+  });
+});
+
+// Google allows its AI Ultra plan only in the apps https://ai.dev/connect lists, and Damocles is not one.
+describe('Google AI Ultra, which pi ships and Damocles withholds', () => {
+  const ULTRA = 'google-ai-ultra';
+  const extensionInputs = { builtinIds: BUILTIN_IDS, modelsJsonIds: new Set<string>(), packageOf: () => undefined };
+
+  it('is one of pi\'s built-in providers, with a sign-in', async () => {
+    const models = await runtime();
+    expect(BUILTIN_IDS.has(ULTRA)).toBe(true);
+    expect(models.getProviders().find((provider) => provider.id === ULTRA)?.auth.oauth).toBeDefined();
+    expect(models.getModels(ULTRA).length).toBeGreaterThan(0);
+  });
+
+  it('has no row, no shown model and no package row, even with a saved selection', async () => {
+    const models = await runtime();
+    const saved = { [ULTRA]: models.getModels(ULTRA).map((model) => model.id) };
+    expect(piProviderRows(models, BUILTIN_IDS, inputs({ shown: saved, signedIn: () => true })).map((row) => row.id)).not.toContain(ULTRA);
+    expect(shownModelInfos(models, BUILTIN_IDS, saved).filter((info) => info.value.startsWith(`${ULTRA}/`))).toEqual([]);
+    expect(takesShownSelection(models, BUILTIN_IDS, ULTRA)).toBe(false);
+    expect(extensionProviderRows(models, extensionInputs).map((row) => row.id)).not.toContain(ULTRA);
+    expect(extensionModelInfos(models, extensionInputs).filter((info) => info.value.startsWith(`${ULTRA}/`))).toEqual([]);
+  });
+
+  it('seats no chat on one of its models, signed in or not', async () => {
+    const models = await runtime();
+    const signedIn: ModelLookup = { ...lookup(models), hasConfiguredAuth: () => true };
+    expect(models.getModel(ULTRA, 'gemini-4-hydrogen')).toBeDefined();
+    expect(resolvePiModel(`${ULTRA}/gemini-4-hydrogen`, signedIn, { chatgpt: false, codex: false, apiKey: false })).toEqual({});
   });
 });
 

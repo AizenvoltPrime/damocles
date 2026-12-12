@@ -102,7 +102,7 @@ interface ShellExitBeforeTimeout {
 const callShellExit = new AsyncLocalStorage<{ beforeTimeout?: ShellExitBeforeTimeout }>();
 
 /**
- * Runs one shell tool call, ending its timeout error with pi's sentence (pi-coding-agent 1.8.0 `dist/core/tools/bash.js:310`)
+ * Runs one shell tool call, ending its timeout error with pi's sentence (pi-coding-agent 1.10.0 `dist/core/tools/bash.js:310`)
  * when its shell exited before the deadline. pi writes it only for its own backend's `ShellTimeoutError`, which it does not export.
  */
 export async function withShellExitReport<T>(run: () => Promise<T>): Promise<T> {

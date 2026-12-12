@@ -1,6 +1,7 @@
 // A pool of launcher workers; the sizing comes from docs/perf.md "Process launcher (S2 measurements)".
 import { SHARE_ENV, Worker } from 'node:worker_threads';
 import { log } from '../logger';
+import type { MemberAnchor } from '../pi-session/tools/process-table';
 import { abortError, createRemoteProcess, LauncherWorkerDiedError, type Launcher, type LaunchOptions, type RemoteProcess, type SessionJob } from './launcher';
 import { LAUNCHER_WORKER_MARKER, type LauncherEvent, type LauncherRequest, type LauncherWorkerData, type ReapTarget, type SpawnSpec, type WireSessionJob } from './protocol';
 import { releaseSpawnLockOnExit, spawnLock } from './spawn-lock';
@@ -38,6 +39,8 @@ interface Proc {
   callJob?: bigint;
   // its pid may name another process once the worker that started it is gone
   exited: boolean;
+  // POSIX, a detached start that names no session job: its group's members read at the exit; until they arrive, nothing proves the group after it
+  anchors?: readonly MemberAnchor[];
   sessionJob?: Job | undefined;
 }
 
@@ -207,19 +210,22 @@ export function createLauncherPool(options: LauncherPoolOptions): Launcher {
       if (event.job !== undefined) proc.callJob = event.job;
     }
     if (event.type === 'exit') proc.exited = true;
+    if (event.type === 'anchors') proc.anchors = event.anchors;
     proc.remote.deliver(event);
     if (event.type === 'spawned' || event.type === 'error') answer(proc);
     if (event.type === 'error' || event.type === 'close') release(proc);
     if (event.type === 'spawned' || event.type === 'error' || event.type === 'close') drain();
   };
 
-  // A worker's end does not end its children. An exited process is reached only through its job or POSIX group: once its
-  // worker is gone, its pid may name another process.
+  // A worker's end does not end its children. An exited process is reached only through its job, or its POSIX group while
+  // a member read at the exit is still in it: once its worker is gone, its pid may name another process. A session job's
+  // group after the exit is its sentinel's, which sweeps it when its pipe closes.
   const reapTarget = (proc: Proc): ReapTarget | undefined => {
     if (proc.pid === undefined) return undefined;
     const group = process.platform !== 'win32' && proc.spec.detached === true;
-    if (proc.exited && !group && proc.callJob === undefined) return undefined;
-    return { pid: proc.pid, group, ...(proc.callJob !== undefined ? { job: proc.callJob } : {}) };
+    if (!proc.exited || proc.callJob !== undefined) return { pid: proc.pid, group, ...(proc.callJob !== undefined ? { job: proc.callJob } : {}) };
+    if (group && proc.anchors !== undefined && proc.anchors.length > 0) return { pid: proc.pid, group, anchors: proc.anchors };
+    return undefined;
   };
 
   const died = (slot: Slot): void => {
@@ -294,13 +300,7 @@ export function createLauncherPool(options: LauncherPoolOptions): Launcher {
       if (disposed) return;
       disposed = true;
       const error = new Error('The process launcher was disposed');
-      const targets: ReapTarget[] = [];
-      for (const proc of procs.values()) {
-        const target = reapTarget(proc);
-        if (target) targets.push(target);
-        proc.remote.fail(error);
-      }
-      procs.clear();
+      for (const proc of procs.values()) proc.remote.fail(error);
       queue.length = 0;
       const sharedJobs = [...jobs.values()].filter((job) => job.state === 'shared' && job.handle !== undefined);
       jobs.clear();
@@ -309,6 +309,9 @@ export function createLauncherPool(options: LauncherPoolOptions): Launcher {
         slot.gone = true;
         return slot.worker.terminate();
       }));
+      // after the workers ended: Node delivers what a worker posted before its exit event, so every exit it saw is in
+      const targets = [...procs.values()].flatMap((proc) => reapTarget(proc) ?? []);
+      procs.clear();
       if (targets.length === 0 && sharedJobs.length === 0) return;
       const reaper = startWorker();
       await new Promise<void>((resolve) => {

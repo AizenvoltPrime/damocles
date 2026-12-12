@@ -8,8 +8,8 @@ const READ_ATTEMPTS = 5;
 const RETRY_DELAY_MS = 20;
 
 /**
- * pi's `PI_OFFLINE` switch as its model runtime read it at creation (core/model-runtime.js:97), the value every
- * refresh without `allowNetwork` applies (:603). pi exposes it only as a private field.
+ * pi's `PI_OFFLINE` switch as its model runtime read it at creation (core/model-runtime.js:101), the value every
+ * refresh without `allowNetwork` applies (:618). pi exposes it only as a private field.
  */
 export function piModelNetworkEnabled(modelRuntime: ModelRuntime): boolean {
   return (modelRuntime as unknown as { modelNetworkEnabled?: unknown }).modelNetworkEnabled !== false;

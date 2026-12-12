@@ -481,7 +481,7 @@ describe.runIf(process.platform === 'win32')("the reported repro, end to end", (
 });
 
 /**
- * pi #11613 (pi 1.8.0 `test/suite/regressions/11613-bash-timeout-after-shell-exit.test.ts:16`): a background process that keeps writing to the shell's
+ * pi #11613 (pi 1.10.0 `test/suite/regressions/11613-bash-timeout-after-shell-exit.test.ts:16`): a background process that keeps writing to the shell's
  * pipes holds the call past the shell's exit, and a timeout that passes then names the shell's own exit, as pi's tool does.
  */
 describe('a timeout after the shell exited', () => {

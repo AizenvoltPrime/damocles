@@ -98,6 +98,13 @@ it('exempts only the async queue helpers of `this` named like a sync call', asyn
   expect(await noSyncFindings('src/core/pi-session/no-sync-lint-probe.ts', text)).toBe(2);
 }, 60_000);
 
+it('rejects a method called on a sync function, as `realpathSync.native` is', async () => {
+  const text = "import * as fs from 'node:fs';\nimport { realpathSync } from 'node:fs';\nexport const probe = fs.realpathSync.native('x') + realpathSync.native('y');\n";
+  expect(await noSyncFindings('src/core/pi-session/no-sync-lint-probe.ts', text)).toBe(2);
+  const queue = 'export class Probe {\n  private _reloadSync = Promise.resolve();\n  run() {\n    return this._reloadSync.then(() => undefined);\n  }\n}\n';
+  expect(await noSyncFindings('src/core/pi-session/no-sync-lint-probe.ts', queue)).toBe(0);
+}, 60_000);
+
 it('lists only files that exist', () => {
   expect(WORKER_ONLY_FILES.filter((file: string) => !existsSync(join(ROOT, file)))).toEqual([]);
 });

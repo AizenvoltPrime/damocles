@@ -1,16 +1,17 @@
 import type { McpToolSource } from './tool-source';
 
-/** How long the first prompt of a session waits for servers with Always-loaded tools (pi's startup wait). */
+/** How long the first prompt of a session waits for the MCP client and servers with Always-loaded tools (pi's startup wait). */
 export const MCP_STARTUP_WAIT_MS = 10_000;
 
 export type McpStartupWaitOutcome = 'ready' | 'timeout' | 'aborted';
 
 /**
- * Resolve once no server with Always-loaded tools is still connecting, after `timeoutMs`, or when
- * `signal` aborts, whichever comes first. Re-checked on every tools-changed event, which a connect
- * emits once its tools are registered. `arriving`, when given, is awaited first, inside the same
- * timeout and abort: servers not known yet whose arrival may add connecting ones; it gets a signal
- * that aborts once the wait ends, and its rejection rejects the wait.
+ * Resolve once `pendingDirectServers` is empty (the MCP client has loaded and no server with Always-loaded
+ * tools is still connecting), after `timeoutMs`, or when `signal` aborts, whichever comes first. Re-checked
+ * on every tools-changed event, which the client load and a connect emit once their tools are registered.
+ * `arriving`, when given, is awaited first, inside the same timeout and abort: servers not known yet whose
+ * arrival may add connecting ones; it gets a signal that aborts once the wait ends, and its rejection
+ * rejects the wait.
  */
 export function waitForPendingDirectServers(
   source: Pick<McpToolSource, 'pendingDirectServers' | 'onToolsChanged'>,

@@ -46,7 +46,7 @@ export interface ScopeHostDriver {
   disconnected(): boolean;
   /** Why the Connect block's host is away, once that shows; undefined while main has said nothing yet. */
   away(): ScopeHostAway | undefined;
-  /** main says the connected host runs a daemon without user models. */
+  /** main says the connected host runs a daemon without user models or without chat template variables. */
   needsUpdate(): boolean;
   /** main says this app is too old for the host, which is not connected: a Connect can only fail. */
   outdated(): boolean;

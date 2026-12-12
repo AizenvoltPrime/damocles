@@ -248,7 +248,15 @@ export interface McpToolInfo {
   exposureSource?: McpToolExposureSource;
   /** What the server's config alone gives the tool, under every settings scope. */
   configExposure?: McpToolExposureSetting;
+  /** Why no model is ever sent the tool; such a tool has no exposure. */
+  unavailable?: McpToolUnavailableReason;
 }
+
+/**
+ * `undeclarableSchema`: a property name in its input schema, at any depth, is one model APIs refuse.
+ * `schemaTooDeep`: its input schema nests arrays and objects deeper than 48 levels.
+ */
+export type McpToolUnavailableReason = "undeclarableSchema" | "schemaTooDeep";
 
 /** Why a server row failed or needs auth, in a form the webview can translate. */
 export type McpServerErrorCode =

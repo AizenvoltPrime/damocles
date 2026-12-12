@@ -11,7 +11,7 @@ import {
 } from '../cache-stats';
 
 /**
- * Unit tests for the port of pi's `dist/core/cache-stats.js` @1.8.0. They pin the exact
+ * Unit tests for the port of pi's `dist/core/cache-stats.js` @1.10.0. They pin the exact
  * detection thresholds and reset semantics: TTL-scale idle gaps, the 1024-token noise floor,
  * compaction/branch_summary/context_edit baseline resets, the sticky `reportedCache` behaviour on providers
  * that never report cache activity, cache-read-only total misses, the missed-cost math (paid rate
@@ -358,6 +358,38 @@ describe('cache_warm usage entries', () => {
     expect(miss!.idleMs).toBe(1_000);
     expect(miss!.missedTokens).toBe(50_000);
     expect(detectCacheMiss([msgEntry(prev)], message, noPrice)).toBeUndefined();
+  });
+
+  // pi's warmer records the served id (`message.responseModel ?? message.model`); Copilot serves `claude-opus-5.5` as `claude-opus-5-5`.
+  it('read no model switch when the served id differs from the configured one', () => {
+    const served = (message: AssistantMessage): AssistantMessage => ({ ...message, responseModel: 'claude-opus-5-5' }) as AssistantMessage;
+    const prev = served(makeMessage({
+      provider: 'github-copilot',
+      model: 'claude-opus-5.5',
+      timestamp: 0,
+      usage: { input: 0, cacheRead: 0, cacheWrite: 60_000 },
+    }));
+    const warm = makeMessage({
+      provider: 'github-copilot',
+      model: 'claude-opus-5-5',
+      timestamp: 10 * 60_000,
+      usage: { input: 0, cacheRead: 60_000, cacheWrite: 0, cost: { cacheRead: 0.03 } },
+    });
+    const message = served(makeMessage({
+      provider: 'github-copilot',
+      model: 'claude-opus-5.5',
+      timestamp: 10 * 60_000 + 1_000,
+      usage: { input: 60_000, cacheRead: 0, cacheWrite: 0, cost: { input: 0.3 } },
+    }));
+
+    expect(detectCacheMiss([msgEntry(prev), cacheWarmEntry(warm)], message, noPrice)).toMatchObject({ missedTokens: 60_000, modelChanged: false });
+    const next = served(makeMessage({
+      provider: 'github-copilot',
+      model: 'claude-opus-5.5',
+      timestamp: 10 * 60_000 + 2_000,
+      usage: { input: 60_000, cacheRead: 0, cacheWrite: 0, cost: { input: 0.3 } },
+    }));
+    expect(detectCacheMiss([msgEntry(prev), cacheWarmEntry(warm), msgEntry(message)], next, noPrice)).toMatchObject({ modelChanged: false });
   });
 
   it('still lose the baseline to a later context_edit', () => {

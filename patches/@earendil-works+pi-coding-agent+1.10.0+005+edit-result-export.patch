@@ -78,7 +78,7 @@ index 0e7688a..6b5aed4 100644
                  throwIfAborted();
                  return {
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
-index 69cd52b..08fbbfb 100644
+index d597472..4a99b4a 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts
 @@ -22,7 +22,7 @@ export { type BranchSummaryEntry, buildContextEntries, buildSessionContext, buil

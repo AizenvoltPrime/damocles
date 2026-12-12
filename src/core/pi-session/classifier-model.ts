@@ -13,7 +13,7 @@ export const JEV_VIA_OPENROUTER: ClassifierModelRef = { provider: 'openrouter', 
 /** On OpenAI's Decisions API (pi-ai `openai-decisions`), which accepts only an API key. */
 export const GPT_6_LUNA_CLASSIFIER: ClassifierModelRef = { provider: 'openai', id: 'gpt-6-luna' };
 
-/** The environment variables pi reads as each provider's key (pi-ai 1.8.0 `providers/<id>.js`). */
+/** The environment variables pi reads as each provider's key (pi-ai 1.10.0 `providers/<id>.js`). */
 export const CLASSIFIER_ENV_KEYS: Readonly<Record<ClassifierProvider, string>> = {
   typesafe: 'TYPESAFE_API_KEY',
   openrouter: 'OPENROUTER_API_KEY',
@@ -53,7 +53,7 @@ export async function builtinClassifierModels(): Promise<ClassifierModelInfo[]> 
   }
 }
 
-/** The classifier providers pi-ai 1.8.0 signs in to beside taking a key (the `oauth` of `providers/openrouter.js` and `providers/radius.js`). */
+/** The classifier providers pi-ai 1.10.0 signs in to beside taking a key (the `oauth` of `providers/openrouter.js` and `providers/radius.js`). */
 const KEY_OR_SIGN_IN_PROVIDERS: ReadonlySet<ClassifierProvider> = new Set(['openrouter', 'radius']);
 
 /**

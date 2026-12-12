@@ -67,6 +67,7 @@ class FakeSsh {
       exited,
       closed,
       leftRunning,
+      exitAnchors: Promise.resolve([]),
       kill: () => {
         if (this.done) return;
         this.killed++;

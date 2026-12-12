@@ -9,7 +9,7 @@ import type { RemoteHost } from '../../../platform/remote-host';
 import { endpointRefusal, type EndpointRelayCalls, type UserEndpointTarget } from '../../../shared/endpoint-relay';
 import type { LocalizedText } from '../../../shared/localized-text';
 import { catalogEntryOfPiModel } from '../../../shared/model-vendor';
-import { MAX_BROKER_ENV_VALUE_CHARS, MAX_RELAYED_JSON_DEPTH, MAX_RELAYED_TEXT_CHARS, RELAYED_MODEL_FIELDS, type BrokerAnswer, type ClientModels } from '../../../shared/remote-user';
+import { MAX_BROKER_ENV_VALUE_CHARS, MAX_RELAYED_JSON_DEPTH, MAX_RELAYED_TEXT_CHARS, RELAYED_MODEL_FIELDS, isRelayedTemplateVar, isTemplateVarSlot, placeOfItem, placeUnder, type BrokerAnswer, type ClientModels, type RelayedPlace } from '../../../shared/remote-user';
 import { PROVIDER_ID_PATTERN } from '../../../shared/types/messages';
 import type { ModelInfo } from '../../../shared/types/settings';
 import { DEFAULT_CONTEXT_WINDOW } from '../../../shared/types/constants';
@@ -25,6 +25,7 @@ import {
   type LocatedDefinition,
   type RelayedBuiltinEntry,
   type RelayedDefinition,
+  type RouterModelKind,
   type UserModelDefinitionModel,
   type UserModelsState,
 } from '../../../shared/user-models';
@@ -35,7 +36,8 @@ import { RELAYED_DIGEST_ENV, RELAYED_HEADER_ENV_PREFIX, relayedVersionChanged } 
 import { ownRegistration } from '../package-registrations';
 import { BUILTIN_ACCOUNTS, routedRequestAddress, unroutedApiRefusal, type BuiltinApiBases, type RequestRoute } from './builtin-models';
 import { own, type BuiltinAddresses, type SidecarEntry, type UserModelsApplied } from './definitions-store';
-import type { ModelHost } from './model-info';
+import { routerKindForView, type ModelHost } from './model-info';
+import { WITHHELD_PI_PROVIDERS } from '../provider-defs';
 import { escapeControlText } from './endpoint-executor';
 import { apiDisplayName, builtinRoutedApi, clientServesRoute, routedDefinition, routedFetch } from './route';
 import { singleApiOf, userModelSecretKey, type ApiStreamSimple } from './sync';
@@ -64,24 +66,26 @@ function digestOf(value: unknown): string {
 
 /**
  * Why a value must not cross: a string or key that pi would read as a command (`!`) or an environment reference (`$`), a string
- * past the wire's bound, or nesting past its depth. Undefined when it may.
+ * past the wire's bound, or nesting past its depth; a chat template variable where pi reads one (`isTemplateVarSlot`) may.
+ * Undefined when it may. `place`: where `value` stands, 'part' for a whole definition or built-in entry body.
  */
-export function relayedValueRefusal(value: unknown, depth = 0): string | undefined {
+export function relayedValueRefusal(value: unknown, place: RelayedPlace = undefined, depth = 0): string | undefined {
   if (depth > MAX_RELAYED_JSON_DEPTH) return 'nested too deep';
+  if (isTemplateVarSlot(place) && isRelayedTemplateVar(value)) return undefined;
   if (typeof value === 'string') {
     if (value.startsWith('!') || value.includes('$')) return 'a command or environment reference';
     return value.length > MAX_RELAYED_TEXT_CHARS ? 'a value too long' : undefined;
   }
   if (Array.isArray(value)) {
     for (const item of value) {
-      const refusal = relayedValueRefusal(item, depth + 1);
+      const refusal = relayedValueRefusal(item, placeOfItem(place), depth + 1);
       if (refusal) return refusal;
     }
     return undefined;
   }
   if (isRecord(value)) {
     for (const [key, item] of Object.entries(value)) {
-      const refusal = relayedValueRefusal(key, depth + 1) ?? relayedValueRefusal(item, depth + 1);
+      const refusal = relayedValueRefusal(key, undefined, depth + 1) ?? relayedValueRefusal(item, placeUnder(place, key), depth + 1);
       if (refusal) return refusal;
     }
   }
@@ -158,19 +162,31 @@ function relayedUserDefinition(id: string, provider: Record<string, unknown>, en
     headerNames,
     models,
   };
-  const refusal = relayedValueRefusal(body);
+  const refusal = relayedValueRefusal(body, 'part');
   if (refusal) return refusal;
   // a stale entry reads as pi-native, direct from the machine that holds the file
   const location = entry !== undefined && !stale ? entry.location : { kind: 'direct' as const };
   if (location.kind === 'unknown') return 'a location this version cannot read';
-  return { ...body, digest: digestOf(body), location, loopback: isLoopbackEndpoint(baseUrl) };
+  const routerKinds = stale ? undefined : relayedRouterKinds(entry, models);
+  // the kinds stay out of the digest: they are shown only, and the digest decides a host's registration and credential binding
+  return { ...body, digest: digestOf(body), ...(routerKinds !== undefined ? { routerKinds } : {}), location, loopback: isLoopbackEndpoint(baseUrl) };
+}
+
+/** The kinds a router's entry gives the models that cross, each whose preset name may not cross left out. */
+function relayedRouterKinds(entry: SidecarEntry | undefined, models: readonly UserModelDefinitionModel[]): Record<string, RouterModelKind> | undefined {
+  if (entry?.routerKinds === undefined) return undefined;
+  const kinds = models.flatMap((model) => {
+    const kind = own(entry.routerKinds!, model.id);
+    return kind !== undefined && relayedValueRefusal(kind) === undefined ? [[model.id, kind] as const] : [];
+  });
+  return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
 }
 
 /** A gateway route under a built-in provider as it crosses: the route only, never registered on a host. */
 function relayedRoute(provider: string, providerName: string, api: string, baseUrl: string): ClientModelsSourceDefinition | string {
   if (!relayableUrl(baseUrl)) return 'a gateway that is not http(s) or holds a user name, password or query';
   const body: Omit<RelayedDefinition, 'route' | 'digest'> = { id: provider, name: providerName, api, headerNames: [], models: [], builtinBaseUrl: baseUrl };
-  const refusal = relayedValueRefusal(body);
+  const refusal = relayedValueRefusal(body, 'part');
   if (refusal) return refusal;
   return { ...body, digest: digestOf(body), location: { kind: 'direct' }, loopback: isLoopbackEndpoint(baseUrl) };
 }
@@ -198,7 +214,7 @@ function relayedBuiltinEntry(provider: string, entry: Record<string, unknown>): 
     modelOverrides[id] = override;
   }
   const body = { provider, models, modelOverrides };
-  const refusal = relayedValueRefusal(body);
+  const refusal = relayedValueRefusal(body, 'part');
   if (refusal) return refusal;
   return { ...body, digest: digestOf(body) };
 }
@@ -215,7 +231,7 @@ export interface ClientModelsSourceInputs {
 /**
  * What this computer offers every host from its snapshot: each user provider that may cross (`relayedUserDefinition`), each
  * gateway route, each built-in entry and the shown selection of pi's providers. Never a key, a header value, an address with a
- * user name, password or query, or a value pi would resolve.
+ * user name, password or query, or a value pi would resolve as a command or an environment variable.
  */
 export function buildClientModelsSource(applied: UserModelsApplied | undefined, inputs: ClientModelsSourceInputs): ClientModelsSource {
   const source: ClientModelsSource = { definitions: [], builtinEntries: [], shown: {} };
@@ -249,7 +265,7 @@ export function buildClientModelsSource(applied: UserModelsApplied | undefined, 
   }
   for (const [provider, ids] of Object.entries(applied.sidecar?.shown ?? {})) {
     const kept = ids.filter((id) => relayedValueRefusal(id) === undefined);
-    if (PROVIDER_ID_PATTERN.test(provider) && inputs.builtinIds.has(provider) && kept.length > 0) source.shown[provider] = kept.slice(0, USER_MODEL_BOUNDS.modelsPerProvider);
+    if (PROVIDER_ID_PATTERN.test(provider) && inputs.builtinIds.has(provider) && !WITHHELD_PI_PROVIDERS.has(provider) && kept.length > 0) source.shown[provider] = kept.slice(0, USER_MODEL_BOUNDS.modelsPerProvider);
   }
   logRefusals(refusals, inputs.logged);
   return source;
@@ -519,6 +535,8 @@ export class RelayRegistrar implements Disposable {
   // verdictsKey of what each client was last sent
   private readonly sent = new Map<string, string>();
   private readonly routes = new Map<string, ClientRoutes>();
+  // canonicalJson of the router kinds each held client relays, which only its model lists read
+  private routerKinds = '[]';
   // every id this registrar registered in this process, which a request may still name after the registration went
   private readonly everRegistered = new Set<string>();
   // ids a host pi package registers in a folder that is still loading
@@ -662,6 +680,12 @@ export class RelayRegistrar implements Disposable {
     for (const [clientId, clientRoutes] of routes) this.routes.set(clientId, clientRoutes);
     const modelVerdictsKey = (all: ReadonlyMap<string, ModelVerdicts>): string => canonicalJson(Object.fromEntries(all));
     if (modelVerdictsKey(modelVerdicts) !== modelVerdictsKey(this.modelVerdicts)) changed = true;
+    const routerKinds = canonicalJson(this.arrival.flatMap((clientId) => {
+      const kinds = (this.held.get(clientId)?.definitions ?? []).flatMap((definition) => (definition.routerKinds === undefined ? [] : [[definition.id, definition.routerKinds]]));
+      return kinds.length > 0 ? [[clientId, kinds]] : [];
+    }));
+    if (routerKinds !== this.routerKinds) changed = true;
+    this.routerKinds = routerKinds;
     this.modelVerdicts.clear();
     for (const [clientId, clientVerdicts] of modelVerdicts) this.modelVerdicts.set(clientId, clientVerdicts);
     for (const clientId of new Set([...verdicts.keys(), ...this.verdicts.keys()])) {
@@ -715,7 +739,8 @@ export class RelayRegistrar implements Disposable {
       log('[relay] %s is no longer registered (held by %s before)', id, [...registration.holders].join(', '));
     }
     for (const [id, { definition, holders }] of next) {
-      const registered = canonicalJson(definition);
+      // kinds are shown only, so a change of them registers nothing anew
+      const registered = canonicalJson({ ...definition, routerKinds: undefined });
       const previous = this.registrations.get(id);
       if (previous === undefined || previous.holders.size !== holders.size || [...holders].some((clientId) => !previous.holders.has(clientId))) changed = true;
       if (previous?.registered !== registered) {
@@ -970,11 +995,13 @@ export function relayedModelInfos(inputs: RelayedModelInfosInputs): ModelInfo[] 
     // a relay route of a client gone under Keep running cannot run until it is back
     const verdict = inputs.verdicts?.definitions[definition.id] ?? (definition.route === 'relay' && !inputs.attached ? { reason: 'endpoint-device-offline' as const } : undefined);
     for (const model of definition.models) {
-      const own = inputs.modelVerdicts?.[definition.id]?.[model.id] ?? verdict;
-      if (own === undefined && inputs.serves(definition.id)) {
+      const kind = definition.routerKinds === undefined ? undefined : own(definition.routerKinds, model.id);
+      const routerKind = kind === undefined ? {} : { routerKind: routerKindForView(kind) };
+      const modelVerdict = inputs.modelVerdicts?.[definition.id]?.[model.id] ?? verdict;
+      if (modelVerdict === undefined && inputs.serves(definition.id)) {
         const info = inputs.modelInfo(definition.id, model.id, definition.name);
-        add(info && { ...info, ...relayedReach(definition) });
-      } else if (own !== undefined) add(relayedModelInfo(definition.id, definition.name, model, 'user', { reason: own.reason }, verdictDetail(definition, own)));
+        add(info && { ...info, ...relayedReach(definition), ...routerKind });
+      } else if (modelVerdict !== undefined) add({ ...relayedModelInfo(definition.id, definition.name, model, 'user', { reason: modelVerdict.reason }, verdictDetail(definition, modelVerdict)), ...routerKind });
     }
   }
   for (const entry of value.builtinEntries) {
@@ -1008,8 +1035,11 @@ export interface RemoteChatView {
 /**
  * This computer's list as the User tab of a remote chat shows it: the chat's host and the reach line of each Location
  * choice, each provider row's reason from that host's verdicts (`needs-update` on each relayed row of a host too old to take
- * them), and Add to <host> on each built-in entry the host lacks. Verdicts not known (the host away) add no reason. The
- * hosts' names and whether each needs an update come from the saved hosts (`user.models.hosts`), so a rename needs no re-attach.
+ * them, and on each of `templateVarIds` where its daemon predates chat template variables), and on each built-in row at most one
+ * `hostReason`: Update (`needs-update`, its provider in `templateVarIds`, under that same daemon) or Add to <host> for an entry
+ * the host lacks.
+ * Verdicts not known (the host away) add no reason. The hosts' names and whether each needs an update come from the saved
+ * hosts (`user.models.hosts`), so a rename needs no re-attach.
  */
 export function remoteChatModelsState(
   state: UserModelsState,
@@ -1018,6 +1048,7 @@ export function remoteChatModelsState(
   hosts: readonly ModelHost[],
   computer: string,
   relayedIds: ReadonlySet<string>,
+  templateVarIds: ReadonlySet<string> = new Set(),
 ): UserModelsState {
   const chatHost = hosts.find((known) => known.id === chat.hostId);
   const host = chatHost?.name ?? chat.hostId;
@@ -1037,7 +1068,8 @@ export function remoteChatModelsState(
       const location = row.location;
       // an offline reason names the host the endpoint lives on, not the chat's: by its id too, which the chat's host is not
       const endpointHost = location.kind === 'host' ? hosts.find((known) => known.id === location.hostId) : undefined;
-      const relayed: ClientModelVerdict | undefined = chatHost?.needsUpdate && relayedIds.has(row.id) ? { reason: 'needs-update' } : verdicts?.definitions[row.id];
+      const withheld = chatHost?.needsUpdate === true || (chatHost?.templateVarsNeedUpdate === true && templateVarIds.has(row.id));
+      const relayed: ClientModelVerdict | undefined = withheld && relayedIds.has(row.id) ? { reason: 'needs-update' } : verdicts?.definitions[row.id];
       if (!relayed) return row;
       const ofEndpointHost = relayed.reason === 'endpoint-host-offline' && location.kind === 'host';
       const verdict: ClientModelVerdict = ofEndpointHost && endpointHost?.needsUpdate ? { reason: 'needs-update' } : relayed;
@@ -1048,9 +1080,14 @@ export function remoteChatModelsState(
       // the design names the provider by its id, as models.json does
       return { ...row, reason: { reason: verdict.reason, detail, text: verdictText(verdict, row.id, named, computer) } };
     }),
-    builtins: state.builtins.map((builtin) => verdicts?.builtins[builtin.provider] === 'add-to-host'
-      ? { ...builtin, hostReason: { reason: 'add-to-host' as const, host, text: l('Not on {0} yet', host), action: l('Add to {0}', host) } }
-      : builtin),
+    builtins: state.builtins.map((builtin) => {
+      if (chatHost?.templateVarsNeedUpdate === true && templateVarIds.has(builtin.provider)) {
+        return { ...builtin, hostReason: { reason: 'needs-update' as const, host, text: verdictText({ reason: 'needs-update' }, builtin.provider, host, computer), action: l('Update') } };
+      }
+      return verdicts?.builtins[builtin.provider] === 'add-to-host'
+        ? { ...builtin, hostReason: { reason: 'add-to-host' as const, host, text: l('Not on {0} yet', host), action: l('Add to {0}', host) } }
+        : builtin;
+    }),
   };
 }
 

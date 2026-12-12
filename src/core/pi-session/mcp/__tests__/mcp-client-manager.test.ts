@@ -1,11 +1,13 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
 import { McpClientManager, isSupervised } from '../mcp-client-manager';
-import type { McpServerManager, ServerConnection, McpServerManagerOptions } from '../server-manager';
+import { McpServerManager, type ServerConnection, type McpServerManagerOptions } from '../server-manager';
+import { uncopiedToolsServer, type ListedTool } from './uncopied-tools-server';
+import { boundedTool } from '../bounded-tool';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeServerConfig, type McpTool, type McpElicitationHandler, type McpServerDefinition, type McpServerSpec } from '../types';
-import { computeServerHash } from '../metadata-cache';
+import { computeServerHash, readServerCacheEntry } from '../metadata-cache';
 import { MCP_METADATA_CACHE_DIR } from '../paths';
 import { retiredResourceToolNames } from '../tool-name-migration';
 import type { McpServerConfig } from '../../../../shared/types/mcp';
@@ -55,7 +57,8 @@ function buildFake(servers: Record<string, FakeServer>) {
     if (spec.fail) throw new Error(`boom:${name}`);
     const status: ServerConnection['status'] = spec.needsAuth ? 'needs-auth' : 'connected';
     const conn = {
-      tools: spec.tools ?? [],
+      // as McpServerManager lists them
+      tools: (spec.tools ?? []).map(boundedTool),
       hasResources: spec.hasResources === true,
       status,
       serverInfo: { name, version: '9.9.9' },
@@ -105,6 +108,13 @@ function buildFake(servers: Record<string, FakeServer>) {
     getElicitation: () => elicitationHandler,
     connections,
   };
+}
+
+/** `inner` under `wraps` objects, each one nesting level deeper. */
+function wrapped(inner: Record<string, unknown>, wraps: number): Record<string, unknown> {
+  let schema = inner;
+  for (let i = 0; i < wraps; i++) schema = { not: schema };
+  return schema;
 }
 
 let manager: McpClientManager | undefined;
@@ -646,6 +656,108 @@ describe('McpClientManager tool names (pi createMcpToolName)', () => {
     expect(fake.close).not.toHaveBeenCalled();
   });
 
+  it('makes no descriptor of a tool whose schema has a property name a model refuses, keeps its siblings’ names and lists it as unavailable', async () => {
+    const undeclarable = { type: 'object', properties: { filter: { type: 'object', properties: { $vectorSearch: { type: 'string' } } } } };
+    const tools = [{ name: 'a-b' }, { name: 'a_b', inputSchema: undeclarable }, { name: 'find', description: 'Finds', inputSchema: undeclarable }];
+    const { factory } = buildFake({ docs: { tools } });
+    manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: factory });
+    await manager.reconcile(specs({ docs: { command: 'x' } }));
+
+    // the colliding pair keeps the suffix both got with every tool named, though one of them is left out
+    expect(manager.allToolNames()).toEqual(['mcp__docs__a_b_4f33a9a2']);
+    expect(manager.getServerStatus('docs')?.tools).toEqual([
+      expect.objectContaining({ name: 'a-b', exposure: 'deferred' }),
+      { name: 'a_b', unavailable: 'undeclarableSchema' },
+      { name: 'find', description: 'Finds', unavailable: 'undeclarableSchema' },
+    ]);
+    await expect(manager.callTool('mcp__docs__find', {}, {})).rejects.toThrow('Unknown MCP tool');
+  });
+
+  it('lists a tool whose schema nests thousands of levels as too deep, and keeps building every server’s descriptors', async () => {
+    const deep = wrapped({ type: 'string' }, 5_000);
+    const fakes = buildFake({ docs: { tools: [{ name: 'q' }, { name: 'deep', inputSchema: deep }] }, other: { tools: [{ name: 'run' }] } });
+    manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: fakes.factory });
+    await manager.reconcile(specs({ docs: { command: 'x' }, other: { command: 'y' } }));
+
+    expect(manager.allToolNames()).toEqual(['mcp__docs__q', 'mcp__other__run']);
+    expect(manager.getServerStatus('docs')?.tools).toEqual([
+      expect.objectContaining({ name: 'q', exposure: 'deferred' }),
+      { name: 'deep', unavailable: 'schemaTooDeep' },
+    ]);
+
+    fakes.connections.get('other')!.tools = [{ name: 'run' }, { name: 'stop' }];
+    fakes.fireListChanged('other');
+    expect(manager.allToolNames()).toEqual(['mcp__docs__q', 'mcp__other__run', 'mcp__other__stop']);
+  });
+
+  it('checks a schema nested exactly 48 levels as any other, and lists one level more as too deep', async () => {
+    // three levels: the schema, its `properties` and the property's schema
+    const badName = { type: 'object', properties: { $bad: { type: 'string' } } };
+    const goodName = { type: 'object', properties: { good: { type: 'string' } } };
+    const tools = [
+      { name: 'fits', inputSchema: wrapped(goodName, 45) },
+      { name: 'refused', inputSchema: wrapped(badName, 45) },
+      { name: 'deeper', inputSchema: wrapped(goodName, 46) },
+      // each `allOf` adds an object and an array
+      { name: 'arrays', inputSchema: wrapped({ allOf: [goodName] }, 44) },
+    ];
+    const { factory } = buildFake({ docs: { tools } });
+    manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: factory });
+    await manager.reconcile(specs({ docs: { command: 'x' } }));
+
+    expect(manager.allToolNames()).toEqual(['mcp__docs__fits']);
+    expect(manager.getServerStatus('docs')?.tools?.map((tool) => [tool.name, tool.unavailable])).toEqual([
+      ['fits', undefined],
+      ['refused', 'undeclarableSchema'],
+      ['deeper', 'schemaTooDeep'],
+      ['arrays', 'schemaTooDeep'],
+    ]);
+  });
+
+  it('connects a server whose tool schema nests thousands of levels, writes its cache and follows its list changes', async () => {
+    onTestFinished(() => rmSync(cacheFile('deepsrv'), { force: true }));
+    const tools: ListedTool[] = [{ name: 'q', inputSchema: { type: 'object' } }, { name: 'deep', inputSchema: wrapped({ type: 'string' }, 5_000) }];
+    const server = uncopiedToolsServer(tools);
+    manager = new McpClientManager({
+      clientVersion: 'test',
+      serverManagerFactory: (options) => new McpServerManager({ ...options, transportFactory: () => server.transport }),
+    });
+    await manager.reconcile(specs({ deepsrv: { command: 'x' } }));
+
+    const status = manager.getServerStatus('deepsrv');
+    expect(status?.status).toBe('connected');
+    expect(status?.error).toBeUndefined();
+    expect(status?.tools?.map((tool) => [tool.name, tool.unavailable])).toEqual([['q', undefined], ['deep', 'schemaTooDeep']]);
+    expect(readServerCacheEntry('deepsrv')?.tools).toEqual([
+      { name: 'q', inputSchema: { type: 'object' } },
+      { name: 'deep', inputSchema: { type: 'object' }, schemaTooDeep: true },
+    ]);
+
+    tools.push({ name: 'added', inputSchema: { type: 'object' } });
+    server.notifyToolsChanged();
+    await vi.waitFor(() => expect(manager!.allToolNames()).toEqual(['mcp__deepsrv__q', 'mcp__deepsrv__added']));
+    expect(readServerCacheEntry('deepsrv')?.tools.map((tool) => tool.name)).toEqual(['q', 'deep', 'added']);
+  });
+
+  it('lists a tool the server names twice once, even when its first copy cannot be declared', async () => {
+    const undeclarable = { type: 'object', properties: { $vectorSearch: { type: 'string' } } };
+    const { factory } = buildFake({ docs: { tools: [{ name: 'find', inputSchema: undeclarable }, { name: 'find' }] } });
+    manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: factory });
+    await manager.reconcile(specs({ docs: { command: 'x' } }));
+
+    expect(manager.allToolNames()).toEqual([]);
+    expect(manager.getServerStatus('docs')?.tools).toEqual([{ name: 'find', unavailable: 'undeclarableSchema' }]);
+  });
+
+  it('lists a server’s tools in its own order, unavailable ones in place', async () => {
+    const undeclarable = { type: 'object', properties: { $vectorSearch: { type: 'string' } } };
+    const { factory } = buildFake({ docs: { tools: [{ name: 'first' }, { name: 'search', inputSchema: undeclarable }, { name: 'last' }] } });
+    manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: factory });
+    await manager.reconcile(specs({ docs: { command: 'x' } }));
+
+    expect(manager.getServerStatus('docs')?.tools?.map((tool) => tool.name)).toEqual(['first', 'search', 'last']);
+  });
+
   it('lists every known tool under both names for the rule migration', async () => {
     const { factory } = buildFake({ context7: { tools: [{ name: 'resolve-library-id' }] } });
     manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: factory });
@@ -691,6 +803,20 @@ describe('McpClientManager status rows', () => {
     });
     manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: fakes.factory });
     await manager.reconcile(specs({ docs: { command: 'x' } }));
+    expect(manager.getServerStatus('docs')?.description).toBe('Search the handbook.');
+  });
+
+  it('skips a heading line ending in a colon, as pi-mcp’s mcpServerSummary does', async () => {
+    const fakes = buildFake({});
+    fakes.fake.connect.mockImplementation(async (name: string) => {
+      const conn = { tools: [{ name: 'q' }], hasResources: false, status: 'connected', instructions: 'Azure MCP server usage rules:\n- Use the Azure tools for Azure.', inFlight: 0, lastUsedAt: 0 } as unknown as ServerConnection;
+      fakes.connections.set(name, conn);
+      return conn;
+    });
+    manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: fakes.factory });
+    await manager.reconcile(specs({ azure: { command: 'x' }, docs: { command: 'y', description: 'Tools:\nSearch the handbook.' } }));
+    expect(manager.getServerStatus('azure')?.description).toBe('- Use the Azure tools for Azure.');
+    expect(manager.getToolDescriptor('mcp__azure__q')?.serverDescription).toBe('- Use the Azure tools for Azure.');
     expect(manager.getServerStatus('docs')?.description).toBe('Search the handbook.');
   });
 
@@ -826,21 +952,61 @@ describe('isSupervised (lifecycle supervision predicate)', () => {
   });
 });
 
+const cacheFile = (server: string) => join(MCP_METADATA_CACHE_DIR, `${createHash('sha256').update(server).digest('hex').slice(0, 32)}.json`);
+/** An entry as an older build wrote it for `config`, `ageMs` ago. */
+function writeOlderCache(server: string, config: McpServerConfig, entry: { tools: string[]; resources: { uri: string; name: string }[]; ageMs?: number }): void {
+  mkdirSync(MCP_METADATA_CACHE_DIR, { recursive: true });
+  const raw = {
+    version: 1,
+    configHash: computeServerHash(normalizeServerConfig(config)),
+    tools: entry.tools.map((name) => ({ name })),
+    resources: entry.resources,
+    cachedAt: Date.now() - (entry.ageMs ?? 0),
+  };
+  writeFileSync(cacheFile(server), JSON.stringify(raw), 'utf-8');
+}
+
+describe('McpClientManager before its connects settle', () => {
+  afterEach(() => rmSync(cacheFile('slow'), { force: true }));
+
+  /** A pool whose connects stay in flight until `giveUp` fails them all. */
+  function stalledPool() {
+    const fakes = buildFake({});
+    const inFlight: ((error: Error) => void)[] = [];
+    fakes.fake.connect.mockImplementation(() => new Promise<never>((_resolve, reject) => { inFlight.push(reject); }));
+    return { ...fakes, giveUp: () => { for (const reject of inFlight.splice(0)) reject(new Error('gave up')); } };
+  }
+
+  it('gives cached tools descriptors and emits tools-changed once pi-mcp loads, while the connect is still in flight', async () => {
+    writeOlderCache('slow', { command: 'slow-mcp' }, { tools: ['run'], resources: [] });
+    const pool = stalledPool();
+    manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: pool.factory });
+    const announced: string[][] = [];
+    manager.onToolsChanged(() => announced.push(manager!.allToolNames()));
+    manager.initialize(specs({ slow: { command: 'slow-mcp' } }));
+
+    await vi.waitFor(() => expect(pool.fake.connect).toHaveBeenCalled());
+    expect(manager.allToolNames()).toEqual(['mcp__slow__run']);
+    expect(announced.at(-1)).toEqual(['mcp__slow__run']);
+    pool.giveUp();
+  });
+
+  it('counts every enabled server pending while pi-mcp loads, then only those with Always-loaded tools', async () => {
+    const pool = stalledPool();
+    manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: pool.factory });
+    manager.initialize(specs({ slow: { command: 'slow-mcp' }, lazy: { command: 'lazy-mcp', lifecycle: 'lazy' }, pinned: { command: 'pinned-mcp', exposure: 'direct' } }));
+
+    expect(manager.clientLoading()).toBe(true);
+    expect(manager.pendingDirectServers()).toEqual(['slow', 'lazy', 'pinned']);
+    await vi.waitFor(() => expect(pool.fake.connect).toHaveBeenCalledTimes(2));
+    expect(manager.clientLoading()).toBe(false);
+    expect(manager.pendingDirectServers()).toEqual(['pinned']);
+    pool.giveUp();
+  });
+});
+
 describe('McpClientManager.retiredResourceEntries: what older builds named their get_* tools from', () => {
   const DAY = 24 * 60 * 60 * 1000;
-  const cacheFile = (server: string) => join(MCP_METADATA_CACHE_DIR, `${createHash('sha256').update(server).digest('hex').slice(0, 32)}.json`);
-  /** An entry as an older build wrote it for `config`, `ageMs` ago. */
-  function writeOlderCache(server: string, config: McpServerConfig, entry: { tools: string[]; resources: { uri: string; name: string }[]; ageMs?: number }): void {
-    mkdirSync(MCP_METADATA_CACHE_DIR, { recursive: true });
-    const raw = {
-      version: 1,
-      configHash: computeServerHash(normalizeServerConfig(config)),
-      tools: entry.tools.map((name) => ({ name })),
-      resources: entry.resources,
-      cachedAt: Date.now() - (entry.ageMs ?? 0),
-    };
-    writeFileSync(cacheFile(server), JSON.stringify(raw), 'utf-8');
-  }
   const readCache = (server: string) => JSON.parse(readFileSync(cacheFile(server), 'utf-8')) as { retiredResources?: unknown; resources: unknown };
   const SERVERS = ['srv', 'live', 'hidden', 'quiet'];
   afterEach(() => {

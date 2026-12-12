@@ -2,7 +2,7 @@ import type { Api, Model } from '@earendil-works/pi-ai';
 import type { LocalizedText } from '../../../shared/localized-text';
 import type { EffortLevel, ModelInfo } from '../../../shared/types/settings';
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MODELS } from '../../../shared/types/constants';
-import type { EndpointLocation, ToolCallingReport } from '../../../shared/user-models';
+import type { EndpointLocation, RouterModelKind, ToolCallingReport } from '../../../shared/user-models';
 import { l } from '../../l10n';
 import { loadedPiAi } from '../pi-loader';
 import { piContextWindow } from '../pi-models';
@@ -48,6 +48,11 @@ export function userModelInfo(model: Model<Api>, origin: NonNullable<ModelInfo['
   };
 }
 
+/** A router model's kind as a picker shows it, its preset name escaped (`escapeControlText`). */
+export function routerKindForView(kind: RouterModelKind): RouterModelKind {
+  return kind.type === 'preset-repo' || kind.type === 'preset-draft' ? { type: kind.type, preset: escapeControlText(kind.preset) } : kind;
+}
+
 /**
  * `infos` with each discovered llama.cpp router model's state: an unloaded, loading or failed model is `router-unloaded`, a
  * loaded or sleeping one pickable. A router not discovered in this process leaves its models as they are, with no state.
@@ -74,12 +79,16 @@ export interface LocationReachInputs {
   hosts: readonly ModelHost[];
 }
 
-/** A saved host as a Location names it; needsUpdate: this computer is attached to it, but its daemon predates userModels. */
+/**
+ * A saved host as a Location names it; needsUpdate: this computer is attached to it, but its daemon predates userModels;
+ * templateVarsNeedUpdate: its daemon takes userModels but predates chat template variables.
+ */
 export interface ModelHost {
   id: string;
   name: string;
   connected: boolean;
   needsUpdate?: true;
+  templateVarsNeedUpdate?: true;
 }
 
 /**

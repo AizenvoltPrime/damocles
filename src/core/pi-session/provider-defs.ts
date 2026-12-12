@@ -68,6 +68,9 @@ const STEPFUN_BASE_URL = 'https://api.stepfun.ai/step_plan';
 
 export const TYPESAFE_SECRET_KEY = 'damocles.typesafe.apiKey';
 
+/** pi's built-in providers Damocles never offers. Google allows its AI Ultra plan only in the apps https://ai.dev/connect lists, and Damocles is not one. */
+export const WITHHELD_PI_PROVIDERS: ReadonlySet<string> = new Set(['google-ai-ultra']);
+
 /**
  * The account providers. A key provider is registered/authenticated only when its secret is present: StepFun is
  * registered fresh (pi has no first-party StepFun provider); the others are pi providers that only need their key set.
@@ -140,7 +143,7 @@ const ACCOUNT_PROVIDER_DEFS: { readonly [P in AccountProviderId]: AccountProvide
   },
   meta: {
     provider: 'meta',
-    cheapModel: 'muse-spark-1.3',
+    cheapModel: 'muse-ember-1.1',
     key: { secretKey: 'damocles.meta.apiKey', mode: 'authenticate' },
     signIn: {},
   },

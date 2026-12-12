@@ -1044,7 +1044,7 @@ describe("key provider status in open panels", () => {
     }
   });
 
-  /** A model runtime that keeps the runtime keys applied to it and reports them first, as pi's does (model-runtime.js:424-450). */
+  /** A model runtime that keeps the runtime keys applied to it and reports them first, as pi's does (model-runtime.js:428-454). */
   function keyedModelRuntime(environment: ReadonlySet<string> = new Set()) {
     const runtimeKeys = new Map<string, string>();
     return {

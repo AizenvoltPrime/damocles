@@ -8,7 +8,9 @@ export interface ShellSentinel {
   register(pgid: number): void;
   /** Report that the shell leading this group has exited. Not an unregistration: the group stays tracked. */
   shellExited(pgid: number): void;
-  /** Close the write end. The EOF that reaches the sentinel is the only thing that makes it act. */
+  /** After the shell exited: kill the group now if the sentinel still identifies it. It stays tracked. */
+  killExited(pgid: number): void;
+  /** Close the write end. The EOF that reaches the sentinel is the only thing that makes it sweep. */
   dispose(): void;
 }
 
@@ -55,12 +57,15 @@ export function startShellSentinel(entry?: string): ShellSentinel {
   let open = true;
   return {
     // The exit record is what lets the sentinel anchor a group's survivors, so it must reach the pipe
-    // while the group still exists. Both records are one line, because the reader splits on newlines.
+    // while the group still exists. Every record is one line, because the reader splits on newlines.
     register: (pgid: number): void => {
       if (open) child.stdin?.write(`r${pgid}\n`);
     },
     shellExited: (pgid: number): void => {
       if (open) child.stdin?.write(`x${pgid}\n`);
+    },
+    killExited: (pgid: number): void => {
+      if (open) child.stdin?.write(`k${pgid}\n`);
     },
     dispose: (): void => {
       if (!open) return;

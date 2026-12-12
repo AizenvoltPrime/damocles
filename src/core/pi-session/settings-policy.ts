@@ -14,8 +14,8 @@ const withoutSubscriptionPlugin = (settings: ScopeSettings): ScopeSettings =>
  * The pi settings Damocles fixes whatever a settings file says, a trusted project's `.pi/settings.json` included. pi
  * reads each only through these getters, so the values also survive pi re-reading its settings.
  * - Every steer pending at a tool boundary, and every follow-up pending when a run would stop, reaches the model in one
- *   request. pi reads both modes at session build (sdk.js:283-284) and in `AgentSession.reload()`
- *   (`syncQueueModesFromSettings`, agent-session.js:2317-2320, :3154). See "Every pending steer reaches the model at
+ *   request. pi reads both modes at session build (sdk.js:283-284 in pi-coding-agent 1.10.0) and in `AgentSession.reload()`
+ *   (`syncQueueModesFromSettings`, agent-session.js:2338-2341, :3175). See "Every pending steer reaches the model at
  *   the next boundary" in docs/invariants.md.
  * - On a daemon's core pi sees no subscription plugin package, so it neither loads nor clones the host's copy, whose
  *   `anthropic` registration would shape every client's requests; that core bills through its bundled copy

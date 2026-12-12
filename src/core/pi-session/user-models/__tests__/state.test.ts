@@ -194,6 +194,19 @@ describe('buildUserModelsState', () => {
     expect(infos.map((m) => [m.value, m.toolCalling])).toEqual([['lmstudio/qwen3-32b', undefined], ['lmstudio/gemma-3-12b', 'no']]);
   });
 
+  it('gives a router model the kind its sidecar entry holds, the preset id escaped, and none once the entry is stale', () => {
+    const router = provider({ models: [{ id: 'qwen' }, { id: 'unsloth/Qwen-GGUF:Q4_K_M' }, { id: 'hand-added' }] });
+    const routerKinds = { qwen: { type: 'preset' as const }, 'unsloth/Qwen-GGUF:Q4_K_M': { type: 'preset-repo' as const, preset: SHOWN_MODEL.raw } };
+    const configured = applied({ home: router }, { home: entry({ router: 'llama.cpp', routerKinds }) });
+    expect(userModelInfos(configured, new Set(), piModel).map((m) => [m.value, m.routerKind])).toEqual([
+      ['home/qwen', { type: 'preset' }],
+      ['home/unsloth/Qwen-GGUF:Q4_K_M', { type: 'preset-repo', preset: SHOWN_MODEL.escaped }],
+      ['home/hand-added', undefined],
+    ]);
+    const stale = applied({ home: router }, { home: entry({ router: 'llama.cpp', routerKinds }) }, { stale: ['home'] });
+    expect(userModelInfos(stale, new Set(), piModel).every((m) => m.routerKind === undefined)).toBe(true);
+  });
+
   it('marks no model chat only on a server that reported no capabilities', () => {
     const configured = applied({ lmstudio: provider() }, { lmstudio: entry() });
     expect(buildUserModelsState(configured, inputs()).providers[0]!.models.every((m) => m.toolCalling === undefined)).toBe(true);

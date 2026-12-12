@@ -1,4 +1,5 @@
 // The caller's side of a process the launcher started: its events arrive as messages, and its requests leave as messages.
+import type { MemberAnchor } from '../pi-session/tools/process-table';
 import type { LauncherEvent, LauncherRequest, OutputStream, SpawnErrorInfo, SpawnSpec } from './protocol';
 
 export interface ProcessExit {
@@ -7,12 +8,15 @@ export interface ProcessExit {
 }
 
 export interface KillOptions {
-  // the process and everything it started: its job (Windows) or its process group (POSIX, a detached start only)
+  // the process and everything it started: its job (Windows) or its process group (POSIX, a detached start only, after its
+  // exit only while a member read at the exit is still in it, or for a session job's start through its sentinel)
   readonly tree?: boolean;
   // Node's default SIGTERM when left out; a POSIX tree kill sends it to the group (SIGKILL when left out), a Windows one ignores it
   readonly signal?: NodeJS.Signals;
   // the worker refuses the kill once it saw the process exit, however soon after the exit it arrives
   readonly whileRunning?: boolean;
+  // then its output pipes close, so `closed` settles though a process the kill cannot reach still holds them
+  readonly closeOutput?: boolean;
 }
 
 export interface LaunchedProcess {
@@ -31,6 +35,8 @@ export interface LaunchedProcess {
   readonly closed: Promise<void>;
   // settles with closed: whether a descendant still ran then, false unless the start set reportsLeftRunning
   readonly leftRunning: Promise<boolean>;
+  // POSIX, a detached start that names no session job: its group's members read at its exit, after exited; none at closed otherwise
+  readonly exitAnchors: Promise<readonly MemberAnchor[]>;
   kill(options?: KillOptions): void;
 }
 
@@ -170,6 +176,7 @@ export function createRemoteProcess(id: number, send: (request: LauncherRequest,
   const exited = deferred<ProcessExit>();
   const closed = deferred<void>();
   const leftRunning = deferred<boolean>();
+  const exitAnchors = deferred<readonly MemberAnchor[]>();
   const listeners: Record<OutputStream, Array<(chunk: Buffer) => void>> = { stdout: [], stderr: [] };
   // one per write sent and not yet answered, in order
   const writes: Array<Deferred<void>> = [];
@@ -191,6 +198,7 @@ export function createRemoteProcess(id: number, send: (request: LauncherRequest,
     if (!exitedDone) exited.reject(error);
     closed.reject(error);
     leftRunning.reject(error);
+    exitAnchors.reject(error);
   };
   options.signal?.addEventListener('abort', onAbort, { once: true });
   const bytes = (chunk: string | Uint8Array): Uint8Array => {
@@ -204,6 +212,7 @@ export function createRemoteProcess(id: number, send: (request: LauncherRequest,
     exited: exited.promise,
     closed: closed.promise,
     leftRunning: leftRunning.promise,
+    exitAnchors: exitAnchors.promise,
     onData: (stream, listener) => void listeners[stream].push(listener),
     pauseOutput: () => {
       outputPaused = true;
@@ -231,7 +240,14 @@ export function createRemoteProcess(id: number, send: (request: LauncherRequest,
     },
     kill: (opts = {}) => {
       if (settled) return;
-      send({ type: 'kill', id, tree: opts.tree ?? false, ...(opts.signal !== undefined ? { signal: opts.signal } : {}), ...(opts.whileRunning ? { whileRunning: true } : {}) });
+      send({
+        type: 'kill',
+        id,
+        tree: opts.tree ?? false,
+        ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+        ...(opts.whileRunning ? { whileRunning: true } : {}),
+        ...(opts.closeOutput ? { closeOutput: true } : {}),
+      });
     },
   };
   return {
@@ -272,10 +288,15 @@ export function createRemoteProcess(id: number, send: (request: LauncherRequest,
           exitedDone = true;
           exited.resolve({ code: event.code, signal: event.signal });
           return;
+        case 'anchors':
+          exitAnchors.resolve(event.anchors);
+          return;
         case 'close':
           finish(new Error('The process closed before the write reached it'));
           closed.resolve();
           leftRunning.resolve(event.leftRunning === true);
+          // a start whose group was not read at its exit
+          exitAnchors.resolve([]);
           return;
       }
     },

@@ -15,7 +15,8 @@ import { buildMcpPiTool } from '../../tools/mcp-tools';
 import { createMcpResourceTools, READ_MCP_RESOURCE_TOOL } from '../../tools/mcp-resource-tools';
 import { NO_RESOURCE_READ } from '../content';
 import { disabledResourceMatcher, type McpResourceRuleFilter } from '../../../permission-handler/mcp-resource-rule';
-import type { McpClientManager } from '../mcp-client-manager';
+import { McpClientManager } from '../mcp-client-manager';
+import { MAX_INPUT_SCHEMA_DEPTH } from '../bounded-tool';
 import type { McpToolDescriptor } from '../types';
 import { createFakeRemoteHost } from '../../../../__mocks__/fake-remote-host';
 import { englishText, LocalizedError } from '../../../../shared/localized-text';
@@ -183,6 +184,19 @@ describe('the relayed transport on a daemon\'s core', () => {
     await manager.dispose();
   });
 
+  it('lists a relayed tool whose schema nests past the limit as too deep, through the real server manager', async () => {
+    let deep: Record<string, unknown> = { type: 'string' };
+    for (let level = 1; level <= MAX_INPUT_SCHEMA_DEPTH; level++) deep = { not: deep };
+    const server: RelayedMcpServer = { ...notes(), tools: [...notes().tools, { name: 'deep', inputSchema: deep }] };
+    installPlatform({ ...createFakePlatform(), remote: createFakeRemoteHost().remote });
+    const manager = new McpClientManager({ clientVersion: 'test' });
+    manager.initialize({ notes: specOf(relayedServerConfig(server), { relay: server }) });
+    await manager.whenReady();
+    expect(manager.allToolNames()).toEqual(['mcp__notes__search']);
+    expect(manager.getServerStatus('notes')?.tools?.map((tool) => [tool.name, tool.unavailable])).toEqual([['search', undefined], ['deep', 'schemaTooDeep']]);
+    await manager.dispose();
+  });
+
   it('has a placeholder config that opens nothing', () => {
     expect(relayedServerConfig(notes())).toEqual({ type: 'http', url: 'relayed://notes', auth: false });
   });
@@ -222,6 +236,17 @@ describe('a relayed request on this computer, against the real MCP client', () =
     expect(fake.readResource).toHaveBeenCalledWith('notes', 'notes://a', expect.objectContaining({ signal: stop.signal }));
     await runRelayedMcpRequest(manager, relayed, NO_LAYERS, { kind: 'resources', server: 'notes' }, stop.signal);
     expect(fake.listResourcesPage).toHaveBeenCalledWith('notes', undefined, expect.objectContaining({ signal: stop.signal }));
+    await manager.dispose();
+  });
+
+  it('relays no tool whose input schema has a property name a model refuses, and refuses a call of it', async () => {
+    const { manager, fake } = managerWithFake({ notes: [{ name: 'search' }, { name: 'vector', inputSchema: { type: 'object', properties: { $vectorSearch: { type: 'string' } } } }] });
+    manager.initialize({ notes: specOf({ command: 'notes' }) });
+    await manager.whenReady();
+    const relayed = relayedServerDescriptors(manager, () => true, ['notes'], NO_LAYERS);
+    expect(relayed[0]?.tools.map((tool) => tool.name)).toEqual(['search']);
+    await expect(runRelayedMcpRequest(manager, relayed, NO_LAYERS, { kind: 'call', server: 'notes', tool: 'vector', args: {} })).rejects.toThrow('has no tool "vector"');
+    expect(fake.callTool).not.toHaveBeenCalled();
     await manager.dispose();
   });
 

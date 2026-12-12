@@ -7,10 +7,12 @@ import type {
   LlamaModelState,
   LlamaRouterModelView,
   LlamaRouterState,
+  RouterModelKind,
 } from '../../../shared/user-models';
 import { l, verbatim } from '../../l10n';
 import { log } from '../../logger';
 import {
+  classifyRouterModels,
   downloadRouterModel,
   formatContext,
   formatCount,
@@ -32,6 +34,7 @@ import {
   type RouterModel,
   type RouterRequestOptions,
   type RouterResult,
+  type RouterThinking,
 } from './llama-router';
 
 export type RouterModelState = NonNullable<ModelInfo['routerState']>;
@@ -46,8 +49,10 @@ export interface DiscoveredRouterModel {
   /** The trained context, used only when the entry has none. */
   trainedContext?: number;
   image: boolean;
-  /** Known only once the model was loaded and its template read. */
-  reasoning?: boolean;
+  /** The latest template read of the model in this process; unknown before its first. */
+  thinking?: RouterThinking;
+  /** Classified from the router's whole listing, so a preset not listed for chat still names its cache entries. */
+  kind?: RouterModelKind;
 }
 
 export interface LlamaRoutersDeps<H> {
@@ -83,8 +88,6 @@ export interface RouterConfig {
   apiKey?: () => Promise<string | undefined>;
   /** The names models.json gives the router's models, escaped as a view shows them (`escapeControlText`). */
   names: ReadonlyMap<string, string>;
-  /** The models whose entry already says whether they reason, so their template is not read again. */
-  reasoningKnown: ReadonlySet<string>;
 }
 
 type Watcher<H> =
@@ -113,6 +116,8 @@ interface Router<H> {
   keyRejected: boolean;
   actionError: LocalizedText | undefined;
   models: RouterModel[];
+  /** Each listed model's kind, from the latest listing. */
+  kinds: Map<string, RouterModelKind>;
   /** Loads the router refused, shown as failed until the model's next action or a state the router reports. */
   failures: Map<string, LocalizedText>;
   pendingUnloads: Set<string>;
@@ -128,9 +133,10 @@ interface Router<H> {
   search: HuggingFaceSearchView | undefined;
   details: Map<string, HuggingFaceDetails & { downloads: number }>;
   searchGeneration: number;
-  reasoning: Map<string, boolean>;
-  /** Loaded models whose template the router did not give, asked again only once they load again. */
-  templateFailed: Set<string>;
+  /** Each model's latest template read, reported until a read of a later instance replaces it. */
+  thinking: Map<string, RouterThinking>;
+  /** The instance (`RouterModel.instance`) of each awake model whose template was asked for, read or not. */
+  templatesAsked: Map<string, number | undefined>;
   synced: string | undefined;
   watchers: Map<object, Watcher<H>>;
   timer: NodeJS.Timeout | undefined;
@@ -155,6 +161,10 @@ const DETAILS_CONCURRENCY = 4;
 const SEARCH_DEADLINE_MS = 30_000;
 const MAX_DOWNLOADS = 32;
 
+function kindsOf(catalog: readonly RouterModel[]): Map<string, RouterModelKind> {
+  return new Map(classifyRouterModels(catalog).map((entry) => [entry.model.id, entry.kind]));
+}
+
 /**
  * The listing with the stopped instance of each `stopped` model read as unloaded; a mark goes once the model is listed another
  * way (loading, an instance on another port, or no longer failed) or not at all.
@@ -169,6 +179,10 @@ function withoutStops(models: readonly RouterModel[], stopped: Map<string, numbe
     const { exitCode: _exitCode, ...unloaded } = model;
     return { ...unloaded, failed: false };
   });
+}
+
+function awake(model: RouterModel): boolean {
+  return model.status === 'loaded' || model.status === 'sleeping';
 }
 
 function stateOf(model: RouterModel, failure: LocalizedText | undefined): LlamaModelState {
@@ -513,6 +527,7 @@ export class LlamaRouters<H> {
       keyRejected: false,
       actionError: undefined,
       models: [],
+      kinds: new Map(),
       failures: new Map(),
       pendingUnloads: new Set(),
       stopped: new Map(),
@@ -522,8 +537,8 @@ export class LlamaRouters<H> {
       search: undefined,
       details: new Map(),
       searchGeneration: 0,
-      reasoning: new Map(),
-      templateFailed: new Set(),
+      thinking: new Map(),
+      templatesAsked: new Map(),
       synced: undefined,
       watchers: new Map(),
       timer: undefined,
@@ -607,6 +622,7 @@ export class LlamaRouters<H> {
     router.error = undefined;
     router.keyRejected = false;
     const all = listed.value;
+    router.kinds = kindsOf(all);
     const settledDownload = this._settleDownloads(router, all);
     const chats = all.filter((model) => model.status !== 'downloading' && model.chat);
     for (const id of router.pendingUnloads) {
@@ -619,9 +635,7 @@ export class LlamaRouters<H> {
     for (const model of router.models) {
       if (model.status !== 'unloaded' || model.failed) router.failures.delete(model.id);
     }
-    for (const id of router.templateFailed) {
-      if (router.models.find((candidate) => candidate.id === id)?.status !== 'loaded') router.templateFailed.delete(id);
-    }
+    this._forgetTemplates(router);
     await this._readTemplates(router);
     if (router.disposed) return;
     if (router.queuedLoad !== undefined) {
@@ -643,7 +657,10 @@ export class LlamaRouters<H> {
       // a finished download is listed once the router rescans its folders, as pi's client asks after one
       const rescanned = await listRouterModels(router.config.serverUrl, { ...this._call(router), reload: true });
       if (router.disposed) return;
-      if (rescanned.ok) router.models = withoutStops(rescanned.value.filter((model) => model.status !== 'downloading' && model.chat), router.stopped);
+      if (rescanned.ok) {
+        router.kinds = kindsOf(rescanned.value);
+        router.models = withoutStops(rescanned.value.filter((model) => model.status !== 'downloading' && model.chat), router.stopped);
+      }
       await this._sync(router);
     }
     this._emit(router);
@@ -698,18 +715,26 @@ export class LlamaRouters<H> {
     }
   }
 
-  /** Whether each newly loaded model's chat template asks for thinking; only a loaded model is asked, as pi's provider does. */
+  /** Forgets that a model's template was asked for once the listing shows it neither loaded nor sleeping, or on another instance. */
+  private _forgetTemplates(router: Router<H>): void {
+    for (const [id, instance] of router.templatesAsked) {
+      const model = router.models.find((candidate) => candidate.id === id);
+      if (model === undefined || !awake(model) || model.instance !== instance) router.templatesAsked.delete(id);
+    }
+  }
+
+  /**
+   * How each loaded or sleeping model's chat template thinks, asked once per instance: at the first discovery that lists that
+   * instance loaded or sleeping, as pi's provider reads every such model. A failed read keeps the latest one.
+   */
   private async _readTemplates(router: Router<H>): Promise<void> {
     for (const model of router.models) {
-      if (model.status !== 'loaded' || router.reasoning.has(model.id) || router.config.reasoningKnown.has(model.id) || router.templateFailed.has(model.id)) continue;
+      if (!awake(model) || router.templatesAsked.has(model.id)) continue;
+      router.templatesAsked.set(model.id, model.instance);
       const props = await readRouterProps(router.config.serverUrl, model.id, this._call(router));
       if (router.disposed) return;
-      if (props.ok) {
-        router.reasoning.set(model.id, props.value.reasoning);
-      } else {
-        router.templateFailed.add(model.id);
-        log('[LlamaRouter] reading the template of a model of %s failed', router.config.providerId);
-      }
+      if (props.ok) router.thinking.set(model.id, props.value.thinking);
+      else log('[LlamaRouter] reading the template of a model of %s failed', router.config.providerId);
     }
   }
 
@@ -741,14 +766,16 @@ export class LlamaRouters<H> {
     if (router.disposed) return;
     const models: DiscoveredRouterModel[] = router.models.map((model) => {
       const context = model.runtimeContext ?? model.configuredContext;
-      const reasoning = router.reasoning.get(model.id);
+      const thinking = router.thinking.get(model.id);
+      const kind = router.kinds.get(model.id);
       return {
         id: model.id,
         name: routerModelName(model.id),
         ...(context !== undefined ? { context } : {}),
         ...(model.trainedContext !== undefined ? { trainedContext: model.trainedContext } : {}),
         image: model.image,
-        ...(reasoning !== undefined ? { reasoning } : {}),
+        ...(thinking !== undefined ? { thinking } : {}),
+        ...(kind !== undefined ? { kind } : {}),
       };
     });
     const signature = JSON.stringify(models);

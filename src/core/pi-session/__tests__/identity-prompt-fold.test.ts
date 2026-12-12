@@ -14,11 +14,11 @@ const system = (sections: Record<string, string | null>, extra: Partial<SystemMe
   ({ role: 'system', content: '', sections, timestamp, ...extra }) as AgentMessage;
 const user = (text: string): AgentMessage => ({ role: 'user', content: [{ type: 'text', text }], timestamp: 2 }) as AgentMessage;
 
-const HEAD = system({ preamble: 'p', cwd: '<cwd>\n/repo\n</cwd>', damocles_environment: 'env', damocles_model: 'Opus', damocles_tone: 'tone' }, { toolsAdded: [tool('read')] });
+const HEAD = system({ preamble: 'p', cwd: '<cwd>\n/repo\n</cwd>', damocles_environment: 'env', model: 'Opus', damocles_tone: 'tone' }, { toolsAdded: [tool('read')] });
 
 describe('foldThroughIdentityChange', () => {
   it('folds a switch back to the first model into a head byte-identical to the original leading message', () => {
-    const messages = [HEAD, user('one'), system({ damocles_model: 'Haiku' }), user('two'), system({ damocles_model: 'Opus' }), user('three')];
+    const messages = [HEAD, user('one'), system({ model: 'Haiku' }), user('two'), system({ model: 'Opus' }), user('three')];
 
     const folded = foldThroughIdentityChange(messages, replay)!;
 
@@ -33,7 +33,7 @@ describe('foldThroughIdentityChange', () => {
   it('folds a tool change made before the switch into the head, and leaves one made after it in place', () => {
     const before = system({}, { toolsAdded: [tool('grep')] });
     const after = system({}, { toolsAdded: [tool('find')] });
-    const messages = [HEAD, user('one'), before, user('two'), system({ damocles_model: 'Haiku' }), user('three'), after, user('four')];
+    const messages = [HEAD, user('one'), before, user('two'), system({ model: 'Haiku' }), user('three'), after, user('four')];
 
     const folded = foldThroughIdentityChange(messages, replay)!;
 
@@ -41,22 +41,22 @@ describe('foldThroughIdentityChange', () => {
     expect(folded.slice(1)).toEqual([user('one'), user('two'), user('three'), after, user('four')]);
   });
 
-  it('does not fold at a removal of the model section, nor at its return with the text it held', () => {
-    // pi writes a removal when a run's `before_agent_start` produced no Damocles prompt.
-    const removal = system({ damocles_environment: null, damocles_model: null, damocles_tone: null });
-    const restored = system({ damocles_environment: 'env', damocles_model: 'Opus', damocles_tone: 'tone' });
+  it('does not fold at a removal of an identity section, nor at its return with the text it held', () => {
+    // pi writes a removal when a run's `before_agent_start` produced no Damocles prompt; for `model` it writes its own sentence instead (system-prompt-switch.test.ts).
+    const removal = system({ damocles_environment: null, damocles_tone: null });
+    const restored = system({ damocles_environment: 'env', damocles_tone: 'tone' });
 
     expect(foldThroughIdentityChange([HEAD, user('one'), removal, user('two')], replay)).toBeUndefined();
     expect(foldThroughIdentityChange([HEAD, user('one'), removal, user('two'), restored, user('three')], replay)).toBeUndefined();
   });
 
-  it('folds at the return of the model section when it names another model than the one it last held', () => {
-    const removal = system({ damocles_model: null });
-    const messages = [HEAD, user('one'), removal, user('two'), system({ damocles_model: 'Haiku' }), user('three')];
+  it('folds at the return of an identity section when it holds other text than it last held', () => {
+    const removal = system({ damocles_environment: null });
+    const messages = [HEAD, user('one'), removal, user('two'), system({ damocles_environment: 'env in /worktree' }), user('three')];
 
     const head = foldThroughIdentityChange(messages, replay)![0] as SystemMessage;
 
-    expect(head.sections?.['damocles_model']).toBe('Haiku');
+    expect(head.sections?.['damocles_environment']).toBe('env in /worktree');
   });
 
   it('returns undefined when the transcript holds no switch', () => {
@@ -66,7 +66,7 @@ describe('foldThroughIdentityChange', () => {
   it("folds at a change of pi's cwd section and of damocles_environment", () => {
     const moved = system({ cwd: '<cwd>\n/worktree\n</cwd>', damocles_environment: 'env in /worktree' });
     const folded = foldThroughIdentityChange([HEAD, user('one'), moved, user('two')], replay)!;
-    expect((folded[0] as SystemMessage).sections).toMatchObject({ cwd: '<cwd>\n/worktree\n</cwd>', damocles_environment: 'env in /worktree', damocles_model: 'Opus' });
+    expect((folded[0] as SystemMessage).sections).toMatchObject({ cwd: '<cwd>\n/worktree\n</cwd>', damocles_environment: 'env in /worktree', model: 'Opus' });
     expect(folded.slice(1)).toEqual([user('one'), user('two')]);
 
     // A `git init` in the folder changes only the environment section.
@@ -104,7 +104,7 @@ describe('the registered context_with_system handler', () => {
     // Only pi-ai's replay reads `content`, so the throw comes from inside the fold.
     Object.defineProperty(head, 'content', { get: () => { throw new Error('replay failed'); } });
 
-    const result = await handler!({ type: 'context_with_system', messages: [head, user('one'), system({ damocles_model: 'Haiku' }), user('two')] });
+    const result = await handler!({ type: 'context_with_system', messages: [head, user('one'), system({ model: 'Haiku' }), user('two')] });
 
     expect(result).toBeUndefined();
     expect(log).toHaveBeenCalledWith(expect.stringContaining('fold failed'), expect.any(Error));

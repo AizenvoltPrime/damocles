@@ -20,6 +20,7 @@ import { log } from '../../logger';
 import { describeCatalogError, isCredentialSyncError } from '../describe-error';
 import { accountOfProvider } from '../provider-account';
 import { providerCredentialActive, providerRuntimeKeyWanted, type StoredProviderCredential } from '../provider-auth';
+import { WITHHELD_PI_PROVIDERS } from '../provider-defs';
 import { escapeControlText } from './endpoint-executor';
 import { modelPriced, userModelInfo } from './model-info';
 
@@ -44,11 +45,11 @@ export const SHOWN_ACCOUNT_PROVIDERS: readonly ['openrouter', 'typesafe'] = ['op
 
 export type PiProvidersRuntime = Pick<ModelRuntime, 'getProviders' | 'getModels' | 'getModel'>;
 
-/** pi's built-in providers that no Accounts row signs in to, in name order. `builtinIds` are pi's catalog provider ids. */
+/** pi's built-in providers that no Accounts row signs in to and Damocles offers, in name order. `builtinIds` are pi's catalog provider ids. */
 export function piProviders(runtime: Pick<ModelRuntime, 'getProviders'>, builtinIds: ReadonlySet<string>): Provider[] {
   return runtime
     .getProviders()
-    .filter((provider) => builtinIds.has(provider.id) && accountOfProvider(provider.id) === undefined)
+    .filter((provider) => builtinIds.has(provider.id) && accountOfProvider(provider.id) === undefined && !WITHHELD_PI_PROVIDERS.has(provider.id))
     .sort((a, b) => a.name.localeCompare(b.name, 'en') || a.id.localeCompare(b.id, 'en'));
 }
 

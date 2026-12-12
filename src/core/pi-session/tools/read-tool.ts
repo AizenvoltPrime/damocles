@@ -24,7 +24,7 @@ async function queuedRead<T>(pi: PiCodingAgentModule, absolutePath: string, read
 }
 
 /**
- * pi's `readLocalFileChunks` (pi-coding-agent 1.8.0 `dist/core/tools/read.js:42`), which its package does not export: a regular
+ * pi's `readLocalFileChunks` (pi-coding-agent 1.10.0 `dist/core/tools/read.js:42`), which its package does not export: a regular
  * file up to its size when opened, as `readFile` reads it, so a growing file still ends; a file reporting size 0 and other
  * file types until EOF. pi's read stops consuming the stream when its signal aborts, and leaving its loop closes the stream.
  */

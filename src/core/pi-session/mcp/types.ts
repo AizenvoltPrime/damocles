@@ -9,13 +9,15 @@ import type {
   McpToolExposureSource,
 } from '../../../shared/types/mcp';
 
-/** A tool advertised by an MCP server (`tools/list`). */
+/** A tool advertised by an MCP server (`tools/list`), as `boundedTool` builds it from the server's list or the metadata cache. */
 export interface McpTool {
   name: string;
   title?: string;
   description?: string;
   inputSchema?: unknown;
   annotations?: McpToolAnnotations;
+  /** The server's input schema nested deeper than `MAX_INPUT_SCHEMA_DEPTH`; `inputSchema` is an empty stand-in. */
+  schemaTooDeep?: true;
 }
 
 /** Standard MCP tool behavior hints. */

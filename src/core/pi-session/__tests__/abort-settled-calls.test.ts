@@ -7,7 +7,7 @@ import { registerAbortSettledCallRecord } from '../stopped-tool-result';
 import { realPiSessions } from './real-pi-fixtures';
 
 /**
- * pi 1.8.0 answers each call an abort skipped (`agent-loop.js:481-487`), and runs extension `tool_execution_end` handlers
+ * pi 1.10.0 answers each call an abort skipped (`agent-loop.js:481-487`), and runs extension `tool_execution_end` handlers
  * before session listeners get the event (`agent-session.js:828-829`). The turn-stopped record a handler writes there is
  * what every transcript, live and reloaded, decides a stopped call from.
  */

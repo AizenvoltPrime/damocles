@@ -51,6 +51,7 @@ function recordingLauncher(stdout: (spec: SpawnSpec) => string = () => ''): { sp
         exited,
         closed,
         leftRunning: closed.then(() => false),
+        exitAnchors: closed.then(() => []),
         kill: () => undefined,
       };
     },

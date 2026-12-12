@@ -45,6 +45,7 @@ function fakeWsl(answer: (stdin: string, emit: (line: string) => void, exit: (co
       exited,
       closed: exited.then(() => undefined),
       leftRunning: exited.then(() => false),
+      exitAnchors: exited.then(() => []),
       kill: () => {
         kills++;
         finish({ code: null, signal: 'SIGTERM' } as ProcessExit);

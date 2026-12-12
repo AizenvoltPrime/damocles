@@ -11,6 +11,12 @@ export interface StubRouterModel {
   size?: number;
   /** A load of this model fails, as one that runs out of memory does. */
   failsToLoad?: boolean;
+  /** The `chat_template_caps.reasoning_effort_levels` its `/props` reports, as a template with effort levels does. */
+  effortLevels?: string[];
+  /** Where the router found it; absent, the listing names no source. */
+  source?: 'preset' | 'models_dir' | 'cache';
+  /** The arguments the listing reports, as a preset's options rendered under their long flag names. */
+  args?: string[];
 }
 
 export interface StubHuggingFaceRepo {
@@ -71,6 +77,8 @@ interface Entry {
   since: number;
   /** The file a download writes. */
   file?: string;
+  source?: string;
+  args?: string[];
 }
 
 const LOAD_STAGES = ['load_model', 'warmup'];
@@ -91,6 +99,7 @@ export async function startLlamaRouterStub(options: LlamaRouterStubOptions = {})
   const repos = options.repos ?? [];
   const entries = new Map<string, Entry>((options.models ?? []).map((model) => [model.id, {
     id: model.id, state: model.state, size: model.size ?? 4_900_000_000, failsToLoad: model.failsToLoad === true, failed: false, since: 0,
+    ...(model.source ? { source: model.source } : {}), ...(model.args ? { args: model.args } : {}),
   }]));
   const requests: StubRouterRequest[] = [];
   let down = false;
@@ -131,7 +140,8 @@ export async function startLlamaRouterStub(options: LlamaRouterStubOptions = {})
       object: 'model',
       owned_by: 'llamacpp',
       created: 0,
-      status: status(entry),
+      ...(entry.source ? { source: entry.source } : {}),
+      status: { ...status(entry), ...(entry.args ? { args: entry.args } : {}) },
       meta: { size: entry.size, n_ctx: 32768, n_ctx_train: 131072 },
     })),
   });
@@ -188,7 +198,8 @@ export async function startLlamaRouterStub(options: LlamaRouterStubOptions = {})
       return;
     }
     if (req.method === 'GET' && url.pathname === '/props') {
-      json(res, 200, { chat_template: '', default_generation_settings: { n_ctx: 32768 } });
+      const levels = (options.models ?? []).find((candidate) => candidate.id === url.searchParams.get('model'))?.effortLevels;
+      json(res, 200, { chat_template: '', default_generation_settings: { n_ctx: 32768 }, ...(levels ? { chat_template_caps: { reasoning_effort_levels: levels } } : {}) });
       return;
     }
     if (req.method === 'POST' && url.pathname === '/models/load' && typeof model === 'string') {

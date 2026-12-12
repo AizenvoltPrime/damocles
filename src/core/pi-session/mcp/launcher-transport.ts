@@ -1,33 +1,28 @@
 /*
- * The pipe pi-mcp's `PipeTransport` (pi-mcp 1.8.0 `src/transports/pipe.ts:38-129`) runs a stdio MCP server over: the server is
+ * The pipe pi-mcp's `PipeTransport` (`transports/pipe.js:10-95` in pi-mcp 1.10.0) runs a stdio MCP server over: the server is
  * started on the process launcher, so a slow process start blocks no host thread, and the pipe owns ending its whole tree.
  * docs/invariants.md "MCP client and config sources" holds the guarantees.
  */
 import type { McpPipe, McpPipeHandlers, PipeTransportOptions } from '@earendil-works/pi-mcp';
 import { processLauncher } from '../../process-launcher';
+// imported directly, so the process-launcher facade does not load process-table into every importer
+import { signalGroupsSync, trackGroup, type TrackedGroup } from '../../process-launcher/group-anchor';
 import { log } from '../../logger';
 import { failureForLog } from './connect-failure';
 
-/** After `close()` told the tree to stop, how long before POSIX's SIGKILL. */
+/** After `close()` told the tree to stop, how long before POSIX's SIGKILL and the close of the output. */
 const KILL_AFTER_MS = 2_000;
 const USE_PROCESS_GROUPS = process.platform !== 'win32';
 
-/** Process groups of running servers, signalled if the host exits without closing them. */
-const liveProcessGroups = new Set<number>();
+/** Process groups of servers whose output has not closed, signalled if the host exits first. */
+const serverGroups = new Set<TrackedGroup>();
 let exitHookInstalled = false;
 
 function installExitHook(): void {
   if (exitHookInstalled) return;
   exitHookInstalled = true;
-  process.once('exit', () => {
-    for (const pid of liveProcessGroups) {
-      try {
-        process.kill(-pid, 'SIGTERM');
-      } catch {
-        // the group is gone
-      }
-    }
-  });
+  // eslint-disable-next-line damocles/no-sync -- a process 'exit' handler runs no callback, so its table read cannot wait
+  process.once('exit', () => signalGroupsSync(serverGroups, 'SIGTERM'));
 }
 
 export interface LauncherPipeOptions {
@@ -53,22 +48,27 @@ export function launcherPipe(options: LauncherPipeOptions): PipeTransportOptions
       windowsHide: true,
       // Its own process group, so stopping the server ends its children too.
       detached: USE_PROCESS_GROUPS,
+      // What a server that exits on its own leaves running ends once its output closes, which a descendant holding it delays.
+      // POSIX signals the group then only while a process read in it at the exit still runs in it.
+      endsTreeAtClose: true,
     });
     child.onData('stdout', (chunk) => handlers.onStdout(chunk));
     child.onData('stderr', (chunk) => handlers.onStderr(chunk));
     const pid = await child.pid;
     if (USE_PROCESS_GROUPS) {
       installExitHook();
-      liveProcessGroups.add(pid);
+      const group = trackGroup(child, pid);
+      serverGroups.add(group);
       // Not at the exit: children of the server can outlive it while still holding its output.
-      const forget = (): void => void liveProcessGroups.delete(pid);
+      const forget = (): void => void serverGroups.delete(group);
       void child.closed.then(forget, forget);
     }
 
     let closing = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    // POSIX: SIGTERM to the group, which reaches it until the output closes. Windows: the call job is terminated, reaching every
-    // descendant; the launcher holds its handle until the output closes, so no reused pid is ever named.
+    // POSIX: SIGTERM to the group until the output closes, after the exit only while a process read in it then still runs in it.
+    // Windows: the call job is terminated, reaching every descendant; the launcher holds its handle until the output closes, so
+    // no reused pid is ever named.
     const stopTree = (): void => child.kill({ tree: true, signal: 'SIGTERM' });
     // What a server that exits during a close left running would outlive it.
     void child.exited.then(() => {
@@ -97,7 +97,8 @@ export function launcherPipe(options: LauncherPipeOptions): PipeTransportOptions
       },
       close: () => {
         stopTree();
-        if (USE_PROCESS_GROUPS && !settled && killTimer === undefined) killTimer = setTimeout(() => child.kill({ tree: true, signal: 'SIGKILL' }), KILL_AFTER_MS);
+        // A process no kill reaches (another session, or outside the job) can hold the output open, which closed waits for.
+        if (!settled && killTimer === undefined) killTimer = setTimeout(() => child.kill({ tree: true, signal: 'SIGKILL', closeOutput: true }), KILL_AFTER_MS);
       },
       // after every output stream closed, so stdout is read to its end; the launcher settles it once a close() ends the tree
       exited: child.closed,

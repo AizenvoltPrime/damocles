@@ -1,12 +1,30 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { REPO_ROOT } from '../../../../__mocks__/source-tree';
-import { QUANTIZATION_PATTERN, ROUTER_CHAT_COMPAT, ROUTER_PATHS, ROUTER_STATUS_VALUES, SHARD_SUFFIX_PATTERN, isQuantizationName, routerChatUrl } from '../llama-router';
+import { compareRouterModels, routerModelRank, type RouterModelKind } from '../../../../shared/user-models';
+import { routerModelsToWrite } from '../definitions-store';
+import {
+  QUANTIZATION_PATTERN,
+  ROUTER_CHAT_COMPAT,
+  ROUTER_EFFORT_KWARGS,
+  ROUTER_EFFORT_LEVELS,
+  ROUTER_PATHS,
+  ROUTER_STATUS_VALUES,
+  SHARD_SUFFIX_PATTERN,
+  classifyRouterModels,
+  isQuantizationName,
+  parseRouterModels,
+  routerChatUrl,
+  type RouterThinking,
+} from '../llama-router';
 
 // llama-router.ts is a port of pi's llama extension; this reads pi's shipped files so a pi update that changes the router API fails here.
 const LLAMA_DIR = join(REPO_ROOT, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'extensions', 'llama');
 const read = (name: string): Promise<string> => readFile(join(LLAMA_DIR, name), 'utf8');
+/** A JavaScript object literal of pi's with bare keys, string, boolean and null values, read as JSON. */
+const piLiteral = (text: string): unknown => JSON.parse(text.replace(/([$\w]+):/g, '"$1":').replace(/,(\s*\})/g, '$1'));
 
 describe('llama.cpp router drift against pi\'s llama extension', () => {
   it('requests the paths pi\'s client requests, except the never-ending /models/sse stream', async () => {
@@ -73,11 +91,69 @@ describe('llama.cpp router drift against pi\'s llama extension', () => {
       const entry = /^(\w+): (.+),$/.exec(line);
       return entry ? [[entry[1]!, JSON.parse(entry[2]!) as unknown]] : [];
     }));
-    expect(fixed).toEqual(ROUTER_CHAT_COMPAT);
-    // the one key pi sets per model, which definitions-store.ts writes for a router model whose template thinks
-    const conditional = lines.flatMap((line) => /^\.\.\.\(\w+ && \{ (\w+): /.exec(line)?.[1] ?? []);
-    expect(conditional).toEqual(['thinkingFormat']);
-    expect(lines.length).toBe(Object.keys(fixed).length + conditional.length);
+    // the per-model thinking keys, which definitions-store.ts writes for a router model whose template thinks
+    const spread = lines.flatMap((line) => /^\.\.\.(\w+)\.compat,$/.exec(line)?.[1] ?? []);
+    expect(spread).toEqual(['thinking']);
+    expect(lines.length).toBe(Object.keys(fixed).length + spread.length);
+    // every thinking variant turns reasoning effort off, so the fixed keys and it are the whole compat
+    const variants = [...provider.matchAll(/compat: \{ (supportsReasoningEffort: \w+)/g)].map((match) => match[1]);
+    expect(variants.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(variants)).toEqual(new Set(['supportsReasoningEffort: false']));
+    expect({ ...fixed, supportsReasoningEffort: false }).toEqual(ROUTER_CHAT_COMPAT);
+  });
+
+  it('reads a model\'s effort levels from its props as pi\'s client does, keeping strings only', async () => {
+    const client = await read('client.js');
+    expect(client).toContain('chat_template_caps: caps');
+    expect(client).toContain('caps.reasoning_effort_levels');
+    expect(client).toContain('levels.filter((level) => typeof level === "string")');
+  });
+
+  it('gives a model the thinking pi\'s provider derives from its template: its effort levels, else the enable_thinking switch', async () => {
+    const provider = await read('provider.js');
+    const levels = /const EFFORT_LEVELS = (\[[^\]]*\]);/.exec(provider)?.[1];
+    expect(levels === undefined ? undefined : JSON.parse(levels)).toEqual([...ROUTER_EFFORT_LEVELS]);
+    const kwargs = /const EFFORT_KWARGS = (\{[\s\S]*?\n\});/.exec(provider)?.[1];
+    expect(kwargs === undefined ? undefined : piLiteral(kwargs)).toEqual(ROUTER_EFFORT_KWARGS);
+    // off is "none" only for a template that renders it; each level maps to itself or null
+    expect(provider).toContain('const thinkingLevelMap = levels.includes("none") ? { off: "none" } : {};');
+    expect(provider).toContain('thinkingLevelMap[level] = levels.includes(level) ? level : null;');
+    expect(provider).toContain('if (EFFORT_LEVELS.some((level) => levels.includes(level))) {');
+    expect(provider).toContain('if (props.chat_template?.includes("enable_thinking")) {');
+    const written = (thinking: RouterThinking) => routerModelsToWrite([], [{ id: 'm', name: 'm', image: false, thinking }])[0]!;
+    const levelsCompat = /compat: (\{ supportsReasoningEffort: false, thinkingFormat: "chat-template", chatTemplateKwargs: EFFORT_KWARGS \})/.exec(provider)?.[1];
+    expect(levelsCompat).toBeDefined();
+    expect(written({ kind: 'levels', levels: ['low'], none: false })['compat']).toEqual(piLiteral(levelsCompat!.replace('EFFORT_KWARGS', kwargs!)));
+    const switchMap = /thinkingLevelMap: (\{ off: "off"[^}]*\}),\s*compat: \{ supportsReasoningEffort: false, thinkingFormat: "qwen-chat-template" \}/.exec(provider)?.[1];
+    expect(switchMap).toBeDefined();
+    expect(written({ kind: 'switch' })).toMatchObject({ reasoning: true, thinkingLevelMap: piLiteral(switchMap!), compat: { thinkingFormat: 'qwen-chat-template' } });
+  });
+
+  it('classifies and orders router models as pi\'s model-kind.js does', async () => {
+    const pi = (await import(pathToFileURL(join(LLAMA_DIR, 'model-kind.js')).href)) as {
+      classifyLlamaModels: (catalog: unknown[]) => { model: { id: string }; kind: unknown }[];
+      compareLlamaEntries: (left: unknown, right: unknown) => number;
+      llamaModelRank: (kind: unknown) => number;
+    };
+    const catalog = [
+      { id: 'q', source: 'preset', status: { value: 'unloaded', args: ['--hf-repo-draft', 'Z/D-GGUF', '--hf-repo', 'U/Q-GGUF'] } },
+      { id: 'g', source: 'preset', status: { value: 'sleeping', args: ['--hf-repo', 'G/G-GGUF:Q8_0'] } },
+      { id: 'mine', source: 'models_dir', status: { value: 'unloaded' } },
+      { id: 'u/q-gguf:Q4_K_M', source: 'cache', status: { value: 'unloaded' } },
+      { id: 'Z/D-GGUF:Q4_K_M', source: 'cache', status: { value: 'unloaded' } },
+      { id: 'G/G-GGUF:Q8_0', source: 'cache', status: { value: 'unloaded' } },
+      { id: 'G/G-GGUF:Q4_K_M', source: 'cache', status: { value: 'loaded' } },
+      { id: 'plain', status: { value: 'unloaded' } },
+    ];
+    const ours = classifyRouterModels(parseRouterModels(JSON.stringify({ data: catalog }))!)
+      .map(({ model, kind }) => ({ id: model.id, loaded: model.status === 'loaded' || model.status === 'sleeping', kind }))
+      .sort(compareRouterModels);
+    const theirs = pi.classifyLlamaModels(catalog).sort(pi.compareLlamaEntries);
+    expect(ours.map((entry) => [entry.id, entry.kind])).toEqual(theirs.map((entry) => [entry.model.id, entry.kind]));
+    const kindType = /export type LlamaModelKind = ([\s\S]*?\});\n/.exec(await read('model-kind.d.ts'))?.[1];
+    const kinds = [...(kindType ?? '').matchAll(/type: "([a-z-]+)"/g)].map((match) => ({ type: match[1]!, preset: 'p' }) as RouterModelKind);
+    expect(kinds.map((kind) => kind.type).sort()).toEqual(['cache', 'models-dir', 'preset', 'preset-draft', 'preset-repo', 'unknown']);
+    expect(kinds.map(routerModelRank)).toEqual(kinds.map(pi.llamaModelRank));
   });
 
   it('reads load stages in the shape pi reads them, which llama.cpp also puts in the listing\'s status', async () => {

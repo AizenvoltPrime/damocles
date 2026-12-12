@@ -820,7 +820,7 @@ export class PiStreamAdapter {
         this._answered.add(event.toolCallId);
         this.onToolEnd(session, event.toolCallId, event.toolName, event.result, event.isError, event.durationMs);
         break;
-      // pi emits it after every error stop (`agent-loop.js:146-157`, `agent.js:380-382` in pi-agent-core 1.8.0).
+      // pi emits it after every error stop (`agent-loop.js:146-157`, `agent.js:380-382` in pi-agent-core 1.10.0).
       case 'turn_end':
         this.decideErrorStop(session);
         break;
@@ -1123,7 +1123,7 @@ export class PiStreamAdapter {
       if (!this.deps.notices().cacheMisses) return;
       // Parity with pi's TUI: the notice is shown only for a cleanly-completed turn. An aborted or
       // provider-errored turn can carry partial usage that looks like a cache miss, so gate it out
-      // (interactive-mode.ts:3818-3837 live / :4348 resume both skip the `aborted`/`error` branch).
+      // (modes/interactive/interactive-mode.js:3077-3097 live and :3488-3492 resume in pi-coding-agent 1.10.0 both skip `aborted` and `error`).
       // `'pending'` is pi's initial value for an unresolved streaming message; `message_end` carries a
       // resolved reason so it should never appear here, but the guard is a DENYLIST — an unresolved
       // message's partial usage would otherwise read as a miss and surface a false notice.
@@ -1274,7 +1274,7 @@ export class PiStreamAdapter {
   /**
    * Decide an error stop no Stop preceded, from the record a reload reads: `registerWindDownErrorRecord` names it at
    * its `turn_end` boundary when the run was aborted then, whoever aborted it, and pi commits that record before this
-   * `turn_end` (`agent-session.js:586`, `:707-712` in pi-coding-agent 1.8.0). A named stop is the abort's wind-down,
+   * `turn_end` (`agent-session.js:586`, `:707-712` in pi-coding-agent 1.10.0). A named stop is the abort's wind-down,
    * handled as an aborted stop; any other is a failure.
    */
   private decideErrorStop(session: AgentSession): void {

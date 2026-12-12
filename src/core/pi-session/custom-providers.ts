@@ -189,7 +189,7 @@ async function sweepLegacyKey(deps: SyncCustomProvidersDeps, def: KeyedProviderD
     try {
       await deps.modelRuntime.logout(def.provider, authOptions);
     } catch (err) {
-      // pi commits the logout before the snapshot sync this error wraps (model-runtime.js:404-437).
+      // pi commits the logout before the snapshot sync this error wraps (model-runtime.js:598-602, :408-427).
       if (!isCredentialSyncError(err)) throw err;
       log('[custom-providers] the plain-text %s key is removed, but pi could not resynchronize its model snapshot: %s', def.provider, describeAuthError(err));
     }
@@ -374,7 +374,7 @@ export async function syncCustomProviders(deps: SyncCustomProvidersDeps): Promis
       markChanged(def.provider);
     } catch (err) {
       // pi commits the runtime key, or its removal, before the snapshot sync, and wraps every failure of that sync, an
-      // abort included, as this error (model-runtime.js:404-437). So the key is live even when the signal fired: it
+      // abort included, as this error (model-runtime.js:408-441). So the key is live even when the signal fired: it
       // must be cached, or billing would follow a key pi no longer sends.
       const committed = isCredentialSyncError(err);
       if (committed && wanted && key) {

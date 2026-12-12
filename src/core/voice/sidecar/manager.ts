@@ -9,6 +9,8 @@ import WebSocket from "ws";
 import type { RawData } from "ws";
 import { log } from "../../logger";
 import { processLauncher, withSpawnLock, type LaunchedProcess, type OutputStream, type ProcessExit } from "../../process-launcher";
+// imported directly, so the process-launcher facade does not load process-table into every importer
+import { signalGroupsSync, trackGroup, type TrackedGroup } from "../../process-launcher/group-anchor";
 import { windowsSystemTool } from "../../system-tools";
 import { HealthMonitor } from "./health";
 import { acquireSidecarLock } from "./lockfile";
@@ -151,6 +153,8 @@ export class VoiceSidecarManager extends EventEmitter<ManagerEvents> {
   private cfg: ManagerConfig;
   private child: LaunchedProcess | null = null;
   private childPid = -1;
+  // POSIX: the process group of each sidecar whose output has not closed
+  private readonly childGroups = new Set<TrackedGroup>();
   private ws: WebSocket | null = null;
   private spawnInfo: SpawnResult | null = null;
   private lockHandle: AcquireResult | null = null;
@@ -294,35 +298,38 @@ export class VoiceSidecarManager extends EventEmitter<ManagerEvents> {
    */
   killChildSync(): void {
     const child = this.child;
+    // The launcher worker terminates the sidecar's job while this thread runs the synchronous kill, if the process lives on.
+    child?.kill({ tree: true, signal: "SIGKILL" });
+    if (process.platform !== "win32") {
+      // Each sidecar leads its own process group (spawn.ts), so the group signal reaches its workers too.
+      // eslint-disable-next-line damocles/no-sync -- VS Code's deactivate does not await, so its table read cannot wait
+      signalGroupsSync(this.childGroups, "SIGKILL");
+      return;
+    }
     if (child === null) return;
     const pid = this.childPid;
-    // The launcher worker terminates the sidecar's job while this thread runs the synchronous kill, if the process lives on.
-    child.kill({ tree: true, signal: "SIGKILL" });
-    if (process.platform === "win32") {
-      try {
-        // spawnSync reports a missing taskkill through `error` and a failed one through `status`, so
-        // a catch alone sees neither.
-        // eslint-disable-next-line damocles/no-sync -- VS Code's deactivate does not await, so an async kill never runs
-        const result = withSpawnLock(() => spawnSync(windowsSystemTool("taskkill"), ["/F", "/T", "/PID", String(pid)], {
-          stdio: ["ignore", "ignore", "pipe"],
-          encoding: "utf8",
-          windowsHide: true,
-        }));
-        if (result.error === undefined && result.status === 0) return;
-        log(
-          "[VoiceSidecar] killChildSync taskkill failed for pid %d: error=%O status=%s stderr=%s",
-          pid,
-          result.error,
-          result.status,
-          (result.stderr ?? "").trim(),
-        );
-      } catch (err) {
-        log("[VoiceSidecar] killChildSync taskkill failed:", err);
-      }
+    try {
+      // spawnSync reports a missing taskkill through `error` and a failed one through `status`, so
+      // a catch alone sees neither.
+      // eslint-disable-next-line damocles/no-sync -- VS Code's deactivate does not await, so an async kill never runs
+      const result = withSpawnLock(() => spawnSync(windowsSystemTool("taskkill"), ["/F", "/T", "/PID", String(pid)], {
+        stdio: ["ignore", "ignore", "pipe"],
+        encoding: "utf8",
+        windowsHide: true,
+      }));
+      if (result.error === undefined && result.status === 0) return;
+      log(
+        "[VoiceSidecar] killChildSync taskkill failed for pid %d: error=%O status=%s stderr=%s",
+        pid,
+        result.error,
+        result.status,
+        (result.stderr ?? "").trim(),
+      );
+    } catch (err) {
+      log("[VoiceSidecar] killChildSync taskkill failed:", err);
     }
     try {
-      // On POSIX the sidecar leads its own process group (spawn.ts), so the negative pid reaches its workers too.
-      process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL");
+      process.kill(pid, "SIGKILL");
     } catch (err) {
       log("[VoiceSidecar] killChildSync SIGKILL failed:", err);
     }
@@ -399,6 +406,13 @@ export class VoiceSidecarManager extends EventEmitter<ManagerEvents> {
     this.spawnInfo = spawn;
     this.child = spawn.child;
     this.childPid = spawn.pid;
+    if (process.platform !== "win32") {
+      const group = trackGroup(spawn.child, spawn.pid);
+      this.childGroups.add(group);
+      // Not at the exit: workers of the sidecar can outlive it in its group.
+      const forget = (): void => void this.childGroups.delete(group);
+      spawn.child.closed.then(forget, forget);
+    }
     this.attachStdio(spawn.child);
     this.attachExitHandler(spawn.child);
 

@@ -1,20 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
-import {
-  darwinProbe,
-  killGroupWithSigkill,
-  linuxProbe,
-  parseDarwinRow,
-  readLinuxEntry,
-  sweep,
-  type GroupAnchors,
-  type ProcessProbe,
-} from '../shell-sentinel';
+import { darwinProbe, linuxProbe, parseDarwinRow, readLinuxEntry, type ProcessProbe } from '../process-table';
+import { killGroupWithSigkill, sweep, type GroupAnchors } from '../shell-sentinel';
 
 // The probes are the two things in the sentinel that talk to the kernel, so both reads are faked here.
 vi.mock('node:fs', () => ({ readFileSync: vi.fn(), readdirSync: vi.fn() }));
-vi.mock('node:child_process', () => ({ execFileSync: vi.fn() }));
+vi.mock('node:child_process', () => ({ execFile: vi.fn(), execFileSync: vi.fn() }));
 
 const readFileMock = vi.mocked(readFileSync);
 const readdirMock = vi.mocked(readdirSync);

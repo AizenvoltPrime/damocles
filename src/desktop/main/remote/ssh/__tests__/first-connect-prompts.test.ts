@@ -59,6 +59,7 @@ function passwordOnlyHost(password: string) {
         exited,
         closed: exited.then(() => undefined),
         leftRunning: exited.then(() => false),
+        exitAnchors: exited.then(() => []),
         kill: () => exit(255),
       };
     },

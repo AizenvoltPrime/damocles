@@ -1,21 +1,33 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
-import { CircleAlert, CircleCheck, Info, LoaderCircle, Plus } from 'lucide-vue-next';
+import { ArrowUp, CircleAlert, CircleCheck, Info, LoaderCircle, Plus } from 'lucide-vue-next';
 import { useLocalizedText, type ViewText } from '@/composables/useLocalizedText';
 
+/** The row's action: an Add to <host>, or an Update of the host, which is only ever busy or failed. */
 export type HostAddState = { state: 'busy' } | { state: 'added'; host: string } | { state: 'failed'; error: ViewText };
+
+/**
+ * add-to-host: core's `Not on <host> yet` and `Add to <host>`. needs-update: core's `Needs a newer Damocles on <host>`, and Update
+ * where the overlay can run it; label names the host for a screen reader.
+ */
+export interface HostAddReason {
+  kind: 'add-to-host' | 'needs-update';
+  text: string;
+  action?: string | undefined;
+  label?: string | undefined;
+}
 
 defineProps<{
   /** This computer's extra and changed model ids of the built-in provider, which Add to <host> copies. */
   models: readonly string[];
-  /** Core's `Not on <host> yet` and `Add to <host>`; absent once the host reports the entry present. */
-  reason?: { text: string; action: string } | undefined;
+  /** Absent once the host reports the entry present. */
+  reason?: HostAddReason | undefined;
   add?: HostAddState | undefined;
-  /** The host is not connected now, so the add would fail. */
+  /** The host is not connected now, so the action would fail. */
   disabled: boolean;
 }>();
 
-const emit = defineEmits<{ (e: 'add'): void }>();
+const emit = defineEmits<{ (e: 'act'): void }>();
 
 const { t } = useI18n();
 const { vt } = useLocalizedText();
@@ -55,21 +67,24 @@ const { vt } = useLocalizedText();
       <span
         v-else-if="reason"
         class="flex items-center gap-1.5 text-(--d-warning-text)"
+        :data-reason="reason.kind"
         data-testid="host-add-reason"
       >
-        <Info
+        <component
+          :is="reason.kind === 'needs-update' ? ArrowUp : Info"
           class="size-3.5 flex-none"
           aria-hidden="true"
         />{{ reason.text }}
       </span>
     </span>
     <button
-      v-if="reason && add?.state !== 'added'"
+      v-if="reason?.action && add?.state !== 'added'"
       type="button"
       class="sm-button h-6 flex-none px-2 text-11.5"
+      :aria-label="reason.label"
       :aria-disabled="add?.state === 'busy' || disabled ? 'true' : undefined"
-      data-testid="host-add-button"
-      @click="add?.state === 'busy' || disabled || emit('add')"
+      :data-testid="reason.kind === 'needs-update' ? 'host-add-update' : 'host-add-button'"
+      @click="add?.state === 'busy' || disabled || emit('act')"
     >
       <LoaderCircle
         v-if="add?.state === 'busy'"
@@ -77,7 +92,7 @@ const { vt } = useLocalizedText();
         aria-hidden="true"
       />
       <Plus
-        v-else
+        v-else-if="reason.kind === 'add-to-host'"
         class="size-3"
         aria-hidden="true"
       />{{ reason.action }}

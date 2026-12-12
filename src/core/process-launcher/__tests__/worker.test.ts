@@ -72,4 +72,41 @@ describe('a launcher worker', { timeout: SPAWN_TEST_TIMEOUT_MS * 2 }, () => {
     if (process.platform === 'win32') expect(killProcessTree).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(find('close', 1)).toBeDefined(), { timeout: SPAWN_TEST_TIMEOUT_MS });
   });
+
+  it.skipIf(process.platform === 'win32')('signals a group after its leader exited only while a process read in it at the exit still runs in it', async () => {
+    // Exits at once, leaving a child holding its output: in a session of its own (setsid) with ESCAPED, else in the group.
+    const leaving = (escaped: boolean): string =>
+      `const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'ignore'], detached: ${escaped} }); c.unref(); process.stdout.write(String(c.pid));`;
+    const kill = vi.spyOn(process, 'kill');
+    const { handle, find, events } = host();
+    const groupSignals = (id: number): unknown[][] => kill.mock.calls.filter(([pid]) => pid === -find('spawned', id)!.pid);
+    const holderOf = async (id: number): Promise<number> => {
+      await vi.waitFor(() => expect(find('exit', id)).toBeDefined(), { timeout: SPAWN_TEST_TIMEOUT_MS });
+      const output = events.flatMap((event) => (event.type === 'data' && event.id === id ? [Buffer.from(event.chunk)] : []));
+      const holder = Number(Buffer.concat(output).toString());
+      pids.push(holder);
+      return holder;
+    };
+    try {
+      handle({ type: 'spawn', id: 1, spec: { ...node(leaving(true)), endsTreeAtClose: true } });
+      handle({ type: 'spawn', id: 2, spec: { ...node(leaving(true)), endsTreeAtClose: true } });
+      handle({ type: 'spawn', id: 3, spec: { ...node(leaving(false)), endsTreeAtClose: true } });
+      const [escapedAtClose, escapedAtKill] = [await holderOf(1), await holderOf(2)];
+      await holderOf(3);
+
+      handle({ type: 'kill', id: 2, tree: true, signal: 'SIGTERM' });
+      handle({ type: 'kill', id: 3, tree: true, signal: 'SIGTERM' });
+      // the member still in group 3 proves it, and its kill was asked after group 2's
+      await vi.waitFor(() => expect(groupSignals(3)).toEqual([[-find('spawned', 3)!.pid, 'SIGTERM']]), { timeout: SPAWN_TEST_TIMEOUT_MS });
+      expect(groupSignals(2)).toEqual([]);
+
+      process.kill(escapedAtClose, 'SIGKILL');
+      process.kill(escapedAtKill, 'SIGKILL');
+      await vi.waitFor(() => expect([find('close', 1), find('close', 2), find('close', 3)].every(Boolean)).toBe(true), { timeout: SPAWN_TEST_TIMEOUT_MS });
+      expect(groupSignals(1)).toEqual([]);
+      expect(groupSignals(2)).toEqual([]);
+    } finally {
+      kill.mockRestore();
+    }
+  });
 });

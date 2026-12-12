@@ -155,6 +155,52 @@ describe('the process launcher pool', { timeout: SPAWN_TEST_TIMEOUT_MS * 2 }, ()
     }
   });
 
+  it('settles closed at a kill with closeOutput though a descendant no kill reaches still holds the output', async () => {
+    // Detached, since libuv's own job on Windows kills a non-detached child when its node parent exits.
+    const holder = `const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true }); c.unref(); process.stdout.write(String(c.pid));`;
+    const child = pool().launch({ ...node(holder), detached: process.platform !== 'win32' });
+    const out = collect(child);
+    await child.exited;
+    await vi.waitFor(() => expect(out.text()).toMatch(/^\d+$/), { timeout: SPAWN_TEST_TIMEOUT_MS });
+    const grandchild = Number(out.text());
+    try {
+      let closed = false;
+      void child.closed.then(() => {
+        closed = true;
+      }, () => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(closed).toBe(false);
+
+      child.kill({ closeOutput: true });
+
+      await vi.waitFor(() => expect(closed).toBe(true), { timeout: SPAWN_TEST_TIMEOUT_MS });
+      expect(alive(grandchild)).toBe(true);
+    } finally {
+      signalIfRunning(grandchild, 'SIGKILL');
+    }
+  });
+
+  it('ends what a process left running when its output closes, only for a start with endsTreeAtClose', async () => {
+    // Off its output, so the process closes at its exit; detached on Windows, where libuv's own job would end it.
+    const leaving = `const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: process.platform === 'win32' }); c.unref(); process.stdout.write(String(c.pid));`;
+    const launcher = pool();
+    const start = async (endsTreeAtClose: boolean): Promise<number> => {
+      const child = launcher.launch({ ...node(leaving), detached: process.platform !== 'win32', ...(endsTreeAtClose ? { endsTreeAtClose } : {}) });
+      const out = collect(child);
+      await child.closed;
+      expect(out.text()).toMatch(/^\d+$/);
+      return Number(out.text());
+    };
+    const ended = await start(true);
+    const kept = await start(false);
+    try {
+      await vi.waitFor(() => expect(alive(ended)).toBe(false), { timeout: SPAWN_TEST_TIMEOUT_MS });
+      expect(alive(kept)).toBe(true);
+    } finally {
+      for (const pid of [ended, kept]) signalIfRunning(pid, 'SIGKILL');
+    }
+  });
+
   it('settles a write once it reached stdin, and rejects one the process can no longer read', async () => {
     // exits at once, leaving a child that holds its output, so the process stays open past its exit
     const leaving = `const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: ['ignore', 'inherit', 'ignore'], detached: process.platform === 'win32' }); c.unref(); process.stdout.write(String(c.pid)); process.stdin.once('data', () => process.exit(0));`;

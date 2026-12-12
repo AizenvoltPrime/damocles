@@ -545,11 +545,11 @@ describe('the assembled system prompt — Claude 5-gen context-engineering pass'
          - OS Version: Ubuntu 24.04
         </damocles_environment>
 
-        <damocles_model>
+        <model>
         You are powered by the model named Opus 5.5. The exact model ID is claude-opus-5-5.
         Assistant knowledge cutoff is June 2026.
         The user can switch this chat's model at any time, so earlier replies in this conversation may have come from another model.
-        </damocles_model>
+        </model>
 
         <damocles_tone>
         Keep outputs reasonably concise.
@@ -727,11 +727,11 @@ describe('the assembled system prompt — Claude 5-gen context-engineering pass'
          - OS Version: Ubuntu 24.04
         </damocles_environment>
 
-        <damocles_model>
+        <model>
         You are powered by the model named Opus 5.5. The exact model ID is claude-opus-5-5.
         Assistant knowledge cutoff is June 2026.
         The user can switch this chat's model at any time, so earlier replies in this conversation may have come from another model.
-        </damocles_model>
+        </model>
 
         <damocles_tone>
         Keep outputs reasonably concise.
@@ -853,11 +853,11 @@ describe('the assembled system prompt — Claude 5-gen context-engineering pass'
     });
   });
 
-  describe('with GPT-6.2 Astra selected', () => {
-    const prompt = fullPrompt({ ...baseOptions, model: 'gpt-6.2-astra', compassEnabled: false });
+  describe('with GPT-6.3 Astra selected', () => {
+    const prompt = fullPrompt({ ...baseOptions, model: 'gpt-6.3-astra', compassEnabled: false });
 
-    it('reports the GPT-6.2 Astra identity and May 2026 cutoff', () => {
-      expect(prompt).toContain('You are powered by the model named GPT-6.2 Astra. The exact model ID is gpt-6.2-astra.');
+    it('reports the GPT-6.3 Astra identity and May 2026 cutoff', () => {
+      expect(prompt).toContain('You are powered by the model named GPT-6.3 Astra. The exact model ID is gpt-6.3-astra.');
       expect(prompt).toContain('Assistant knowledge cutoff is May 2026.');
     });
 
@@ -898,8 +898,9 @@ describe('the assembled system prompt — Claude 5-gen context-engineering pass'
   });
 
   // Same reason as the retired Opus ids: these only migrate where `migrateLegacyModelValue` runs.
-  describe('with a retired Sonnet 5, GPT-6 Sol, GPT-6.1 Sol or GPT-6 Astra id', () => {
+  describe('with a retired Sonnet 5, GPT-6 Sol, GPT-6.1 Sol, GPT-6 Astra or GPT-6.2 Astra id', () => {
     it.each([
+      ['gpt-6.2-astra', 'GPT-6.2 Astra', 'May 2026'],
       ['claude-sonnet-5', 'Sonnet 5', 'January 2026'],
       ['gpt-6-sol', 'GPT-6 Sol', 'April 2026'],
       ['gpt-6.1-sol', 'GPT-6.1 Sol', 'April 2026'],
@@ -952,6 +953,25 @@ describe('buildModelSection over the catalog', () => {
     expect(prompt).toContain(`Assistant knowledge cutoff is ${cutoff}.`);
     expect(prompt).not.toContain(retired);
     expect(prompt).not.toMatch(/named Opus 5\b(?!\.)/);
+  });
+
+  it('names earlier replies of retired GPT-6.2 Astra on OpenAI, and Copilot\'s GPT-6.2 Astra by its own entry', () => {
+    expect(buildModelSection('gpt-6.3-astra', ['gpt-6.2-astra', 'github-copilot/gpt-6.2-astra']).split('\n')[2]).toBe(
+      "The user can switch this chat's model at any time. Before the latest switch, replies in this conversation came from GPT-6.2 Astra (gpt-6.2-astra), then GPT-6.2 Astra (gpt-6.2-astra); replies since then are yours.",
+    );
+  });
+
+  it('names earlier replies of a retired Copilot Gemini model, which has no cutoff', () => {
+    // `earlierModelRuns` gives a reply outside the catalog as pi's bare model id.
+    expect(buildModelSection('github-copilot/gemini-4-carbon', ['gemini-4-argon', 'gemini-3.8-flash']).split('\n')).toEqual([
+      'You are powered by the model named Gemini 4 Carbon. The exact model ID is gemini-4-carbon.',
+      "The user can switch this chat's model at any time. Before the latest switch, replies in this conversation came from Gemini 4 Argon (gemini-4-argon), then Gemini 3.8 Flash (gemini-3.8-flash); replies since then are yours.",
+    ]);
+    expect(buildModelSection('github-copilot/gemini-4-argon', []).split('\n')).toEqual([
+      'You are powered by the model named Gemini 4 Argon. The exact model ID is github-copilot/gemini-4-argon.',
+      MODEL_SWITCH_NOTE,
+    ]);
+    expect(buildModelSection('github-copilot/gemini-4-argon', [])).not.toContain('knowledge cutoff');
   });
 
   it('names an id outside the catalog only by its id', () => {

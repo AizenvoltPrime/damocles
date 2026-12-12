@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { LaunchedProcess, ProcessExit } from "../../../process-launcher";
+import type { MemberAnchor } from "../../../pi-session/tools/process-table";
 import type { SpawnOptions, SpawnResult } from "../spawn";
 import type { ManagerConfig, CpuFallbackEvent } from "../manager";
 
@@ -9,11 +10,13 @@ class FakeChild implements LaunchedProcess {
   readonly exited: Promise<ProcessExit>;
   readonly closed: Promise<void>;
   readonly leftRunning: Promise<boolean>;
+  readonly exitAnchors: Promise<readonly MemberAnchor[]>;
   private finish!: (exit: ProcessExit) => void;
   constructor() {
     this.exited = new Promise((resolve) => (this.finish = resolve));
     this.closed = this.exited.then(() => undefined);
     this.leftRunning = this.closed.then(() => false);
+    this.exitAnchors = this.closed.then(() => []);
   }
   pauseOutput(): void {}
   resumeOutput(): void {}

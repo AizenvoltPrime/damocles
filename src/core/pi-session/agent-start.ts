@@ -180,8 +180,8 @@ export interface DamoclesPromptSections {
  * the `/context` preview/estimate: the constant preamble, then one named section per runtime input, so
  * changing one input repatches only its own section. pi re-sends every changed section in full as a
  * mid-conversation system message, so no input may reach the preamble.
- * `project_context` and `skills` reuse pi's own section names, which makes the Damocles entry overwrite
- * pi's natively built one instead of the prompt carrying that content twice.
+ * `project_context`, `skills` and `model` reuse pi's own section names, which makes the Damocles entry overwrite
+ * pi's natively built one in pi's slot instead of the prompt carrying that content twice.
  */
 export function assembleDamoclesSystemPrompt(i: DamoclesSystemPromptInputs): DamoclesPromptSections {
   const sections: Record<string, string> = {};
@@ -213,6 +213,7 @@ export function assembleDamoclesSystemPrompt(i: DamoclesSystemPromptInputs): Dam
   if (skills) sections['skills'] = skills;
   // Kept at the end so the model reads cwd and platform closest to its first tool call.
   sections[ENVIRONMENT_SECTION] = buildEnvironmentSection(i.env);
+  // pi renders this one in its own slot, before `cwd`, whatever its position here.
   sections[MODEL_SECTION] = buildModelSection(i.env.model, i.earlierModels, i.env.userModels);
   if (i.env.thinkingDisabled) sections['damocles_output_form'] = THINKING_OFF_SECTION;
   // Inserted last so it stays the final section of the assembled prompt.
@@ -224,8 +225,8 @@ export function assembleDamoclesSystemPrompt(i: DamoclesSystemPromptInputs): Dam
  *  wrapped in a tag of its own name, joined by a blank line). Two pieces of the live prompt are pi's
  *  own and absent here: the `cwd` section pi always emits, and the `addendum` section it emits for a
  *  loader append-prompt, so the `/context` estimate under-counts by both. Order differs too: pi holds
- *  `project_context` and `skills` in their native slots ahead of `cwd` and appends the other keys after
- *  it, while this renders the map in insertion order. */
+ *  `project_context`, `skills` and `model` in their native slots ahead of `cwd` and appends the other keys
+ *  after it, while this renders the map in insertion order. */
 export function renderSections(p: DamoclesPromptSections): string {
   const parts = [p.preamble, ...Object.entries(p.sections).map(([name, content]) => `<${name}>\n${content}\n</${name}>`)];
   return parts.filter((part) => part.length > 0).join('\n\n');

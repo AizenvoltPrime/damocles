@@ -5,7 +5,7 @@ import { l } from "../../../l10n";
 const NETWORK_ERROR_CODES: ReadonlySet<unknown> = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH"]);
 
 // pi's own phrases, matched only at the start of its text before any punctuation, so a provider body quoted after
-// pi's ": " or "(" never classifies (device-code.js:2-3, xai.js:149,152, kimi-coding.js:142,145, meta.js:106,108 in pi-ai 1.8.0).
+// pi's ": " or "(" never classifies (device-code.js:2-3, xai.js:149,152, kimi-coding.js:142,145, meta.js:106,108 in pi-ai 1.10.0).
 const PI_EXPIRED = /^(?:Device flow timed out\b|[\w ]*\bdevice (?:code|authorization) expired\b)/;
 const PI_DENIED = /^[\w ]*\b(?:authorization|login) was denied\b/;
 // pi's whole text for a pasted link or code it refuses (anthropic.js:159,197, openai-chatgpt.js:38, openai-codex.js:304).

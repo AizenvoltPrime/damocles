@@ -57,7 +57,7 @@ describe('GitHub Copilot Gemini reasoning effort on the wire', () => {
     expect(bodies[0]!['reasoning_effort']).toBe(level);
   });
 
-  it('covers both Copilot Gemini entries', () => {
-    expect(geminis.map((m) => m.piModelId)).toEqual(['gemini-4-argon', 'gemini-3.8-flash']);
+  it('covers every Copilot Gemini entry', () => {
+    expect(geminis.map((m) => m.piModelId)).toEqual(['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen']);
   });
 });

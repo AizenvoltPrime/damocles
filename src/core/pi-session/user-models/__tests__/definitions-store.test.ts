@@ -7,7 +7,8 @@ import type { UserModelProviderDraft } from '../../../../shared/user-models';
 import { englishText } from '../../../../shared/localized-text';
 import { installFakePlatform } from '../../../../__mocks__/fake-platform';
 import { installLogSink } from '../../../logger';
-import { UserModelsStore, modelsTextDigest } from '../definitions-store';
+import { UserModelsStore, modelsTextDigest, routerModelsToWrite } from '../definitions-store';
+import type { DiscoveredRouterModel } from '../llama-routers';
 
 // Every config write, in order, with its options; `before` runs ahead of a write, as another process's write would land.
 const writes = vi.hoisted(() => ({ calls: [] as { file: string; options: { fileMode?: number } | undefined }[], before: undefined as ((file: string) => void) | undefined }));
@@ -706,9 +707,115 @@ describe('a router\'s discovery that changes nothing', () => {
     fs.writeFileSync(modelsPath(dir), text);
     fs.writeFileSync(sidecarPath(dir), JSON.stringify({ providers: { home: { ...ROUTER_ENTRY, baseUrlAtWrite: 'http://127.0.0.1:9090/v1' } } }));
     const models = store(dir);
-    await models.setRouterModels('home', [{ id: 'qwen', name: 'qwen', image: false }], 'http://127.0.0.1:8080');
+    await models.setRouterModels('home', [{ id: 'qwen', name: 'qwen', image: false, kind: { type: 'cache' } }], 'http://127.0.0.1:8080');
     expect(fs.readFileSync(modelsPath(dir), 'utf8')).toBe(text);
+    expect((readJson(sidecarPath(dir)) as { providers: { home: object } }).providers.home).not.toHaveProperty('routerKinds');
     await models.setRouterModels('home', [{ id: 'qwen', name: 'qwen', image: false }], 'http://127.0.0.1:9090');
     expect(readJson(modelsPath(dir))).toMatchObject({ providers: { home: { models: [{ id: 'qwen' }] } } });
+  });
+
+  it('keeps each model\'s kind in the router\'s sidecar entry, and writes neither file when a load or an unload changes no kind', async () => {
+    const dir = agentDir();
+    fs.writeFileSync(modelsPath(dir), JSON.stringify({ providers: { home: { baseUrl: 'http://127.0.0.1:8080/v1', api: 'openai-completions', models: [] } } }));
+    fs.writeFileSync(sidecarPath(dir), JSON.stringify({ providers: { home: { ...ROUTER_ENTRY, future: 1 } } }));
+    const models = store(dir);
+    const discovered: DiscoveredRouterModel[] = [
+      { id: 'gemma', name: 'gemma', image: false, kind: { type: 'preset' } },
+      { id: 'g/gemma-GGUF:Q8_0', name: 'gemma', image: false, kind: { type: 'preset-repo', preset: 'gemma' } },
+    ];
+    const kinds = { gemma: { type: 'preset' }, 'g/gemma-GGUF:Q8_0': { type: 'preset-repo', preset: 'gemma' } };
+    const applied = await models.setRouterModels('home', discovered, 'http://127.0.0.1:8080');
+    expect(applied.sidecar?.providers['home']?.routerKinds).toEqual(kinds);
+    expect(readJson(sidecarPath(dir))).toMatchObject({ providers: { home: { future: 1, routerKinds: kinds } } });
+    const written = fs.readFileSync(modelsPath(dir), 'utf8');
+
+    // a load or an unload reaches the store as the same discovery: states are not written
+    writes.calls = [];
+    await models.setRouterModels('home', discovered, 'http://127.0.0.1:8080');
+    expect(writes.calls.filter((call) => call.file === sidecarPath(dir))).toEqual([]);
+    expect(fs.readFileSync(modelsPath(dir), 'utf8')).toBe(written);
+
+    await models.setRouterModels('home', [{ ...discovered[1]!, kind: { type: 'cache' } }], 'http://127.0.0.1:8080');
+    expect(readJson(sidecarPath(dir))).toMatchObject({ providers: { home: { routerKinds: { 'g/gemma-GGUF:Q8_0': { type: 'cache' } } } } });
+    expect(Object.keys((readJson(sidecarPath(dir)) as { providers: { home: { routerKinds: object } } }).providers.home.routerKinds)).toEqual(['g/gemma-GGUF:Q8_0']);
+  });
+
+  it('keeps a stored kind a newer version wrote that this one cannot read, and writes nothing for an unchanged discovery', async () => {
+    const dir = agentDir();
+    fs.writeFileSync(modelsPath(dir), JSON.stringify({ providers: { home: { baseUrl: 'http://127.0.0.1:8080/v1', api: 'openai-completions', models: [{ id: 'a', name: 'a', input: ['text'] }, { id: 'b', name: 'b', input: ['text'] }] } } }));
+    const tomorrow = { type: 'tomorrow', preset: 'x', extra: 1 };
+    fs.writeFileSync(sidecarPath(dir), JSON.stringify({ providers: { home: { ...ROUTER_ENTRY, routerKinds: { a: tomorrow, b: { type: 'cache' } } } } }));
+    const models = store(dir);
+    const discovered: DiscoveredRouterModel[] = [{ id: 'a', name: 'a', image: false, kind: { type: 'cache' } }, { id: 'b', name: 'b', image: false, kind: { type: 'cache' } }];
+    await models.setRouterModels('home', discovered, 'http://127.0.0.1:8080');
+    expect(writes.calls.filter((call) => call.file === sidecarPath(dir))).toEqual([]);
+
+    await models.setRouterModels('home', [discovered[0]!, { ...discovered[1]!, kind: { type: 'preset' } }], 'http://127.0.0.1:8080');
+    expect((readJson(sidecarPath(dir)) as { providers: { home: { routerKinds: object } } }).providers.home.routerKinds).toEqual({ a: tomorrow, b: { type: 'preset' } });
+  });
+
+  it('reads only the kinds it knows from the sidecar', async () => {
+    const dir = agentDir();
+    fs.writeFileSync(modelsPath(dir), JSON.stringify({ providers: { home: { baseUrl: 'http://127.0.0.1:8080/v1', api: 'openai-completions', models: [{ id: 'a' }] } } }));
+    const routerKinds = { a: { type: 'preset' }, b: { type: 'preset-repo' }, c: 'cache', d: { type: 'tomorrow' }, e: { type: 'preset-draft', preset: 'a' }, f: { type: 'preset-repo', preset: 7 } };
+    fs.writeFileSync(sidecarPath(dir), JSON.stringify({ providers: { home: { ...ROUTER_ENTRY, routerKinds } } }));
+    const applied = await store(dir).applyModelsFile();
+    expect(applied.sidecar?.providers['home']?.routerKinds).toEqual({ a: { type: 'preset' }, e: { type: 'preset-draft', preset: 'a' } });
+  });
+
+  it('brings an entry an earlier version wrote up to the levels its template reports, then rewrites nothing on a reload', async () => {
+    const dir = agentDir();
+    const earlier = { id: 'qwen', name: 'qwen', input: ['text'], contextWindow: 8192, reasoning: true, thinkingLevelMap: SWITCH_MAP, compat: { thinkingFormat: 'qwen-chat-template' } };
+    fs.writeFileSync(modelsPath(dir), JSON.stringify({ providers: { home: { baseUrl: 'http://127.0.0.1:8080/v1', api: 'openai-completions', models: [earlier] } } }, null, 2));
+    fs.writeFileSync(sidecarPath(dir), JSON.stringify({ providers: { home: ROUTER_ENTRY } }));
+    const models = store(dir);
+    const discovered = [{ id: 'qwen', name: 'qwen', context: 8192, image: false, thinking: QWEN_LEVELS }];
+    const applied = await models.setRouterModels('home', discovered, 'http://127.0.0.1:8080');
+    expect(applied.fileError).toBeUndefined();
+    expect(readModels(dir).providers['home']!['models']).toEqual([{ ...earlier, thinkingLevelMap: QWEN_MAP, compat: QWEN_COMPAT }]);
+    const written = fs.readFileSync(modelsPath(dir), 'utf8');
+    await models.setRouterModels('home', discovered, 'http://127.0.0.1:8080');
+    // the model unloaded since: what its load found stays
+    await models.setRouterModels('home', [{ id: 'qwen', name: 'qwen', context: 8192, image: false }], 'http://127.0.0.1:8080');
+    expect(fs.readFileSync(modelsPath(dir), 'utf8')).toBe(written);
+  });
+});
+
+const SWITCH_MAP = { off: 'off', minimal: null, low: null, medium: 'medium', high: null, xhigh: null };
+const QWEN_LEVELS = { kind: 'levels' as const, levels: ['low' as const, 'medium' as const, 'xhigh' as const], none: false };
+const QWEN_MAP = { minimal: null, low: 'low', medium: 'medium', high: null, xhigh: 'xhigh', max: null };
+const EFFORT_KWARGS = { enable_thinking: { $var: 'thinking.enabled' }, reasoning_effort: { $var: 'thinking.effort' } };
+const QWEN_COMPAT = { supportsReasoningEffort: false, thinkingFormat: 'chat-template', chatTemplateKwargs: EFFORT_KWARGS };
+
+describe('routerModelsToWrite', () => {
+  const model = (thinking?: DiscoveredRouterModel['thinking']): DiscoveredRouterModel => ({ id: 'm', name: 'm', image: false, ...(thinking ? { thinking } : {}) });
+
+  it('writes the levels a template reports with their kwargs, off as "none" only when the template lists it', () => {
+    expect(routerModelsToWrite([], [model(QWEN_LEVELS)])).toEqual([{ id: 'm', name: 'm', input: ['text'], reasoning: true, thinkingLevelMap: QWEN_MAP, compat: QWEN_COMPAT }]);
+    const [withNone] = routerModelsToWrite([], [model({ kind: 'levels', levels: ['low', 'high'], none: true })]);
+    expect(withNone!['thinkingLevelMap']).toEqual({ off: 'none', minimal: null, low: 'low', medium: null, high: 'high', xhigh: null, max: null });
+  });
+
+  it('writes the enable_thinking switch, and no thinking for a template without either', () => {
+    expect(routerModelsToWrite([], [model({ kind: 'switch' })])).toEqual([{ id: 'm', name: 'm', input: ['text'], reasoning: true, thinkingLevelMap: SWITCH_MAP, compat: { thinkingFormat: 'qwen-chat-template' } }]);
+    expect(routerModelsToWrite([], [model({ kind: 'none' })])).toEqual([{ id: 'm', name: 'm', input: ['text'], reasoning: false }]);
+  });
+
+  it('takes back only the kwargs a levels entry wrote, so hand-written ones and other compat stay through every change', () => {
+    const handWritten = { id: 'm', name: 'Mine', reasoning: true, thinkingLevelMap: SWITCH_MAP, compat: { supportsDeveloperRole: false, chatTemplateKwargs: { preserve_thinking: true, enable_thinking: true } } };
+    const [levels] = routerModelsToWrite([handWritten], [model(QWEN_LEVELS)]);
+    expect(levels!['compat']).toEqual({ supportsDeveloperRole: false, chatTemplateKwargs: { preserve_thinking: true, ...EFFORT_KWARGS }, supportsReasoningEffort: false, thinkingFormat: 'chat-template' });
+    const [toSwitch] = routerModelsToWrite([levels], [model({ kind: 'switch' })]);
+    expect(toSwitch).toMatchObject({ name: 'Mine', reasoning: true, thinkingLevelMap: SWITCH_MAP });
+    expect(toSwitch!['compat']).toEqual({ supportsDeveloperRole: false, supportsReasoningEffort: false, chatTemplateKwargs: { preserve_thinking: true }, thinkingFormat: 'qwen-chat-template' });
+    const [toNone] = routerModelsToWrite([levels], [model({ kind: 'none' })]);
+    expect(toNone).toEqual({ id: 'm', name: 'Mine', reasoning: false, input: ['text'], compat: { supportsDeveloperRole: false, supportsReasoningEffort: false, chatTemplateKwargs: { preserve_thinking: true } } });
+    const [plain] = routerModelsToWrite([{ id: 'm', name: 'm', reasoning: true, thinkingLevelMap: QWEN_MAP, compat: QWEN_COMPAT }], [model({ kind: 'none' })]);
+    expect(plain).toEqual({ id: 'm', name: 'm', reasoning: false, input: ['text'], compat: { supportsReasoningEffort: false } });
+  });
+
+  it('keeps what an earlier load found for a model not loaded now', () => {
+    const earlier = { id: 'm', name: 'm', input: ['text'], reasoning: true, thinkingLevelMap: QWEN_MAP, compat: QWEN_COMPAT };
+    expect(routerModelsToWrite([earlier], [model()])).toEqual([earlier]);
   });
 });

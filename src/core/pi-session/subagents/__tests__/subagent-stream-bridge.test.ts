@@ -36,7 +36,7 @@ function makeFakeSession(initial: Partial<Totals> = {}, stored: readonly unknown
       return () => {};
     },
     emit: (e) => {
-      // pi appends an entry before it reports it (`agent-session.js:2919-2924`)
+      // pi appends an entry before it reports it (`agent-session.js:2940-2945` in pi-coding-agent 1.10.0)
       const { type: emitted, entry } = e as { type: string; entry?: unknown };
       if (emitted === 'entry_appended') branch.push(entry);
       cb(e);
@@ -68,7 +68,8 @@ function store(session: FakeSession, ...messages: unknown[]): void {
 
 /**
  * Append, as `registerWindDownErrorRecord`'s turn_end draft does, a turn-stopped entry naming `message`'s entry, and
- * emit its `entry_appended`. pi commits the draft before listeners get that `turn_end` (`agent-session.js:586`, `:707-712`).
+ * emit its `entry_appended`. pi commits the draft before listeners get that `turn_end` (`agent-session.js:586`, `:707-712` in
+ * pi-coding-agent 1.10.0).
  */
 function recordWindDown(session: FakeSession, message: unknown): void {
   const persisted = session.branch.find((e) => (e as { message?: unknown }).message === message) as { id: string };
@@ -255,8 +256,9 @@ describe('SubagentStreamBridge streaming', () => {
     ]);
   });
 
-  // pi appends the nested record and emits its entry_appended inside the extension pass (agent-session.js:828, :2919-2924),
-  // before listeners get the tool_execution_end of a call the abort settled at the gate (agent-loop.js:506-510).
+  // pi appends the nested record and emits its entry_appended inside the extension pass (agent-session.js:828, :2940-2945 in
+  // pi-coding-agent 1.10.0), before listeners get the tool_execution_end of a call the abort settled at the gate
+  // (agent-loop.js:506-512 in pi-agent-core 1.10.0).
   it('shows a call the turn-stopped record names as not executed, live and in the sealing snapshot', () => {
     const sent: ExtensionToWebviewMessage[] = [];
     const bridge = makeBridge(sent);
@@ -500,9 +502,9 @@ describe('SubagentStreamBridge model and effort', () => {
 });
 
 /**
- * A failed model call in pi 1.8.0's order: `message_start` (`agent-loop.js:292`), a delta (`agent-loop.js:305`),
- * `message_end` with `stopReason: 'error'` (`agent-loop.js:325`), `turn_end` and `agent_end`
- * (`agent-loop.js:156-157`), the last stamped with `willRetry` by `AgentSession` (`agent-session.js:829`).
+ * A failed model call in pi's order: `message_start` (`agent-loop.js:292` in pi-agent-core 1.10.0), a delta (`:306`),
+ * `message_end` with `stopReason: 'error'` (`:325`), `turn_end` and `agent_end` (`:156-157`), the last stamped with
+ * `willRetry` by `AgentSession` (`agent-session.js:829` in pi-coding-agent 1.10.0).
  */
 function emitFailedCall(session: FakeSession, errorMessage: string, opts: { partial?: string; willRetry: boolean; provider?: string; model?: string }): void {
   session.emit({ type: 'message_start', message: { role: 'assistant' } });
@@ -532,11 +534,11 @@ describe('SubagentStreamBridge provider failures', () => {
 
     emitFailedCall(session, '529 overloaded_error', { partial: 'Let me', willRetry: true });
     const failedId = ofType(sent, 'assistant').at(-1)!.data.message.id;
-    // `_prepareRetry` (`agent-session.js:3233`), then the retried run (`agent-loop.js:73`).
+    // `_prepareRetry` (`agent-session.js:3254` in pi-coding-agent 1.10.0), then the retried run (`agent-loop.js:73` in pi-agent-core 1.10.0).
     session.emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 2000, errorMessage: '529 overloaded_error' });
     session.emit({ type: 'agent_start' });
     emitAnsweredCall(session, 'done');
-    // A successful retry is reported after the retried call's `message_end` (`agent-session.js:856-862`).
+    // A successful retry is reported after the retried call's `message_end` (`agent-session.js:856-862` in pi-coding-agent 1.10.0).
     session.emit({ type: 'auto_retry_end', success: true, attempt: 1 });
     session.emit({ type: 'turn_end' });
     session.emit({ type: 'agent_end', messages: [], willRetry: false });
@@ -634,7 +636,7 @@ describe('SubagentStreamBridge provider failures', () => {
     session.emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 1, delayMs: 2000, errorMessage: '529 first' });
     session.emit({ type: 'agent_start' });
     emitFailedCall(session, '529 second', { partial: 'b', willRetry: false });
-    // pi gives up after the last attempt's agent_end (`agent-session.js:1636-1644`).
+    // pi gives up after the last attempt's agent_end (`agent-session.js:1657-1665` in pi-coding-agent 1.10.0).
     session.emit({ type: 'auto_retry_end', success: false, attempt: 1, finalError: '529 second' });
     session.emit({ type: 'agent_settled', aborted: false });
 
@@ -649,7 +651,7 @@ describe('SubagentStreamBridge provider failures', () => {
     bridge.attach(session as never);
 
     emitFailedCall(session, 'prompt is too long', { partial: 'x', willRetry: false });
-    // `_checkCompaction` omits the call, then runs the overflow compaction (`agent-session.js:2603-2604`).
+    // `_checkCompaction` omits the call, then runs the overflow compaction (`agent-session.js:2624-2625` in pi-coding-agent 1.10.0).
     session.emit({ type: 'compaction_start', reason: 'overflow' });
     session.emit({ type: 'compaction_end', reason: 'overflow', aborted: false, willRetry: false, errorMessage: 'Context overflow recovery failed: boom' });
     session.emit({ type: 'agent_settled', aborted: false });
@@ -665,13 +667,13 @@ describe('SubagentStreamBridge provider failures', () => {
     bridge.attach(session as never);
 
     emitFailedCall(session, 'prompt is too long', { willRetry: false });
-    // A second overflow after one recovery: a compaction_end with no start (`agent-session.js:2580-2591`).
+    // A second overflow after one recovery: a compaction_end with no start (`agent-session.js:2601-2612` in pi-coding-agent 1.10.0).
     session.emit({ type: 'compaction_end', reason: 'overflow', aborted: false, willRetry: false, errorMessage: 'Context overflow recovery failed after one compact-and-retry attempt.' });
 
     expect(ofType(sent, 'error')).toEqual([{ type: 'error', message: { message: '{0}', args: ['prompt is too long'] }, parentToolUseId: 'toolu_parent' }]);
   });
 
-  // pi returns from the turn before executing any tool of an errored message (agent-loop.js:148-157), and its turn_end
+  // pi returns from the turn before executing any tool of an errored message (agent-loop.js:148-158 in pi-agent-core 1.10.0), and its turn_end
   // is where the wind-down record would be, so the call's end is decided there.
   it('settles the tool cards a failed call streamed as not executed when the call ends', () => {
     const sent: ExtensionToWebviewMessage[] = [];
@@ -690,7 +692,7 @@ describe('SubagentStreamBridge provider failures', () => {
     expect(sent.indexOf(abandoned[0]!)).toBeGreaterThan(sent.indexOf(ofType(sent, 'assistant')[0]!));
   });
 
-  // pi returns before executing the tools of an aborted message too (agent-loop.js:148).
+  // pi returns before executing the tools of an aborted message too (agent-loop.js:148 in pi-agent-core 1.10.0).
   it('settles the tool cards an aborted call streamed as stopped when the call ends', () => {
     const sent: ExtensionToWebviewMessage[] = [];
     const bridge = makeBridge(sent);
@@ -705,7 +707,7 @@ describe('SubagentStreamBridge provider failures', () => {
     expect(ofType(sent, 'error')).toEqual([]);
   });
 
-  // pi 1.8.0 starts and ends each call an abort skipped (agent-loop.js:481-487); `registerAbortSettledCallRecord` appends its
+  // pi starts and ends each call an abort skipped (agent-loop.js:481-487 in pi-agent-core 1.10.0); `registerAbortSettledCallRecord` appends its
   // record before listeners get the end. An abort of the agent: a Stop, the budget stop (`abortAll`) or an extension's `ctx.abort()`.
   it('shows no running card for a call an abort skipped, and settles it stopped from its record, live and sealed', () => {
     const sent: ExtensionToWebviewMessage[] = [];
@@ -802,12 +804,12 @@ describe('SubagentStreamBridge provider failures', () => {
 });
 
 /**
- * An abort while a subagent runs a tool, in pi 1.8.0's order, on a provider that reports the abort as an error: the abort
- * kills the call, which pi records with its `durationMs` (`agent-loop.js:584-592` in pi-agent-core 1.8.0), and the loop
+ * An abort while a subagent runs a tool, in pi 1.10.0's order, on a provider that reports the abort as an error: the abort
+ * kills the call, which pi records with its `durationMs` (`agent-loop.js:584-592` in pi-agent-core 1.10.0), and the loop
  * makes its next call under the aborted signal (`:146`), which ends on an error stop, "This operation was aborted" (pi-ai
- * ends its own request setup rejected under the signal aborted, `lazy.js:57-65` in pi-ai 1.8.0).
+ * ends its own request setup rejected under the signal aborted, `lazy.js:57-65` in pi-ai 1.10.0).
  * `registerWindDownErrorRecord` names it at its `turn_end` boundary, which pi runs after the `message_end` listeners and
- * commits before the listeners' `turn_end` (`agent-session.js:586`, `:707-712` in pi-coding-agent 1.8.0).
+ * commits before the listeners' `turn_end` (`agent-session.js:586`, `:707-712` in pi-coding-agent 1.10.0).
  */
 describe('SubagentStreamBridge abort wind-down', () => {
   const ofType = <T extends ExtensionToWebviewMessage['type']>(sent: ExtensionToWebviewMessage[], type: T) =>

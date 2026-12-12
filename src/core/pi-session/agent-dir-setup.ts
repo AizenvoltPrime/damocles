@@ -54,6 +54,7 @@ const MAX_LINK_HOPS = 40;
 // The file a symlinked file names, through every link and dangling or not; the file itself when it is no link.
 function linkTarget(file: string): string {
   try {
+    // eslint-disable-next-line damocles/no-sync -- ensurePiAgentDir is synchronous, run once per init before pi loads
     return fs.realpathSync.native(file);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;

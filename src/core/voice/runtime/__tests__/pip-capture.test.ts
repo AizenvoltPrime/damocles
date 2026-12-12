@@ -27,6 +27,7 @@ function scriptedLauncher(output: Array<[OutputStream, string | Buffer]>, code: 
         exited,
         closed: exited.then(() => undefined),
         leftRunning: exited.then(() => false),
+        exitAnchors: exited.then(() => []),
         kill: () => undefined,
       };
     },

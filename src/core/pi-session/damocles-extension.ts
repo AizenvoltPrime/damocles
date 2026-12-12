@@ -123,7 +123,7 @@ export function createDamoclesExtensionFactory(
     registerStoppedToolResultMarker(pi);
     registerWindDownErrorRecord(pi);
     registerGateDetails(pi);
-    // Only the main chat's transcript carries `MODEL_SECTION`; an agent inherits the parent's prompt without it (`inheritedParentPrompt`).
+    // Only the main chat's `MODEL_SECTION` holds Damocles' text; an agent inherits the parent's prompt without it (`inheritedParentPrompt`) and pi names the agent's own model there.
     registerIdentityPromptFold(pi);
 
     // The always-active ToolSearch tool: the sole path that activates this session's deferred tools

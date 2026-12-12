@@ -76,6 +76,7 @@ export function procWatchModeSources(log: (line: string) => void): WatchModeSour
     mountinfo: () => readText('/proc/self/mountinfo', log),
     realpath: (root) => {
       try {
+        // eslint-disable-next-line damocles/no-sync -- the factory picks a root's watch inside its synchronous subscribe
         return fs.realpathSync.native(root);
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;

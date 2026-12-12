@@ -17,7 +17,7 @@ import { MASKED_VALUE, headerValueForView, isLiteralCredential, own, type Sideca
 import { escapeControlText, escapeErrorText, hostPortOf } from './endpoint-executor';
 import { normalizeRouterUrl, routerHost } from './llama-router';
 import { secretsBoundTo } from './sync';
-import { userModelEffortLevels, userModelInfo } from './model-info';
+import { routerKindForView, userModelEffortLevels, userModelInfo } from './model-info';
 
 export interface UserModelsStateInputs {
   chatApis: readonly string[];
@@ -141,7 +141,10 @@ export function userModelInfos(applied: UserModelsApplied | undefined, builtinId
     const origin: NonNullable<ModelInfo['origin']> = { kind: 'user', provider: id, providerName: fileProviderName(id, provider), ...(entry ? { preset: entry.preset } : {}) };
     for (const definition of definitionModels(provider)) {
       const model = piModel(id, definition.id);
-      if (model) infos.push(userModelInfo(model, origin, entry ? own(entry.toolCalling, definition.id) : undefined));
+      if (!model) continue;
+      const info = userModelInfo(model, origin, entry ? own(entry.toolCalling, definition.id) : undefined);
+      const routerKind = entry?.routerKinds === undefined ? undefined : own(entry.routerKinds, definition.id);
+      infos.push(routerKind === undefined ? info : { ...info, routerKind: routerKindForView(routerKind) });
     }
   }
   return infos;

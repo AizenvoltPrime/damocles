@@ -144,7 +144,7 @@ describe("provider sign-in flow", () => {
     expect(JSON.stringify(vi.mocked(log).mock.calls)).not.toContain("ABCD-1234");
   });
 
-  // pi's own texts, pi-ai 1.8.0 dist/auth/oauth
+  // pi's own texts, pi-ai 1.10.0 dist/auth/oauth
   it.each<[string, string, object]>([
     ["device-code.js:2", "Device flow timed out", EXPIRED],
     ["device-code.js:3", "Device flow timed out after one or more slow_down responses. This is often caused by clock drift in WSL or VM environments. Please sync or restart the VM clock and try again.", EXPIRED],
@@ -403,7 +403,7 @@ describe("provider sign-in flow", () => {
     expect(answered).toBe("");
   });
 
-  // pi-ai 1.8.0 dist/auth/oauth/kimi-coding.js:49 and :85
+  // pi-ai 1.10.0 dist/auth/oauth/kimi-coding.js:49 and :85
   it.each<[string, string, object]>([
     ["a status", 'Kimi Code device authorization failed with status 500: {"access_token":"SECRET","refresh_token":"SECRET"}', providerStatus(500)],
     ["no status", 'Kimi Code token poll response missing fields: {"access_token":"SECRET","refresh_token":"SECRET","expires_in":"soon"}', PROVIDER],

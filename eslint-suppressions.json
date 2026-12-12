@@ -6,7 +6,7 @@
   },
   "src/core/canonical-path.ts": {
     "damocles/no-sync": {
-      "count": 3
+      "count": 4
     }
   },
   "src/core/chat-panel/panel-worktrees.ts": {
@@ -186,7 +186,7 @@
   },
   "src/desktop/local-services/file-watcher-factory.ts": {
     "damocles/no-sync": {
-      "count": 8
+      "count": 9
     }
   },
   "src/desktop/local-services/localization-service.ts": {

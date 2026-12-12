@@ -12,22 +12,22 @@ export function piProjectConfigDir(cwd: string): string {
   return path.join(cwd, '.pi');
 }
 
-/** pi's settings file in an agent folder or a project's pi folder (`settings-manager.js:123-124` in pi 1.8.0). */
+/** pi's settings file in an agent folder or a project's pi folder (`settings-manager.js:123-124` in pi 1.10.0). */
 export function piSettingsPathIn(configDir: string): string {
   return path.join(configDir, 'settings.json');
 }
 
-/** The folder pi imports every module of at load, in an agent folder or a project's pi folder (`collectAutoExtensionEntries`, `package-manager.js:2187`, `:2193`). */
+/** The folder pi imports every module of at load, in an agent folder or a project's pi folder (`collectAutoExtensionEntries`, `package-manager.js:2191`, `:2197`). */
 export function piExtensionsDirIn(configDir: string): string {
   return path.join(configDir, 'extensions');
 }
 
-/** The folders pi installs `packages` into and imports them from, in an agent folder or a project's pi folder (`package-manager.js:1898-1906`, `:1974-1983`). */
+/** The folders pi installs `packages` into and imports them from, in an agent folder or a project's pi folder (`package-manager.js:1902-1910`, `:1978-1987`). */
 export function piPackageDirsIn(configDir: string): string[] {
   return [path.join(configDir, 'npm'), path.join(configDir, 'git')];
 }
 
-/** pi's model definitions file in an agent folder, which may hold provider keys (`model-runtime.js:81`). */
+/** pi's model definitions file in an agent folder, which may hold provider keys (`model-runtime.js:82`). */
 export function piModelsPathIn(agentDir: string): string {
   return path.join(agentDir, 'models.json');
 }
@@ -47,7 +47,7 @@ export function piModelsSidecarPathIn(agentDir: string): string {
   return path.join(agentDir, 'models.damocles.json');
 }
 
-/** pi's model catalog cache in an agent folder (`model-runtime.js:85`). */
+/** pi's model catalog cache in an agent folder (`model-runtime.js:86`). */
 export function piModelsStorePathIn(agentDir: string): string {
   return path.join(agentDir, 'models-store.json');
 }
@@ -67,7 +67,7 @@ export function sessionsRootIn(agentDir: string): string {
   return path.join(path.resolve(agentDir), 'sessions');
 }
 
-// pi names a session file `<timestamp>_<sessionId>.jsonl` and its timestamp holds no `_` (`session-manager.js:735`, `:1282`, `:1435` in pi 1.8.0).
+// pi names a session file `<timestamp>_<sessionId>.jsonl` and its timestamp holds no `_` (`session-manager.js:735`, `:1282`, `:1435` in pi 1.10.0).
 const SESSION_FILE_NAME = /^[^_]+_(.+)\.jsonl$/;
 
 /** The pi session id a file's name carries; undefined for a name pi does not give a session file. */

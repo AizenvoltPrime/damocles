@@ -57,6 +57,24 @@ describe('ModelEffortPopover reasoning effort', () => {
     expect(pills[0]?.getAttribute('aria-checked')).toBe('true');
   });
 
+  it('offers a router model\'s non-adjacent levels as they are, the indicator on the picked one', async () => {
+    const settings = useSettingsStore();
+    const qwen: ModelInfo = {
+      value: 'home/qwen3.8', displayName: 'Qwen3.8', description: '', pricing: 'unpriced', supportsEffort: true, supportsAdaptiveThinking: true,
+      supportedEffortLevels: ['low', 'medium', 'xhigh'], origin: { kind: 'user', provider: 'home', providerName: 'Home llama.cpp', preset: 'llamacpp' },
+    };
+    settings.setAvailableModels([...settings.availableModels, qwen]);
+    settings.setModelState('home/qwen3.8', 'home/qwen3.8');
+    settings.setPanelThinking({ thinkingDisabled: false, effort: 'xhigh' }, 'home/qwen3.8');
+    await openMenu();
+    const pills = options();
+    expect(pills.map((pill) => pill.textContent?.trim())).toEqual(['Low', 'Medium', 'Extra High']);
+    expect(pills.filter((pill) => pill.getAttribute('aria-checked') === 'true').map((pill) => pill.textContent?.trim())).toEqual(['Extra High']);
+    pills[1]?.click();
+    await flush();
+    expect(postMessage).toHaveBeenCalledWith({ type: 'setPanelEffort', effort: 'medium', model: 'home/qwen3.8' });
+  });
+
   it('posts setPanelEffort for the picked level and keeps the menu open', async () => {
     await openMenu();
     options()[3]?.click();
@@ -157,11 +175,11 @@ describe('ModelEffortPopover provider filter', () => {
   });
 
   // Copilot's own group keeps the plain names; only flat lists qualify them.
-  it('lists GitHub Copilot\'s eleven models in a group of their own, by their plain names', async () => {
+  it('lists GitHub Copilot\'s twelve models in a group of their own, by their plain names', async () => {
     pickerProviders(['github-copilot']);
     await openMenu();
     expect(groupNames()).toEqual(['Anthropic', 'GitHub Copilot']);
-    expect(modelOptions().slice(1).map((option) => option.textContent?.trim())).toEqual(['Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'GPT-6.2 Astra', 'GPT-6.2 Sol', 'GPT-6 Astra', 'GPT-6.1 Sol', 'GPT-6 Luna', 'Gemini 4 Argon', 'Gemini 3.8 Flash']);
+    expect(modelOptions().slice(1).map((option) => option.textContent?.trim())).toEqual(['Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'GPT-6.2 Astra', 'GPT-6.2 Sol', 'GPT-6 Astra', 'GPT-6.1 Sol', 'GPT-6 Luna', 'Gemini 4 Carbon', 'Gemini 4 Neon', 'Gemini 4 Hydrogen']);
   });
 
   it('keeps a model outside the user\'s plan listed, muted and not pickable, naming the plan', async () => {
@@ -180,10 +198,10 @@ describe('ModelEffortPopover provider filter', () => {
     expect(postMessage).not.toHaveBeenCalledWith({ type: 'setActiveModel', model: 'github-copilot/gpt-6.1-sol' });
   });
 
-  it('offers low, medium and high on a GitHub Copilot Gemini model', async () => {
+  it('offers low, medium and high on GitHub Copilot\'s Gemini 4 Carbon', async () => {
     const settings = useSettingsStore();
-    settings.setModelState('github-copilot/gemini-4-argon', 'github-copilot/gemini-4-argon');
-    settings.setPanelThinking({ thinkingDisabled: false, effort: null }, 'github-copilot/gemini-4-argon');
+    settings.setModelState('github-copilot/gemini-4-carbon', 'github-copilot/gemini-4-carbon');
+    settings.setPanelThinking({ thinkingDisabled: false, effort: null }, 'github-copilot/gemini-4-carbon');
     await openMenu();
     expect(document.body.querySelectorAll('[data-testid="composer-effort-option"]')).toHaveLength(3);
   });
@@ -360,6 +378,39 @@ describe('ModelEffortPopover llama.cpp router rows', () => {
     await flush();
     await nextTick();
     expect(option('Llama 3.3 70B')!.querySelector('.d-badge-pop')).toBeNull();
+  });
+
+  it('lists a router\'s models loaded first, then by kind, tags each beside its name, and reorders when one loads', async () => {
+    const settings = useSettingsStore();
+    const opus = settings.availableModels.find((model) => model.value === 'claude-opus-5-5')!;
+    const kinded = (id: string, routerKind: NonNullable<ModelInfo['routerKind']>, state: 'unloaded' | 'loaded' | 'sleeping'): ModelInfo =>
+      ({ ...routerModel(id, id, { state, detail: { message: state } }), routerKind });
+    const qwenCopy = kinded('unsloth/Qwen-GGUF:Q4_K_M', { type: 'preset-repo', preset: 'qwen' }, 'unloaded');
+    const cached = kinded('bartowski/Llama-GGUF:Q4_K_M', { type: 'cache' }, 'unloaded');
+    const listed = [
+      opus,
+      qwenCopy,
+      kinded('qwen', { type: 'preset' }, 'unloaded'),
+      kinded('z-lab/Draft-GGUF:Q4_K_M', { type: 'preset-draft', preset: 'qwen' }, 'unloaded'),
+      cached,
+      kinded('mine', { type: 'models-dir' }, 'sleeping'),
+      kinded('plain', { type: 'unknown' }, 'unloaded'),
+    ];
+    settings.setAvailableModels(listed);
+    await openMenu();
+    const rows = () => [...document.body.querySelectorAll<HTMLElement>('[data-testid="composer-model-option"]')].filter((item) => item.querySelector('[data-testid="composer-model-router-state"]'));
+    const names = () => rows().map((item) => item.querySelector('[data-testid="composer-model-name"]')?.textContent);
+    expect(names()).toEqual(['mine', 'plain', 'qwen', 'bartowski/Llama-GGUF:Q4_K_M', 'unsloth/Qwen-GGUF:Q4_K_M', 'z-lab/Draft-GGUF:Q4_K_M']);
+    expect(rows().map((item) => item.querySelector('[data-testid="composer-model-router-kind"]')?.textContent ?? null)).toEqual([
+      'models dir', null, 'preset', 'hf cache', 'hf cache · same repo as qwen', 'hf cache · draft for qwen',
+    ]);
+    const copyTag = rows()[4]!.querySelector('[data-testid="composer-model-router-kind"]')!;
+    expect(copyTag.querySelector('bdi')?.textContent).toBe('qwen');
+    expect(copyTag.getAttribute('title')).toBe('hf cache · same repo as qwen');
+
+    settings.setAvailableModels(listed.map((model) => (model === cached ? kinded(cached.displayName, { type: 'cache' }, 'loaded') : model)));
+    await flush();
+    expect(names()).toEqual(['mine', 'bartowski/Llama-GGUF:Q4_K_M', 'plain', 'qwen', 'unsloth/Qwen-GGUF:Q4_K_M', 'z-lab/Draft-GGUF:Q4_K_M']);
   });
 
   it('opens the router page from a failed row, and offers no action on a sleeping one', async () => {

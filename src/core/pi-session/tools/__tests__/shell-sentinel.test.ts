@@ -3,7 +3,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'child_process';
 import { spawn } from 'child_process';
-import { runSentinel, sweep, type GroupAnchors, type ProcessEntry, type ProcessProbe } from '../shell-sentinel';
+import type { ProcessEntry, ProcessProbe } from '../process-table';
+import { runSentinel, sweep, type GroupAnchors } from '../shell-sentinel';
 import { startShellSentinel } from '../shell-sentinel-client';
 import { log } from '../../../logger';
 
@@ -162,6 +163,34 @@ describe('the sweep signals only a group it has positively identified', () => {
     stderr.mockRestore();
   });
 
+  it('does NOT signal a leaderless group whose only live anchored member has left it', () => {
+    // A member that called setsid or setpgid is out of group 1300, so kill(-1300) cannot reach it and it does not hold
+    // the number: the group may have emptied and 1300 been handed to a stranger, as here.
+    const killed: number[] = [];
+    const table = [entry(1301, 1301, 'stamp-1301'), entry(1300, 1300, 'stamp-STRANGER'), entry(1302, 1300, 'stamp-STRANGER-CHILD')];
+
+    const signalled = sweep(new Map([[1300, group(null, [[1301, 'stamp-1301']])]]), probeOver(table), (pgid) =>
+      killed.push(pgid),
+    );
+
+    expect(killed).toEqual([]);
+    expect(signalled).toEqual([]);
+  });
+
+  it('signals a leaderless group while one anchored member is still in it, though another has left', () => {
+    const killed: number[] = [];
+    const table = [entry(1401, 1401, 'stamp-1401'), entry(1402, 1400, 'stamp-1402')];
+
+    const signalled = sweep(
+      new Map([[1400, group(null, [[1401, 'stamp-1401'], [1402, 'stamp-1402']])]]),
+      probeOver(table),
+      (pgid) => killed.push(pgid),
+    );
+
+    expect(killed).toEqual([1400]);
+    expect(signalled).toEqual([1400]);
+  });
+
   it('signals nothing when an anchored member pid is alive but started later', () => {
     // The pid came back as a different process. Matching on the pid alone would kill a stranger.
     const killed: number[] = [];
@@ -176,7 +205,7 @@ describe('the sweep signals only a group it has positively identified', () => {
   });
 });
 
-describe('EOF on the pipe is the trigger, and the wire is r and x', () => {
+describe('EOF on the pipe is the only sweep trigger, and the wire is r, x and k', () => {
   it('kills nothing until EOF, then kills every group it can still identify', async () => {
     const killed: number[] = [];
     const input = new PassThrough();
@@ -237,7 +266,7 @@ describe('EOF on the pipe is the trigger, and the wire is r and x', () => {
     expect(killed).toEqual([800]);
   });
 
-  it('ignores a line that is not r or x followed by digits', async () => {
+  it('ignores a line that is not r, x or k followed by digits', async () => {
     const killed: number[] = [];
     const input = new PassThrough();
     const table = [entry(500, 500, 'stamp-500')];
@@ -250,14 +279,15 @@ describe('EOF on the pipe is the trigger, and the wire is r and x', () => {
     expect(killed).toEqual([500]);
   });
 
-  it('keeps the anchors of an earlier command when the same pgid is registered again', async () => {
-    // Pid reuse across commands is ordinary. Command A backgrounds a daemon and exits, command B later
-    // gets the same pid, and B's registration must not throw away the only handle A's daemon has left.
+  it('carries no anchor of an earlier command into a re-registration of the same pgid', async () => {
+    // Pid 700 is handed out again only once no process has pgid 700, so command A's daemon has left the group
+    // (setsid) by then. It proves nothing about B's group 700, and a re-registration starts with no anchors.
     const killed: number[] = [];
     const input = new PassThrough();
+    const groups = new Map<number, GroupAnchors>();
     const { probe, set } = mutableProbe([entry(700, 700, 'stamp-A'), entry(701, 700, 'stamp-daemon')]);
 
-    const done = runSentinel(input, probe, (pgid) => killed.push(pgid));
+    const done = runSentinel(input, probe, (pgid) => killed.push(pgid), groups);
     input.write('r700\n');
     await new Promise((resolve) => setImmediate(resolve));
 
@@ -266,22 +296,23 @@ describe('EOF on the pipe is the trigger, and the wire is r and x', () => {
     input.write('x700\n');
     await new Promise((resolve) => setImmediate(resolve));
 
-    // B takes the recycled pid 700 and registers it.
-    set([entry(700, 700, 'stamp-B'), entry(701, 700, 'stamp-daemon')]);
+    // The daemon calls setsid, group 700 empties, and B takes the recycled pid 700.
+    set([entry(700, 700, 'stamp-B'), entry(701, 701, 'stamp-daemon')]);
     input.write('r700\n');
     await new Promise((resolve) => setImmediate(resolve));
+    expect(groups.get(700)).toEqual({ leaderStartedAt: 'stamp-B', members: [] });
 
-    // B's shell has gone by EOF, but A's daemon is still identifiable.
-    set([entry(701, 700, 'stamp-daemon')]);
+    // B's shell has gone by EOF and its group with it; A's daemon is alive but out of the group.
+    set([entry(701, 701, 'stamp-daemon')]);
     input.end();
 
-    expect(await done).toEqual([700]);
-    expect(killed).toEqual([700]);
+    expect(await done).toEqual([]);
+    expect(killed).toEqual([]);
   });
 
-  it('lets go of a retained anchor once that process is gone', async () => {
-    // Retention is bounded by liveness, or a pgid reused across a long session grows one entry without
-    // limit. An anchor missing from the table is dead and could never be matched again anyway.
+  it('lets go of an earlier command\'s anchor once its pgid is registered again', async () => {
+    // A re-registration starts the group afresh, so a pgid reused across a long session never grows one entry
+    // without limit.
     const killed: number[] = [];
     const input = new PassThrough();
     const groups = new Map<number, GroupAnchors>();
@@ -309,9 +340,9 @@ describe('EOF on the pipe is the trigger, and the wire is r and x', () => {
     expect(await done).toEqual([600]);
   });
 
-  it('keeps its anchors when the probe fails during an exit record', async () => {
-    // A failed probe answers an empty table rather than an error, so an empty table cannot be read as
-    // proof that every anchored process died. Reading it that way would drop the group for good.
+  it('leaves a group nothing identifies once the probe failed at its exit record, a leak rather than a wrong kill', async () => {
+    // A failed probe answers an empty table, so the exit names no member, and the leader stamp may not be consulted
+    // after the exit. The survivor is then out of reach even once the probe recovers.
     const killed: number[] = [];
     const input = new PassThrough();
     const groups = new Map<number, GroupAnchors>();
@@ -320,26 +351,18 @@ describe('EOF on the pipe is the trigger, and the wire is r and x', () => {
     const done = runSentinel(input, probe, (pgid) => killed.push(pgid), groups);
     input.write('r500\n');
     await new Promise((resolve) => setImmediate(resolve));
-    set([entry(501, 500, 'stamp-daemon')]);
-    input.write('x500\n');
-    await new Promise((resolve) => setImmediate(resolve));
-
-    // The pgid is recycled, and the probe fails while the second command's exit record is processed.
-    set([entry(500, 500, 'stamp-B'), entry(501, 500, 'stamp-daemon')]);
-    input.write('r500\n');
-    await new Promise((resolve) => setImmediate(resolve));
     set([]);
     input.write('x500\n');
     await new Promise((resolve) => setImmediate(resolve));
 
-    expect(groups.get(500)?.members).toEqual([{ pid: 501, startedAt: 'stamp-daemon' }]);
+    expect(groups.has(500)).toBe(false);
 
-    // The probe recovers before EOF and the daemon is still reachable.
     set([entry(501, 500, 'stamp-daemon')]);
+    input.write('k500\n');
     input.end();
 
-    expect(await done).toEqual([500]);
-    expect(killed).toEqual([500]);
+    expect(await done).toEqual([]);
+    expect(killed).toEqual([]);
   });
 
   it('never consults the leader stamp again once the shell exit record has arrived', async () => {
@@ -436,6 +459,71 @@ describe('EOF on the pipe is the trigger, and the wire is r and x', () => {
   });
 });
 
+describe('a k record kills one exited shell group now, only if the sentinel still identifies it', () => {
+  async function exitedGroups(input: PassThrough, set: (rows: ProcessEntry[]) => void): Promise<void> {
+    input.write('r800\n');
+    input.write('r900\n');
+    await new Promise((resolve) => setImmediate(resolve));
+    set([entry(801, 800, 'stamp-801'), entry(901, 900, 'stamp-901')]);
+    input.write('x800\n');
+    input.write('x900\n');
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  it('signals that group alone and keeps it registered, so the sweep at EOF still covers it', async () => {
+    const killed: number[] = [];
+    const input = new PassThrough();
+    const groups = new Map<number, GroupAnchors>();
+    const { probe, set } = mutableProbe([entry(800, 800, 'stamp-800'), entry(900, 900, 'stamp-900')]);
+    const done = runSentinel(input, probe, (pgid) => killed.push(pgid), groups);
+    await exitedGroups(input, set);
+
+    input.write('k800\n');
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // no full sweep: group 900 is untouched until EOF
+    expect(killed).toEqual([800]);
+    expect(groups.get(800)?.members).toEqual([{ pid: 801, startedAt: 'stamp-801' }]);
+
+    input.end();
+    expect(await done).toEqual([800, 900]);
+    expect(killed).toEqual([800, 800, 900]);
+  });
+
+  it('signals nothing when the group\'s only anchored member left it or was replaced', async () => {
+    const killed: number[] = [];
+    const input = new PassThrough();
+    const { probe, set } = mutableProbe([entry(800, 800, 'stamp-800'), entry(900, 900, 'stamp-900')]);
+    const done = runSentinel(input, probe, (pgid) => killed.push(pgid));
+    await exitedGroups(input, set);
+
+    set([entry(801, 801, 'stamp-801'), entry(901, 900, 'stamp-STRANGER')]);
+    input.write('k800\n');
+    input.write('k900\n');
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(killed).toEqual([]);
+    input.end();
+    expect(await done).toEqual([]);
+  });
+
+  it('does nothing for a group that was never registered', async () => {
+    const killed: number[] = [];
+    const input = new PassThrough();
+    const reads = vi.fn(() => [entry(701, 700, 'stamp-701')]);
+    const probe: ProcessProbe = { startedAt: () => null, list: reads };
+
+    const done = runSentinel(input, probe, (pgid) => killed.push(pgid));
+    input.write('k700\n');
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(killed).toEqual([]);
+    expect(reads).not.toHaveBeenCalled();
+    input.end();
+    expect(await done).toEqual([]);
+  });
+});
+
 describe('the host end and the sentinel end, wired together', () => {
   it('launches the sentinel detached with the write end of its stdin held by the host', () => {
     const { child } = fakeChild();
@@ -487,6 +575,25 @@ describe('the host end and the sentinel end, wired together', () => {
     // The sentinel's only input validation is a regex on this shape, so the host is the thing that has to
     // be exact. There is no unregistration record and there never is a second writer.
     expect(wire).toBe('r4321\nx4321\n');
+  });
+
+  it('writes a k record after the x record, and nothing once the write end closed', async () => {
+    const { child, stdin } = fakeChild();
+    harness.child = child;
+    let wire = '';
+    stdin.on('data', (chunk: Buffer) => {
+      wire += chunk.toString();
+    });
+
+    const sentinel = startShellSentinel();
+    sentinel.register(4321);
+    sentinel.shellExited(4321);
+    sentinel.killExited(4321);
+    sentinel.dispose();
+    sentinel.killExited(4321);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(wire).toBe('r4321\nx4321\nk4321\n');
   });
 
   it('FAKED PIPE, not a real kernel: a backgrounded group survives its own call and dies at panel close', async () => {

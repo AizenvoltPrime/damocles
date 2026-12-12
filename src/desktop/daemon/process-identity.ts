@@ -88,7 +88,7 @@ export function createStartIdentity(reads: IdentityReads): StartIdentity {
   };
 
   // lstart is local time in the locale's form, so both are fixed, and it pads a single-digit day, so runs of spaces are
-  // collapsed (shell-sentinel.ts darwinProbe). lstart has 1 s resolution, so a pid reused within the same second passes; a finer
+  // collapsed (process-table.ts darwinProbe). lstart has 1 s resolution, so a pid reused within the same second passes; a finer
   // source takes a new scheme. stat comes first, a word with no spaces, and Z marks a zombie.
   const ps = async (pid: number): Promise<string | undefined> => {
     const file = await reads.ps();

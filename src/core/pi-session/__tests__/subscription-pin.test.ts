@@ -27,6 +27,10 @@ describe('classifySubscriptionSource', () => {
     expect(classifySubscriptionSource(`${repo}@fc183fc54171c1fc511570733d8f86b9f66426f6`)).toBe('stale');
   });
 
+  it('classifies the previous 3.5.0 pin (bbb0d79) as stale', () => {
+    expect(classifySubscriptionSource(`${repo}@bbb0d79360f1cadbcbaac620ad74e78564aeac61`)).toBe('stale');
+  });
+
   it('classifies the `#<sha>` committish form as stale', () => {
     expect(classifySubscriptionSource(`${repo}#15aef28a8a3090710b03a1435fe1385d3dd35f4e`)).toBe('stale');
   });

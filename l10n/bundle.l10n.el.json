@@ -2744,6 +2744,7 @@
   "This chat runs on {0} and reaches the model through this computer.": "Αυτή η συνομιλία εκτελείται στο {0} και φτάνει το μοντέλο μέσω αυτού του υπολογιστή.",
   "This chat runs on {0}.": "Αυτή η συνομιλία εκτελείται στο {0}.",
   "Add to {0}": "Προσθήκη στο {0}",
+  "Update": "Ενημέρωση",
   "From {0}'s list": "Από τη λίστα του {0}",
   "Only a chat on a host adds your models to that host's list.": "Μόνο μια συνομιλία σε έναν απομακρυσμένο υπολογιστή προσθέτει τα μοντέλα σας στη λίστα του.",
   "Your computer no longer lists extra models for {0}.": "Ο υπολογιστής σας δεν έχει πια επιπλέον μοντέλα για το {0}.",

@@ -103,21 +103,44 @@ const userEntryIdInFile = (session: AgentSession, text: string): string | undefi
 /** Every disposition pi reports to a `preflightResult`, each once, as `<prompt text>: <disposition>`. */
 function dispositionsOf(session: AgentSession): string[] {
   const seen: string[] = [];
-  const observed = new WeakSet<NonNullable<PromptOptions['preflightResult']>>();
+  let reporting = false;
   const prompt = session.prompt.bind(session);
-  // pi's deferred prompt calls `this.prompt` again with the same options (agent-session.js:1720 in pi 1.8.0).
+  // Patch 001's `_promptDeferred` calls `this.prompt` again with a new wrapper around this one (patches/README.md), which reports synchronously through it.
   session.prompt = (text: string, options?: PromptOptions) => {
     const original = options?.preflightResult;
-    if (!original || observed.has(original)) return prompt(text, options);
+    if (!original) return prompt(text, options);
     const preflightResult: NonNullable<PromptOptions['preflightResult']> = (disposition) => {
+      if (reporting) return original(disposition);
       seen.push(`${text}: ${disposition}`);
-      original(disposition);
+      reporting = true;
+      try {
+        original(disposition);
+      } finally {
+        reporting = false;
+      }
     };
-    observed.add(preflightResult);
     return prompt(text, { ...options, preflightResult });
   };
   return seen;
 }
+
+describe('dispositionsOf', () => {
+  it('records a prompt pi deferred past agent_settled once', async () => {
+    const held = await sessions.boot([fauxAssistantMessage('First.'), fauxAssistantMessage('Deferred.')], { store: onFile(), mainChat: true });
+    const settle = held.hold();
+    const dispositions = dispositionsOf(held.session);
+    const reported: string[] = [];
+
+    const first = held.session.prompt('first', { preflightResult: (disposition) => reported.push(`first: ${disposition}`) });
+    await within(settle.waiting, 10_000, 'the agent_settled handler');
+    const deferred = held.session.prompt('deferred', { preflightResult: (disposition) => reported.push(`deferred: ${disposition}`) });
+    settle.release();
+    await within(Promise.all([first, deferred]), 10_000, 'both prompts');
+
+    await vi.waitFor(() => expect(reported).toEqual(['first: started', 'deferred: started']), { timeout: 10_000 });
+    expect(dispositions).toEqual(reported);
+  }, 30_000);
+});
 
 /** A cancel note with no run in progress opens a run of its own (`noteDeliveryForMain`). */
 function deliverNote(panel: PiSession, session: AgentSession, text: string): void {
@@ -141,7 +164,7 @@ describe("the main chat's Stop while a handler pi awaits holds its run's wind-do
 
     await sleep(WIND_DOWN_NOTICE_MS - 1_000);
     expect(shownWindDowns(emitted)).toEqual([]);
-    // pi ended the run before the Stop, so only its agent_settled handlers are left (agent-session.js:757-762 in pi 1.8.0).
+    // pi ended the run before the Stop, so only its agent_settled handlers are left (agent-session.js:757-762 in pi 1.10.0).
     const shown: AgentWindDown = { phase: 'settle', events: ['agent_settled'], extensions: [] };
     await vi.waitFor(() => expect(shownWindDowns(emitted)).toEqual([shown]), { timeout: 3_000 });
     expect(emitted.filter((m) => m.type === 'sessionStateChanged').at(-1)).toMatchObject({ state: 'idle', windDown: shown });
@@ -188,7 +211,7 @@ describe("the main chat's Stop while a handler pi awaits holds its run's wind-do
 
     const first = panel.sendMessage('first', target, 'c1', { content: 'first' });
     await within(beforeSettle.waiting, 10_000, 'the agent_before_settle handler');
-    // pi's abort() waits for the held handler (agent-session.js:2112-2122 in pi 1.8.0), and the turn shows stopped at once.
+    // pi's abort() waits for the held handler (agent-session.js:2133-2143 in pi 1.10.0), and the turn shows stopped at once.
     const stopping = panel.interrupt();
     expect(emitted).toContainEqual({ type: 'sessionCancelled' });
     const second = panel.sendMessage('second', target, 'c2', { content: 'second' });
@@ -202,7 +225,7 @@ describe("the main chat's Stop while a handler pi awaits holds its run's wind-do
     expect(await within(second, 10_000, 'the waiting send')).toBe('sent');
     await within(first, 10_000, 'the stopped send');
     expect(shownWindDowns(emitted)).toEqual([shown, null]);
-    // pi committed the held handler's draft after the Stop (agent-session.js:1658-1659), and the send followed it.
+    // pi committed the held handler's draft after the Stop (agent-session.js:1679-1680 in pi-coding-agent 1.10.0), and the send followed it.
     const entries = held.session.sessionManager.getBranch();
     expect(entries.findIndex((e) => e.type === 'custom' && e.customType === HELD_DRAFT_ENTRY))
       .toBeLessThan(entries.findIndex((e) => e.type === 'message' && e.message.role === 'user' && JSON.stringify(e.message.content).includes('second')));
@@ -300,7 +323,8 @@ describe("the main chat's Stop while a handler pi awaits holds its run's wind-do
       const emitted: ExtensionToWebviewMessage[] = [];
       const panel = boundPanel(held, emitted);
 
-      // An extension's `pi.sendMessage` with `triggerTurn` on an idle session (agent-session.js:3755, :2006-2011 in pi 1.8.0).
+      // An extension's `pi.sendMessage` with `triggerTurn` on an idle session: extensions/loader.js:315-318 calls the unawaited
+      // `sendCustomMessage` `bindCore` binds (agent-session.js:2921-2930), which starts the run at :2027-2032, in pi-coding-agent 1.10.0.
       void held.session.sendCustomMessage({ customType: 'extension-turn', content: 'go', display: false }, { triggerTurn: true });
       await within(settle.waiting, 10_000, 'the agent_settled handler');
       panel.cancel();

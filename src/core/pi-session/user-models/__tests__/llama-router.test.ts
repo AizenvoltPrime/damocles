@@ -6,9 +6,10 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { englishText, renderLocalizedText, type LocalizedText } from '../../../../shared/localized-text';
 import type { ModelInfo } from '../../../../shared/types/settings';
-import type { LlamaRouterState } from '../../../../shared/user-models';
+import { compareRouterModels, routerModelRank, type LlamaRouterState, type RouterModelKind } from '../../../../shared/user-models';
 import { routerModelsToWrite } from '../definitions-store';
 import {
+  classifyRouterModels,
   findHuggingFaceToken,
   formatContext,
   formatCount,
@@ -18,7 +19,9 @@ import {
   listRouterModels,
   normalizeRouterUrl,
   parseRouterModels,
+  readRouterProps,
   routerChatUrl,
+  routerThinkingOf,
   searchHuggingFace,
   type RouterCallOptions,
 } from '../llama-router';
@@ -68,6 +71,7 @@ afterEach(async () => {
 
 interface StubModel {
   id: string;
+  source?: string;
   status: { value: string; failed?: boolean; exit_code?: number; progress?: unknown; args?: string[] };
   meta?: Record<string, number>;
   architecture?: { input_modalities?: string[]; output_modalities?: string[] };
@@ -126,6 +130,7 @@ async function stubRouter(models: StubModel[], options: StubOptions = {}) {
 }
 
 const text = (value: LocalizedText | undefined): string | undefined => (value === undefined ? undefined : englishText(value));
+const UNKNOWN: RouterModelKind = { type: 'unknown' };
 
 interface RoutersOptions {
   huggingFaceUrl?: string;
@@ -137,7 +142,7 @@ interface RoutersOptions {
   searchDeadlineMs?: number;
 }
 
-const config = (serverUrl: string): RouterConfig => ({ providerId: 'home', serverUrl, names: new Map(), reasoningKnown: new Set() });
+const config = (serverUrl: string): RouterConfig => ({ providerId: 'home', serverUrl, names: new Map() });
 
 function routers(serverUrl: string, over: RoutersOptions = {}) {
   const published: LlamaRouterState[] = [];
@@ -239,6 +244,32 @@ describe('router calls on the endpoint executor', () => {
     expect(models[5]!.chat).toBe(false);
   });
 
+  it('reads a template\'s effort levels from its caps, strings only and bounded, and its enable_thinking switch from its text', async () => {
+    const answers: Record<string, unknown> = {
+      qwen: { chat_template: '{% if enable_thinking %}', chat_template_caps: { reasoning_effort_levels: ['none', 'low', 7, 'medium', 'xhigh', null] } },
+      gpt: { chat_template_caps: { reasoning_effort_levels: ['low', 'medium', 'high'] } },
+      many: { chat_template_caps: { reasoning_effort_levels: [...Array.from({ length: 40 }, (_, i) => `x${i}`), 'low'] } },
+      switch: { chat_template: '{% if enable_thinking %}', chat_template_caps: { reasoning_effort_levels: ['none', 'unknown'] } },
+      plain: { chat_template: '{{ messages }}', chat_template_caps: { reasoning_effort_levels: 'low' } },
+    };
+    const router = await serve((hit) => ({ body: answers[new URL(hit.url, 'http://stub').searchParams.get('model') ?? ''] }));
+    const thinking = async (id: string) => {
+      const props = await readRouterProps(router.origin, id);
+      return props.ok ? props.value.thinking : undefined;
+    };
+    expect(await thinking('qwen')).toEqual({ kind: 'levels', levels: ['low', 'medium', 'xhigh'], none: true });
+    expect(await thinking('gpt')).toEqual({ kind: 'levels', levels: ['low', 'medium', 'high'], none: false });
+    expect(await thinking('many')).toEqual({ kind: 'none' });
+    expect(await thinking('switch')).toEqual({ kind: 'switch' });
+    expect(await thinking('plain')).toEqual({ kind: 'none' });
+    expect(router.hits.map((hit) => hit.url)).toContain('/props?model=qwen&autoload=false');
+  });
+
+  it('orders a template\'s effort levels minimal to max, as pi\'s thinking levels go', () => {
+    expect(routerThinkingOf(undefined, ['max', 'minimal', 'high'])).toEqual({ kind: 'levels', levels: ['minimal', 'high', 'max'], none: false });
+    expect(routerThinkingOf('enable_thinking', [])).toEqual({ kind: 'switch' });
+  });
+
   it('takes an unloaded model\'s trained context from the context_length the router reports for it, and a running model\'s from its meta', () => {
     const models = parseRouterModels(JSON.stringify({
       data: [
@@ -248,6 +279,78 @@ describe('router calls on the endpoint executor', () => {
       ],
     }))!;
     expect(models.map((m) => m.trainedContext)).toEqual([262144, 131072, undefined]);
+  });
+});
+
+// pi's test/fixtures/llama-router-catalog.ts, as the router's `GET /models` reports it
+const presetArgs = (...options: string[]) => ['llama', 'serve', '--host', '127.0.0.1', '--port', '0', ...options];
+const ROUTER_CATALOG = [
+  {
+    id: 'qwen3.8-27b',
+    source: 'preset',
+    status: {
+      value: 'unloaded',
+      args: presetArgs('--hf-repo-draft', 'z-lab/Qwen3.8-27B-DFlash2-GGUF', '--model-draft', 'Qwen3.8-27B-DFlash2-Q4_K_M.gguf', '--alias', 'qwen3.8-27b', '--hf-repo', 'unsloth/Qwen3.8-27B-GGUF', '--hf-file', 'Qwen3.8-27B-UD-Q4_K_M.gguf'),
+    },
+  },
+  { id: 'gemma-3-12b', source: 'preset', status: { value: 'loaded', args: presetArgs('--alias', 'gemma-3-12b', '--hf-repo', 'ggml-org/gemma-3-12b-it-GGUF') } },
+  { id: 'my-finetune', source: 'models_dir', status: { value: 'unloaded', args: presetArgs('--model', 'my-finetune.gguf') } },
+  { id: 'unsloth/Qwen3.8-27B-GGUF:Q4_K_M', source: 'cache', status: { value: 'unloaded' } },
+  { id: 'z-lab/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M', source: 'cache', status: { value: 'unloaded' } },
+  { id: 'ggml-org/gemma-3-12b-it-GGUF:Q4_K_M', source: 'cache', status: { value: 'unloaded' } },
+  { id: 'ggml-org/gemma-3-12b-it-GGUF:Q8_0', source: 'cache', status: { value: 'unloaded' } },
+  { id: 'bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M', source: 'cache', status: { value: 'loaded' } },
+];
+
+describe('router model kinds (pi\'s test/llama-model-kind.test.ts)', () => {
+  const listed = (data: unknown[]): [string, number, RouterModelKind][] =>
+    classifyRouterModels(parseRouterModels(JSON.stringify({ data }))!)
+      .map(({ model, kind }) => ({ id: model.id, loaded: model.status === 'loaded' || model.status === 'sleeping', kind }))
+      .sort(compareRouterModels)
+      .map((entry) => [entry.id, routerModelRank(entry.kind), entry.kind]);
+
+  it('ranks and classifies every kind, listing loaded models first, then by rank and id', () => {
+    expect(listed(ROUTER_CATALOG)).toEqual([
+      ['gemma-3-12b', 0, { type: 'preset' }],
+      ['bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M', 1, { type: 'cache' }],
+      ['my-finetune', 0, { type: 'models-dir' }],
+      ['qwen3.8-27b', 0, { type: 'preset' }],
+      ['ggml-org/gemma-3-12b-it-GGUF:Q4_K_M', 2, { type: 'preset-repo', preset: 'gemma-3-12b' }],
+      ['ggml-org/gemma-3-12b-it-GGUF:Q8_0', 2, { type: 'preset-repo', preset: 'gemma-3-12b' }],
+      ['unsloth/Qwen3.8-27B-GGUF:Q4_K_M', 2, { type: 'preset-repo', preset: 'qwen3.8-27b' }],
+      ['z-lab/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M', 3, { type: 'preset-draft', preset: 'qwen3.8-27b' }],
+    ]);
+  });
+
+  it('matches only the named tag when a preset pins one, ignoring case', () => {
+    const catalog = [
+      { id: 'qwen', source: 'preset', status: { value: 'unloaded', args: ['llama', 'serve', '--hf-repo', 'Owner/Qwen-GGUF:Q4_K_M'] } },
+      { id: 'owner/qwen-gguf:Q4_K_M', source: 'cache', status: { value: 'unloaded' } },
+      { id: 'owner/qwen-gguf:Q8_0', source: 'cache', status: { value: 'unloaded' } },
+      // a shared prefix is not the same repository
+      { id: 'owner/qwen-gguf-draft:Q4_K_M', source: 'cache', status: { value: 'unloaded' } },
+    ];
+    expect(listed(catalog).map(([id, rank]) => [id, rank])).toEqual([
+      ['qwen', 0],
+      ['owner/qwen-gguf-draft:Q4_K_M', 1],
+      ['owner/qwen-gguf:Q8_0', 1],
+      ['owner/qwen-gguf:Q4_K_M', 2],
+    ]);
+  });
+
+  it('leaves a model without a known source unknown at rank 0', () => {
+    expect(listed([{ id: 'model.gguf', status: { value: 'loaded' } }, { id: 'odd', source: 'elsewhere', status: { value: 'unloaded' } }])).toEqual([
+      ['model.gguf', 0, { type: 'unknown' }],
+      ['odd', 0, { type: 'unknown' }],
+    ]);
+  });
+
+  it('counts a sleeping model as loaded', () => {
+    const catalog = [
+      { id: 'a', source: 'preset', status: { value: 'unloaded' } },
+      { id: 'z:Q4_K_M', source: 'cache', status: { value: 'sleeping' } },
+    ];
+    expect(listed(catalog).map(([id]) => id)).toEqual(['z:Q4_K_M', 'a']);
   });
 });
 
@@ -463,8 +566,77 @@ describe('LlamaRouters', () => {
     const { service, synced } = routers(router.origin);
     await service.refresh('home');
     await service.refresh('home');
-    expect(synced).toEqual([[{ id: 'think', name: 'think', context: 8192, trainedContext: 32768, image: false, reasoning: true }]]);
+    expect(synced).toEqual([[{ id: 'think', name: 'think', context: 8192, trainedContext: 32768, image: false, kind: UNKNOWN, thinking: { kind: 'switch' } }]]);
     expect(router.hits.filter((hit) => hit.url.startsWith('/props?')).map((hit) => hit.url)).toEqual(['/props?model=think&autoload=false']);
+  });
+
+  it('passes each chat model\'s kind, read from the whole listing, and a load and an unload sync nothing new', async () => {
+    const router = await stubRouter([
+      { id: 'gemma', source: 'preset', status: { value: 'downloading', args: ['--hf-repo', 'ggml-org/gemma-3-12b-it-GGUF'] } },
+      { id: 'ggml-org/gemma-3-12b-it-GGUF:Q4_K_M', source: 'cache', status: { value: 'unloaded' } },
+      { id: 'mine', source: 'models_dir', status: { value: 'loaded' } },
+    ]);
+    const { service, synced } = routers(router.origin);
+    await service.refresh('home');
+    expect(synced.at(-1)!.map((model) => [model.id, model.kind])).toEqual([
+      ['ggml-org/gemma-3-12b-it-GGUF:Q4_K_M', { type: 'preset-repo', preset: 'gemma' }],
+      ['mine', { type: 'models-dir' }],
+    ]);
+    router.models[2]!.status = { value: 'unloaded' };
+    await service.refresh('home');
+    router.models[2]!.status = { value: 'sleeping' };
+    await service.refresh('home');
+    expect(synced).toHaveLength(1);
+  });
+
+  it('reads a sleeping model\'s template without waking it, as pi\'s provider does', async () => {
+    const router = await stubRouter([{ id: 'think', status: { value: 'sleeping' } }]);
+    const { service, synced } = routers(router.origin);
+    await service.refresh('home');
+    expect(router.hits.filter((hit) => hit.url.startsWith('/props?')).map((hit) => hit.url)).toEqual(['/props?model=think&autoload=false']);
+    expect(synced.at(-1)).toEqual([{ id: 'think', name: 'think', image: false, kind: UNKNOWN, thinking: { kind: 'switch' } }]);
+  });
+
+  it('reads a model\'s template again once it loaded again or runs on a new instance, keeping the latest read meanwhile', async () => {
+    let template = '{{ messages }}';
+    const router = await stubRouter([{ id: 'm', status: { value: 'loaded', args: ['--port', '5001'] } }], { props: () => ({ body: { chat_template: template } }) });
+    const { service, synced } = routers(router.origin);
+    const thinking = (): unknown => synced.at(-1)![0]!.thinking;
+    await service.refresh('home');
+    expect(thinking()).toEqual({ kind: 'none' });
+    router.models[0]!.status = { value: 'unloaded' };
+    await service.refresh('home');
+    expect(thinking()).toEqual({ kind: 'none' });
+    template = '{% if enable_thinking %}';
+    router.models[0]!.status = { value: 'loaded', args: ['--port', '5002'] };
+    await service.refresh('home');
+    expect(thinking()).toEqual({ kind: 'switch' });
+    // a router restarted between two discoveries lists the model loaded again, on another port
+    template = '{{ messages }}';
+    router.models[0]!.status = { value: 'loaded', args: ['--port', '5003'] };
+    await service.refresh('home');
+    expect(thinking()).toEqual({ kind: 'none' });
+    await service.refresh('home');
+    expect(router.hits.filter((hit) => hit.url.startsWith('/props?model=')).length).toBe(3);
+  });
+
+  it('reads each loaded model\'s template once per load in a process, and again in the next process', async () => {
+    const router = await stubRouter([{ id: 'qwen', status: { value: 'loaded' } }, { id: 'cold', status: { value: 'unloaded' } }], {
+      props: () => ({ body: { chat_template: '{% if enable_thinking %}', chat_template_caps: { reasoning_effort_levels: ['low', 'medium', 'xhigh'] } } }),
+    });
+    const reads = (): number => router.hits.filter((hit) => hit.url.startsWith('/props?model=')).length;
+    const first = routers(router.origin);
+    await first.service.refresh('home');
+    await first.service.refresh('home');
+    expect(reads()).toBe(1);
+    expect(first.synced.at(-1)).toEqual([
+      { id: 'qwen', name: 'qwen', image: false, kind: UNKNOWN, thinking: { kind: 'levels', levels: ['low', 'medium', 'xhigh'], none: false } },
+      { id: 'cold', name: 'cold', image: false, kind: UNKNOWN },
+    ]);
+    first.service.dispose();
+    const next = routers(router.origin);
+    await next.service.refresh('home');
+    expect(reads()).toBe(2);
   });
 
   it('downloads with progress and rate, done once the router lists the model, and cancels by unloading the downloading id', async () => {
@@ -846,7 +1018,7 @@ describe('routerModelsToWrite', () => {
     ];
     expect(routerModelsToWrite(previous, [
       { id: 'a', name: 'a', trainedContext: 131072, image: false },
-      { id: 'b', name: 'B', context: 8192, image: true, reasoning: true },
+      { id: 'b', name: 'B', context: 8192, image: true, thinking: { kind: 'switch' } },
     ])).toEqual([
       { id: 'a', name: 'My A', contextWindow: 4096, cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, input: ['text'] },
       {

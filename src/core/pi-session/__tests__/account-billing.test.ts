@@ -254,7 +254,7 @@ describe('piModelDollarBilled', () => {
   it('bills every GitHub Copilot model flat, by its pi id, while the same id on OpenAI bills as OpenAI does', () => {
     const copilot = DEFAULT_MODELS.filter((m) => m.piProvider === 'github-copilot');
     const all = billing({ modelInfo: lookup(DEFAULT_MODELS) });
-    expect(copilot).toHaveLength(11);
+    expect(copilot).toHaveLength(12);
     for (const info of copilot) {
       expect(piModelDollarBilled({ provider: 'github-copilot', id: info.piModelId! }, all)).toBe(false);
       expect(modelDollarBilled(info.value, all)).toBe(false);

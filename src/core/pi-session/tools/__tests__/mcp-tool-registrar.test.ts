@@ -73,6 +73,18 @@ describe('McpToolRegistrar', () => {
     expect(instance.names()).toEqual(['mcp__srv__a', 'mcp__srv__b']);
   });
 
+  it('registers no tool whose input schema has a property name a model refuses', async () => {
+    const { manager } = managerWithFake({ db: [{ name: 'count' }, { name: 'aggregate', inputSchema: { type: 'object', properties: { $vectorSearch: { type: 'object' } } } }] });
+    await manager.reconcile({ db: specOf({ command: 'x' }) });
+    const registrar = new McpToolRegistrar(piStub, piMcp, manager, NO_REACH);
+    const instance = fakeInstance();
+
+    registrar.attach(instance.api);
+
+    expect(instance.names()).toEqual(['mcp__db__count']);
+    await manager.dispose();
+  });
+
   it('tops up EVERY attached instance, not only the newest', () => {
     // Each panel on a folder binds its own instance. Topping up only the last one minted left every
     // earlier panel without a server that connected after it opened.

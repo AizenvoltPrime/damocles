@@ -137,6 +137,21 @@ describe('a shell call started on the launcher', { timeout: SPAWN_TEST_TIMEOUT_M
     await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: SPAWN_TEST_TIMEOUT_MS });
   });
 
+  it.runIf(process.platform !== 'win32')('ends what a shell left in its group on a tree kill after its exit, through the sentinel\'s k record', async () => {
+    const job = sessionJob();
+    const pidFile = path.join(root, 'after-exit-pid');
+    // The backgrounded job holds the shell's stdout, so the process stays open past the shell's exit.
+    const shell = launcher.launch({ file: '/bin/bash', args: ['-c', `${background(pidFile)} true`], detached: true, job: job.id });
+    await shell.exited;
+    const pid = await pidIn(pidFile);
+    expect(alive(pid)).toBe(true);
+
+    shell.kill({ tree: true });
+
+    await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: SPAWN_TEST_TIMEOUT_MS });
+    await shell.closed;
+  });
+
   it.runIf(process.platform === 'linux')('starts a shell holding no fd the launcher opened while its session sentinel runs', async () => {
     const job = sessionJob();
     // The first call starts the sentinel, so the second runs while the sentinel's pipe is open.

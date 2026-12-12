@@ -63,7 +63,7 @@ vi.mock('../process-tree', async (importOriginal) => {
 /** pi's own literal, mirrored because `powershell.js` keeps it module-local. */
 const UTF8_OUTPUT_PREFIX = 'try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n';
 
-/** pi's own literal (pi-coding-agent 1.8.0 `dist/core/tools/powershell.js:11`), mirrored for the same reason. */
+/** pi's own literal (pi-coding-agent 1.10.0 `dist/core/tools/powershell.js:11`), mirrored for the same reason. */
 const WINDOWS_POWERSHELL_EXIT_SUFFIX = '\n;\nif ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and ("$($Error[0].FullyQualifiedErrorId)" -like "NativeCommandError*")) { exit 0 }\nexit 1';
 
 const POWERSHELL_ARGS = [
@@ -719,7 +719,7 @@ describe.runIf(process.platform === 'win32')('PowerShell process lifetime', () =
   }, 30_000);
 });
 
-/** pi #8842: both Windows shells report the exit codes PowerShell 7 reports (pi 1.8.0 `test/powershell-tool.test.ts:65`). */
+/** pi #8842: both Windows shells report the exit codes PowerShell 7 reports (pi 1.10.0 `test/powershell-tool.test.ts:65`). */
 describe.runIf(process.platform === 'win32')('PowerShell exit codes', () => {
   const stderrExit0 = 'cmd /c "echo progress 1>&2 & exit 0"';
   const stderrExit7 = 'cmd /c "echo progress 1>&2 & exit 7"';

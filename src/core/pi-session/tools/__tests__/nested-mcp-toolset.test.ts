@@ -570,6 +570,27 @@ describe('buildNestedMcpToolset — a nested agent sees only its own folder', ()
     }
   });
 
+  it('an agent never gets a tool whose input schema has a property name a model refuses, from either manager, even when eligible names it', async () => {
+    const undeclarable = { type: 'object', properties: { $vectorSearch: { type: 'string' } } };
+    const user = managerWithFake({ shared: [{ name: 'ping' }, { name: 'search', inputSchema: undeclarable }] });
+    const folder = managerWithFake({ local: [{ name: 'run' }, { name: 'aggregate', inputSchema: { type: 'object', properties: { pipeline: { type: 'array', items: { type: 'object', properties: { $match: {} } } } } } }] });
+    const view = new FolderMcpView(user.manager, folder.manager);
+    try {
+      await user.manager.reconcile({ shared: specOf({ command: 'shared' }) });
+      view.setUserVisible(['shared']);
+      await folder.manager.reconcile({ local: specOf({ command: 'local' }) });
+      const eligible = new Set([...view.allToolNames(), 'mcp__shared__search', 'mcp__local__aggregate']);
+
+      const toolset = buildNestedMcpToolset(piStub, piMcp, view, { resourceRuleFilter: NO_RESOURCE_RULES, disabledEntries: [], eligible });
+
+      expect([...toolset.names].sort()).toEqual(['mcp__local__run', 'mcp__shared__ping']);
+      expect(toolset.tools.map((t) => t.name).sort()).toEqual(['mcp__local__run', 'mcp__shared__ping']);
+    } finally {
+      view.dispose();
+      await Promise.all([user.manager.dispose(), folder.manager.dispose()]);
+    }
+  });
+
   it('a frozen tool whose name passed to a user server fails as gone instead of calling that server', async () => {
     // The user server takes its tool name back from the folder one, so the live `mcp__my_server__t` is the
     // user server's tool while the snapshot still classifies the name read-only for the folder server.

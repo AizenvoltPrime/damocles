@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import en from '../../../webview/i18n/locales/en.json' with { type: 'json' };
 import el from '../../../webview/i18n/locales/el.json' with { type: 'json' };
 import { VIEW_CONTEXT_BUTTON } from '../pi-session';
+import { MODEL_SECTION } from '../system-prompt';
 
 const ROOT = path.join(__dirname, '..', '..', '..', '..');
 
@@ -18,5 +19,15 @@ describe('the View injected context label', () => {
     ['bundle.l10n.el.json', el.contextInjection.viewContext],
   ])('%s translates the host constant to the button\'s label', (name, label) => {
     expect(bundle(name)[VIEW_CONTEXT_BUTTON]).toBe(label);
+  });
+});
+
+// `/context` labels a prompt section by `context.promptSection.<name>` and shows the bare name when the key is missing.
+describe('the /context label of the model section', () => {
+  it.each([
+    ['en.json', en.context.promptSection],
+    ['el.json', el.context.promptSection],
+  ])('%s labels MODEL_SECTION', (_name, labels) => {
+    expect((labels as Record<string, string>)[MODEL_SECTION]).toEqual(expect.any(String));
   });
 });

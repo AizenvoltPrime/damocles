@@ -608,6 +608,11 @@
     "toolReadOnly": "Read-only",
     "toolDestructive": "Destructive",
     "toolNetwork": "Network",
+    "toolUnavailable": "Unavailable",
+    "toolUnavailableReason": {
+      "undeclarableSchema": "No model is sent this tool: its input schema has a property name that model APIs refuse. Names may use only letters, digits, _, . and -, at most 64 characters.",
+      "schemaTooDeep": "No model is sent this tool: its input schema nests deeper than 48 levels."
+    },
     "toolExposureLabel": "{name} exposure",
     "toolExposureOff": "Off",
     "toolExposureOn": "On",
@@ -1158,7 +1163,7 @@
       "project_context": "Project context",
       "skills": "Skills",
       "damocles_environment": "Environment",
-      "damocles_model": "Model",
+      "model": "Model",
       "damocles_output_form": "Output form",
       "damocles_tone": "Tone"
     }
@@ -2115,7 +2120,7 @@
       "saveFailed": "Failed to save key",
       "cleared": "API key cleared",
       "clearFailed": "Failed to clear key",
-      "hint": "Pay-per-token API key, stored encrypted by your operating system's credential store; enables Muse Spark 1.3 and Muse Wonder 1.0."
+      "hint": "Pay-per-token API key, stored encrypted by your operating system's credential store; enables Muse Spark 1.3, Muse Wonder 1.0 and Muse Ember 1.1."
     },
     "signIn": {
       "button": "Sign in with Meta",
@@ -3309,7 +3314,7 @@
       },
       "backgroundModel": {
         "label": "Background model",
-        "description": "Runs chat titles, memory extraction, profiles, query expansion, the quality audit and the desktop app's commit messages. Automatic uses the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Spark 1.3, never a GitHub Copilot model; a chosen model never falls back to another provider. Automatic never picks a model you added."
+        "description": "Runs chat titles, memory extraction, profiles, query expansion, the quality audit and the desktop app's commit messages. Automatic uses the first signed-in model of Haiku 5.5, GPT-6 Luna, Step 5 Preview, DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Grok 4.7, Kimi for Coding and Muse Ember 1.1, never a GitHub Copilot model; a chosen model never falls back to another provider. Automatic never picks a model you added."
       },
       "backgroundEffort": {
         "label": "Background reasoning effort"
@@ -3766,6 +3771,7 @@
       "authToLoadTools": "Authenticate to load its tools",
       "alwaysLoadedCount": "{n} always loaded",
       "offCount": "{n} off",
+      "unavailableCount": "{n} unavailable",
       "available": "{n} of {total} available",
       "showTools": "Show tools",
       "hideTools": "Hide tools",
@@ -3932,6 +3938,13 @@
     "routerLoadLabel": "Load {name}",
     "routerDetails": "Details",
     "routerDetailsLabel": "Details: {name}",
+    "routerKind": {
+      "preset": "preset",
+      "modelsDir": "models dir",
+      "cache": "hf cache",
+      "presetRepo": "hf cache · same repo as {preset}",
+      "presetDraft": "hf cache · draft for {preset}"
+    },
     "connectLabel": "Connect to {host} for {model}",
     "connectModelLabel": "Connect for {model}",
     "connectFailed": "Couldn't start connecting to {host}.",

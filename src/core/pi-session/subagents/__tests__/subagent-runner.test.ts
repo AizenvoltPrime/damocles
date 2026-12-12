@@ -9,7 +9,7 @@ const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 /**
  * A fake session that lets the test drive turn_end events and observe steer/abort. A prompt holds the session busy
  * until `finishPrompt`, which ends a run whose `agent_start` the test emitted as pi does: `agent_end`, then
- * `agent_settled` once the busy flag dropped, before `prompt()` resolves (`agent-session.js:755-778`, `:1509-1559` in pi 1.8.0).
+ * `agent_settled` once the busy flag dropped, before `prompt()` resolves (`agent-session.js:755-778`, `:1530-1580` in pi 1.10.0).
  */
 function makeSession() {
   const cbs: ((e: unknown) => void)[] = [];

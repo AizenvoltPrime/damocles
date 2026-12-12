@@ -16,7 +16,7 @@ import type { AgentConfig, EnvInfo } from './types';
 /**
  * The parent chat's current system prompt, replayed from its transcript, as an append-mode agent inherits it. The chat's
  * `MODEL_SECTION` names the parent's model and says the user can switch it, neither of which holds for the agent, so it is
- * left out. Empty when the transcript holds no prompt yet.
+ * left out; the agent's own pi session fills that section with the agent's model. Empty when the transcript holds no prompt yet.
  */
 export function inheritedParentPrompt(messages: readonly AgentMessage[], piAi: Pick<PiAiModule, 'getCurrentSystemMessage' | 'getSystemMessageText'>): string {
   const current = piAi.getCurrentSystemMessage(messages as Parameters<PiAiModule['getCurrentSystemMessage']>[0]);

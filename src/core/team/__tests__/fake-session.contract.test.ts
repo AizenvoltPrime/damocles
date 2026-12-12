@@ -35,7 +35,7 @@ beforeAll(async () => {
 });
 
 /**
- * Holds `FakeSession` to pi 1.8.0: each scenario runs against a real `AgentSession` on pi-ai's faux provider and
+ * Holds `FakeSession` to pi 1.10.0: each scenario runs against a real `AgentSession` on pi-ai's faux provider and
  * against the fake, and the two must report the same events, busy state and resolutions. The real session is built
  * the way `FolderRuntime.createSubagentSession` builds a team specialist's (steering drained whole, compaction off),
  * loading the extension `PiSession.buildTeamEngine` hands it: `createSubagentExtensionFactory` with hooks dispatch
@@ -82,6 +82,10 @@ interface Subject {
   atLastQueueCheck(hook: () => void): void;
   /** Holds the `input` handler of the prompt of `text` until released (needs `SubjectOptions.input`). */
   holdInput(text: string): Hold;
+  /** Has the `input` handler handle the next prompt of `text` (needs `SubjectOptions.input`). */
+  handleInput(text: string): void;
+  /** Holds the next queued prompt between its push into the agent's queue and its `queued` report until released. */
+  holdQueued(): Hold;
   /** Holds the next `agent_before_settle` boundary until released (needs `SubjectOptions.beforeSettle`). */
   holdBeforeSettle(): Hold;
   fail(errorMessage: string): void;
@@ -234,12 +238,13 @@ async function realSubject(options: SubjectOptions): Promise<Subject> {
     pi.registerProvider('anthropic', { baseUrl: 'https://api.anthropic.com', api: 'anthropic-messages', streamSimple: faux.streamSimple } as never);
   };
   const inputHolds = holdRegistry();
+  const handledInputs = new Set<string>();
   const beforeSettleHolds = holdRegistry();
   const scenarioHandlers = (pi: ExtensionAPI): void => {
     if (options.input) {
       pi.on('input', async (event) => {
         await inputHolds.take(event.text);
-        return { action: 'continue' };
+        return handledInputs.delete(event.text) ? { action: 'handled' } : { action: 'continue' };
       });
     }
     if (options.beforeSettle) pi.on('agent_before_settle', async () => { await beforeSettleHolds.take(BEFORE_SETTLE); });
@@ -318,6 +323,18 @@ async function realSubject(options: SubjectOptions): Promise<Subject> {
     if (!queued) hook?.();
     return queued;
   };
+  // Unarmed, the wrappers hand back pi's own promise, so they add no tick.
+  let queueHold: (() => Promise<void>) | null = null;
+  const queueing = session as unknown as Record<'_queueSteer' | '_queueFollowUp', (...args: unknown[]) => Promise<void>>;
+  for (const key of ['_queueSteer', '_queueFollowUp'] as const) {
+    const queue = queueing[key].bind(session);
+    queueing[key] = (...args) => {
+      const pushed = queue(...args);
+      const hold = queueHold;
+      queueHold = null;
+      return hold ? pushed.then(hold) : pushed;
+    };
+  }
   return {
     session: session as unknown as SessionUnderTest,
     called: requests.called,
@@ -329,6 +346,12 @@ async function realSubject(options: SubjectOptions): Promise<Subject> {
     atPostRunCheck: (hook) => { postRunCheck = hook; },
     atLastQueueCheck: (hook) => { lastQueueCheck = hook; },
     holdInput: (text) => inputHolds.arm(text),
+    handleInput: (text) => { handledInputs.add(text); },
+    holdQueued: () => {
+      const hold = makeHold();
+      queueHold = hold.wait;
+      return hold;
+    },
     holdBeforeSettle: () => beforeSettleHolds.arm(BEFORE_SETTLE),
     fail: (errorMessage) => answer(fauxAssistantMessage([], { stopReason: 'error', errorMessage })),
   };
@@ -338,8 +361,11 @@ function fakeSubject(options: SubjectOptions): Promise<Subject> {
   const requests = requestCounter();
   const fake = new FakeSession({ maxRetries: MAX_RETRIES, onModelCall: () => requests.bump() });
   const inputHolds = holdRegistry();
+  const handledInputs = new Set<string>();
   const beforeSettleHolds = holdRegistry();
-  if (options.input) fake.inputHandler = (text) => inputHolds.take(text);
+  if (options.input) {
+    fake.inputHandler = (text) => (handledInputs.delete(text) ? inputHolds.take(text).then(() => 'handled' as const) : inputHolds.take(text));
+  }
   if (options.beforeSettle) fake.beforeSettle = () => beforeSettleHolds.take(BEFORE_SETTLE);
   return Promise.resolve({
     session: fake,
@@ -366,6 +392,15 @@ function fakeSubject(options: SubjectOptions): Promise<Subject> {
       };
     },
     holdInput: (text) => inputHolds.arm(text),
+    handleInput: (text) => { handledInputs.add(text); },
+    holdQueued: () => {
+      const hold = makeHold();
+      fake.whileQueueing = () => {
+        fake.whileQueueing = null;
+        return hold.wait();
+      };
+      return hold;
+    },
     holdBeforeSettle: () => beforeSettleHolds.arm(BEFORE_SETTLE),
     fail: (errorMessage) => fake.failCall(errorMessage),
   });
@@ -491,7 +526,7 @@ async function lateSteerRun({ subject, s, mark }: Script, schedule: (send: () =>
   mark(`late prompt resolved; first prompt resolved busy=${busyAtFirst}; idle after settle ${settlesAtIdle}`);
 }
 
-describe('FakeSession matches pi 1.8.0', () => {
+describe('FakeSession matches pi 1.10.0', () => {
   it('runs an idle prompt busy from its start until agent_settled, and resolves prompt() after agent_settled', async () => {
     const log = await contract(async ({ subject, s, mark }) => {
       let resolved = false;
@@ -1262,6 +1297,102 @@ describe('FakeSession matches pi 1.8.0', () => {
       'turn_end toolUse busy',
       'agent_end willRetry=false busy',
       'agent_settled aborted=false idle',
+    ]);
+  });
+
+  it('reports a prompt queued a microtask after it entered the agent queue, steer and follow-up alike', async () => {
+    const log = await contract(async ({ subject, s, mark, queue }) => {
+      const run = s.prompt('task');
+      await subject.called(1);
+      for (const [text, behavior] of [['follow', followUp], ['steer', steer]] as const) {
+        let reported = false;
+        let pushed = false;
+        const unsubscribe = s.subscribe(((e: Event) => {
+          if (pushed || e.type !== 'queue_update' || ![...(e['steering'] as string[]), ...(e['followUp'] as string[])].includes(text)) return;
+          pushed = true;
+          mark(`${text} pushed ${queue()}`);
+          queueMicrotask(() => mark(`${text} a microtask later reported=${reported} ${queue()}`));
+        }) as never);
+        await s.prompt(text, {
+          ...behavior,
+          preflightResult: (disposition) => {
+            reported = true;
+            mark(`${text} ${disposition} ${queue()}`);
+          },
+        });
+        unsubscribe();
+      }
+      // The steer is delivered before the second call, the follow-up before the third.
+      for (let n = 1; n <= 2; n++) {
+        subject.reply(`answer ${n}`);
+        await subject.called(n + 1);
+      }
+      subject.reply('answer 3');
+      await run;
+    });
+
+    // The mirror is pushed and announced before the agent's queue; the report comes only after a microtask in which the run can take the message.
+    expect(log.filter((l) => l.startsWith('#'))).toEqual([
+      '# follow pushed pending=1 steering=[] followUp=["follow"] peek=0 busy',
+      '# follow a microtask later reported=false pending=1 steering=[] followUp=["follow"] peek=1 busy',
+      '# follow queued pending=1 steering=[] followUp=["follow"] peek=1 busy',
+      '# steer pushed pending=2 steering=["steer"] followUp=["follow"] peek=1 busy',
+      '# steer a microtask later reported=false pending=2 steering=["steer"] followUp=["follow"] peek=1 busy',
+      '# steer queued pending=2 steering=["steer"] followUp=["follow"] peek=1 busy',
+    ]);
+  });
+
+  it('reports a follow-up queued after the run took and delivered it, when the run reaches it before the report', async () => {
+    const log = await contract(async ({ subject, s, mark, queue }) => {
+      const run = s.prompt('task');
+      await subject.called(1);
+      const held = subject.holdQueued();
+      const follow = s.prompt('follow', { ...followUp, preflightResult: (disposition) => mark(`follow ${disposition} ${queue()}`) });
+      await held.entered;
+      mark(`pushed ${queue()}`);
+      subject.reply('first');
+      await subject.called(2);
+      mark(`delivered ${queue()} users=${JSON.stringify(userTexts(s))}`);
+      held.release();
+      await follow;
+      subject.reply('second');
+      await run;
+    });
+
+    expect(log.filter((l) => !l.startsWith('queue_update')).slice(4)).toEqual([
+      '# pushed pending=1 steering=[] followUp=["follow"] peek=1 busy',
+      'message_start assistant busy',
+      'message_end assistant stop busy',
+      'turn_end stop busy',
+      'turn_start busy',
+      'message_start user "follow" busy',
+      'message_end user "follow" busy',
+      '# delivered pending=0 steering=[] followUp=[] peek=0 users=["task","follow"] busy',
+      '# follow queued pending=0 steering=[] followUp=[] peek=0 busy',
+      'message_start assistant busy',
+      'message_end assistant stop busy',
+      'turn_end stop busy',
+      'agent_end willRetry=false busy',
+      'agent_settled aborted=false idle',
+    ]);
+  });
+
+  it('reports a steer an input handler handled during a run, and neither queues nor delivers it', async () => {
+    const log = await contract(async ({ subject, s, mark, queue }) => {
+      const run = s.prompt('task');
+      await subject.called(1);
+      subject.handleInput('consumed');
+      await s.prompt('consumed', { ...steer, preflightResult: (disposition) => mark(`consumed ${disposition} ${queue()}`) });
+      mark(`resolved ${queue()}`);
+      subject.reply('done');
+      await run;
+      mark(`users=${JSON.stringify(userTexts(s))} requests=${subject.requests()}`);
+    }, { input: true });
+
+    expect(log.filter((l) => l.startsWith('#') || l.startsWith('queue_update'))).toEqual([
+      '# consumed handled pending=0 steering=[] followUp=[] peek=0 busy',
+      '# resolved pending=0 steering=[] followUp=[] peek=0 busy',
+      '# users=["task"] requests=1 idle',
     ]);
   });
 });

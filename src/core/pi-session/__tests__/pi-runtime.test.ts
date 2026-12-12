@@ -26,6 +26,7 @@ import { RelayRegistrar } from '../user-models/relay';
 import { dollarBilled, subscriptionProvider } from '../account-billing';
 import { DEFAULT_MODELS } from '../../../shared/types/constants';
 import type { HeldAuthEntry } from '../../../shared/remote-user';
+import type { ClientModelsSource } from '../../../shared/user-models';
 import type { SettingsChange } from '../../../platform/settings-store';
 import { LocalizedError } from '../../../shared/localized-text';
 import { installCopilotBillingDeps, type CopilotBillingDeps } from '../copilot-billing-deps';
@@ -1559,6 +1560,18 @@ describe('PiRuntime.syncCustomProviders', () => {
       expect(logLines.join('\n')).not.toContain('snapshot sync failed');
     });
 
+    // Google allows its AI Ultra plan only in the apps https://ai.dev/connect lists, and Damocles is not one.
+    it('refuses a sign-in to Google AI Ultra, which pi ships with a sign-in, before pi\'s login runs', async () => {
+      const { runtime } = setupSignIn();
+      const login = vi.fn();
+      attach(runtime, fakeModelRuntime({ login, getProviders: () => [{ id: 'google-ai-ultra', name: 'Google AI Ultra', auth: { oauth: {} } }] }));
+      (runtime as unknown as Record<string, unknown>)['_builtinProviderIds'] = new Set(['google-ai-ultra']);
+
+      expect(runtime.piProviderSignsIn('google-ai-ultra')).toBe(false);
+      await expect(runtime.signInProvider('google-ai-ultra' as never, interaction)).rejects.toThrow('google-ai-ultra offers no sign-in');
+      expect(login).not.toHaveBeenCalled();
+    });
+
     it('rethrows a failed sign-in after syncing the provider again', async () => {
       const { runtime } = setupSignIn();
       const modelRuntime = fakeModelRuntime({ login: vi.fn(async () => { throw new Error('xAI device code expired'); }) });
@@ -2170,14 +2183,14 @@ describe('PiRuntime.syncCustomProviders', () => {
     type RefreshResult = { aborted: boolean; errors: Map<string, Error> };
 
     /**
-     * pi 1.8.0's OpenRouter catalog refresh as its caller can observe it. A refresh that includes the provider supersedes
+     * pi 1.10.0's OpenRouter catalog refresh as its caller can observe it. A refresh that includes the provider supersedes
      * its running one (pi-ai models.js:127-142, 189-190), which then ends with no error and with `aborted` read off the
      * caller's signal alone (models.js:211-220, 234). Without `allowNetwork` the runtime's `PI_OFFLINE` switch applies
-     * (pi-coding-agent core/model-runtime.js:97, 614; models.js:204). A networked refresh still current when its fetch
+     * (pi-coding-agent core/model-runtime.js:101, 618; models.js:204). A networked refresh still current when its fetch
      * ends saves `{ models, checkedAt }` (remote-catalog-provider.js:201-209) under the provider id (models-store.js:92-101)
      * before it resolves (models.js:143-163). `registerProvider` and `unregisterProvider` each start an offline refresh of
-     * every provider (model-runtime.js:693, 700); a runtime key change refreshes only its own provider (model-runtime.js:411),
-     * and a runtime key is what `getProviderAuthStatus` reports first (model-runtime.js:448-450).
+     * every provider (model-runtime.js:697, 704); a runtime key change refreshes only its own provider (model-runtime.js:415),
+     * and a runtime key is what `getProviderAuthStatus` reports first (model-runtime.js:452-454).
      */
     class PiOpenRouterModel {
       /** Network requests in flight, released by the test; a superseded one is already settled. */
@@ -2664,5 +2677,48 @@ describe("PiRuntime: the retired-tool migration's damocles.tools.disabled lists"
   it('names the setting on a host whose project scope has no file, as VS Code workspace settings have none', async () => {
     installFakePlatform({ settings: { project: { [KEY]: ['mcp__s__get_a', 3] } } });
     expect((PiRuntime.get() as unknown as Internals).projectDisabledToolList()).toEqual({ setting: KEY, names: ['mcp__s__get_a'] });
+  });
+});
+
+// A remote chat's User tab reads these to say which rows wait for the host's update (remoteChatModelsState).
+describe('the user models facts of hosts that need an update', () => {
+  afterEach(async () => {
+    await PiRuntime.disposeInstance();
+  });
+
+  it("keeps each saved host's needsUpdate and templateVarsNeedUpdate, and nothing else main did not name", () => {
+    installFakePlatform();
+    const runtime = PiRuntime.get();
+    runtime.setModelHosts([
+      { id: 'h1', name: 'gpu-box', connected: true, templateVarsNeedUpdate: true, extra: 1 } as never,
+      { id: 'h2', name: 'nas', connected: false, needsUpdate: true },
+      { id: 'h3', name: 'lab', connected: true },
+    ]);
+    expect(runtime.modelHosts()).toEqual([
+      { id: 'h1', name: 'gpu-box', connected: true, templateVarsNeedUpdate: true },
+      { id: 'h2', name: 'nas', connected: false, needsUpdate: true },
+      { id: 'h3', name: 'lab', connected: true },
+    ]);
+  });
+
+  it('names the relayed definitions and built-in entries that hold a chat template variable where pi reads one', () => {
+    installFakePlatform();
+    const runtime = PiRuntime.get();
+    const kwargs = { chatTemplateKwargs: { enable_thinking: { $var: 'thinking.enabled' } } };
+    const definition = (id: string, models: unknown[], extra: object = {}) => ({ id, digest: 'd'.repeat(64), name: id, api: 'openai-completions', baseUrl: 'https://x.example.com', headerNames: [], models, location: { kind: 'direct' }, loopback: false, ...extra });
+    const source: ClientModelsSource = {
+      definitions: [
+        definition('llama', [{ id: 'q', compat: kwargs }]),
+        definition('lab', [{ id: 'm', compat: { supportsDeveloperRole: false } }]),
+        definition('deep', [{ id: 'm', samplingParams: { compat: kwargs } }]),
+      ] as ClientModelsSource['definitions'],
+      builtinEntries: [
+        { provider: 'openai', digest: 'd'.repeat(64), models: [], modelOverrides: { 'gpt-5': { compat: kwargs } } },
+        { provider: 'anthropic', digest: 'd'.repeat(64), models: [{ id: 'c' }], modelOverrides: {} },
+      ],
+      shown: {},
+    };
+    vi.spyOn(runtime as unknown as { _localSource(): ClientModelsSource }, '_localSource').mockReturnValue(source);
+    expect([...runtime.templateVarIds()].sort()).toEqual(['llama', 'openai']);
   });
 });

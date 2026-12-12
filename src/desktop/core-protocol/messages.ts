@@ -954,9 +954,10 @@ export interface MainRequests {
   // this computer's core: what every host's clientModels is built from (main classifies each definition's route per host), the
   // latest verdicts a host's core sent (absent: none known, the host is away or lacks userModels), and the saved hosts' ids and
   // names, each with whether this computer reaches its endpoints (connected) or is attached to a daemon that predates them (needsUpdate)
+  // or predates chat template variables (templateVarsNeedUpdate)
   'user.models.source': Call<object, ClientModelsSource>;
   'user.models.hostVerdicts': Call<{ readonly hostId: string; readonly verdicts?: ClientModelVerdicts }, void>;
-  'user.models.hosts': Call<{ readonly hosts: readonly { readonly id: string; readonly name: string; readonly connected: boolean; readonly needsUpdate?: true }[] }, void>;
+  'user.models.hosts': Call<{ readonly hosts: readonly { readonly id: string; readonly name: string; readonly connected: boolean; readonly needsUpdate?: true; readonly templateVarsNeedUpdate?: true }[] }, void>;
   // this computer's core: each of its definitions located on a saved host, relayable to hosts or not, with the base its
   // requests are composed from; main checks an endpoint.viaHost request against it
   'user.models.located': Call<object, readonly LocatedDefinition[]>;
@@ -2916,7 +2917,7 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'user.mcp.readResource': method(obj({ server: label, uri: message }), value),
   'user.models.source': method(nothing, clientModelsSource),
   'user.models.hostVerdicts': method(obj({ hostId: id, verdicts: opt(clientModelVerdicts) }), done),
-  'user.models.hosts': method(obj({ hosts: arr(obj({ id, name: label, connected: bool, needsUpdate: opt(yes) }), MAX_ITEMS) }), done),
+  'user.models.hosts': method(obj({ hosts: arr(obj({ id, name: label, connected: bool, needsUpdate: opt(yes), templateVarsNeedUpdate: opt(yes) }), MAX_ITEMS) }), done),
   'user.models.located': method(nothing, arr(obj({ id: providerId, hostId: id, baseUrl: endpointUrl }), USER_MODEL_BOUNDS.providers)),
   'endpoint.serve.open': method(obj({ asker: endpointAsker, target: userEndpointTarget, ...endpointOpenShape }), endpointOpened),
   'endpoint.serve.write': method(obj({ asker: endpointAsker, ...endpointWriteShape }), endpointWritten),

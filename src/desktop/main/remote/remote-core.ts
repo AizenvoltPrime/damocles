@@ -13,7 +13,7 @@ import type { RemoteConnection } from './connection';
 import { authorityProjectKeys } from './remote-project-keys';
 import type { UserRelays } from './user-relays';
 import { LOOPBACK_ASKER_HOST_ID, type EndpointRelay } from './endpoint-relay';
-import { CLIENT_MODELS_FEATURE } from '../../../shared/remote-user';
+import { CLIENT_MODEL_TEMPLATE_VARS_FEATURE, CLIENT_MODELS_FEATURE } from '../../../shared/remote-user';
 import { CI_ATTACHMENT_FEATURE } from '../../../shared/types/chat-attachment';
 import type { EndpointAsker } from '../../../shared/endpoint-relay';
 import type { HostReconnect } from '../../../shared/host-connection';
@@ -295,6 +295,7 @@ export class RemoteCore {
     const endpoints = this.deps.endpoints.attached({
       asker,
       executes: connection.features.includes(CLIENT_MODELS_FEATURE),
+      templateVars: connection.features.includes(CLIENT_MODEL_TEMPLATE_VARS_FEATURE),
       ready: () => isReady && !ended,
       // Authorities.connection hides a suspect or lost connection, whose requests would wait for its resume
       usable: () => isReady && !ended && this.deps.connection() === connection,

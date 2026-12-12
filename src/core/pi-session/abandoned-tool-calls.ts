@@ -13,7 +13,7 @@ export function abandonReasonOf(stopReason: unknown): ToolAbandonReason | undefi
 /**
  * The calls of the assistant message before an aborted one (or an abort's wind-down error, `windDownRecorded`)
  * that pi skipped, which are `stopped`, in a file pi 1.5.2 wrote: it cut a batch after the call it was running, whose result it
- * recorded, and started none after it, so a message none of whose calls has a result is not a batch an abort cut. pi 1.8.0
+ * recorded, and started none after it, so a message none of whose calls has a result is not a batch an abort cut. pi 1.10.0
  * answers every call it skips (`agent-loop.js:481-487`), which the turn-stopped record names instead.
  */
 export function skippedToolCalls<T extends { id: string }>(calls: readonly T[], hasResult: (toolCallId: string) => boolean): T[] {

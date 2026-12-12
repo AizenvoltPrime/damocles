@@ -85,7 +85,7 @@ describe('registerWindDownErrorRecord', () => {
   }
 
   const earlier = { type: 'context_edit', targetId: 'e1', replacement: { content: [] } };
-  // A provider that reports the abort as an error; pi-ai's own rejected request setup ends aborted (lazy.js:57-65 in pi-ai 1.8.0).
+  // A provider that reports the abort as an error; pi-ai's own rejected request setup ends aborted (lazy.js:57-65 in pi-ai 1.10.0).
   const windDown = { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'This operation was aborted' };
   const turnEnd = (message: unknown) => ({ type: 'turn_end', message, toolResults: [], messageEntryId: 'a7', entries: [earlier] });
 

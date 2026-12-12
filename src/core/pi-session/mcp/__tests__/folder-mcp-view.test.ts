@@ -510,18 +510,24 @@ describe('FolderMcpView: per-tool exposure', () => {
     expect(user.fake.connect.mock.calls.length).toBe(connects);
   });
 
-  it('pendingDirectServers names a connecting server only when it has, or may have, an Always-loaded tool', () => {
+  it('pendingDirectServers names every visible server while pi-mcp loads, then a connecting one only when it has, or may have, an Always-loaded tool', async () => {
     const { user, view, context } = exposedView({ command: 'c7' });
-    // Fed but never started: every server is still connecting.
+    const inFlight: ((error: Error) => void)[] = [];
+    user.fake.connect.mockImplementation(() => new Promise<never>((_resolve, reject) => { inFlight.push(reject); }));
     user.manager.initialize({
       context7: specOf({ command: 'c7' }),
       local: specOf({ command: 'local', toolExposure: { run: 'direct' } }),
+      hidden: specOf({ command: 'hidden' }),
     });
     view.setUserVisible(['context7', 'local']);
+    expect(view.pendingDirectServers()).toEqual(['context7', 'local']);
+
+    await vi.waitFor(() => expect(user.fake.connect).toHaveBeenCalledTimes(3));
     expect(view.pendingDirectServers()).toEqual(['local']);
 
     context.inspection = { userValue: { context7: { 'query-docs': 'direct' } } };
     expect(view.pendingDirectServers().sort()).toEqual(['context7', 'local']);
+    for (const reject of inFlight) reject(new Error('gave up'));
   });
 
   it("applies a daemon core's machine layer to the host's own servers only, never a project or a relayed server", async () => {

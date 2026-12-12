@@ -8,7 +8,7 @@ import { awaitTurnEnd, chatInput } from './support/ui';
 
 // One of pi's other providers, added through the chooser with a key, its chosen model run by a chat.
 
-/** One of pi 1.8.0's groq models, which all speak openai-completions. */
+/** One of pi 1.10.0's groq models, which all speak openai-completions. */
 const GROQ_MODEL = { id: 'openai/gpt-oss-120b', name: 'GPT OSS 120B' };
 
 async function pickModel(tab: Page, name: string): Promise<void> {

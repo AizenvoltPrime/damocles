@@ -155,13 +155,13 @@ describe('provider attribution', () => {
     expectNoAttribution(provider);
   }, 30_000);
 
-  // pi 1.8.0 renamed 1.5.2's chat-completions image API to `openrouter-chat-images` and added `openrouter-images` on `/images`.
-  it('offers every OpenRouter image model over one of the two image APIs, the 1.5.2 models among them', async () => {
+  // OpenRouter's image models run on `openrouter-chat-images` (chat completions) or `openrouter-images` (`/images`).
+  it('offers every OpenRouter image model over one of the two image APIs, Google\'s and OpenAI\'s among them', async () => {
     const { runtime } = await runtimeOnLocalServer();
     const offered = runtime.modelRuntime!.getModelsOfType('image', 'openrouter').filter((model) => isOfferedImageModel(model));
     expect([...new Set(offered.map((model) => model.api))].sort()).toEqual(['openrouter-chat-images', 'openrouter-images']);
     const ids = offered.map((model) => model.id);
-    for (const id of ['google/gemini-2.5-flash-image', 'openai/gpt-5-image']) expect(ids).toContain(id);
+    for (const id of ['google/gemini-2.5-flash-image', 'openai/gpt-5.4-image-2']) expect(ids).toContain(id);
   }, 30_000);
 
   // A live OpenRouter or Radius call is never made here: the local server answers in each API's documented shape.

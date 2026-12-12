@@ -172,7 +172,7 @@ import {
 
 import { clientKeySaved, clientPrefersApiKey, credentialOwner, credentialSourceOf, currentPin, gateClientCredentials, outsidePins, runPin, runPinnedSubcall } from '../client-snapshots';
 import { MODEL_PICKER_SETTING, MODEL_VENDORS, vendorPiProviders, type ModelVendor } from '../../shared/model-vendor';
-import { planModelIdsOf, type BrokerAnswer, type HeldAuth, type HeldAuthEntry } from '../../shared/remote-user';
+import { carriesTemplateVar, planModelIdsOf, type BrokerAnswer, type HeldAuth, type HeldAuthEntry } from '../../shared/remote-user';
 
 /**
  * How long the custom-provider credential sync may block before it is cancelled. The sync is offline
@@ -1280,6 +1280,18 @@ export class PiRuntime {
     return new Set(this._localSource().definitions.filter((definition) => definition.builtinBaseUrl === undefined).map((definition) => definition.id));
   }
 
+  /**
+   * This computer's core: the user provider ids it relays whose definition holds a chat template variable, and the built-in
+   * provider ids whose relayed built-in entry holds one.
+   */
+  templateVarIds(): ReadonlySet<string> {
+    const source = this._localSource();
+    return new Set([
+      ...source.definitions.filter((definition) => definition.builtinBaseUrl === undefined && carriesTemplateVar(definition)).map((definition) => definition.id),
+      ...source.builtinEntries.filter((entry) => carriesTemplateVar(entry)).map((entry) => entry.provider),
+    ]);
+  }
+
   private _builtinModels(provider: string): Model<Api>[] {
     return this._builtinModelList?.(provider) ?? [];
   }
@@ -1327,7 +1339,7 @@ export class PiRuntime {
 
   /** This computer's core: the saved hosts a Location may name, by host-store id, with whether this computer is attached to each. */
   setModelHosts(hosts: readonly ModelHost[]): void {
-    const next = hosts.map(({ id, name, connected, needsUpdate }) => ({ id, name, connected, ...(needsUpdate ? { needsUpdate } : {}) }));
+    const next = hosts.map(({ id, name, connected, needsUpdate, templateVarsNeedUpdate }) => ({ id, name, connected, ...(needsUpdate ? { needsUpdate } : {}), ...(templateVarsNeedUpdate ? { templateVarsNeedUpdate } : {}) }));
     // main reads the models source again at each notice, so an unchanged list tells no one
     if (JSON.stringify(next) === JSON.stringify(this._modelHosts)) return;
     this._modelHosts = next;
@@ -2141,8 +2153,7 @@ export class PiRuntime {
     this._builtinAddresses = (provider) => new Set((compat.getModels(provider as never) as Model<Api>[]).map((model) => model.baseUrl));
     this._builtinImageModelList = (provider) => (compat.getImageProviders() as string[]).includes(provider) ? compat.getImageModels(provider as never) : [];
     this._builtinApiBases.clear();
-    // pi's ModelRuntime configures Radius itself, so pi-ai's getProviders() does not list it
-    this._builtinProviderIds = new Set<string>([...compat.getProviders(), 'radius', ...ACCOUNT_PROVIDER_IDS]);
+    this._builtinProviderIds = new Set<string>([...compat.getProviders(), ...ACCOUNT_PROVIDER_IDS]);
     this._providerEnvVars = providerEnvVarsOf(compat.findEnvKeys);
     // pi loads only the snapshot, so a models.json that does not validate never reaches it
     await this._applyModelsFile();
@@ -3842,7 +3853,7 @@ export class PiRuntime {
 
   /**
    * Where the credential pi sends `provider` comes from when Damocles did not apply it, or null. pi reports Damocles'
-   * runtime key ahead of any other, and a models.json key naming an environment variable as `environment` (model-runtime.js:441-450).
+   * runtime key ahead of any other, and a models.json key naming an environment variable as `environment` (model-runtime.js:452-465).
    * A stored sign-in is no key, and pi resolves it before an environment or models.json key, so it reads as none.
    */
   externalKeySource(provider: string, signIns: ProviderSignIns | undefined = readProviderSignIns(this._agentDir)): ExternalKeySource | null {

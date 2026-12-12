@@ -27,6 +27,7 @@ import { stopCallbackServer } from '../mcp-callback-server';
 import { startFakeOAuthServer, type FakeOAuthServer } from './fake-oauth-server';
 import { installLogSink } from '../../../logger';
 import { NpxInstallError, resolveNpxBinary } from '../npx-resolver';
+import { uncopiedToolsServer, type ListedTool } from './uncopied-tools-server';
 
 vi.mock('../npx-resolver', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../npx-resolver')>()),
@@ -217,6 +218,25 @@ describe('McpServerManager on pi-mcp: discovery', () => {
     await server.notify('notifications/tools/list_changed');
     await vi.waitFor(() => expect(onListChanged).toHaveBeenCalledTimes(1));
     expect(server.requestsFor('resources/list')).toHaveLength(0);
+  });
+
+  it('keeps a tool whose schema nests thousands of levels as a marked stand-in, and still follows the server’s list changes', async () => {
+    let deep: Record<string, unknown> = { type: 'string' };
+    for (let i = 0; i < 5_000; i++) deep = { not: deep };
+    const tools: ListedTool[] = [{ name: 'deep', description: 'Deep', inputSchema: deep, outputSchema: deep, annotations: { readOnlyHint: true } }];
+    const server = uncopiedToolsServer(tools);
+    const onListChanged = vi.fn();
+    manager = new McpServerManager({ client: bundle, clientVersion: '9.9.9-test', onListChanged, transportFactory: () => server.transport });
+    const connection = await manager.connect('mem', spec());
+
+    expect(connection.tools).toEqual([
+      { name: 'deep', description: 'Deep', annotations: { readOnlyHint: true }, inputSchema: { type: 'object' }, schemaTooDeep: true },
+    ]);
+
+    tools.push(tool('added'));
+    server.notifyToolsChanged();
+    await vi.waitFor(() => expect(onListChanged).toHaveBeenCalledWith('mem'));
+    expect(connection.tools.map((t) => t.name)).toEqual(['deep', 'added']);
   });
 });
 

@@ -32,6 +32,7 @@ function fakeWsl(output: readonly string[], code: number): { readonly launcher: 
       exited,
       closed: exited.then(() => undefined),
       leftRunning: exited.then(() => false),
+      exitAnchors: exited.then(() => []),
       kill: () => undefined,
     };
   };

@@ -112,6 +112,22 @@ describe('metadata cache', () => {
     expect(existsSync(cacheFile)).toBe(false);
   });
 
+  it('loads a cached tool whose schema nests too deep as a marked stand-in, and writes the mark back', () => {
+    // JSON.stringify overflows on this depth, so the file is written as text
+    const deep = `${'{"not":'.repeat(5_000)}{}${'}'.repeat(5_000)}`;
+    const tool = `{"name":"deep","description":"Deep","inputSchema":${deep},"outputSchema":${deep},"annotations":{"readOnlyHint":true}}`;
+    mkdirSync(MCP_METADATA_CACHE_DIR, { recursive: true });
+    writeFileSync(cacheFile, `{"version":1,"configHash":"${computeServerHash(def)}","tools":[${tool}],"resources":[],"cachedAt":${Date.now()}}`, 'utf-8');
+    const marked = { name: 'deep', description: 'Deep', annotations: { readOnlyHint: true }, inputSchema: { type: 'object' }, schemaTooDeep: true };
+
+    const loaded = cachedToolsToMcp(loadServerCache(SERVER, def)!);
+    expect(loaded).toEqual([marked]);
+
+    saveServerCache(SERVER, def, loaded, false, readServerCacheEntry(SERVER));
+    expect(rawEntry().tools).toEqual([marked]);
+    expect(cachedToolsToMcp(rawEntry())).toEqual([marked]);
+  });
+
   it('invalidates the cache when the config hash changes', () => {
     saveServerCache(SERVER, def, tools, false, readServerCacheEntry(SERVER));
     const changed: McpServerDefinition = { command: 'echo', args: ['different'] };

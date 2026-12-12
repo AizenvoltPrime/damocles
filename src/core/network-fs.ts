@@ -101,6 +101,7 @@ export function sqliteJournalMode(dbPath: string, platform: NodeJS.Platform = pr
   const type = (folder: string): number => fs.statfsSync(folder).type;
   const folder = path.dirname(path.resolve(dbPath));
   // a mapped network drive's real path is its UNC path
+  // eslint-disable-next-line damocles/no-sync -- every opener calls it right before its synchronous DatabaseSync open
   const real = platform === 'win32' ? fs.realpathSync.native(folder) : folder;
   return networkFileSystem(real, type, platform) === undefined ? 'WAL' : 'DELETE';
 }

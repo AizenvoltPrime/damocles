@@ -33,6 +33,7 @@ import { hasScopeChallenge } from './mcp-auth-flow';
 import { failureForLog, McpServerConnectError } from './connect-failure';
 import { launcherPipe } from './launcher-transport';
 import { stableStringify } from './metadata-cache';
+import { boundedTool } from './bounded-tool';
 import { NpxInstallError, resolveNpxBinary } from './npx-resolver';
 import { stdioEnvironment } from './stdio-env';
 import { stripBidiControls, stripControlChars } from '../untrusted-text';
@@ -305,13 +306,13 @@ export class McpServerManager {
     this.attachListChangedHandlers(name, client);
 
     // Servers without a capability do not answer its list method.
-    const tools = client.serverCapabilities?.tools ? await client.listTools() : [];
+    const tools = client.serverCapabilities?.tools ? (await client.listTools()).map(boundedTool) : [];
 
     const connection: ServerConnection = {
       client,
       transport,
       definition,
-      tools: tools as McpTool[],
+      tools,
       hasResources: Boolean(client.serverCapabilities?.resources),
       lastUsedAt: Date.now(),
       inFlight: 0,
@@ -430,7 +431,7 @@ export class McpServerManager {
    * A 2026-07-28 server sends tool list changes only on a `subscriptions/listen` stream, whose
    * notifications reach the `onNotification` listener. Keep one open while `connection` is current,
    * reopen it after it ends, and refetch the tools after each acknowledgement, the first included, since
-   * a change made while no subscription was open was sent on no stream. Ported from pi 1.8.0
+   * a change made while no subscription was open was sent on no stream. Ported from pi 1.10.0
    * `extensions/mcp/runtime.ts` `watchToolChanges`, which refetches only after a reopen.
    */
   private watchToolChanges(name: string, connection: ServerConnection): void {
@@ -484,7 +485,7 @@ export class McpServerManager {
     const connection = this.connections.get(serverName);
     if (!connection || connection.status !== 'connected') return;
     try {
-      const tools = (await connection.client.listTools()) as McpTool[];
+      const tools = (await connection.client.listTools()).map(boundedTool);
       if (stableStringify(tools) === stableStringify(connection.tools)) return;
       connection.tools = tools;
       this.onListChanged?.(serverName);

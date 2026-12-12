@@ -13,7 +13,7 @@ vi.mock('child_process', async (importOriginal) => {
   return { ...actual, spawn: vi.fn(actual.spawn) };
 });
 
-const sentinelState = vi.hoisted(() => ({ started: 0, registered: [] as number[], exited: [] as number[], disposed: 0 }));
+const sentinelState = vi.hoisted(() => ({ started: 0, registered: [] as number[], exited: [] as number[], killed: [] as number[], disposed: 0 }));
 
 // Faked, because the real one launches a process; the real launch is covered in shell-sentinel.test.ts.
 vi.mock('../shell-sentinel-client', () => ({
@@ -25,6 +25,9 @@ vi.mock('../shell-sentinel-client', () => ({
       },
       shellExited: (pgid: number): void => {
         sentinelState.exited.push(pgid);
+      },
+      killExited: (pgid: number): void => {
+        sentinelState.killed.push(pgid);
       },
       dispose: (): void => {
         sentinelState.disposed += 1;
@@ -80,6 +83,7 @@ beforeEach(() => {
   sentinelState.started = 0;
   sentinelState.registered.length = 0;
   sentinelState.exited.length = 0;
+  sentinelState.killed.length = 0;
   sentinelState.disposed = 0;
 });
 
@@ -110,9 +114,11 @@ describe('platform dispatch', () => {
     expect(sentinelState.exited).toEqual([]);
 
     // The exit record is what anchors the group's members, and it must not be emitted before the shell
-    // has gone. Stop signals the group directly, so terminate() has nothing to do on this arm.
+    // has gone. terminate() is the k record, which hands a tree kill after the exit to the sentinel.
     job?.terminate();
     expect(sentinelState.exited).toEqual([]);
+    expect(sentinelState.killed).toEqual([4242]);
+    expect(kill).not.toHaveBeenCalled();
 
     job?.dispose();
     expect(sentinelState.exited).toEqual([4242]);

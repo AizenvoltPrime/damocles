@@ -3,7 +3,7 @@
 import * as path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import type { LocalizedText } from '../../../shared/localized-text';
-import { USER_MODEL_BOUNDS } from '../../../shared/user-models';
+import { USER_MODEL_BOUNDS, type RouterModelKind } from '../../../shared/user-models';
 import { l } from '../../l10n';
 import { log } from '../../logger';
 import { endpointUrl, escapeErrorText, executeEndpointRequest, hasControlOrBidi, type EndpointOutcome, type ExecutorLimits } from './endpoint-executor';
@@ -39,6 +39,7 @@ const MAX_QUANTIZATION_CHARS = 32;
 export const SHARD_SUFFIX_PATTERN: RegExp = /-\d{5}-of-\d{5}$/u;
 const MAX_MODEL_ID = 256;
 const MAX_ARGS = 64;
+const MAX_EFFORT_LEVELS = 32;
 // the router renders every preset option into the arguments, so `--port` can sit past MAX_ARGS
 const MAX_INSTANCE_ARGS = 512;
 const MAX_SEARCH_RESULTS = 10;
@@ -67,11 +68,41 @@ export interface RouterModel {
   image: boolean;
   /** False for a decision-only model (llama.cpp 0.6), which cannot chat. */
   chat: boolean;
+  /** Where the router found the model; absent when it reports no known source. */
+  source?: RouterSource;
+  /** A preset's `--hf-repo` and `--hf-repo-draft` values, which name the cache entries of its files. */
+  presetRepos?: { model: string[]; draft: string[] };
 }
 
+const ROUTER_SOURCES = ['preset', 'models_dir', 'cache'] as const;
+export type RouterSource = (typeof ROUTER_SOURCES)[number];
+
+/** A listed model with its kind (pi's `LlamaCatalogEntry`). */
+export interface RouterCatalogEntry {
+  model: RouterModel;
+  kind: RouterModelKind;
+}
+
+/** pi's thinking levels above `off`, minimal to max, spelled as llama.cpp's `reasoning_effort` values (provider.js `EFFORT_LEVELS`). */
+export const ROUTER_EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type RouterEffortLevel = (typeof ROUTER_EFFORT_LEVELS)[number];
+
+/** The template kwargs of a model with effort levels, which pi resolves at each request (provider.js `EFFORT_KWARGS`). */
+export const ROUTER_EFFORT_KWARGS = {
+  enable_thinking: { $var: 'thinking.enabled' },
+  reasoning_effort: { $var: 'thinking.effort' },
+} as const;
+
+/** How a router model thinks, read from its chat template as pi's `thinkingFromProps` reads it. */
+export type RouterThinking =
+  /** The template renders these effort levels; `none`: it renders "none" as a level too, which off then sends. */
+  | { kind: 'levels'; levels: RouterEffortLevel[]; none: boolean }
+  /** The template reads only `enable_thinking`. */
+  | { kind: 'switch' }
+  | { kind: 'none' };
+
 export interface RouterProps {
-  /** The model's chat template asks for `enable_thinking`. */
-  reasoning: boolean;
+  thinking: RouterThinking;
 }
 
 export type RouterFailure =
@@ -278,6 +309,13 @@ function instancePort(args: readonly string[]): number | undefined {
   return at < 0 ? undefined : positiveInt(Number(args[at + 1]));
 }
 
+// the router renders each preset option under its long flag name (`--hf-repo`, `--hf-repo-draft`)
+function flagValues(args: readonly string[], flag: string): string[] {
+  const values: string[] = [];
+  for (let index = 0; index < args.length - 1; index++) if (args[index] === flag) values.push(args[index + 1]!);
+  return values;
+}
+
 function parseRouterModel(raw: unknown): RouterModel | undefined {
   if (!isRecord(raw) || !isRecord(raw['status'])) return undefined;
   const id = raw['id'];
@@ -294,9 +332,11 @@ function parseRouterModel(raw: unknown): RouterModel | undefined {
   const size = positiveInt(meta['size']);
   const runtimeContext = positiveInt(meta['n_ctx']);
   const configured = configuredContext(strings(status['args'], MAX_ARGS));
-  const instance = instancePort(strings(status['args'], MAX_INSTANCE_ARGS));
+  const instanceArgs = strings(status['args'], MAX_INSTANCE_ARGS);
+  const instance = instancePort(instanceArgs);
   // an unloaded model has no `meta`; the router reports its trained context as `context_length`
   const trainedContext = positiveInt(meta['n_ctx_train']) ?? positiveInt(raw['context_length']);
+  const source = ROUTER_SOURCES.find((known) => known === raw['source']);
   return {
     id,
     status: value as RouterStatus,
@@ -311,7 +351,50 @@ function parseRouterModel(raw: unknown): RouterModel | undefined {
     ...(trainedContext !== undefined ? { trainedContext } : {}),
     image: strings(architecture['input_modalities'], 8).includes('image'),
     chat: !outputs.includes('decisions') || outputs.includes('text'),
+    ...(source !== undefined ? { source } : {}),
+    ...(source === 'preset' ? { presetRepos: { model: flagValues(instanceArgs, '--hf-repo'), draft: flagValues(instanceArgs, '--hf-repo-draft') } } : {}),
   };
+}
+
+interface PresetRepo {
+  preset: string;
+  /** Lowercase `owner/name` or `owner/name:tag`, as the preset names it. */
+  repo: string;
+}
+
+function presetRepos(catalog: readonly RouterModel[], which: 'model' | 'draft'): PresetRepo[] {
+  return catalog.flatMap((model) => (model.presetRepos?.[which] ?? []).map((repo) => ({ preset: model.id, repo: repo.toLowerCase() })));
+}
+
+// Cache ids are `owner/name:tag`. A preset naming no tag lets llama.cpp pick the quantization, so every cached tag of that
+// repository counts.
+function cacheEntryOf(id: string, repo: string): boolean {
+  const lower = id.toLowerCase();
+  return repo.includes(':') ? lower === repo : lower.startsWith(`${repo}:`);
+}
+
+function kindOf(model: RouterModel, repos: readonly PresetRepo[], drafts: readonly PresetRepo[]): RouterModelKind {
+  switch (model.source) {
+    case 'preset':
+      return { type: 'preset' };
+    case 'models_dir':
+      return { type: 'models-dir' };
+    case 'cache': {
+      const repo = repos.find((entry) => cacheEntryOf(model.id, entry.repo));
+      if (repo) return { type: 'preset-repo', preset: repo.preset };
+      const draft = drafts.find((entry) => cacheEntryOf(model.id, entry.repo));
+      return draft ? { type: 'preset-draft', preset: draft.preset } : { type: 'cache' };
+    }
+    default:
+      return { type: 'unknown' };
+  }
+}
+
+/** pi's `classifyLlamaModels`: each listed model with its kind, in listing order. */
+export function classifyRouterModels(catalog: readonly RouterModel[]): RouterCatalogEntry[] {
+  const repos = presetRepos(catalog, 'model');
+  const drafts = presetRepos(catalog, 'draft');
+  return catalog.map((model) => ({ model, kind: kindOf(model, repos, drafts) }));
 }
 
 /** A router's `GET /models` body as typed, bounded models; undefined when it is no router catalog (pi: "not running in router mode"). */
@@ -354,14 +437,26 @@ export async function verifyRouterKey(serverUrl: string, options: RouterRequestO
   return answer;
 }
 
-/** `GET /props?model=` without autoload, which would load the model; only a loaded model is asked. */
+/**
+ * pi's `thinkingFromProps`: the effort levels a template renders, else its `enable_thinking` switch; llama.cpp reports no
+ * capability for the switch, so the template text is searched.
+ */
+export function routerThinkingOf(template: string | undefined, levels: readonly string[]): RouterThinking {
+  const offered = ROUTER_EFFORT_LEVELS.filter((level) => levels.includes(level));
+  if (offered.length > 0) return { kind: 'levels', levels: offered, none: levels.includes('none') };
+  return template?.includes('enable_thinking') ? { kind: 'switch' } : { kind: 'none' };
+}
+
+/** `GET /props?model=` without autoload, which would load the model; a sleeping model answers from its cached props and stays asleep. */
 export async function readRouterProps(serverUrl: string, modelId: string, options: RouterRequestOptions = {}): Promise<RouterResult<RouterProps>> {
   const query = new URLSearchParams({ model: modelId, autoload: 'false' });
   const answer = await routerCall(serverUrl, '/props', query, 'GET', undefined, options);
   if (!answer.ok) return answer;
   const value = parseJson(answer.value);
   const template = isRecord(value) ? value['chat_template'] : undefined;
-  return { ok: true, value: { reasoning: typeof template === 'string' && template.includes('enable_thinking') } };
+  const caps = isRecord(value) ? value['chat_template_caps'] : undefined;
+  const levels = strings(isRecord(caps) ? caps['reasoning_effort_levels'] : undefined, MAX_EFFORT_LEVELS);
+  return { ok: true, value: { thinking: routerThinkingOf(typeof template === 'string' ? template : undefined, levels) } };
 }
 
 export async function loadRouterModel(serverUrl: string, modelId: string, options: RouterRequestOptions = {}): Promise<RouterResult<void>> {

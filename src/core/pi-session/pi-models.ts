@@ -9,7 +9,7 @@ import { ACCOUNT_PROVIDER_NAMES } from '../../shared/settings-sections';
 import { catalogEntryOfPiModel, modelLabel, MODEL_VENDOR_NAMES, type ModelVendor } from '../../shared/model-vendor';
 import { isLoopbackEndpoint } from '../../shared/user-models';
 import { l } from '../l10n';
-import { providerLimitsModelsByPlan } from './provider-defs';
+import { providerLimitsModelsByPlan, WITHHELD_PI_PROVIDERS } from './provider-defs';
 import { TEAM_MAIN_PI_TOOL_NAMES } from './tools/team-tools';
 import { OPENAI_API_PROVIDER, OPENAI_CODEX_PROVIDER, type OpenAIAuthStatus } from './openai-auth';
 
@@ -269,6 +269,7 @@ function resolveUnrouted(value: string, registry: ModelLookup, openai: OpenAIAut
 
   const split = info ? undefined : splitUserModelValue(value);
   if (split) {
+    if (WITHHELD_PI_PROVIDERS.has(split.provider)) return {};
     const model = registry.getModel(split.provider, split.modelId);
     // a lookup that cannot answer for the overlay refuses, so a missing check never sends a request without its headers
     const refusal = registry.routeRefusal ? registry.routeRefusal(split.provider, split.modelId) : 'uncovered';
@@ -393,8 +394,9 @@ export function modelValueOfPiModel(provider: string, modelId: string, userProvi
 
 /**
  * The model value a model recorded in a session file continues on: its own catalog value, else the `provider/id` a user
- * model list in `userValues` holds (a built-in provider's extra model), else the successor of a retired value, only when
- * the recorded provider serves that successor, else a user provider's `provider/id`.
+ * model list in `userValues` holds (a built-in provider's extra model), else the successor of the retired value the id
+ * names, bare or as `provider/id` (GitHub Copilot's values), only when the recorded provider serves that successor, else
+ * a user provider's `provider/id`.
  * `LEGACY_MODEL_MAP` is keyed by catalog value, so a pi id another provider shares never migrates through it.
  */
 export function recordedModelValue(
@@ -408,8 +410,10 @@ export function recordedModelValue(
   // a model the user defined under a retired id is theirs, not the retirement's successor
   const defined = `${provider}/${modelId}`;
   if (userValues.has(defined)) return defined;
-  const successor = DEFAULT_MODELS.find((info) => info.value === migrateLegacyModelValue(modelId));
-  if (successor && modelValueOfPiModel(provider, successor.openaiModelId ?? successor.piModelId ?? successor.value) === successor.value) return successor.value;
+  for (const retired of [modelId, defined]) {
+    const successor = DEFAULT_MODELS.find((info) => info.value === migrateLegacyModelValue(retired));
+    if (successor && modelValueOfPiModel(provider, successor.openaiModelId ?? successor.piModelId ?? successor.value) === successor.value) return successor.value;
+  }
   return modelValueOfPiModel(provider, modelId, userProviders);
 }
 
@@ -466,7 +470,7 @@ export function withoutServerSideFallback<M extends Model<Api>>(model: M): M {
 
 /**
  * Sends every request of `runtime` without the model's server-side fallback list, which pi-ai turns into Anthropic's
- * `fallbacks` (anthropic-messages.js:1124-1127): a request the provider's classifiers refuse ends as a refusal, never as
+ * `fallbacks` (`api/anthropic-messages.js:1136-1139` in pi-ai 1.10.0): a request the provider's classifiers refuse ends as a refusal, never as
  * another model's answer. Sessions, the cache warmer, compaction and sub-calls all request through these two methods,
  * and `complete` and `completeSimple` call them.
  */

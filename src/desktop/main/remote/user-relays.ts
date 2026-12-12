@@ -16,7 +16,7 @@ import { PROVIDER_ID_PATTERN } from '../../../shared/types/messages';
 import { CLIENT_FORGES_FEATURE, GIT_HOST, type ClientForges, type ClientForgeServer } from '../../../shared/git-credential';
 import type { ClientModelsSource, ClientModelVerdicts, EndpointLocation, EndpointRoute } from '../../../shared/user-models';
 import { ENDPOINT_TOKEN_PATTERN, type EndpointAsker } from '../../../shared/endpoint-relay';
-import { CLIENT_MODELS_FEATURE, clientModelsOf, type ClientModels, type RelayedClientModels, brokerEnvOf, carriesAnyTag, GLOBAL_MEMORY_APPLY_TIMEOUT_MS, GLOBAL_MEMORY_READ_TIMEOUT_MS, listedAfter, listedMemoryBytes, MAX_BROKER_EXPIRES_IN_MS, MAX_GLOBAL_MEMORY_LIST_BYTES, MAX_RELAYED_MEMORIES, MAX_STANDING_GLOBALS, planModelIdsOf, relayedDigestOf, sentClientAuth, type BrokerAnswer, type ClientAuth, type ClientGlobalProfile, type ClientMcp, type ClientPending, type ClientPolicy, type ClientUser, type GlobalMemoryListPage, type GlobalMemoryListRequest, type GlobalMemoryResolution, type GlobalMemorySearchFilters, type GlobalMemoryWrite, type HeldAuth, type HeldAuthEntry, type PermissionRuleLists, type RelayedMcpServer, type SearchedGlobalMemory, type UserRulesDir } from '../../../shared/remote-user';
+import { CLIENT_MODEL_TEMPLATE_VARS_FEATURE, CLIENT_MODELS_FEATURE, carriesTemplateVar, clientModelsOf, type ClientModels, type RelayedClientModels, brokerEnvOf, carriesAnyTag, GLOBAL_MEMORY_APPLY_TIMEOUT_MS, GLOBAL_MEMORY_READ_TIMEOUT_MS, listedAfter, listedMemoryBytes, MAX_BROKER_EXPIRES_IN_MS, MAX_GLOBAL_MEMORY_LIST_BYTES, MAX_RELAYED_MEMORIES, MAX_STANDING_GLOBALS, planModelIdsOf, relayedDigestOf, sentClientAuth, type BrokerAnswer, type ClientAuth, type ClientGlobalProfile, type ClientMcp, type ClientPending, type ClientPolicy, type ClientUser, type GlobalMemoryListPage, type GlobalMemoryListRequest, type GlobalMemoryResolution, type GlobalMemorySearchFilters, type GlobalMemoryWrite, type HeldAuth, type HeldAuthEntry, type PermissionRuleLists, type RelayedMcpServer, type SearchedGlobalMemory, type UserRulesDir } from '../../../shared/remote-user';
 
 // an access token or API key; pi's JWTs are a few KB
 export const MAX_SECRET_CHARS: number = 64 * 1024;
@@ -210,17 +210,19 @@ export type EndpointHostOf = (hostId: string) => { readonly name: string; readon
  * One host's clientModels from this computer's source: each definition's route for that host, location and loopback dropped,
  * rebuilt by clientModelsOf. A definition located on a saved host names that host (endpointHost): the receiving host itself on
  * its direct route, connected, and another host on a relay route, as this computer reaches it now; a host this computer no
- * longer saves reads as its id, never connected.
+ * longer saves reads as its id, never connected. templateVars: the daemon lists CLIENT_MODEL_TEMPLATE_VARS_FEATURE; without it,
+ * a definition or entry holding a chat template variable is withheld, as that daemon refuses it.
  */
-export function clientModelsFor(source: ClientModelsSource, hostId: string | undefined, sharedLoopback: boolean, endpointHostOf: EndpointHostOf = () => undefined): RelayedClientModels {
-  const definitions = source.definitions.map(({ location, loopback, endpointHost: _endpointHost, ...definition }) => {
+export function clientModelsFor(source: ClientModelsSource, hostId: string | undefined, sharedLoopback: boolean, endpointHostOf: EndpointHostOf = () => undefined, templateVars = true): RelayedClientModels {
+  const taken = <T>(parts: readonly T[]): T[] => parts.filter((part) => templateVars || !carriesTemplateVar(part));
+  const definitions = taken(source.definitions).map(({ location, loopback, endpointHost: _endpointHost, ...definition }) => {
     const route = routeFor(location, loopback, hostId, sharedLoopback);
     if (location.kind !== 'host' || definition.baseUrl === undefined) return { ...definition, route };
     const host = endpointHostOf(location.hostId);
     const connected = route === 'direct' || host?.connected === true;
     return { ...definition, route, endpointHost: { id: location.hostId, name: host?.name ?? location.hostId, connected } };
   });
-  const relayed = clientModelsOf({ definitions, builtinEntries: source.builtinEntries, shown: source.shown });
+  const relayed = clientModelsOf({ definitions, builtinEntries: taken(source.builtinEntries), shown: source.shown });
   if (relayed === undefined) throw new Error("This computer's model definitions are not a clientModels value");
   return relayed;
 }
@@ -345,8 +347,9 @@ export interface UserRelaysDeps {
 type Publish = <K extends keyof PublishedMirrors>(topic: K, value: PublishedMirrors[K]) => void;
 
 // pending: its daemon lists CLIENT_PENDING_FEATURE; mcp: CLIENT_MCP_FEATURE; forges: CLIENT_FORGES_FEATURE and the authority is
-// a saved host; models: CLIENT_MODELS_FEATURE, with the clientModels last published to it; hostId: the saved host's id; asker:
-// who the attach is to this computer's core, with the relay route ids last reported for it
+// a saved host; models: CLIENT_MODELS_FEATURE, with the clientModels last published to it; templateVars:
+// CLIENT_MODEL_TEMPLATE_VARS_FEATURE; hostId: the saved host's id; asker: who the attach is to this computer's core, with the relay
+// route ids last reported for it
 interface RelayAttach {
   readonly authorityKey: string;
   readonly sharedLoopback: boolean;
@@ -355,6 +358,7 @@ interface RelayAttach {
   readonly forges: boolean;
   policy: string;
   readonly models: boolean;
+  readonly templateVars: boolean;
   readonly hostId: string | undefined;
   sentModels: ClientModels | undefined;
   readonly asker: EndpointAsker;
@@ -464,7 +468,8 @@ export class UserRelays implements Disposable {
     const forges = features.includes(CLIENT_FORGES_FEATURE) && this.deps.savedHost(authorityKey);
     // every build that lists it lists CLIENT_PENDING_FEATURE too, so a pending value always has a parser there
     const models = features.includes(CLIENT_MODELS_FEATURE);
-    const attach: RelayAttach = { authorityKey, sharedLoopback, pending, mcp, forges, policy: JSON.stringify(values.clientPolicy), models, hostId: this.deps.hostIdOf(authorityKey), sentModels: undefined, asker, sentRelayed: undefined };
+    const templateVars = features.includes(CLIENT_MODEL_TEMPLATE_VARS_FEATURE);
+    const attach: RelayAttach = { authorityKey, sharedLoopback, pending, mcp, forges, policy: JSON.stringify(values.clientPolicy), models, templateVars, hostId: this.deps.hostIdOf(authorityKey), sentModels: undefined, asker, sentRelayed: undefined };
     this.attached.set(publish, attach);
     // an empty list included: a core keeps a detached client's last list, which a reattach must replace; each is marked
     // pending until its first read lands
@@ -478,7 +483,7 @@ export class UserRelays implements Disposable {
   private publishModels(publish: Publish, attach: RelayAttach): void {
     const next: ClientModels = this.modelsPending !== undefined || this.modelsSource === undefined
       ? { definitions: [], builtinEntries: [], shown: {}, pending: this.modelsPending ?? 'reading' }
-      : clientModelsFor(this.modelsSource, attach.hostId, attach.sharedLoopback, this.deps.endpointHost).models;
+      : clientModelsFor(this.modelsSource, attach.hostId, attach.sharedLoopback, this.deps.endpointHost, attach.templateVars).models;
     if (attach.sentModels !== undefined && JSON.stringify(next) === JSON.stringify(attach.sentModels)) return;
     attach.sentModels = next;
     publish('clientModels', next);

@@ -92,15 +92,15 @@ export const DEFAULT_MODELS: ModelInfo[] = [
     knowledgeCutoff: "June 2026",
   },
   {
-    value: "gpt-6.2-astra",
-    displayName: "GPT-6.2 Astra",
+    value: "gpt-6.3-astra",
+    displayName: "GPT-6.3 Astra",
     description: "Most capable OpenAI model",
     contextWindow: 272_000,
     supportsAdaptiveThinking: true,
     supportsEffort: true,
     supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     backend: "openai",
-    openaiModelId: "gpt-6.2-astra",
+    openaiModelId: "gpt-6.3-astra",
     thinkingAlwaysOn: true,
     knowledgeCutoff: "May 2026",
   },
@@ -174,6 +174,17 @@ export const DEFAULT_MODELS: ModelInfo[] = [
     piProvider: "deepseek",
   },
   {
+    value: "MiniMax-M4",
+    displayName: "MiniMax M4",
+    description: "MiniMax's most capable reasoning model",
+    contextWindow: 1_000_000,
+    supportsAdaptiveThinking: true,
+    supportsEffort: true,
+    supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    thinkingAlwaysOn: true,
+    piProvider: "minimax",
+  },
+  {
     value: "MiniMax-M3.1-Flash",
     displayName: "MiniMax M3.1 Flash",
     description: "Fast, cost-efficient MiniMax reasoning model",
@@ -234,6 +245,17 @@ export const DEFAULT_MODELS: ModelInfo[] = [
     value: "muse-wonder-1.0",
     displayName: "Muse Wonder 1.0",
     description: "Meta Muse's most capable model",
+    contextWindow: 1_048_576,
+    supportsAdaptiveThinking: true,
+    supportsEffort: true,
+    supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    thinkingAlwaysOn: true,
+    piProvider: "meta",
+  },
+  {
+    value: "muse-ember-1.1",
+    displayName: "Muse Ember 1.1",
+    description: "Meta Muse's lowest-cost reasoning model",
     contextWindow: 1_048_576,
     supportsAdaptiveThinking: true,
     supportsEffort: true,
@@ -367,29 +389,42 @@ export const DEFAULT_MODELS: ModelInfo[] = [
     knowledgeCutoff: "May 2026",
   },
   {
-    value: "github-copilot/gemini-4-argon",
-    displayName: "Gemini 4 Argon",
-    description: "Google's Gemini 4 Argon through GitHub Copilot",
+    value: "github-copilot/gemini-4-carbon",
+    displayName: "Gemini 4 Carbon",
+    description: "Google's Gemini 4 Carbon through GitHub Copilot",
     contextWindow: 1_048_576,
     supportsAdaptiveThinking: true,
     supportsEffort: true,
     supportedEffortLevels: ['low', 'medium', 'high'],
     thinkingAlwaysOn: true,
     piProvider: "github-copilot",
-    piModelId: "gemini-4-argon",
+    piModelId: "gemini-4-carbon",
     flatFee: true,
   },
   {
-    value: "github-copilot/gemini-3.8-flash",
-    displayName: "Gemini 3.8 Flash",
-    description: "Google's Gemini 3.8 Flash through GitHub Copilot",
-    contextWindow: 1_000_000,
+    value: "github-copilot/gemini-4-neon",
+    displayName: "Gemini 4 Neon",
+    description: "Google's Gemini 4 Neon through GitHub Copilot",
+    contextWindow: 1_048_576,
     supportsAdaptiveThinking: true,
     supportsEffort: true,
-    supportedEffortLevels: ['low', 'medium', 'high'],
+    supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'],
     thinkingAlwaysOn: true,
     piProvider: "github-copilot",
-    piModelId: "gemini-3.8-flash",
+    piModelId: "gemini-4-neon",
+    flatFee: true,
+  },
+  {
+    value: "github-copilot/gemini-4-hydrogen",
+    displayName: "Gemini 4 Hydrogen",
+    description: "Google's Gemini 4 Hydrogen through GitHub Copilot",
+    contextWindow: 1_048_576,
+    supportsAdaptiveThinking: true,
+    supportsEffort: true,
+    supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'],
+    thinkingAlwaysOn: true,
+    piProvider: "github-copilot",
+    piModelId: "gemini-4-hydrogen",
     flatFee: true,
   },
 ];
@@ -410,7 +445,8 @@ export const LEGACY_MODEL_MAP: Record<string, string> = {
   'gpt-5.6-terra': 'gpt-6.1-terra',
   'gpt-5.6-luna': 'gpt-6-luna',
   'gpt-6-sol': 'gpt-6.2-sol',
-  'gpt-6-astra': 'gpt-6.2-astra',
+  'gpt-6-astra': 'gpt-6.3-astra',
+  'gpt-6.2-astra': 'gpt-6.3-astra',
   'gpt-6.1-sol': 'gpt-6.2-sol',
   'claude-fable-5': 'claude-fable-5-2',
   'claude-fable-5-1': 'claude-fable-5-2',
@@ -420,6 +456,8 @@ export const LEGACY_MODEL_MAP: Record<string, string> = {
   'claude-haiku-4-5-20251001': 'claude-haiku-5-5',
   'deepseek-v4-flash': 'deepseek-flash',
   'step-3.7-flash': 'step-5-preview',
+  'github-copilot/gemini-4-argon': 'github-copilot/gemini-4-carbon',
+  'github-copilot/gemini-3.8-flash': 'github-copilot/gemini-4-hydrogen',
 };
 
 /** Whether the disable-thinking switch has any effect on this model. OpenAI models are driven by effort
@@ -470,8 +508,8 @@ export function parseEffortLevel(value: string): EffortLevel | null {
  *  derived from this tuple, so the union and the runtime list cannot drift. */
 export const CACHE_WARMING_MODES: readonly ['off', 'streaming', 'idle'] = ['off', 'streaming', 'idle'];
 
-/** pi coerces any out-of-enum cache-warming mode to its default, `"idle"` (pi-coding-agent 1.8.0
- *  settings-defaults.js:64, read by settings-manager.js:740), so every extension-side fallback must be this value or
+/** pi coerces any out-of-enum cache-warming mode to its default, `"idle"` (pi-coding-agent 1.10.0
+ *  settings-defaults.js:64, read by settings-manager.js:748), so every extension-side fallback must be this value or
  *  the seed file on disk disagrees with what pi does. The package.json contribution default is the one copy outside
  *  TypeScript, pinned by cache-warming.test.ts. */
 export const DEFAULT_CACHE_WARMING: CacheWarmingMode = 'idle';

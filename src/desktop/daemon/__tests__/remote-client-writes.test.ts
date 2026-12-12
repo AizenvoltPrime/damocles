@@ -847,6 +847,40 @@ describe("a daemon's core takes relayed models only as clientModelsOf rebuilds t
     expect(JSON.stringify(value)).not.toMatch(/sk|secret|\$|!/);
   });
 
+  it('takes a chat template variable only as a direct value under a model compat\'s chatTemplateKwargs or chatTemplateArgs', async () => {
+    const { attach, seen } = modelsDaemon();
+    const current = attach('client-new', FEATURES);
+    const vars = { enable_thinking: { $var: 'thinking.enabled' }, reasoning_effort: { $var: 'thinking.effort', omitWhenOff: true } };
+    const withCompat = (id: string, compat: Record<string, unknown>) => definition(id, { models: [{ id: 'm1', compat }] });
+    const kept = [
+      withCompat('kwargs', { thinkingFormat: 'chat-template', chatTemplateKwargs: { ...vars, preserve_thinking: true } }),
+      withCompat('args', { chatTemplateArgs: { budget: { $var: 'thinking.budget' } } }),
+    ];
+    const refused = [
+      withCompat('other-var', { chatTemplateKwargs: { x: { $var: 'env.HOME' } } }),
+      withCompat('extra-key', { chatTemplateKwargs: { x: { $var: 'thinking.enabled', $default: true } } }),
+      withCompat('not-boolean', { chatTemplateKwargs: { x: { $var: 'thinking.enabled', omitWhenOff: 'yes' } } }),
+      withCompat('nested', { chatTemplateKwargs: { x: { y: { $var: 'thinking.enabled' } } } }),
+      withCompat('other-field', { openRouterRouting: { x: { $var: 'thinking.enabled' } } }),
+      definition('sampling', { models: [{ id: 'm1', samplingParams: { chatTemplateKwargs: { x: { $var: 'thinking.enabled' } } } }] }),
+      definition('sampling-compat', { models: [{ id: 'm1', samplingParams: { compat: { chatTemplateKwargs: { x: { $var: 'thinking.enabled' } } } } }] }),
+      withCompat('deeper', { foo: { compat: { chatTemplateKwargs: { x: { $var: 'thinking.enabled' } } } } }),
+      withCompat('in-kwarg', { chatTemplateKwargs: { compat: { chatTemplateKwargs: { x: { $var: 'thinking.enabled' } } } } }),
+    ];
+    const entry = (provider: string, override: Record<string, unknown>) => ({ provider, digest: 'b'.repeat(64), models: [], modelOverrides: { 'gpt-5': override } });
+    const keptEntry = entry('openai', { compat: { chatTemplateKwargs: vars } });
+    const refusedEntries = [
+      entry('anthropic', { samplingParams: { compat: { chatTemplateKwargs: vars } } }),
+      entry('google', { compat: { foo: { compat: { chatTemplateKwargs: vars } } } }),
+      entry('groq', { compat: { chatTemplateKwargs: { compat: { chatTemplateKwargs: vars } } } }),
+    ];
+    current.publish('clientModels', { value: { definitions: [...kept, ...refused], builtinEntries: [keptEntry, ...refusedEntries], shown: {} } });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    const value = seen[0]!.value as { definitions: RelayedDefinition[]; builtinEntries: unknown[] };
+    expect(value.definitions).toEqual(kept);
+    expect(value.builtinEntries).toEqual([keptEntry]);
+  });
+
   it('takes a pending clientModels as holding nothing else', async () => {
     const { attach, seen } = modelsDaemon();
     attach('client-new', FEATURES).publish('clientModels', { value: { definitions: [definition('ok')], builtinEntries: [], shown: {}, pending: 'reading' } });

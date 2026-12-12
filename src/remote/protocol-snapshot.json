@@ -102,7 +102,8 @@
   "user.endpoint.images",
   "worktrees.merged",
   "attachments.ci",
-  "chats.reopenPages"
+  "chats.reopenPages",
+  "userModels.templateVars"
  ],
  "frozenFeatures": [
   "control.handOver"
@@ -61564,6 +61565,10 @@
               "needsUpdate": {
                "optional": true,
                "type": "true"
+              },
+              "templateVarsNeedUpdate": {
+               "optional": true,
+               "type": "true"
               }
              }
             }
@@ -62107,6 +62112,78 @@
               "name": {
                "optional": false,
                "type": "string"
+              },
+              "routerKinds": {
+               "optional": true,
+               "type": {
+                "object": {},
+                "index": [
+                 {
+                  "key": "string",
+                  "value": {
+                   "variants": "type",
+                   "of": {
+                    "\"cache\"": {
+                     "object": {
+                      "type": {
+                       "optional": false,
+                       "type": "\"cache\""
+                      }
+                     }
+                    },
+                    "\"models-dir\"": {
+                     "object": {
+                      "type": {
+                       "optional": false,
+                       "type": "\"models-dir\""
+                      }
+                     }
+                    },
+                    "\"preset\"": {
+                     "object": {
+                      "type": {
+                       "optional": false,
+                       "type": "\"preset\""
+                      }
+                     }
+                    },
+                    "\"preset-draft\"": {
+                     "object": {
+                      "preset": {
+                       "optional": false,
+                       "type": "string"
+                      },
+                      "type": {
+                       "optional": false,
+                       "type": "\"preset-draft\""
+                      }
+                     }
+                    },
+                    "\"preset-repo\"": {
+                     "object": {
+                      "preset": {
+                       "optional": false,
+                       "type": "string"
+                      },
+                      "type": {
+                       "optional": false,
+                       "type": "\"preset-repo\""
+                      }
+                     }
+                    },
+                    "\"unknown\"": {
+                     "object": {
+                      "type": {
+                       "optional": false,
+                       "type": "\"unknown\""
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                ]
+               }
               }
              }
             }
@@ -70628,6 +70705,78 @@
                  "\"relay\""
                 ]
                }
+              },
+              "routerKinds": {
+               "optional": true,
+               "type": {
+                "object": {},
+                "index": [
+                 {
+                  "key": "string",
+                  "value": {
+                   "variants": "type",
+                   "of": {
+                    "\"cache\"": {
+                     "object": {
+                      "type": {
+                       "optional": false,
+                       "type": "\"cache\""
+                      }
+                     }
+                    },
+                    "\"models-dir\"": {
+                     "object": {
+                      "type": {
+                       "optional": false,
+                       "type": "\"models-dir\""
+                      }
+                     }
+                    },
+                    "\"preset\"": {
+                     "object": {
+                      "type": {
+                       "optional": false,
+                       "type": "\"preset\""
+                      }
+                     }
+                    },
+                    "\"preset-draft\"": {
+                     "object": {
+                      "preset": {
+                       "optional": false,
+                       "type": "string"
+                      },
+                      "type": {
+                       "optional": false,
+                       "type": "\"preset-draft\""
+                      }
+                     }
+                    },
+                    "\"preset-repo\"": {
+                     "object": {
+                      "preset": {
+                       "optional": false,
+                       "type": "string"
+                      },
+                      "type": {
+                       "optional": false,
+                       "type": "\"preset-repo\""
+                      }
+                     }
+                    },
+                    "\"unknown\"": {
+                     "object": {
+                      "type": {
+                       "optional": false,
+                       "type": "\"unknown\""
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                ]
+               }
               }
              }
             }
@@ -72461,6 +72610,78 @@
                    "union": [
                     "\"direct\"",
                     "\"relay\""
+                   ]
+                  }
+                 },
+                 "routerKinds": {
+                  "optional": true,
+                  "type": {
+                   "object": {},
+                   "index": [
+                    {
+                     "key": "string",
+                     "value": {
+                      "variants": "type",
+                      "of": {
+                       "\"cache\"": {
+                        "object": {
+                         "type": {
+                          "optional": false,
+                          "type": "\"cache\""
+                         }
+                        }
+                       },
+                       "\"models-dir\"": {
+                        "object": {
+                         "type": {
+                          "optional": false,
+                          "type": "\"models-dir\""
+                         }
+                        }
+                       },
+                       "\"preset\"": {
+                        "object": {
+                         "type": {
+                          "optional": false,
+                          "type": "\"preset\""
+                         }
+                        }
+                       },
+                       "\"preset-draft\"": {
+                        "object": {
+                         "preset": {
+                          "optional": false,
+                          "type": "string"
+                         },
+                         "type": {
+                          "optional": false,
+                          "type": "\"preset-draft\""
+                         }
+                        }
+                       },
+                       "\"preset-repo\"": {
+                        "object": {
+                         "preset": {
+                          "optional": false,
+                          "type": "string"
+                         },
+                         "type": {
+                          "optional": false,
+                          "type": "\"preset-repo\""
+                         }
+                        }
+                       },
+                       "\"unknown\"": {
+                        "object": {
+                         "type": {
+                          "optional": false,
+                          "type": "\"unknown\""
+                         }
+                        }
+                       }
+                      }
+                     }
+                    }
                    ]
                   }
                  }
@@ -83468,6 +83689,70 @@
            "optional": true,
            "type": "string"
           },
+          "routerKind": {
+           "optional": true,
+           "type": {
+            "variants": "type",
+            "of": {
+             "\"cache\"": {
+              "object": {
+               "type": {
+                "optional": false,
+                "type": "\"cache\""
+               }
+              }
+             },
+             "\"models-dir\"": {
+              "object": {
+               "type": {
+                "optional": false,
+                "type": "\"models-dir\""
+               }
+              }
+             },
+             "\"preset\"": {
+              "object": {
+               "type": {
+                "optional": false,
+                "type": "\"preset\""
+               }
+              }
+             },
+             "\"preset-draft\"": {
+              "object": {
+               "preset": {
+                "optional": false,
+                "type": "string"
+               },
+               "type": {
+                "optional": false,
+                "type": "\"preset-draft\""
+               }
+              }
+             },
+             "\"preset-repo\"": {
+              "object": {
+               "preset": {
+                "optional": false,
+                "type": "string"
+               },
+               "type": {
+                "optional": false,
+                "type": "\"preset-repo\""
+               }
+              }
+             },
+             "\"unknown\"": {
+              "object": {
+               "type": {
+                "optional": false,
+                "type": "\"unknown\""
+               }
+              }
+             }
+            }
+           }
+          },
           "routerState": {
            "optional": true,
            "type": {
@@ -91582,6 +91867,15 @@
               "name": {
                "optional": false,
                "type": "string"
+              },
+              "unavailable": {
+               "optional": true,
+               "type": {
+                "union": [
+                 "\"schemaTooDeep\"",
+                 "\"undeclarableSchema\""
+                ]
+               }
               }
              }
             }
@@ -92671,6 +92965,15 @@
               "name": {
                "optional": false,
                "type": "string"
+              },
+              "unavailable": {
+               "optional": true,
+               "type": {
+                "union": [
+                 "\"schemaTooDeep\"",
+                 "\"undeclarableSchema\""
+                ]
+               }
               }
              }
             }
@@ -117719,7 +118022,12 @@
                 },
                 "reason": {
                  "optional": false,
-                 "type": "\"add-to-host\""
+                 "type": {
+                  "union": [
+                   "\"add-to-host\"",
+                   "\"needs-update\""
+                  ]
+                 }
                 },
                 "text": {
                  "optional": false,

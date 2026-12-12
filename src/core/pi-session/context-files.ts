@@ -11,10 +11,10 @@ import { folderKey } from '../workspace-folders/folder-key';
  * per-directory candidate order and the linked-worktree shadow suppression stay pi's, so project
  * discovery is unchanged. An untrusted workspace contributes no context file at all.
  *
- * Tracks pi `@earendil-works/pi-coding-agent@1.8.0`. Citations are line numbers in the shipped
+ * Tracks pi `@earendil-works/pi-coding-agent@1.10.0`. Citations are line numbers in the shipped
  * `dist/core/resource-loader.js`, not the `.ts` lines its source maps carry: `:130` candidate
- * names, `:150-178` the linked-worktree shadow suppression, `:179-210` `loadProjectContextFiles` (global
- * entry first, then ancestors root-first via `unshift`), `:482-490` where `agentsFilesOverride` is
+ * names, `:150-178` the linked-worktree shadow suppression, `:179-216` `loadProjectContextFiles` (global
+ * entry first, then ancestors root-first via `unshift`), `:488-496` where `agentsFilesOverride` is
  * applied, after the `noContextFiles` check. Recheck these on a pi upgrade.
  */
 
@@ -134,12 +134,26 @@ export function overrideGlobalContextFile(
     return global ? [global] : base.filter((entry) => isUnder(entry.path, opts.agentDir));
   }
   if (!global) return base;
-  // pi's own dedupe (`seenPaths`) only ever covered the agentDir global and is discarded before the
+  // pi's own dedupe (`seenPathKeys`) only ever covered the agentDir global and is discarded before the
   // override runs, so the swapped-in path must be excluded here: a workspace at or under `~/.damocles/`
   // puts the same file in the ancestor walk, which would otherwise repeat the instructions.
-  const globalKey = folderKey(global.path);
+  const globalKey = contextFileKey(global.path);
   return [
     global,
-    ...base.filter((entry) => !isUnder(entry.path, opts.agentDir) && folderKey(entry.path) !== globalKey),
+    ...base.filter((entry) => !isUnder(entry.path, opts.agentDir) && contextFileKey(entry.path) !== globalKey),
   ];
+}
+
+/**
+ * A context file's key by real path and Windows casing, like pi's `getResourcePathKey`. Every path here was
+ * admitted by a link policy before it was read, so its links are local.
+ */
+function contextFileKey(file: string): string {
+  try {
+    // eslint-disable-next-line damocles/no-sync -- pi asks agentsFilesOverride synchronously
+    return folderKey(fs.realpathSync.native(file));
+  } catch {
+    // Unresolvable (gone since it was read, or a path `.native` cannot resolve): its spelled path is the key pi falls back to.
+    return folderKey(file);
+  }
 }

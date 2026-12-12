@@ -198,6 +198,7 @@ function performBlocking(request: Io): unknown {
       // eslint-disable-next-line damocles/no-sync -- for synchronous callers (pi's link policy, the sync config readers, the desktop watch factory), right before their own sync access of the path
       return lstatSync(request.file).isSymbolicLink() ? readlinkSync(request.file) : null;
     case 'realpath':
+      // eslint-disable-next-line damocles/no-sync -- for the same synchronous callers as the link read above
       return realpathSync.native(request.file);
     case 'mapping':
       return mappedDrivePath(request.root);

@@ -3,9 +3,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as mcp from '@earendil-works/pi-mcp';
-import { alive } from '../../../../__mocks__/process-alive';
+import { alive, signalIfRunning } from '../../../../__mocks__/process-alive';
 import { SPAWN_TEST_TIMEOUT_MS } from '../../../../__mocks__/spawn-budget';
 import { installProcessLauncher, type KillOptions, type LaunchedProcess, type ProcessExit } from '../../../process-launcher';
+import type { SpawnSpec } from '../../../process-launcher/protocol';
 import { launcherPipe } from '../launcher-transport';
 
 // Answers each request with its own pid and a helper's; leaves on stdin's end unless told to ignore it.
@@ -24,6 +25,24 @@ process.stdin.on('end', () => {
   if (!leaveHelper) helper.kill();
   process.exit(0);
 });
+`;
+
+// Starts a helper off its stdio (detached on Windows, where libuv's own job would end it), reports its pid and exits.
+const OWN_EXIT = `
+const { spawn } = require('node:child_process');
+const helper = spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1 << 30)'], { stdio: 'ignore', detached: process.platform === 'win32' });
+helper.unref();
+process.stdout.write(JSON.stringify({ helper: helper.pid }) + '\\n', () => process.exit(0));
+`;
+
+// Starts a helper in a session of its own (setsid) that holds the server's stdout, reports its pid and leaves on stdin's end.
+const ESCAPED_HOLDER = `
+const { spawn } = require('node:child_process');
+const helper = spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1 << 30)'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true });
+helper.unref();
+process.stdout.write(JSON.stringify({ helper: helper.pid }) + '\\n');
+process.stdin.resume();
+process.stdin.on('end', () => process.exit(0));
 `;
 
 // Ignores stdin closing and SIGTERM; reports its pid on stderr once both are in place.
@@ -54,6 +73,8 @@ let dir: string;
 let script: string;
 let stubborn: string;
 let framing: string;
+let ownExit: string;
+let escapedHolder: string;
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'damocles-mcp-transport-'));
@@ -63,6 +84,10 @@ beforeEach(() => {
   fs.writeFileSync(stubborn, STUBBORN);
   framing = path.join(dir, 'framing.js');
   fs.writeFileSync(framing, FRAMING);
+  ownExit = path.join(dir, 'own-exit.js');
+  fs.writeFileSync(ownExit, OWN_EXIT);
+  escapedHolder = path.join(dir, 'escaped-holder.js');
+  fs.writeFileSync(escapedHolder, ESCAPED_HOLDER);
 });
 
 afterEach(() => {
@@ -103,8 +128,8 @@ interface FakeChild {
   reply(message: object): void;
 }
 
-/** A launched process whose tree kill ends it, as the launcher's does. */
-function fakeChild(write: (line: string) => Promise<void> = async () => undefined): FakeChild {
+/** A launched process that a kill `ends` ends, by default a tree kill, as the launcher's does. */
+function fakeChild(write: (line: string) => Promise<void> = async () => undefined, ends: (options: KillOptions) => boolean = (options) => options.tree === true): FakeChild {
   let stdout: (chunk: Buffer) => void = () => undefined;
   let exit!: (value: ProcessExit) => void;
   let close!: () => void;
@@ -117,6 +142,7 @@ function fakeChild(write: (line: string) => Promise<void> = async () => undefine
     exited,
     closed,
     leftRunning: closed.then(() => false),
+    exitAnchors: closed.then(() => []),
     pauseOutput: () => undefined,
     resumeOutput: () => undefined,
     onData: (stream, listener) => {
@@ -128,7 +154,7 @@ function fakeChild(write: (line: string) => Promise<void> = async () => undefine
     },
     kill: (options = {}) => {
       kills.push(options);
-      if (!options.tree) return;
+      if (!ends(options)) return;
       exit({ code: null, signal: 'SIGTERM' });
       close();
     },
@@ -143,8 +169,15 @@ function fakeChild(write: (line: string) => Promise<void> = async () => undefine
   };
 }
 
-async function withLauncher<T>(child: LaunchedProcess, run: () => Promise<T>): Promise<T> {
-  const previous = installProcessLauncher({ launch: () => child, createSessionJob: () => ({ id: 1, dispose: () => undefined }), dispose: async () => undefined });
+async function withLauncher<T>(child: LaunchedProcess, run: () => Promise<T>, specs: SpawnSpec[] = []): Promise<T> {
+  const previous = installProcessLauncher({
+    launch: (spec) => {
+      specs.push(spec);
+      return child;
+    },
+    createSessionJob: () => ({ id: 1, dispose: () => undefined }),
+    dispose: async () => undefined,
+  });
   try {
     return await run();
   } finally {
@@ -188,6 +221,53 @@ describe('launcherPipe under PipeTransport', () => {
     expect([alive(pid), alive(helper)]).toEqual([false, false]);
   }, SPAWN_TEST_TIMEOUT_MS);
 
+  it('ends what a server that exits on its own left running, by the time its output closed', async () => {
+    let out = '';
+    const pipe = await open(process.execPath, [ownExit])({
+      onStdout: (bytes) => {
+        out += Buffer.from(bytes).toString('utf8');
+      },
+      onStderr: () => undefined,
+    });
+    await pipe.exited;
+    const { helper } = JSON.parse(out) as { helper: number };
+    try {
+      await vi.waitFor(() => expect(alive(helper)).toBe(false), { timeout: SPAWN_TEST_TIMEOUT_MS });
+    } finally {
+      signalIfRunning(helper, 'SIGKILL');
+    }
+  }, SPAWN_TEST_TIMEOUT_MS * 2);
+
+  it.skipIf(process.platform === 'win32')('settles a close at its deadline though a process outside the server’s group holds its output', async () => {
+    let out = '';
+    const server = new mcp.PipeTransport({
+      open: (handlers) =>
+        open(process.execPath, [escapedHolder])({
+          onStdout: (bytes) => {
+            out += Buffer.from(bytes).toString('utf8');
+          },
+          onStderr: handlers.onStderr,
+        }),
+      closeTimeoutMs: 500,
+    });
+    await server.start();
+    await vi.waitFor(() => expect(out).toMatch(/\n$/), { timeout: SPAWN_TEST_TIMEOUT_MS });
+    const { helper } = JSON.parse(out) as { helper: number };
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // closeTimeoutMs, then the pipe's SIGKILL 2 s later (KILL_AFTER_MS), with 3 s to spare; a close that never settles fails
+      // here, inside the test's timeout, so the helper is still killed below
+      const settled = await Promise.race([
+        server.close().then(() => true),
+        new Promise<boolean>((resolve) => (deadline = setTimeout(resolve, 500 + 2_000 + 3_000, false))),
+      ]);
+      expect(settled).toBe(true);
+    } finally {
+      clearTimeout(deadline);
+      signalIfRunning(helper, 'SIGKILL');
+    }
+  }, SPAWN_TEST_TIMEOUT_MS * 2);
+
   it.runIf(process.platform === 'win32')('starts a .cmd shim through cmd.exe and kills the server under it on close', async () => {
     const shim = path.join(dir, 'server shim.cmd');
     fs.writeFileSync(shim, `@"${process.execPath}" "${script}" %*\r\n`);
@@ -229,8 +309,9 @@ describe('launcherPipe under PipeTransport', () => {
 });
 
 describe('launcherPipe with a stand-in launcher', () => {
-  it('kills the tree when the server exits after stdin closed, and not when it exits on its own', async () => {
+  it('kills the tree when the server exits after stdin closed, and leaves an own exit to the launcher’s end of the tree at the close', async () => {
     const own = fakeChild();
+    const specs: SpawnSpec[] = [];
     await withLauncher(own.child, async () => {
       const pipe = await open('/unused', [])(noOutput);
       own.exit();
@@ -238,7 +319,8 @@ describe('launcherPipe with a stand-in launcher', () => {
       await Promise.resolve();
       expect(own.kills).toEqual([]);
       pipe.close();
-    });
+    }, specs);
+    expect(specs[0]?.endsTreeAtClose).toBe(true);
 
     const closing = fakeChild();
     await withLauncher(closing.child, async () => {
@@ -249,6 +331,26 @@ describe('launcherPipe with a stand-in launcher', () => {
       await pipe.exited;
       expect(closing.kills).toEqual([{ tree: true, signal: 'SIGTERM' }]);
     });
+  });
+
+  it('escalates a close the tree outlives to SIGKILL with the output closed 2 s later, on every platform', async () => {
+    vi.useFakeTimers();
+    try {
+      // only closing the output settles closed, as for a holder no kill reaches
+      const fake = fakeChild(undefined, (options) => options.closeOutput === true);
+      await withLauncher(fake.child, async () => {
+        const pipe = await open('/unused', [])(noOutput);
+        pipe.close();
+        expect(fake.kills).toEqual([{ tree: true, signal: 'SIGTERM' }]);
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(fake.kills).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fake.kills).toEqual([{ tree: true, signal: 'SIGTERM' }, { tree: true, signal: 'SIGKILL', closeOutput: true }]);
+        await pipe.exited;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('stops the server when a write to its stdin fails, so pending requests fail at once', async () => {

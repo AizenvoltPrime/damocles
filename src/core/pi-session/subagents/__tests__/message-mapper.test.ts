@@ -196,7 +196,7 @@ describe('piMessagesToHistoryAgentMessages: a failed model call', () => {
 
   // A pi 1.5.2 file: pi finalized the call it was running, started none after it, drained steers and made the next call
   // under the aborted signal, which ended aborted, or on an error stop where a request setup the signal rejected first.
-  // pi 1.8.0 answers every skipped call (agent-loop.js:481-487), which the turn-stopped record names.
+  // pi 1.10.0 answers every skipped call (agent-loop.js:481-487), which the turn-stopped record names.
   it('marks the calls an abort skipped in a tool batch stopped when the aborted call follows', () => {
     const call = (id: string) => ({ type: 'toolCall', id, name: 'bash', arguments: { command: 'ls' } });
     const out = piMessagesToHistoryAgentMessages([
@@ -241,7 +241,7 @@ describe('piMessagesToHistoryAgentMessages: a Stop\'s wind-down error', () => {
   const call = (id: string) => ({ type: 'toolCall', id, name: 'bash', arguments: { command: 'sleep 20' } });
   const batch = { role: 'assistant', content: [call('ran'), call('skipped')], stopReason: 'toolUse' };
   const killed = { role: 'toolResult', toolCallId: 'ran', content: [{ type: 'text', text: 'Command aborted' }], details: { damoclesCancelled: true }, isError: true, durationMs: 700 };
-  // A provider that reports the abort as an error; pi-ai's own rejected request setup ends aborted (lazy.js:57-65 in pi-ai 1.8.0).
+  // A provider that reports the abort as an error; pi-ai's own rejected request setup ends aborted (lazy.js:57-65 in pi-ai 1.10.0).
   const windDown = { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'This operation was aborted' };
 
   it('maps no error for a wind-down error and stops the calls the abort skipped, as for an aborted stop', () => {

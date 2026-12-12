@@ -1,37 +1,14 @@
 /**
  * The POSIX half of shell process cleanup, run as its own process, one per panel.
  *
- * EOF on the stdin the host holds is the only trigger, so nothing here may add a timer, an interval or
- * a poll. This bundle must depend on nothing outside the Node standard library, because it has to keep
- * working with the extension host gone.
+ * EOF on the stdin the host holds is the only trigger of the sweep, and a `k` record acts once, as it
+ * arrives, so nothing here may add a timer, an interval or a poll. This bundle must depend on nothing
+ * outside the Node standard library, because it has to keep working with the extension host gone.
  */
-import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
-
-/** One live process, as the platform probe reports it. */
-export interface ProcessEntry {
-  readonly pid: number;
-  readonly pgid: number;
-  /** Opaque. Comparable only against another stamp from the same probe on the same boot. */
-  readonly startedAt: string;
-}
-
-/** The two process-table reads the sentinel needs, injected so the sweep runs on any platform. */
-export interface ProcessProbe {
-  /** The start stamp of one pid, or null when no process holds that pid. */
-  startedAt(pid: number): string | null;
-  /** Every process this uid can see. */
-  list(): readonly ProcessEntry[];
-}
+import { darwinProbe, groupAnchored, groupMembers, linuxProbe, type MemberAnchor, type ProcessEntry, type ProcessProbe } from './process-table';
 
 /** Signal one process group. The real wiring sends SIGKILL to the negated pgid. */
 export type KillGroup = (pgid: number) => void;
-
-/** One process pinned to a moment, so the same process can be told apart from a pid that was reused. */
-export interface MemberAnchor {
-  readonly pid: number;
-  readonly startedAt: string;
-}
 
 /** Everything known about one registered group. */
 export interface GroupAnchors {
@@ -41,19 +18,34 @@ export interface GroupAnchors {
   readonly members: readonly MemberAnchor[];
 }
 
-/** True when one process the sentinel identified earlier is still alive under the same pid. */
-function anchorHolds(table: readonly ProcessEntry[], anchor: MemberAnchor): boolean {
-  return table.some((entry) => entry.pid === anchor.pid && entry.startedAt === anchor.startedAt);
+/**
+ * Whether `pgid` still names the group that was registered: its leader alive under the stamp read at registration, or a
+ * member anchored at the shell's exit alive under its stamp and still in the group. Neither kernel hands out a pid in use
+ * as a process group id, so that member proves the number was never reissued; a member that left the group proves nothing.
+ */
+function identified(table: readonly ProcessEntry[], pgid: number, anchors: GroupAnchors): boolean {
+  const leader = table.find((entry) => entry.pid === pgid);
+  // A null stamp never equals a live one, so a group registered after its leader died fails here.
+  return (leader !== undefined && leader.startedAt === anchors.leaderStartedAt) || groupAnchored(table, pgid, anchors.members);
+}
+
+/** Signal one group, reporting a failure on stderr; true when the signal went out. */
+function killOrReport(pgid: number, killGroup: KillGroup): boolean {
+  try {
+    killGroup(pgid);
+    return true;
+  } catch (error) {
+    process.stderr.write(`[sentinel] could not signal process group ${pgid}: ${String(error)}\n`);
+    return false;
+  }
 }
 
 /**
  * Decide which registered groups are still the groups that were registered, and signal those.
  *
  * A pid can be recycled between registration and here, and signalling a recycled group id would kill an
- * unrelated process of the user's, so every group is re-identified against a process the sentinel saw
- * itself. Neither kernel hands out a pid that is currently in use as a process group id, so one surviving
- * member the sentinel can name proves the whole group, leader or no leader. A group that matches nothing
- * is left alone.
+ * unrelated process of the user's, so every group is re-identified (`identified`) against a process the
+ * sentinel saw itself. A group that matches nothing is left alone.
  */
 export function sweep(
   groups: ReadonlyMap<number, GroupAnchors>,
@@ -63,50 +55,37 @@ export function sweep(
   const table = probe.list();
   const signalled: number[] = [];
   for (const [pgid, anchors] of groups) {
-    const leader = table.find((entry) => entry.pid === pgid);
-    // A null stamp never equals a live one, so a group registered after its leader died fails here.
-    const identified =
-      (leader !== undefined && leader.startedAt === anchors.leaderStartedAt) ||
-      anchors.members.some((anchor) => anchorHolds(table, anchor));
-    if (!identified) continue;
-    try {
-      killGroup(pgid);
-    } catch (error) {
-      // One group that cannot be signalled must not stop the groups after it in this loop.
-      process.stderr.write(`[sentinel] could not signal process group ${pgid}: ${String(error)}\n`);
-      continue;
-    }
-    signalled.push(pgid);
+    // One group that cannot be signalled must not stop the groups after it in this loop.
+    if (identified(table, pgid, anchors) && killOrReport(pgid, killGroup)) signalled.push(pgid);
   }
   return signalled;
 }
 
-/** One record: `r<pgid>` to register a group, `x<pgid>` when its shell exited. Anything else is ignored. */
-function applyRecord(line: string, groups: Map<number, GroupAnchors>, probe: ProcessProbe): void {
-  if (!/^[rx][0-9]+$/.test(line)) return;
+/**
+ * One record: `r<pgid>` to register a group, `x<pgid>` when its shell exited, `k<pgid>` to kill a registered group now if
+ * it is still identified. Anything else is ignored.
+ */
+function applyRecord(line: string, groups: Map<number, GroupAnchors>, probe: ProcessProbe, killGroup: KillGroup): void {
+  if (!/^[rxk][0-9]+$/.test(line)) return;
   const pgid = Number(line.slice(1));
   if (pgid <= 0) return;
-  const known = groups.get(pgid);
   if (line.startsWith('r')) {
     // Read the stamp here rather than at sweep time, because the leader is alive now and may not be later.
-    // Anchors held under a pgid an earlier command already used still name that command's survivors, so a
-    // re-registration of the same number must keep them.
-    groups.set(pgid, { leaderStartedAt: probe.startedAt(pgid), members: known?.members ?? [] });
+    groups.set(pgid, { leaderStartedAt: probe.startedAt(pgid), members: [] });
     return;
   }
+  const known = groups.get(pgid);
   if (known === undefined) return;
-  // Every process still in the group when its shell exits is ours, so this one read names them all.
-  const table = probe.list();
-  // An anchor absent from the table is dead, and a dead one can never match again, so it is only bulk.
-  // Both probes answer an empty list when they fail, so an empty table must never be read as all dead.
-  const members = table.length === 0 ? [...known.members] : known.members.filter((anchor) => anchorHolds(table, anchor));
-  for (const entry of table) {
-    if (entry.pgid !== pgid) continue;
-    if (members.some((anchor) => anchor.pid === entry.pid && anchor.startedAt === entry.startedAt)) continue;
-    members.push({ pid: entry.pid, startedAt: entry.startedAt });
+  if (line.startsWith('k')) {
+    // The group stays registered, so the sweep at EOF still reaches what this kill missed.
+    if (identified(probe.list(), pgid, known)) killOrReport(pgid, killGroup);
+    return;
   }
-  // With no anchor left, the leader stamp is the only rule that could still fire and it can only match a
-  // stranger from here, so the entry is dropped rather than carried to EOF.
+  // Every process still in the group when its shell exits is ours, so this one read names them all; a failed read
+  // answers an empty table and leaves nothing to identify the group by.
+  const members = groupMembers(probe.list(), pgid);
+  // With no anchor, the leader stamp is the only rule that could still fire and it can only match a stranger from
+  // here, so the entry is dropped rather than carried to EOF.
   if (members.length === 0) {
     groups.delete(pgid);
     return;
@@ -148,7 +127,7 @@ export function runSentinel(
     input.on('data', (chunk: string) => {
       pending += chunk;
       for (let cut = pending.indexOf('\n'); cut >= 0; cut = pending.indexOf('\n')) {
-        applyRecord(pending.slice(0, cut), groups, probe);
+        applyRecord(pending.slice(0, cut), groups, probe, killGroup);
         pending = pending.slice(cut + 1);
       }
     });
@@ -157,84 +136,6 @@ export function runSentinel(
     input.on('end', () => resolve(sweepOrReport(groups, probe, killGroup)));
   });
 }
-
-/** Fields of `/proc/<pid>/stat` after the command name, which is the only field that can hold spaces. */
-const LINUX_PGID_FIELD = 2;
-const LINUX_STARTTIME_FIELD = 19;
-
-export function readLinuxEntry(pid: number): ProcessEntry | null {
-  let stat: string;
-  try {
-    stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-  } catch {
-    // A pid that vanished between the directory read and here is the answer, not a failure.
-    return null;
-  }
-  const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-  const pgid = Number(fields[LINUX_PGID_FIELD]);
-  const startedAt = fields[LINUX_STARTTIME_FIELD];
-  if (startedAt === undefined || !Number.isInteger(pgid)) return null;
-  return { pid, pgid, startedAt };
-}
-
-export const linuxProbe: ProcessProbe = {
-  startedAt: (pid: number): string | null => readLinuxEntry(pid)?.startedAt ?? null,
-  list: (): readonly ProcessEntry[] => {
-    let names: readonly string[];
-    try {
-      names = readdirSync('/proc');
-    } catch (error) {
-      // Every non-darwin POSIX platform lands here, and several have no /proc at all to read.
-      process.stderr.write(`[sentinel] /proc could not be read, so no group can be identified: ${String(error)}\n`);
-      return [];
-    }
-    const entries: ProcessEntry[] = [];
-    for (const name of names) {
-      if (!/^[0-9]+$/.test(name)) continue;
-      const entry = readLinuxEntry(Number(name));
-      if (entry) entries.push(entry);
-    }
-    return entries;
-  },
-};
-
-/** `ps` exits non-zero when it matched no process, which is how a dead pid reports itself. */
-function runPs(args: readonly string[]): string | null {
-  try {
-    return execFileSync('/bin/ps', [...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch {
-    return null;
-  }
-}
-
-/** `lstart` is `%c`, so it holds spaces and is the last column. */
-export function parseDarwinRow(row: string): ProcessEntry | null {
-  const parts = row.trim().split(/\s+/);
-  if (parts.length < 3) return null;
-  const pid = Number(parts[0]);
-  const pgid = Number(parts[1]);
-  if (!Number.isInteger(pid) || !Number.isInteger(pgid)) return null;
-  return { pid, pgid, startedAt: parts.slice(2).join(' ') };
-}
-
-export const darwinProbe: ProcessProbe = {
-  startedAt: (pid: number): string | null => {
-    const out = runPs(['-o', 'lstart=', '-p', String(pid)]);
-    // `lstart` pads a single-digit day, so both stamps have to collapse runs of spaces or they never match.
-    const stamp = out?.trim().split(/\s+/).join(' ');
-    return stamp ? stamp : null;
-  },
-  list: (): readonly ProcessEntry[] => {
-    const out = runPs(['-A', '-o', 'pid=,pgid=,lstart=']);
-    if (out === null) return [];
-    const entries: ProcessEntry[] = [];
-    for (const row of out.split('\n')) {
-      const entry = parseDarwinRow(row);
-      if (entry) entries.push(entry);
-    }
-    return entries;
-  },
-};
 
 export function killGroupWithSigkill(pgid: number): void {
   try {

@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installProcessLauncher, type KillOptions, type LaunchedProcess, type Launcher, type ProcessExit, type SpawnSpec } from "../../../process-launcher";
+import { trackGroup, type TrackedGroup } from "../../../process-launcher/group-anchor";
+import { listProcessesSync, type MemberAnchor, type ProcessEntry } from "../../../pi-session/tools/process-table";
 import { VoiceSidecarManager } from "../manager";
 import type { ManagerConfig } from "../manager";
 import { spawnSidecar } from "../spawn";
@@ -10,6 +12,12 @@ vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
 });
+
+// The process table the synchronous kill reads, answered per case.
+vi.mock("../../../pi-session/tools/process-table", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../pi-session/tools/process-table")>()),
+  listProcessesSync: vi.fn((): readonly ProcessEntry[] => []),
+}));
 
 const spawnSyncMock = vi.mocked(spawnSync);
 const realPlatform = process.platform;
@@ -31,10 +39,12 @@ class FakeChild implements LaunchedProcess {
   readonly exited: Promise<ProcessExit>;
   readonly closed: Promise<void>;
   readonly leftRunning: Promise<boolean>;
+  readonly exitAnchors: Promise<readonly MemberAnchor[]>;
   readonly kills: KillOptions[] = [];
   private readonly survives: boolean;
   private finish!: (exit: ProcessExit) => void;
   private fail!: (error: Error) => void;
+  private anchor!: (anchors: readonly MemberAnchor[]) => void;
   constructor(survives = false) {
     this.survives = survives;
     this.exited = new Promise((resolve, reject) => {
@@ -45,6 +55,11 @@ class FakeChild implements LaunchedProcess {
     this.closed.catch(() => undefined);
     this.leftRunning = this.closed.then(() => false);
     this.leftRunning.catch(() => undefined);
+    this.exitAnchors = new Promise((resolve) => (this.anchor = resolve));
+  }
+  /** The launcher's read of the group at the exit arrives. */
+  anchored(anchors: readonly MemberAnchor[]): void {
+    this.anchor(anchors);
   }
   pauseOutput(): void {}
   resumeOutput(): void {}
@@ -65,10 +80,11 @@ class FakeChild implements LaunchedProcess {
   }
 }
 
-/** A manager holding one child, with nothing started, because both kill paths read only that child. */
+/** A manager holding one child, with nothing started, as a start leaves it: the child and, on POSIX, its tracked group. */
 function managerWith(child: FakeChild): VoiceSidecarManager {
   const manager = new VoiceSidecarManager({} as ManagerConfig);
-  Object.assign(manager as unknown as { child: LaunchedProcess; childPid: number }, { child, childPid: PID });
+  const childGroups = new Set(process.platform === "win32" ? [] : [trackGroup(child, PID)]);
+  Object.assign(manager as unknown as { child: LaunchedProcess; childPid: number; childGroups: Set<TrackedGroup> }, { child, childPid: PID, childGroups });
   return manager;
 }
 
@@ -211,6 +227,48 @@ describe("the voice sidecar's process group on POSIX", () => {
 
     expect(child.kills).toEqual([{ tree: true, signal: "SIGKILL" }]);
     expect(kill).toHaveBeenCalledWith(-PID, "SIGKILL");
+  });
+
+  const killedSync = async (exited: boolean, anchors: readonly MemberAnchor[] | undefined, table: readonly ProcessEntry[]) => {
+    setPlatform("linux");
+    const list = vi.mocked(listProcessesSync);
+    const child = new FakeChild(true);
+    const manager = managerWith(child);
+    if (exited) child.exit(1, null);
+    if (anchors !== undefined) child.anchored(anchors);
+    await new Promise((resolve) => setImmediate(resolve));
+    list.mockClear();
+    list.mockReturnValue(table);
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    manager.killChildSync();
+    return { kill, list };
+  };
+
+  it("signals a live sidecar's group without reading the process table", async () => {
+    const { kill, list } = await killedSync(false, undefined, []);
+    expect(kill).toHaveBeenCalledWith(-PID, "SIGKILL");
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("signals an exited sidecar's group while a member read at its exit is still in it", async () => {
+    const { kill, list } = await killedSync(true, [{ pid: 601, startedAt: "a" }], [{ pid: 601, pgid: PID, startedAt: "a" }]);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(kill).toHaveBeenCalledWith(-PID, "SIGKILL");
+  });
+
+  it("leaves an exited sidecar's group alone once the member read at its exit left it", async () => {
+    const { kill, list } = await killedSync(true, [{ pid: 601, startedAt: "a" }], [{ pid: 601, pgid: 601, startedAt: "a" }, { pid: PID, pgid: PID, startedAt: "new" }]);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(kill).not.toHaveBeenCalled();
+  });
+
+  it("leaves an exited sidecar's group alone, reading nothing, when its exit's read found no member or has not arrived", async () => {
+    for (const anchors of [[], undefined]) {
+      const { kill, list } = await killedSync(true, anchors, [{ pid: 601, pgid: PID, startedAt: "a" }]);
+      expect(kill).not.toHaveBeenCalled();
+      expect(list).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+    }
   });
 });
 

@@ -8,7 +8,10 @@ import { log } from '../logger';
 /** pi-ai's replay of system messages into one, the fold pi's own compaction applies at its boundary. */
 type CurrentSystemMessage = (messages: readonly AgentMessage[]) => SystemMessage | undefined;
 
-/** The sections the model must read as ground truth: the chat's model and the environment it works in. Each must change only with that fact, since any change re-folds the whole prompt. */
+/**
+ * The sections the model must read as ground truth: the chat's model (pi's `model` slot, holding Damocles' text) and the environment it
+ * works in. Each must change only with that fact, since any change re-folds the whole prompt.
+ */
 export const IDENTITY_SECTIONS: readonly string[] = [MODEL_SECTION, PI_CWD_SECTION, ENVIRONMENT_SECTION];
 
 const isSystemMessage = (message: AgentMessage): message is SystemMessage => message.role === 'system';

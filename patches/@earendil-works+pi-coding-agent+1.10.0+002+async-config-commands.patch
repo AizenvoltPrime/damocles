@@ -47,10 +47,10 @@ index f0c364a..3a04f6f 100644
      isUsingSubscription(providerId: string): boolean;
      hasConfiguredAuth(providerId: string): boolean;
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
-index f279342..24506e6 100644
+index e10d046..e6c77ea 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
-@@ -372,7 +372,7 @@ export class ModelRuntime {
+@@ -376,7 +376,7 @@ export class ModelRuntime {
          const resolution = await this.models.getAuth(providerOrModel, overrides);
          if (!resolution)
              return undefined;
@@ -60,10 +60,10 @@ index f279342..24506e6 100644
              ...resolution,
              auth: {
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.d.ts b/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.d.ts
-index 3bb65e4..ebf583c 100644
+index 40d7a9a..56a50cd 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.d.ts
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.d.ts
-@@ -71,12 +71,12 @@ export declare const clearApiKeyCache: typeof clearConfigValueCache;
+@@ -96,12 +96,12 @@ export declare const clearApiKeyCache: typeof clearConfigValueCache;
  export declare function validateExtensionProvider(providerId: string, base: Provider | undefined, modelsConfig: ModelsJsonProvider | undefined, extension: ProviderConfigInput): void;
  /** Compose built-in, models.json, and extension layers without reading credentials. */
  export declare function composeModelProvider(providerId: string, base: Provider | undefined, modelConfig: ModelConfig, extension: ProviderConfigInput | undefined): Provider;

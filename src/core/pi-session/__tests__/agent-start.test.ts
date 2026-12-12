@@ -247,7 +247,7 @@ beforeEach(() => {
 
 describe('assembleDamoclesSystemPrompt — section map', () => {
   it('builds the contract key order for a representative set of inputs', () => {
-    const tail = ['damocles_environment', 'damocles_model', 'damocles_tone'];
+    const tail = ['damocles_environment', 'model', 'damocles_tone'];
     expect(Object.keys(assembleDamoclesSystemPrompt(inputs()).sections)).toEqual(['damocles_explore', ...tail]);
 
     expect(Object.keys(assembleDamoclesSystemPrompt(inputs({ memoryEnabled: true, planMode: true })).sections)).toEqual([
@@ -291,7 +291,7 @@ describe('assembleDamoclesSystemPrompt — section map', () => {
       'damocles_team',
       'damocles_memory',
       'damocles_environment',
-      'damocles_model',
+      'model',
       'damocles_output_form',
       'damocles_tone',
     ]);
@@ -301,7 +301,7 @@ describe('assembleDamoclesSystemPrompt — section map', () => {
     const keys = Object.keys(
       assembleDamoclesSystemPrompt(inputs({ planMode: true, existingPlanFile: '/p/plan.md', teamEnabled: true })).sections,
     );
-    expect(keys).toEqual(['damocles_explore', 'damocles_team', 'damocles_plan_mode', 'damocles_environment', 'damocles_model', 'damocles_tone']);
+    expect(keys).toEqual(['damocles_explore', 'damocles_team', 'damocles_plan_mode', 'damocles_environment', 'model', 'damocles_tone']);
   });
 
   it('omits a toggled-off key entirely instead of emitting an empty value', () => {
@@ -468,7 +468,7 @@ describe('buildAgentStartResult — system prompt (US-007)', () => {
       'damocles_web_verification',
       'damocles_memory',
       'damocles_environment',
-      'damocles_model',
+      'model',
       'damocles_tone',
     ]);
   });
@@ -482,7 +482,7 @@ describe('buildAgentStartResult — system prompt (US-007)', () => {
     // The panel's model is claude-opus-4-8, so its own trailing reply is no earlier run.
     await runAgentStart(ev, makePanel({}).panel, 'sess-1', projectionOf([], branch));
 
-    expect(ev.systemPromptOptions.sections.damocles_model).toContain('replies in this conversation came from Sonnet 5.5 (claude-sonnet-5-5); replies since then are yours.');
+    expect(ev.systemPromptOptions.sections.model).toContain('replies in this conversation came from Sonnet 5.5 (claude-sonnet-5-5); replies since then are yours.');
   });
 
   it('drops a section that this build did not produce rather than emptying it', async () => {
@@ -579,7 +579,7 @@ describe('buildAgentStartResult — system prompt (US-007)', () => {
       'damocles_plan_file',
       'damocles_plan_execution',
       'damocles_environment',
-      'damocles_model',
+      'model',
       'damocles_tone',
     ]);
   });
@@ -605,7 +605,7 @@ describe('buildAgentStartResult — system prompt (US-007)', () => {
       'damocles_plan_file',
       'damocles_plan_execution',
       'damocles_environment',
-      'damocles_model',
+      'model',
       'damocles_tone',
     ]);
   });

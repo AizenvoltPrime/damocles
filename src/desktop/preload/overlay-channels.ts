@@ -2119,7 +2119,7 @@ export interface OverlaySettingsHost {
   readonly reconnect?: HostReconnect;
   // no loop runs for it: offline, or an attempt waiting for the user to sign in
   readonly attention?: 'offline' | 'signIn';
-  // connected to a daemon whose welcome lacks userModels
+  // connected to a daemon whose welcome lacks userModels or userModels.templateVars
   readonly needsUpdate?: true;
   // not connected: Remove Damocles server ran on the host, so only the user's Connect installs it again
   readonly removed?: HostRemoved;

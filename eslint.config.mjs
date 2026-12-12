@@ -6,7 +6,8 @@ import betterTailwindcss from 'eslint-plugin-better-tailwindcss';
 import { getDefaultSelectors } from 'eslint-plugin-better-tailwindcss/defaults';
 
 // eslint-plugin-n's no-sync throws on a TypeScript file without typed linting (17.x and 18.x), so this is its untyped
-// form: a call to any *Sync function or method. Its own rule id keeps its own count in eslint-suppressions.json.
+// form: a call to any *Sync function or method, or to a method of one (`realpathSync.native`). Its own rule id keeps its own
+// count in eslint-suppressions.json.
 // `this._with…Sync(op)` (pi-runtime.ts) chains `op` on an async synchronisation queue and blocks nothing.
 const ASYNC_QUEUE_HELPER = /^_with\w*Sync$/;
 const noSync = {
@@ -18,6 +19,11 @@ const noSync = {
         if (node.parent.object.type !== 'ThisExpression' || !ASYNC_QUEUE_HELPER.test(node.name)) report(node);
       },
       'CallExpression > Identifier.callee[name=/Sync$/]': report,
+      // a `this` field named …Sync (`_providerSync.then`) is an async queue; Node's sync functions come from a module or an import
+      'CallExpression > MemberExpression.callee > MemberExpression.object > Identifier.property[name=/Sync$/]': (node) => {
+        if (node.parent.object.type !== 'ThisExpression') report(node);
+      },
+      'CallExpression > MemberExpression.callee > Identifier.object[name=/Sync$/]': report,
     };
   },
 };

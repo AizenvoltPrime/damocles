@@ -39,6 +39,7 @@ import { remPx } from '@/composables/useRemPx';
 import { chatHostAction, hostConnector, useChatHost } from '@/composables/useChatHost';
 import { useHostNames, type HostName } from '@/composables/useHostNames';
 import { IsolatedText } from '@/components/isolated-text';
+import { inRouterOrder, routerKindTag } from './router-model-order';
 
 const { t, te } = useI18n();
 const { postMessage, onMessage } = usePlatformBridge();
@@ -64,7 +65,7 @@ function providerGroups(list: readonly ModelInfo[]): ModelGroup[] {
     group.models.push(model);
     groups.set(heading.key, group);
   }
-  return [...groups.values()];
+  return [...groups.values()].map((group) => ({ ...group, models: inRouterOrder(group.models) }));
 }
 
 // A remote chat whose host runs some models on its own credentials shows the user's sign-in and the host's environment
@@ -120,6 +121,10 @@ const groupReachChip = (group: ModelGroup): string | undefined => {
   return chip === undefined ? undefined : rt(chip);
 };
 const isHostListGroup = (group: ModelGroup): boolean => group.models[0]?.origin?.kind === 'host';
+const kindTags = computed(() => new Map(pickerModels.value.flatMap((model) => {
+  const tag = routerKindTag(model.routerKind, (key, named) => t(key, named ?? {}));
+  return tag === undefined ? [] : [[model.value, tag] as const];
+})));
 
 function selectModel(value: AcceptableValue): void {
   if (typeof value !== 'string') return;
@@ -518,9 +523,10 @@ function routerDetails(model: ModelInfo): void {
                   aria-hidden="true"
                 />
                 <span class="flex min-w-0 flex-1 flex-col">
+                  <!-- a router model's kind tag goes under the name when the row is too narrow for both -->
                   <span
-                    class="flex min-w-0 items-center gap-1.5"
-                    :class="model.unavailable && 'opacity-50'"
+                    class="flex min-w-0 items-center gap-x-1.5"
+                    :class="[model.unavailable && 'opacity-50', model.routerKind && 'flex-wrap']"
                   >
                     <span
                       class="truncate"
@@ -539,6 +545,12 @@ function routerDetails(model: ModelInfo): void {
                       :title="t('piProvider.virtualTitle')"
                       data-testid="composer-model-virtual"
                     >{{ t('piProvider.virtual') }}</span>
+                    <span
+                      v-if="kindTags.has(model.value)"
+                      class="min-w-0 max-w-full truncate text-11 text-(--d-faint-text)"
+                      :title="withoutIsolates(kindTags.get(model.value)!)"
+                      data-testid="composer-model-router-kind"
+                    ><IsolatedText :text="kindTags.get(model.value)!" /></span>
                   </span>
                   <!-- core's state line; the bar is hidden from the item's name, which the line already carries -->
                   <span

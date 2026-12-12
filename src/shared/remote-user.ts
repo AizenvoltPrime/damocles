@@ -6,7 +6,7 @@ import type { ControlFileBlock, UnreadableRuleFile } from './types/permissions';
 import type { LocalizedText } from './localized-text';
 import { isSwitchableToolGroup, TOOL_GROUP_SETTINGS, TOOLS_DISABLED_SETTING, type ToolGroup } from './types/tools';
 import { PROVIDER_ID_PATTERN } from './types/messages';
-import { USER_MODEL_BOUNDS, type RelayedBuiltinEntry, type RelayedDefinition, type UserModelDefinitionModel } from './user-models';
+import { USER_MODEL_BOUNDS, type RelayedBuiltinEntry, type RelayedDefinition, type RouterModelKind, type UserModelDefinitionModel } from './user-models';
 
 /** The client id a local core's init names for its one client, main. A daemon names each client by its hello's stable clientId. */
 export const LOCAL_CLIENT_ID = 'local';
@@ -599,10 +599,19 @@ export const MAX_RELAYED_MCP_TIMEOUT_MS = 2_147_483_647;
 /** Gates the clientModels mirror and a daemon's core's read of it; a daemon whose welcome lacks it closes the connection on that topic. */
 export const CLIENT_MODELS_FEATURE = 'userModels';
 
+/** A daemon takes chat template variables (`isRelayedTemplateVar`); one without it is sent no definition or entry that holds one. */
+export const CLIENT_MODEL_TEMPLATE_VARS_FEATURE = 'userModels.templateVars';
+
+/** Whether a daemon's welcome lists every user models feature, so none of this app's relayed models waits for its update. */
+export function modelsFeaturesCurrent(features: readonly string[]): boolean {
+  return features.includes(CLIENT_MODELS_FEATURE) && features.includes(CLIENT_MODEL_TEMPLATE_VARS_FEATURE);
+}
+
 /**
  * A client's clientModels mirror (feature userModels): the definitions a daemon's core may register for that client, each with
  * its route for that host; builtinEntries serve only Add to <host> and are never registered; shown is the shown-model selection by
- * pi provider id. Never a key, a header value or a value pi resolves. pending: not read yet, holding nothing else.
+ * pi provider id. Never a key, a header value or a value pi resolves as a command or an environment variable. pending: not read
+ * yet, holding nothing else.
  */
 export interface ClientModels {
   readonly definitions: readonly RelayedDefinition[];
@@ -652,17 +661,59 @@ function relayedRecord(value: unknown, what: string): Record<string, unknown> {
   return value;
 }
 
-function relayedJson(value: unknown, what: string, depth = 0): unknown {
+// pi's ChatTemplateKwargValueSchema variables (pi-ai compat-schema.js), which pi resolves per request and never from the environment
+const RELAYED_TEMPLATE_VARS: readonly unknown[] = ['thinking.enabled', 'thinking.effort', 'thinking.budget'];
+const TEMPLATE_VALUE_FIELDS: readonly unknown[] = ['chatTemplateKwargs', 'chatTemplateArgs'];
+
+/**
+ * Where a value stands in a relayed definition or built-in entry: 'part' is the definition or entry itself, 'models' its models
+ * list, 'modelOverrides' its model changes, an array the keys from a model root down to the value, and undefined anywhere else.
+ * A model root is an item of `models` or a value of `modelOverrides`, which pi merges into a model.
+ */
+export type RelayedPlace = 'part' | 'models' | 'modelOverrides' | readonly string[] | undefined;
+
+/** The place of the value under `key` in a record at `place`. */
+export function placeUnder(place: RelayedPlace, key: string): RelayedPlace {
+  if (place === 'part') return key === 'models' || key === 'modelOverrides' ? key : undefined;
+  if (place === 'modelOverrides') return [];
+  // a path ends at the slot's depth: no slot stands below another
+  return typeof place === 'object' && place.length < 3 ? [...place, key] : undefined;
+}
+
+/** The place of an item of a list at `place`. */
+export const placeOfItem = (place: RelayedPlace): RelayedPlace => (place === 'models' ? [] : undefined);
+
+/** `place` is directly under a model's compat.chatTemplateKwargs or compat.chatTemplateArgs, where pi reads a chat template variable. */
+export function isTemplateVarSlot(place: RelayedPlace): boolean {
+  return typeof place === 'object' && place.length === 3 && place[0] === 'compat' && TEMPLATE_VALUE_FIELDS.includes(place[1]);
+}
+
+/** pi's chat template variable: `$var` naming one of its thinking values, and an optional boolean `omitWhenOff`; nothing else. */
+export function isRelayedTemplateVar(value: unknown): value is { readonly $var: string; readonly omitWhenOff?: boolean } {
+  return isRecord(value) && RELAYED_TEMPLATE_VARS.includes(value['$var'])
+    && Object.entries(value).every(([key, item]) => key === '$var' || (key === 'omitWhenOff' && typeof item === 'boolean'));
+}
+
+/** Whether a relayed definition or built-in entry (`place` 'part') holds a chat template variable where `isTemplateVarSlot` puts one. */
+export function carriesTemplateVar(value: unknown, place: RelayedPlace = 'part'): boolean {
+  if (isTemplateVarSlot(place) && isRelayedTemplateVar(value)) return true;
+  if (Array.isArray(value)) return value.some((item) => carriesTemplateVar(item, placeOfItem(place)));
+  return isRecord(value) && Object.entries(value).some(([key, item]) => carriesTemplateVar(item, placeUnder(place, key)));
+}
+
+function relayedJson(value: unknown, what: string, depth: number, place: RelayedPlace): unknown {
   if (depth > MAX_RELAYED_JSON_DEPTH) return refuse(`${what} is nested too deep`);
+  if (isTemplateVarSlot(place) && isRelayedTemplateVar(value)) return { ...value };
   if (typeof value === 'string') return relayedText(value, what);
   if (typeof value === 'boolean' || value === null) return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : refuse(`${what} is not a finite number`);
-  if (Array.isArray(value)) return value.map((item) => relayedJson(item, what, depth + 1));
+  if (Array.isArray(value)) return value.map((item) => relayedJson(item, what, depth + 1, placeOfItem(place)));
   const record = relayedRecord(value, what);
-  return Object.fromEntries(Object.entries(record).map(([key, item]) => [relayedText(key, what), relayedJson(item, what, depth + 1)]));
+  return Object.fromEntries(Object.entries(record).map(([key, item]) => [relayedText(key, what), relayedJson(item, what, depth + 1, placeUnder(place, key))]));
 }
 
-const relayedObject = (value: unknown, what: string): Record<string, unknown> => relayedJson(relayedRecord(value, what), what) as Record<string, unknown>;
+// place: where value stands from a model root
+const relayedObject = (value: unknown, what: string, place: readonly string[]): Record<string, unknown> => relayedJson(relayedRecord(value, what), what, 0, place) as Record<string, unknown>;
 
 // an http(s) address with no userinfo and no query, which could hold a secret
 function relayedUrl(value: unknown, what: string): string {
@@ -713,14 +764,41 @@ function relayedModel(value: unknown): UserModelDefinitionModel {
   }
   if (raw['contextWindow'] !== undefined) model.contextWindow = relayedCount(raw['contextWindow'], 'a context window');
   if (raw['maxTokens'] !== undefined) model.maxTokens = relayedCount(raw['maxTokens'], 'a max tokens');
-  if (raw['samplingParams'] !== undefined) model.samplingParams = relayedObject(raw['samplingParams'], 'sampling params');
-  if (raw['compat'] !== undefined) model.compat = relayedObject(raw['compat'], 'a model compat');
+  if (raw['samplingParams'] !== undefined) model.samplingParams = relayedObject(raw['samplingParams'], 'sampling params', ['samplingParams']);
+  if (raw['compat'] !== undefined) model.compat = relayedObject(raw['compat'], 'a model compat', ['compat']);
   return model;
 }
 
 function relayedModels(value: unknown): UserModelDefinitionModel[] {
   if (!Array.isArray(value) || value.length > USER_MODEL_BOUNDS.modelsPerProvider) return refuse('models is not a bounded list');
   return value.map(relayedModel);
+}
+
+function relayedRouterKind(value: unknown): RouterModelKind | undefined {
+  const raw = relayedRecord(value, 'a router kind');
+  switch (raw['type']) {
+    case 'preset':
+    case 'models-dir':
+    case 'cache':
+    case 'unknown':
+      return { type: raw['type'] };
+    case 'preset-repo':
+    case 'preset-draft':
+      return { type: raw['type'], preset: relayedText(raw['preset'], 'a preset name') };
+    default:
+      // a kind a newer version knows ranks here as one of unknown source
+      return typeof raw['type'] === 'string' ? undefined : refuse('a router kind has no type');
+  }
+}
+
+// at most one kind per model of the definition
+function relayedRouterKinds(value: unknown, models: readonly UserModelDefinitionModel[]): Record<string, RouterModelKind> {
+  const raw = relayedRecord(value, 'routerKinds');
+  return Object.fromEntries(Object.entries(raw).flatMap(([id, kind]) => {
+    if (!models.some((model) => model.id === id)) return refuse('routerKinds names a model the definition lacks');
+    const known = relayedRouterKind(kind);
+    return known === undefined ? [] : [[id, known] as const];
+  }));
 }
 
 function relayedDefinition(value: unknown): RelayedDefinition {
@@ -739,6 +817,10 @@ function relayedDefinition(value: unknown): RelayedDefinition {
     models: relayedModels(raw['models']),
   };
   if (raw['authHeader'] !== undefined) definition.authHeader = typeof raw['authHeader'] === 'boolean' ? raw['authHeader'] : refuse('authHeader is not a boolean');
+  if (raw['routerKinds'] !== undefined) {
+    const kinds = relayedRouterKinds(raw['routerKinds'], definition.models);
+    if (Object.keys(kinds).length > 0) definition.routerKinds = kinds;
+  }
   // a new provider id names its endpoint; a built-in's gateway route names only the override and registers no model
   if ((raw['baseUrl'] === undefined) === (raw['builtinBaseUrl'] === undefined)) return refuse('it names neither or both of baseUrl and builtinBaseUrl');
   if (raw['baseUrl'] !== undefined) definition.baseUrl = relayedUrl(raw['baseUrl'], 'baseUrl');
@@ -769,7 +851,7 @@ function relayedBuiltinEntry(value: unknown): RelayedBuiltinEntry {
       // an address of its own would send this device's credential elsewhere once the host's list takes the entry
       if (isRecord(override) && Object.hasOwn(override, 'baseUrl')) refuse('a model override carries baseUrl');
       if (isRecord(override) && Object.keys(override).some((field) => !RELAYED_MODEL_FIELDS.includes(field))) refuse('a model override has a field that is not relayed');
-      return [relayedText(modelId, 'an overridden model id', 1), relayedObject(override, 'a model override')];
+      return [relayedText(modelId, 'an overridden model id', 1), relayedObject(override, 'a model override', [])];
     })),
   };
 }
@@ -805,9 +887,10 @@ const jsonBytes = (value: unknown): number => utf8.encode(JSON.stringify(value))
 
 /**
  * A clientModels value rebuilt field by field, as main sends it and the daemon takes it: a definition, built-in entry or shown list
- * that holds a `!` or `$` value, a key or header value field, an address with userinfo or a query or that is not http(s), more
- * than USER_MODEL_BOUNDS.secretHeaders header names, a model field outside RELAYED_MODEL_FIELDS, an override's own address or a
- * value outside its bounds is left out (refused), and past USER_MODEL_BOUNDS.mirrorValueBytes definitions, then entries, then shown
+ * that holds a `!` or `$` value other than a chat template variable (`isRelayedTemplateVar`), a key or header value field, an address with userinfo or a query or that is not http(s), more
+ * than USER_MODEL_BOUNDS.secretHeaders header names, a model field outside RELAYED_MODEL_FIELDS, a router kind of a model the
+ * definition lacks, an override's own address or a value outside its bounds is left out (refused); a router kind of a type this
+ * version does not know is dropped alone; and past USER_MODEL_BOUNDS.mirrorValueBytes definitions, then entries, then shown
  * lists are dropped from the end. Undefined when raw is not such a value.
  */
 export function clientModelsOf(raw: unknown): RelayedClientModels | undefined {

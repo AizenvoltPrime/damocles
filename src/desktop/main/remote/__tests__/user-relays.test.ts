@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FEATURES } from '../../../../remote/protocol-version';
-import { CLIENT_MODELS_FEATURE, MAX_BROKER_ENV_VALUE_CHARS, MAX_BROKER_ENV_VARS, MAX_BROKER_EXPIRES_IN_MS, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, type BrokerAnswer, type ClientModels, type HeldAuth } from '../../../../shared/remote-user';
+import { CLIENT_MODEL_TEMPLATE_VARS_FEATURE, CLIENT_MODELS_FEATURE, MAX_BROKER_ENV_VALUE_CHARS, MAX_BROKER_ENV_VARS, MAX_BROKER_EXPIRES_IN_MS, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, type BrokerAnswer, type ClientModels, type HeldAuth } from '../../../../shared/remote-user';
 import { fileURLToPath } from 'node:url';
 import { readContributedConfiguration } from '../../../../core/config/read-contributed-configuration';
 import { PREFER_API_KEY_SETTINGS } from '../../../../core/pi-session/provider-auth';
@@ -772,6 +772,22 @@ describe('UserRelays', () => {
       expect(h1).toHaveLength(count);
     });
 
+    it('withholds a definition or entry holding a chat template variable from a daemon without userModels.templateVars', async () => {
+      const llama: ClientModelsSourceDefinition = { ...definition('llama', { kind: 'direct' }), models: [{ id: 'q', compat: { thinkingFormat: 'chat-template', chatTemplateKwargs: { enable_thinking: { $var: 'thinking.enabled' } } } }] };
+      const entry = { provider: 'anthropic', digest: 'd'.repeat(64), models: [{ id: 'x', compat: { chatTemplateKwargs: { effort: { $var: 'thinking.effort' } } } }], modelOverrides: {} };
+      const source: ClientModelsSource = { ...SOURCE, definitions: [...SOURCE.definitions, llama], builtinEntries: [...SOURCE.builtinEntries, entry] };
+      const { relays: user } = await relays({ local: { mcpServers: async () => [], modelsSource: async () => source } as unknown as LocalUserScope });
+      const current: Array<[string, unknown]> = [];
+      const older: Array<[string, unknown]> = [];
+      await user.attach((topic, value) => current.push([topic, value]), 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      await user.attach((topic, value) => older.push([topic, value]), 'ssh+h2', false, FEATURES.filter((feature) => feature !== CLIENT_MODEL_TEMPLATE_VARS_FEATURE), ASKER).mirrors;
+      await user.modelsChanged();
+      expect(Object.keys(routes(lastModels(current)))).toEqual(['cloud', 'mine', 'on-h1', 'llama']);
+      expect(lastModels(current)?.builtinEntries.map((kept) => kept.provider)).toEqual(['openai', 'anthropic']);
+      expect(Object.keys(routes(lastModels(older)))).toEqual(['cloud', 'mine', 'on-h1']);
+      expect(lastModels(older)?.builtinEntries.map((kept) => kept.provider)).toEqual(['openai']);
+    });
+
     it('marks a failed read readFailed, or engineStopped while the engine is halted, and keeps a value once read', async () => {
       let halted = false;
       let fail = true;
@@ -938,7 +954,7 @@ describe('UserRelays', () => {
       const relay = new EndpointRelay({ serve: { open: refused, write: refused, head: refused, read: refused, close: refused }, serveDetach: async () => undefined, located: async () => [], hostsChanged: () => user.endpointHostsChanged(), log: () => undefined });
       endpoints.relay = relay;
       const h1: { reconnect: HostReconnect | undefined; usable: boolean } = { reconnect: undefined, usable: true };
-      relay.attached({ asker: ASKER, executes: true, ready: () => true, usable: () => h1.usable, reconnect: () => h1.reconnect, execute: { open: refused, write: refused, head: refused, read: refused, close: refused } });
+      relay.attached({ asker: ASKER, executes: true, templateVars: true, ready: () => true, usable: () => h1.usable, reconnect: () => h1.reconnect, execute: { open: refused, write: refused, head: refused, read: refused, close: refused } });
       const away = (reconnect: HostReconnect | undefined): void => {
         h1.usable = false;
         h1.reconnect = reconnect;

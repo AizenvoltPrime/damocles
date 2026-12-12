@@ -5,6 +5,7 @@ import type { ModelInfo } from '../../../../shared/types/settings';
 import { loadPiAi } from '../../pi-loader';
 import type { EndpointLocation } from '../../../../shared/user-models';
 import { modelInfoFor, userModelInfo, userModelReasonText, withLocationReach } from '../model-info';
+import { routerModelsToWrite } from '../definitions-store';
 
 type Origin = NonNullable<ModelInfo['origin']>;
 
@@ -75,6 +76,15 @@ describe('userModelInfo', () => {
     const info = userModelInfo(piModel({ reasoning: true, thinkingLevelMap: { low: null, xhigh: 'xhigh' } } as Partial<Model<Api>>), origin);
     expect(info.supportedEffortLevels).not.toContain('low');
     expect(info.supportedEffortLevels).toEqual(expect.arrayContaining(['medium', 'high', 'xhigh']));
+  });
+
+  it('offers exactly the levels a router model\'s template reports, with the thinking switch whether or not it renders "none"', () => {
+    for (const none of [false, true]) {
+      const [entry] = routerModelsToWrite([], [{ id: 'm', name: 'm', image: false, thinking: { kind: 'levels', levels: ['low', 'medium', 'xhigh'], none } }]);
+      const info = userModelInfo(piModel({ reasoning: true, thinkingLevelMap: entry!['thinkingLevelMap'] } as Partial<Model<Api>>), origin);
+      expect(info.supportedEffortLevels).toEqual(['low', 'medium', 'xhigh']);
+      expect(info.thinkingAlwaysOn).toBeUndefined();
+    }
   });
 
   it('marks thinking always on exactly when pi cannot turn it off', () => {

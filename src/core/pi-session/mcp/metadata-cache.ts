@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { McpTool, McpServerDefinition } from './types';
 import { MCP_METADATA_CACHE_DIR } from './paths';
+import { boundedTool } from './bounded-tool';
 
 // Shared with older Damocles builds through ~/.damocles/mcp/metadata-cache, so fields are additive and this never changes.
 const CACHE_VERSION = 1;
@@ -20,6 +21,7 @@ export interface CachedTool {
   description?: string;
   inputSchema?: unknown;
   annotations?: McpTool['annotations'];
+  schemaTooDeep?: true;
 }
 
 export interface CachedResource {
@@ -179,20 +181,13 @@ export function serializeTools(tools: McpTool[]): CachedTool[] {
       if (t.description !== undefined) ct.description = t.description;
       if (t.inputSchema !== undefined) ct.inputSchema = t.inputSchema;
       if (t.annotations !== undefined) ct.annotations = t.annotations;
+      if (t.schemaTooDeep) ct.schemaTooDeep = true;
       return ct;
     });
 }
 
 export function cachedToolsToMcp(entry: ServerCacheEntry): McpTool[] {
-  return (entry.tools ?? [])
-    .filter((t) => t?.name)
-    .map((t) => {
-      const tool: McpTool = { name: t.name };
-      if (t.description !== undefined) tool.description = t.description;
-      if (t.inputSchema !== undefined) tool.inputSchema = t.inputSchema;
-      if (t.annotations !== undefined) tool.annotations = t.annotations;
-      return tool;
-    });
+  return (entry.tools ?? []).filter((t) => typeof t?.name === 'string' && t.name !== '').map(boundedTool);
 }
 
 /** The retired resource list's well-formed entries: a string name and URI each. */

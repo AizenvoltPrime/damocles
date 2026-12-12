@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { englishText } from '../../../../shared/localized-text';
 import { USER_MODEL_BOUNDS, type UserModelProviderDraft, type UserModelsFileError } from '../../../../shared/user-models';
 import { baseUrlRefusal, loadModelsSchema, validateModelsText, validateProviderDraft, type ModelsRules, type SchemaIssue } from '../validate';
-import type { UserModelsSidecar } from '../definitions-store';
+import { routerModelsToWrite, type UserModelsSidecar } from '../definitions-store';
 
 const CHAT_APIS = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'mistral-conversations'];
 
@@ -116,6 +116,16 @@ describe('validateModelsText', () => {
     ['providers only under __proto__', '{"__proto__":{"providers":{}}}'],
   ])('refuses %s, which the snapshot could not carry', (_name, text) => {
     expect(validateModelsText(text, rules()).ok).toBe(false);
+  });
+
+  it.each([
+    ['effort levels', { kind: 'levels' as const, levels: ['low' as const, 'medium' as const, 'xhigh' as const], none: true }],
+    ['the enable_thinking switch', { kind: 'switch' as const }],
+    ['no thinking', { kind: 'none' as const }],
+  ])('takes the entry discovery writes for a router model with %s, as pi\'s schema does', (_name, thinking) => {
+    const models = routerModelsToWrite([], [{ id: 'qwen', name: 'qwen', context: 8192, image: true, thinking }]);
+    const text = JSON.stringify({ providers: { home: { baseUrl: 'http://127.0.0.1:8080/v1', api: 'openai-completions', models } } });
+    expect(validateModelsText(text, rules()).ok).toBe(true);
   });
 
   it('answers as config exactly what the snapshot holds', () => {

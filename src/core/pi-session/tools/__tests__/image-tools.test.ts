@@ -42,7 +42,7 @@ const IMAGE_TOKENS_ONLY = imageModel('black-forest-labs/flux-3-image', { input: 
 const NEGATIVE_IMAGE = imageModel('x/negative-image', { input: 0.3, output: 2.5, imageOutput: -1 });
 const NAN_IMAGE = imageModel('x/nan-image', { input: 0.3, output: 2.5, imageOutput: Number.NaN });
 const CATALOG = [MODEL, AUTO, UNPRICED, PROMPT_ONLY, IMAGE_TOKENS_ONLY, NEGATIVE_IMAGE, NAN_IMAGE];
-/** Radius's FLUX, as its `/v1/config` lists it: no output token price, an image token price and a `perImage` table pi-ai 1.8.0 does not read. */
+/** Radius's FLUX, as its `/v1/config` lists it: no output token price, an image token price and a `perImage` table pi-ai 1.10.0 does not read. */
 const RADIUS_FLUX = imageModel('flux-3-image', { input: 0, output: 0, imageOutput: 9.82, perImage: { default: 0.048, bySize: { '1k': 0.048, '2k': 0.1, '4k': 0.607 } } }, 'radius', 'pi-image');
 const RADIUS_CATALOG = [RADIUS_FLUX];
 

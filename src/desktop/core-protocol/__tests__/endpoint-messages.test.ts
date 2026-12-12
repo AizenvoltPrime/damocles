@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ENDPOINT_BODY_MAX_BYTES, ENDPOINT_CHUNK_MAX_BYTES, ENDPOINT_HEADER_VALUE_MAX, ENDPOINT_HEADERS_MAX, ENDPOINT_SUFFIX_MAX, ENDPOINT_URL_MAX } from '../../../shared/endpoint-relay';
-import { clientModelsOf, MAX_RELAYED_HOST_NAME_CHARS } from '../../../shared/remote-user';
+import { clientModelsOf, MAX_RELAYED_HOST_NAME_CHARS, MAX_RELAYED_TEXT_CHARS } from '../../../shared/remote-user';
 import { USER_MODEL_BOUNDS } from '../../../shared/user-models';
 import { CORE_TO_MAIN, MAIN_TO_CORE } from '../messages';
 import { INVALID } from '../schema';
@@ -111,12 +111,75 @@ describe('a relayed definition\'s endpointHost', () => {
   });
 });
 
+describe('a relayed definition\'s router kinds', () => {
+  const kept = (routerKinds: unknown): unknown => clientModelsOf({
+    definitions: [{ id: 'home', digest: 'a'.repeat(64), name: 'Home', api: 'openai-completions', route: 'direct', baseUrl: 'http://127.0.0.1:8080/v1', headerNames: [], models: [{ id: 'gemma' }, { id: 'g/gemma:Q8_0' }], routerKinds }],
+    builtinEntries: [],
+    shown: {},
+  })?.models.definitions[0];
+
+  it('keeps each kind this version knows of a model of the definition, rebuilt field by field, and drops a kind of an unknown type alone', () => {
+    expect(kept({ gemma: { type: 'preset', extra: 1 }, 'g/gemma:Q8_0': { type: 'preset-repo', preset: 'gemma' } })).toMatchObject({
+      routerKinds: { gemma: { type: 'preset' }, 'g/gemma:Q8_0': { type: 'preset-repo', preset: 'gemma' } },
+    });
+    expect((kept({ gemma: { type: 'preset', extra: 1 } }) as { routerKinds: Record<string, unknown> }).routerKinds['gemma']).toEqual({ type: 'preset' });
+    expect((kept({ gemma: { type: 'tomorrow' }, 'g/gemma:Q8_0': { type: 'cache' } }) as { routerKinds: unknown }).routerKinds).toEqual({ 'g/gemma:Q8_0': { type: 'cache' } });
+    expect(kept({ gemma: { type: 'tomorrow' } })).not.toHaveProperty('routerKinds');
+    expect(kept(undefined)).not.toHaveProperty('routerKinds');
+  });
+
+  it('refuses the definition for a kind of a model it lacks, a preset name holding $ or ! or past its bound, or a kind with no type', () => {
+    for (const bad of [
+      { other: { type: 'cache' } },
+      { gemma: { type: 'preset-repo', preset: '$HOME' } },
+      { gemma: { type: 'preset-draft', preset: '!cmd' } },
+      { gemma: { type: 'preset-repo', preset: 'p'.repeat(MAX_RELAYED_TEXT_CHARS + 1) } },
+      { gemma: { type: 'preset-repo' } },
+      { gemma: 'cache' },
+      { gemma: {} },
+      ['cache'],
+    ]) expect(kept(bad), JSON.stringify(bad)).toBeUndefined();
+  });
+});
+
+describe('a chat template variable in a relayed definition', () => {
+  const kwargs = { x: { $var: 'thinking.enabled' } };
+  const kept = (model: Record<string, unknown>): unknown => clientModelsOf({
+    definitions: [{ id: 'lab', digest: 'a'.repeat(64), name: 'Lab', api: 'openai-completions', route: 'direct', baseUrl: 'https://llm.example.com/v1', headerNames: [], models: [{ id: 'm1', ...model }] }],
+    builtinEntries: [{ provider: 'openai', digest: 'b'.repeat(64), models: [{ id: 'gpt-x', ...model }], modelOverrides: {} }],
+    shown: {},
+  })?.models;
+
+  it('is kept directly under a model\'s own compat.chatTemplateKwargs, in a definition and a built-in entry', () => {
+    expect(kept({ compat: { chatTemplateKwargs: kwargs } })).toMatchObject({ definitions: [{ id: 'lab' }], builtinEntries: [{ provider: 'openai' }] });
+  });
+
+  it('refuses the definition and the entry for one under another field of the model, deeper in its compat, or inside a kwarg value', () => {
+    for (const bad of [
+      { samplingParams: { compat: { chatTemplateKwargs: kwargs } } },
+      { compat: { foo: { compat: { chatTemplateKwargs: kwargs } } } },
+      { compat: { chatTemplateKwargs: { compat: { chatTemplateKwargs: kwargs } } } },
+    ]) expect(kept(bad), JSON.stringify(bad)).toMatchObject({ definitions: [], builtinEntries: [] });
+  });
+});
+
 describe('a relayed built-in entry\'s model changes', () => {
   const entry = (modelOverrides: Record<string, unknown>): Record<string, unknown> => ({ provider: 'openai', digest: 'b'.repeat(64), models: [], modelOverrides });
   const kept = (modelOverrides: Record<string, unknown>): unknown => clientModelsOf({ definitions: [], builtinEntries: [entry(modelOverrides)], shown: {} })?.models.builtinEntries[0];
 
   it('keeps a change of the fields a host rebuilds', () => {
     expect(kept({ 'gpt-5': { name: 'Five', contextWindow: 1000, compat: { supportsDeveloperRole: false } } })).toMatchObject({ modelOverrides: { 'gpt-5': { name: 'Five', contextWindow: 1000 } } });
+  });
+
+  it('keeps a chat template variable under a change\'s own compat, and refuses the entry for one under another field or deeper', () => {
+    const kwargs = { x: { $var: 'thinking.enabled' } };
+    expect(kept({ 'gpt-5': { compat: { chatTemplateKwargs: kwargs, chatTemplateArgs: { b: { $var: 'thinking.budget' } } } } }))
+      .toMatchObject({ modelOverrides: { 'gpt-5': { compat: { chatTemplateKwargs: kwargs, chatTemplateArgs: { b: { $var: 'thinking.budget' } } } } } });
+    for (const bad of [
+      { samplingParams: { compat: { chatTemplateKwargs: kwargs } } },
+      { compat: { foo: { compat: { chatTemplateKwargs: kwargs } } } },
+      { compat: { chatTemplateKwargs: { compat: { chatTemplateKwargs: kwargs } } } },
+    ]) expect(kept({ 'gpt-5': bad }), JSON.stringify(bad)).toBeUndefined();
   });
 
   it('refuses the entry for a change of a field the wire does not carry, or more changes than a provider may have models', () => {

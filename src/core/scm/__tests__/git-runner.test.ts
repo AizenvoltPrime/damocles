@@ -73,6 +73,7 @@ function fakeLauncher(): { launched: Launched[]; launcher: Launcher } {
         exited,
         closed,
         leftRunning: closed.then(() => false),
+        exitAnchors: closed.then(() => []),
         kill: (options = {}) => {
           kills.push(options);
           finish(null);

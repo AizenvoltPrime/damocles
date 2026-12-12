@@ -77,25 +77,25 @@ index 40eabfe..db926fb 100644
  //# sourceMappingURL=file-mutation-queue.d.ts.map
 \ No newline at end of file
 diff --git a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/file-mutation-queue.js b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/file-mutation-queue.js
-index c223839..2b1824c 100644
+index 391d63b..4ebaa07 100644
 --- a/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/file-mutation-queue.js
 +++ b/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/file-mutation-queue.js
 @@ -1,4 +1,4 @@
 -import { realpath } from "node:fs/promises";
 +import { realpath as fsRealpath } from "node:fs/promises";
  import { resolve } from "node:path";
+ import { getPathComparisonKey } from "../../utils/paths.js";
  const fileMutationQueues = new Map();
- let registrationQueue = Promise.resolve();
-@@ -8,7 +8,7 @@ function isMissingPathError(error) {
-         "code" in error &&
-         (error.code === "ENOENT" || error.code === "ENOTDIR"));
+@@ -11,7 +11,7 @@ function isMissingPathError(error) {
  }
+ // Platform casing too: a file that does not exist yet has no real path, so on
+ // Windows `a.txt` and `A.txt` would otherwise get separate queues for one file.
 -async function getMutationQueueKey(filePath) {
 +async function getMutationQueueKey(filePath, realpath) {
      const resolvedPath = resolve(filePath);
      try {
-         return await realpath(resolvedPath);
-@@ -23,10 +23,12 @@ async function getMutationQueueKey(filePath) {
+         return getPathComparisonKey(await realpath(resolvedPath));
+@@ -26,10 +26,12 @@ async function getMutationQueueKey(filePath) {
  /**
   * Serialize file mutation operations targeting the same file.
   * Operations for different files still run in parallel.

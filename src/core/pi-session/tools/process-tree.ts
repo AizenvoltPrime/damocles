@@ -55,9 +55,10 @@ interface SessionJobInternals extends ShellSessionJob {
   assign(pid: number): 'exited' | undefined;
 }
 
-/** The POSIX session handle. The win32 job has no use for the exit record, so it stays off that arm. */
+/** The POSIX session handle. The win32 job has no use for the exit and kill records, so they stay off that arm. */
 interface SentinelSessionJob extends SessionJobInternals {
   shellExited(pid: number): void;
+  killExited(pid: number): void;
 }
 
 /** The win32 arm; its handle is process-wide, so a launcher worker may hand it to another. */
@@ -209,6 +210,7 @@ function createSentinelSessionJob(sentinelPath: string | undefined): SentinelSes
       return undefined;
     },
     shellExited: (pid: number): void => sentinel?.shellExited(pid),
+    killExited: (pid: number): void => sentinel?.killExited(pid),
     dispose: (): void => sentinel?.dispose(),
   };
 }
@@ -296,8 +298,8 @@ export function terminateJobHandle(handle: bigint): void {
  *
  * The session assignment must stay above the win32 return, because it is also how the POSIX sentinel
  * learns the process group, and moving it below would silently disable cleanup there. The POSIX handle
- * exists only to report the shell's exit, which is the moment every process left in the group is provably
- * ours and can be anchored against a later pid reuse.
+ * reports the shell's exit, which is the moment every process left in the group is provably ours and can
+ * be anchored against a later pid reuse, and hands a tree kill after that exit to the sentinel.
  */
 export function createShellJob(pid: number, session: ShellSessionJob | undefined): ShellJob | undefined {
   // This module is the only producer of the handle, so the internal shape is always present.
@@ -310,8 +312,9 @@ export function createShellJob(pid: number, session: ShellSessionJob | undefined
     const sentinelSession = internals as SentinelSessionJob;
     let reported = false;
     return {
-      // `killProcessTree` signals the process group directly on POSIX and never consults this handle.
-      terminate: (): void => {},
+      // Only after the shell exited: the sentinel kills the group if it still identifies it. Before that the caller signals
+      // the group directly, since the live leader still holds its id.
+      terminate: (): void => sentinelSession.killExited(pid),
       // One x record per shell exit, however often the owner disposes.
       dispose: (): void => {
         if (reported) return;
@@ -444,7 +447,8 @@ function imagePath(api: JobObjectApi, member: number): string | 'ended' | undefi
  * Windows terminates the job explicitly rather than leaning on kill-on-close, so the kill is ordered
  * rather than tied to when the handle happens to be released. POSIX signals the process group, which
  * reaches backgrounded jobs because a non-interactive bash leaves them in it. The caller must have
- * spawned `pid` detached on POSIX, or the negated pid names the host's own group.
+ * spawned `pid` detached on POSIX, or the negated pid names the host's own group, and must know its
+ * leader has not exited, or the group id may name a stranger's group by now.
  *
  * Without a job the Windows arm is the bare `/T` sweep, which cannot reach a severed parent link. That is
  * the pre-existing behaviour and is reported at the point the job could not be created, not silently here.

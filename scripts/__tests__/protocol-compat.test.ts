@@ -112,6 +112,14 @@ describe('protocol-compat', () => {
     });
   });
 
+  it('reads a lone value grown into a union of values as a gained value, and a union narrowed to one value as a lost one', () => {
+    const lone = fixture(BASE.replace("'bytes' | 'missing'", "'bytes'"));
+    expect(check(lone, base).errors).toEqual(['an older peer cannot take this addition and no new FEATURES name gates it: Requests.files.read.result.kind gained "missing"']);
+    expect(check(base, lone)).toMatchObject({ breaking: ['Requests.files.read.result.kind lost "missing"'], additive: [] });
+    const near = fixture(BASE.replace("readonly code: 'near' | 'far' }", "readonly code: 'near' }"));
+    expect(check(near, base)).toMatchObject({ ok: true, optional: ['Posts[type="shown"].code gained "far"'] });
+  });
+
   it('passes a variant or value added to a contract whose reader drops what it does not know with no new FEATURES name, and breaks on a removed one', () => {
     const grown = BASE
       .replace("readonly code: 'near' | 'far' }", "readonly code: 'near' | 'far' | 'away' }")

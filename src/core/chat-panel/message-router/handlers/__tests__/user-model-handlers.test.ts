@@ -83,7 +83,10 @@ interface HarnessOptions {
   settingsInPanel?: boolean;
   huggingFaceUrl?: string;
   host?: "vscode" | "desktop";
-  modelHosts?: { id: string; name: string; connected?: boolean }[];
+  modelHosts?: { id: string; name: string; connected?: boolean; templateVarsNeedUpdate?: true }[];
+  /** The provider ids this computer relays, and those of them holding a chat template variable. */
+  relayedIds?: string[];
+  templateVarIds?: string[];
   addToHost?: (clientId: string | undefined, provider: string) => Promise<unknown>;
   /** The desktop local core's `endpoint.viaHost` calls. */
   viaHost?: EndpointRelayCalls<ViaHostEndpointTarget>;
@@ -132,7 +135,8 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
     externalKeySource: () => null,
     modelHosts: () => options.modelHosts ?? [],
     hostModelVerdicts: () => undefined,
-    relayedUserIds: () => new Set<string>(),
+    relayedUserIds: () => new Set<string>(options.relayedIds ?? []),
+    templateVarIds: () => new Set<string>(options.templateVarIds ?? []),
     addRelayedBuiltinToHost: options.addToHost ?? (async () => undefined),
   };
   const sent: ExtensionToWebviewMessage[] = [];
@@ -1199,6 +1203,31 @@ describe("a remote chat's User tab", () => {
     expect(state.chat).toMatchObject({ hostId: "h1", host: "gpu-box" });
     expect(englishText(state.chat!.note)).toBe("This chat runs on gpu-box.");
     expect((await waitForState(h.sent)).chat).toBeUndefined();
+  });
+
+  it("says each row holding a chat template variable, a provider's or a built-in provider's, needs an update on a host whose daemon predates them", async () => {
+    const remoteChatState = async (templateVarsNeedUpdate: boolean): Promise<UserModelsState> => {
+      const h = await harness({
+        host: "desktop",
+        modelHosts: [{ id: "h1", name: "gpu-box", connected: true, ...(templateVarsNeedUpdate ? { templateVarsNeedUpdate: true as const } : {}) }],
+        relayedIds: ["lmstudio"],
+        templateVarIds: ["lmstudio", "openai"],
+      });
+      await h.send({ type: "saveUserModelProvider", requestId: "s", draft: draft() });
+      const posted: ExtensionToWebviewMessage[] = [];
+      const view = { post: (message: ExtensionToWebviewMessage) => void posted.push(message), detached: () => undefined, remoteChat: { hostId: "h1", hostName: "gpu-box", sharedLoopback: false } };
+      await h.send({ type: "requestUserModels" }, { view } as unknown as Partial<HandlerContext>);
+      await vi.waitFor(() => expect(posted).toHaveLength(1));
+      return (posted[0] as { state: UserModelsState }).state;
+    };
+    const old = await remoteChatState(true);
+    expect(old.providers.find((row) => row.id === "lmstudio")!.reason).toMatchObject({ reason: "needs-update", detail: { host: "gpu-box" } });
+    expect(old.builtins.find((entry) => entry.provider === "openai")!.hostReason).toMatchObject({ reason: "needs-update", host: "gpu-box" });
+    expect(englishText(old.builtins.find((entry) => entry.provider === "openai")!.hostReason!.text)).toBe("Needs a newer Damocles on gpu-box");
+    expect(old.builtins.find((entry) => entry.provider === "anthropic")!.hostReason?.reason).not.toBe("needs-update");
+    const current = await remoteChatState(false);
+    expect(current.providers.find((row) => row.id === "lmstudio")!.reason).toBeUndefined();
+    expect(current.builtins.find((entry) => entry.provider === "openai")!.hostReason?.reason).not.toBe("needs-update");
   });
 });
 

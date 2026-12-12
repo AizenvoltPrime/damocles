@@ -132,16 +132,16 @@ export class FolderMcpView implements McpToolSource {
     const layers = this.exposureLayers();
     const descriptors = this.getAllToolDescriptors();
     const resourceLayers = this.resourceExposureLayers();
-    const pending = (manager: McpClientManager, names: readonly string[]): string[] =>
-      names.filter((name) =>
-        manager.serverConfigMayExposeDirect(name) ||
-        layersExposeDirect(layers(manager, name), name) ||
-        descriptors.some((d) => d.serverName === name && d.exposure === 'direct') ||
-        manager.mayExposeResourcesDirect(name, this.resourceExposureOf(manager, name, resourceLayers).exposure));
-    return [
-      ...pending(this.user, this.user.connectingServerNames().filter((name) => this.isVisibleUserServer(name))),
-      ...pending(this.folder, this.folder.connectingServerNames()),
-    ];
+    const pending = (manager: McpClientManager, visible: (name: string) => boolean): string[] => {
+      if (manager.clientLoading()) return manager.enabledServerNames().filter(visible);
+      return manager.connectingServerNames().filter((name) =>
+        visible(name) && (
+          manager.serverConfigMayExposeDirect(name) ||
+          layersExposeDirect(layers(manager, name), name) ||
+          descriptors.some((d) => d.serverName === name && d.exposure === 'direct') ||
+          manager.mayExposeResourcesDirect(name, this.resourceExposureOf(manager, name, resourceLayers).exposure)));
+    };
+    return [...pending(this.user, (name) => this.isVisibleUserServer(name)), ...pending(this.folder, () => true)];
   }
 
   isMcpReadOnly(piName: string): boolean {
@@ -158,6 +158,7 @@ export class FolderMcpView implements McpToolSource {
       const withResources = { ...status, resourceExposure: resources.exposure, resourceExposureSource: resources.source };
       if (!status.tools) return withResources;
       const tools = status.tools.map((tool) => {
+        if (tool.unavailable) return tool;
         const resolved = resolveToolExposure(layers(manager, status.name), status.name, tool.name, tool.configExposure ?? 'deferred');
         return { ...tool, exposure: resolved.exposure, exposureSource: resolved.source };
       });

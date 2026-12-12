@@ -955,6 +955,32 @@ describe('McpStatusPanel — per-tool exposure', () => {
     expect(document.body.textContent).not.toContain('1 tools');
   });
 
+  it.each([
+    ['en', 'undeclarableSchema', 'Unavailable', 'its input schema has a property name that model APIs refuse', '1 of 2 available'],
+    ['el', 'undeclarableSchema', 'Μη διαθέσιμο', 'το σχήμα εισόδου του έχει όνομα ιδιότητας που απορρίπτουν τα API των μοντέλων', '1 από 2 διαθέσιμα'],
+    ['en', 'schemaTooDeep', 'Unavailable', 'its input schema nests deeper than 48 levels', '1 of 2 available'],
+    ['el', 'schemaTooDeep', 'Μη διαθέσιμο', 'το σχήμα εισόδου του έχει εμφώλευση βαθύτερη από 48 επίπεδα', '1 από 2 διαθέσιμα'],
+  ] as const)('shows a tool no model can be sent muted, with its reason and no exposure control (%s, %s)', async (locale, unavailable, badge, reason, available) => {
+    applyLocale(locale);
+    const server: McpServerStatusInfo = { ...context7, tools: [context7.tools![1]!, { name: 'vector-search', description: 'Searches by vector', unavailable }] };
+    track(mount(McpStatusPanel, {
+      props: { servers: [server], configErrors: [], mcpWriteInFlight: false, mcpWriteError: null, mcpEnabled: true, localMcpUnignored: false, configRevision: 0 },
+      attachTo: document.body,
+      global: { plugins: [i18n] },
+    }));
+    await nextTick();
+    const toolsLabel = i18n.global.t('mcp.tools', { n: 2 }, 2);
+    await click(buttons().find((el) => el.textContent?.includes(toolsLabel))!);
+
+    const row = Array.from(document.body.querySelectorAll<HTMLElement>('[data-testid="mcp-tool-row"]')).find((el) => el.textContent?.includes('vector-search'))!;
+    expect(row.querySelector('[data-testid="mcp-tool-unavailable"]')?.textContent?.trim()).toBe(badge);
+    expect(row.querySelector('[data-testid="mcp-tool-unavailable-reason"]')?.textContent).toContain(reason);
+    expect(row.querySelector('[data-testid="mcp-tool-exposure"]')).toBeNull();
+    expect(row.querySelector('.opacity-55')).not.toBeNull();
+    expect(document.body.querySelectorAll('[data-testid="mcp-tool-exposure"]')).toHaveLength(1);
+    expect(bodyText()).toContain(available);
+  });
+
   const groupFor = (tool: string): HTMLElement => {
     const label = i18n.global.t('mcp.toolExposureLabel', { name: tool });
     const group = Array.from(document.body.querySelectorAll<HTMLElement>('[data-testid="mcp-tool-exposure"]')).find((el) => el.getAttribute('aria-label') === label);

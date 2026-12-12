@@ -41,7 +41,7 @@ export const SSE_UNSUPPORTED_MESSAGE = "legacy SSE transport is not supported; u
 
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 
-/** Ported from pi-mcp 1.8.0 `src/config.ts:177-181` `isLoopbackRedirectUri`. */
+/** Ported from `isLoopbackRedirectUri` (`config.js:146-151` in pi-mcp 1.10.0). */
 export function isLoopbackRedirectUri(value: string): boolean {
   if (!URL.canParse(value)) return false;
   const url = new URL(value);
@@ -56,7 +56,7 @@ function isStringRecord(value: unknown): value is Record<string, string> {
   return isRecord(value) && Object.values(value).every(entry => typeof entry === "string");
 }
 
-/** Ported from pi-mcp 1.8.0 `src/config.ts:128-174` `validateOAuth`, without `clientRegistration`; Damocles adds `grantType` and `clientUri`. */
+/** Ported from `validateOAuth` (`config.js:94-144` in pi-mcp 1.10.0), without `clientRegistration`; Damocles adds `grantType` and `clientUri`. */
 function validateOAuth(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) return "oauth must be an object";
@@ -98,7 +98,7 @@ function validateOAuth(value: unknown): string | undefined {
   return undefined;
 }
 
-/** pi's exposure values plus its `codemode-deferred` alias (`pi-coding-agent/src/core/mcp-servers.ts`). */
+/** pi's exposure values plus its `codemode-deferred` alias (`mcp-servers.js:41-43` in pi-coding-agent 1.10.0). */
 const MCP_EXPOSURES: readonly string[] = ["codemode", "codemode-deferred", "deferred", "direct", "hidden"];
 const EXPOSURE_LIST = MCP_EXPOSURES.map(value => `"${value}"`).join(", ");
 
@@ -106,7 +106,7 @@ function isExposure(value: unknown): boolean {
   return typeof value === "string" && MCP_EXPOSURES.includes(value);
 }
 
-/** Ported from pi-mcp 1.8.0 `src/config.ts:92-94` `validateBaseFields`. */
+/** Ported from `validateBaseFields` (`config.js:62-64` in pi-mcp 1.10.0). */
 function protocolError(protocol: unknown): string | undefined {
   if (protocol === undefined || protocol === "auto" || protocol === MCP_STATELESS_PROTOCOL) return undefined;
   return `protocol must be "auto" or "${MCP_STATELESS_PROTOCOL}"`;

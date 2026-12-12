@@ -86,6 +86,9 @@ test('a server added in Settings lands in the list, runs a chat on its model, an
     const body = requestCarrying(stub, 'Hello from the local server');
     expect(body?.model).toBe(QWEN.id);
     expect(JSON.stringify(body?.messages)).toContain(`You are powered by the model named ${QWEN.name}.`);
+    // Damocles' model section replaces pi's own, so the prompt names the model once
+    expect(JSON.stringify(body?.messages)).not.toContain('provider: lmstudio');
+    expect(JSON.stringify(body?.messages).match(/You are powered by the model/g)).toHaveLength(1);
 
     const sessionId = await savedSessionId(tab);
     expect(sessionId).toBeTruthy();

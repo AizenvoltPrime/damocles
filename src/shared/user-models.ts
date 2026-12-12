@@ -114,6 +114,48 @@ export function gatewayAddress(gateway: string, mainBase: string, apiBase: strin
 
 export type ToolCallingReport = 'yes' | 'no';
 
+/**
+ * Where a llama.cpp router model comes from (pi's `LlamaModelKind`). A cache entry of a repository a preset loads is a second
+ * entry for the preset's files: the same model without the preset's settings, or its draft model.
+ */
+export type RouterModelKind =
+  | { type: 'preset' }
+  | { type: 'models-dir' }
+  | { type: 'cache' }
+  | { type: 'preset-repo'; preset: string }
+  | { type: 'preset-draft'; preset: string }
+  /** A server that reports no known source, such as a single-model llama-server. */
+  | { type: 'unknown' };
+
+/** pi's `llamaModelRank`: presets and own model files first, then cache entries, then a preset's second entries. */
+export function routerModelRank(kind: RouterModelKind): number {
+  switch (kind.type) {
+    case 'preset':
+    case 'models-dir':
+    case 'unknown':
+      return 0;
+    case 'cache':
+      return 1;
+    case 'preset-repo':
+      return 2;
+    case 'preset-draft':
+      return 3;
+  }
+}
+
+/** A router model as `compareRouterModels` orders it; `loaded`: loaded or sleeping. A missing kind ranks as unknown. */
+export interface RouterOrderEntry {
+  id: string;
+  loaded: boolean;
+  kind?: RouterModelKind;
+}
+
+/** pi's `compareLlamaEntries`: loaded and sleeping models first, then by rank, then by id. */
+export function compareRouterModels(left: RouterOrderEntry, right: RouterOrderEntry): number {
+  const rank = (entry: RouterOrderEntry): number => (entry.kind === undefined ? 0 : routerModelRank(entry.kind));
+  return Number(right.loaded) - Number(left.loaded) || rank(left) - rank(right) || left.id.localeCompare(right.id);
+}
+
 /** pi's per-model `models.json` entry as Settings edits it; secret-free. */
 export interface UserModelDefinitionModel {
   id: string;
@@ -435,8 +477,12 @@ export interface BuiltinProviderModels {
   credential: LocalizedText;
   /** OpenRouter and TypeSafe: the panel holds "Models in the picker" over `provider`'s catalog. */
   shownModels?: true;
-  /** Set in a remote chat's User tab while the chat's host lacks this provider's extra models and changes: `Not on <host> yet`. */
-  hostReason?: { reason: 'add-to-host'; host: string; text: LocalizedText; action: LocalizedText };
+  /**
+   * Set in a remote chat's User tab. add-to-host: the chat's host lacks this provider's extra models and changes, `Not on <host>
+   * yet` and Add to <host>. needs-update: the host's daemon predates the chat template variables they hold, so none is relayed to
+   * it, `Needs a newer Damocles on <host>` and Update.
+   */
+  hostReason?: { reason: 'add-to-host' | 'needs-update'; host: string; text: LocalizedText; action: LocalizedText };
 }
 
 /** A save from the endpoint form. `isNew` providers may not take a reserved id; an existing id never changes. */
@@ -524,6 +570,8 @@ export interface RelayedDefinition {
   builtinBaseUrl?: string;
   /** Set when the endpoint lives on a saved host: the receiving host itself on a direct route (connected), or another host on a relay route. */
   endpointHost?: { id: string; name: string; connected: boolean };
+  /** A llama.cpp router's model kinds by model id, shown only; outside `digest`, so a kind change registers nothing anew. */
+  routerKinds?: Record<string, RouterModelKind>;
 }
 
 /** One built-in provider's extra models and model changes in this computer's models.json; secret-free, never registered on a host. */

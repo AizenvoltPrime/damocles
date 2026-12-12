@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import type { DesktopApp, LaunchOptions } from './support/app';
 import { activeChat, expect, test } from './support/fixtures';
@@ -146,6 +148,91 @@ test('the chat picker loads a router model without leaving the chat, and the mod
     expect(loads.map((request) => request.body)).toEqual([{ model: LLAMA }]);
 
     await chatOn(tab, router, LLAMA, 'Loaded from the picker');
+  } finally {
+    await router.close();
+    await chat.close();
+  }
+});
+
+test('the picker lists a router\'s models loaded first, then by kind with its tag, reorders on an unload without writing the files, and keeps the kind order offline', async ({ home, launch }) => {
+  test.setTimeout(240_000);
+  const PRESET = 'qwen3.8-27b';
+  const CACHED = 'bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M';
+  const { desktop, app, tab, router, chat } = await start(launch, home, {
+    models: [
+      { id: PRESET, source: 'preset', state: 'unloaded', args: ['llama', 'serve', '--hf-repo-draft', 'z-lab/Qwen3.8-27B-DFlash2-GGUF', '--alias', PRESET, '--hf-repo', 'unsloth/Qwen3.8-27B-GGUF'] },
+      { id: 'my-finetune', source: 'models_dir', state: 'unloaded' },
+      { id: 'unsloth/Qwen3.8-27B-GGUF:Q4_K_M', source: 'cache', state: 'unloaded' },
+      { id: 'z-lab/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M', source: 'cache', state: 'unloaded' },
+      { id: CACHED, source: 'cache', state: 'loaded' },
+    ],
+  });
+  const routerRows = (page: Page): Locator => page.getByTestId('composer-model-menu').getByTestId('composer-model-option').filter({ has: page.getByTestId('composer-model-router-state') });
+  const files = (): string[] => ['models.json', 'models.damocles.json'].map((file) => fs.readFileSync(path.join(home.agentDir, file), 'utf8'));
+  try {
+    const overlay = await addRouterThroughSettings(app, router.serverUrl, ROUTER);
+    await expect(modelRow(overlay, CACHED).getByTestId('llama-model-state')).toHaveText('Loaded');
+    await closeSettingsModal(overlay);
+
+    await openPicker(tab);
+    const rows = routerRows(tab);
+    await expect(rows.getByTestId('composer-model-name')).toHaveText(['Llama-3.2-3B-Instruct', 'my-finetune', PRESET, 'Qwen3.8-27B', 'Qwen3.8-27B-DFlash2']);
+    await expect(rows.getByTestId('composer-model-router-kind')).toHaveText(['hf cache', 'models dir', 'preset', `hf cache · same repo as ${PRESET}`, `hf cache · draft for ${PRESET}`]);
+    await expect(rows.nth(3).getByTestId('composer-model-router-kind').locator('bdi')).toHaveText(PRESET);
+    await tab.keyboard.press('Escape');
+    await expect(tab.getByTestId('composer-model-menu')).toBeHidden();
+
+    // an unload changes no kind and no model entry
+    const before = files();
+    const again = await openSettingsModal(app, 'accounts');
+    await again.getByRole('button', { name: `Manage: ${ROUTER}`, exact: true }).click();
+    await modelRow(again, CACHED).getByRole('button', { name: /^Unload/ }).click();
+    await expect(modelRow(again, CACHED).getByTestId('llama-model-state')).toHaveText('Not loaded', { timeout: 30_000 });
+    await closeSettingsModal(again);
+    await openPicker(tab);
+    await expect(rows.getByTestId('composer-model-name')).toHaveText(['my-finetune', PRESET, 'Llama-3.2-3B-Instruct', 'Qwen3.8-27B', 'Qwen3.8-27B-DFlash2']);
+    expect(files()).toEqual(before);
+
+    // a new run never asks the router on its own: the order comes from the kinds the sidecar keeps
+    await desktop.close();
+    router.setDown(true);
+    const next = await launchOn(launch, router);
+    await openPicker(next.tab);
+    await expect(routerRows(next.tab)).toHaveCount(0);
+    const offline = next.tab.getByTestId('composer-model-menu').getByTestId('composer-model-option').filter({ has: next.tab.getByTestId('composer-model-router-kind') });
+    await expect(offline.getByTestId('composer-model-name')).toHaveText(['my-finetune', PRESET, 'Llama-3.2-3B-Instruct', 'Qwen3.8-27B', 'Qwen3.8-27B-DFlash2']);
+  } finally {
+    await router.close();
+    await chat.close();
+  }
+});
+
+test('a router model whose template reports effort levels offers exactly those, and a level turns thinking on in its request', async ({ home, launch }) => {
+  test.setTimeout(240_000);
+  const { app, tab, router, chat } = await start(launch, home, { models: [{ id: QWEN, state: 'loaded', effortLevels: ['low', 'medium', 'xhigh'] }] });
+  try {
+    const overlay = await addRouterThroughSettings(app, router.serverUrl, ROUTER);
+    await expect(modelRow(overlay, QWEN).getByTestId('llama-model-state')).toHaveText('Loaded');
+    await closeSettingsModal(overlay);
+
+    await openPicker(tab);
+    await pickerOption(tab, QWEN).click();
+    await expect(tab.getByTestId('composer-model-menu')).toBeHidden();
+    await expect(tab.getByTestId('composer-model')).toContainText(QWEN);
+    await openPicker(tab);
+    const efforts = tab.getByTestId('composer-model-menu').getByTestId('composer-effort-option');
+    await expect(efforts).toHaveText(['Low', 'Medium', 'Extra High'], { timeout: 30_000 });
+    await efforts.filter({ hasText: 'Extra High' }).click();
+    await expect(efforts.filter({ hasText: 'Extra High' })).toHaveAttribute('aria-checked', 'true');
+    await tab.keyboard.press('Escape');
+    await expect(tab.getByTestId('composer-model-menu')).toBeHidden();
+
+    await chatInput(tab).fill('Think it through');
+    await chatInput(tab).press('Enter');
+    await expect(tab.getByText('Echo: Think it through', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await awaitTurnEnd(tab);
+    const sent = router.requests.filter((request) => request.path === '/v1/chat/completions').map((request) => request.body);
+    expect(sent.at(-1)).toMatchObject({ model: QWEN, chat_template_kwargs: { enable_thinking: true, reasoning_effort: 'xhigh' } });
   } finally {
     await router.close();
     await chat.close();

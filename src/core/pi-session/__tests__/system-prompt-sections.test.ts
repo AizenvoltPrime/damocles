@@ -134,11 +134,11 @@ function expectOnly(before: DamoclesSystemPromptInputs, after: DamoclesSystemPro
 const none: SectionDiff = { added: [], removed: [], changed: [] };
 
 describe('system prompt sections — each runtime input moves only its own section', () => {
-  it('a model switch changes only damocles_model', () => {
-    expectOnly(withEnv({ model: 'claude-opus-5-5' }), withEnv({ model: 'claude-haiku-5-5' }), { ...none, changed: ['damocles_model'] });
+  it('a model switch changes only the model section', () => {
+    expectOnly(withEnv({ model: 'claude-opus-5-5' }), withEnv({ model: 'claude-haiku-5-5' }), { ...none, changed: ['model'] });
     const haiku = assembleDamoclesSystemPrompt(withEnv({ model: 'claude-haiku-5-5' }));
-    expect(haiku.sections['damocles_model']).toContain('You are powered by the model named Haiku 5.5. The exact model ID is claude-haiku-5-5.');
-    expect(haiku.sections['damocles_model']).toContain('Assistant knowledge cutoff is June 2026.');
+    expect(haiku.sections['model']).toContain('You are powered by the model named Haiku 5.5. The exact model ID is claude-haiku-5-5.');
+    expect(haiku.sections['model']).toContain('Assistant knowledge cutoff is June 2026.');
   });
 
   it('turning thinking off adds damocles_output_form, and turning it on removes the key', () => {
@@ -182,7 +182,7 @@ describe('system prompt sections — the preamble depends on no runtime input', 
   it('builds one preamble across every combination of inputs', () => {
     const preambles = new Set<string>();
     const flags = [false, true];
-    for (const model of ['claude-opus-5-5', 'claude-haiku-5-5', 'gpt-6.2-astra', 'unknown-model']) {
+    for (const model of ['claude-opus-5-5', 'claude-haiku-5-5', 'gpt-6.3-astra', 'unknown-model']) {
       for (const place of [{}, { cwd: '/other', isGitRepo: false, platform: 'darwin', shell: '/bin/zsh', osVersion: 'macOS 26' }]) {
         for (const thinkingDisabled of flags) {
           for (const compassEnabled of flags) {
@@ -228,13 +228,13 @@ describe('system prompt sections — map shape', () => {
   it('ends with environment, model, output form and tone', () => {
     expect(Object.keys(assembleDamoclesSystemPrompt(withEnv({ thinkingDisabled: true })).sections).slice(-4)).toEqual([
       'damocles_environment',
-      'damocles_model',
+      'model',
       'damocles_output_form',
       'damocles_tone',
     ]);
     expect(Object.keys(assembleDamoclesSystemPrompt(withEnv({ thinkingDisabled: false })).sections).slice(-3)).toEqual([
       'damocles_environment',
-      'damocles_model',
+      'model',
       'damocles_tone',
     ]);
   });

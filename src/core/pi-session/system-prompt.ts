@@ -22,10 +22,11 @@ function retiredId(version: string, minor = false): RegExp {
   return new RegExp(String.raw`^(?:[^/]+/)?${version.replaceAll(".", String.raw`\.`)}${point}(?:-\d{4}-?\d{2}-?\d{2})?(?:\[1m\])?$`, "i");
 }
 
-// Only values outside `DEFAULT_MODELS`, which reach the prompt as a hand-edited `damocles.model` that `resolvePiModel` adopts
-// through its first-party Anthropic lookup. The first matching row wins, so a version comes before the family that would
-// also match it.
-const RETIRED_MODELS: ReadonlyArray<{ id: RegExp; name: string | null; cutoff: string }> = [
+// Only values outside `DEFAULT_MODELS`: a hand-edited `damocles.model` that `resolvePiModel` adopts as a `<provider>/<id>`
+// value (`splitUserModelValue`, e.g. `openai/gpt-6.2-astra`) or through its first-party Anthropic lookup, and the models
+// of earlier replies that `earlierRepliesNote` names. The first matching row wins, so a
+// version comes before the family that would also match it.
+const RETIRED_MODELS: ReadonlyArray<{ id: RegExp; name: string | null; cutoff: string | null }> = [
   { id: retiredId("claude-fable-5-1"), name: "Fable 5.1", cutoff: "June 2026" },
   { id: retiredId("claude-fable-5"), name: "Fable 5", cutoff: "January 2026" },
   { id: retiredId("claude-opus-5"), name: "Opus 5", cutoff: "May 2026" },
@@ -36,11 +37,14 @@ const RETIRED_MODELS: ReadonlyArray<{ id: RegExp; name: string | null; cutoff: s
   { id: retiredId("claude-haiku-4", true), name: "Haiku 4", cutoff: "February 2025" },
   { id: retiredId("claude-opus-4", true), name: null, cutoff: "January 2025" },
   { id: retiredId("claude-sonnet-4", true), name: null, cutoff: "January 2025" },
+  { id: retiredId("gpt-6.2-astra"), name: "GPT-6.2 Astra", cutoff: "May 2026" },
   { id: retiredId("gpt-6-astra"), name: "GPT-6 Astra", cutoff: "April 2026" },
   { id: retiredId("gpt-6.1-sol"), name: "GPT-6.1 Sol", cutoff: "April 2026" },
   { id: retiredId("gpt-6-sol"), name: "GPT-6 Sol", cutoff: "April 2026" },
   { id: retiredId("gpt-5.6-sol"), name: "GPT-5.6 Sol", cutoff: "February 2026" },
   { id: retiredId("gpt-5.6-luna"), name: "GPT-5.6 Luna", cutoff: "February 2026" },
+  { id: retiredId("gemini-4-argon"), name: "Gemini 4 Argon", cutoff: null },
+  { id: retiredId("gemini-3.8-flash"), name: "Gemini 3.8 Flash", cutoff: null },
 ];
 
 function retiredModel(model: string): (typeof RETIRED_MODELS)[number] | undefined {
@@ -230,8 +234,12 @@ export function buildEnvironmentSection(facts: EnvironmentFacts): string {
   return ["# Environment", "You have been invoked in the following environment: ", ...lines].join("\n");
 }
 
-/** The section `buildModelSection` fills. Its text must change only at a switch of the chat's model: any other change re-folds the whole prompt (`identity-prompt-fold.ts`). */
-export const MODEL_SECTION = 'damocles_model';
+/**
+ * The section `buildModelSection` fills. Its text must change only at a switch of the chat's model: any other change re-folds the whole prompt
+ * (`identity-prompt-fold.ts`). It is pi's own section name, which pi places before `cwd`: pi applies custom sections after its own
+ * (`buildSystemPromptSections`), so this text replaces pi's there, as `project_context` and `skills` do.
+ */
+export const MODEL_SECTION = 'model';
 
 /** The section `buildEnvironmentSection` fills, an identity section of the fold (`identity-prompt-fold.ts`). */
 export const ENVIRONMENT_SECTION = 'damocles_environment';

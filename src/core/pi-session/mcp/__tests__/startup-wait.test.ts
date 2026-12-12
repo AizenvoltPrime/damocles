@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { MCP_STARTUP_WAIT_MS, waitForPendingDirectServers } from '../startup-wait';
+import { computeServerHash } from '../metadata-cache';
+import { MCP_METADATA_CACHE_DIR } from '../paths';
+import { normalizeServerConfig } from '../types';
+import { managerWithFake, specOf } from './fake-server-manager';
 
 /** A source whose servers stay pending until `settle` empties the list and emits tools-changed. */
 function source(initial: string[]) {
@@ -100,5 +107,27 @@ describe('waitForPendingDirectServers', () => {
     expect(listeners.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
     expect(addAbortListener).not.toHaveBeenCalled();
+  });
+
+  it('waits for a manager to load pi-mcp, so a server’s cached tools are on the menu though its connect is still in flight', async () => {
+    const config = { command: 'slow-mcp' };
+    const cacheFile = join(MCP_METADATA_CACHE_DIR, `${createHash('sha256').update('slow').digest('hex').slice(0, 32)}.json`);
+    mkdirSync(MCP_METADATA_CACHE_DIR, { recursive: true });
+    const entry = { version: 1, configHash: computeServerHash(normalizeServerConfig(config)), tools: [{ name: 'run' }], resources: [], cachedAt: Date.now() };
+    writeFileSync(cacheFile, JSON.stringify(entry), 'utf-8');
+    const { manager, fake } = managerWithFake({});
+    const inFlight: ((error: Error) => void)[] = [];
+    fake.connect.mockImplementation(() => new Promise<never>((_resolve, reject) => { inFlight.push(reject); }));
+    try {
+      manager.initialize({ slow: specOf(config) });
+
+      await expect(waitForPendingDirectServers(manager, new AbortController().signal)).resolves.toBe('ready');
+      expect(manager.deferrableToolNames()).toEqual(['mcp__slow__run']);
+    } finally {
+      await vi.waitFor(() => expect(inFlight).toHaveLength(1));
+      for (const reject of inFlight) reject(new Error('gave up'));
+      await manager.dispose();
+      rmSync(cacheFile, { force: true });
+    }
   });
 });

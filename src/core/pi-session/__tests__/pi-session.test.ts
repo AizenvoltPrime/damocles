@@ -160,8 +160,8 @@ const H = vi.hoisted(() => {
 
   function makeServices() {
     // pi's settings manager has a field asymmetry this fake reproduces on purpose: `applyOverrides`
-    // writes the effective `settings` object (dist/core/settings-manager.js:403 in pi 1.8.0) while
-    // `setCacheWarmingMode`/`getCacheWarmingMode` write and read `globalSettings` (:725-733). A mode
+    // writes the effective `settings` object (dist/core/settings-manager.js:403 in pi 1.10.0) while
+    // `setCacheWarmingMode`/`getCacheWarmingMode` write and read `globalSettings` (:746-754). A mode
     // routed through `applyOverrides` is therefore invisible to the getter pi's CacheWarmer calls.
     const globalSettings: { cacheWarming?: string; compaction?: { enabled?: boolean } } = {};
     let effectiveSettings: Record<string, unknown> = {};
@@ -259,7 +259,7 @@ const H = vi.hoisted(() => {
       captured.customTools = opts.customTools ?? [];
       const session = makeSession();
       // As pi's createAgentSession: given no model, it seats the session on one it picks itself, here the first of its
-      // available snapshot (findInitialModel, model-resolver.js:411-424 in pi-coding-agent 1.8.0).
+      // available snapshot (findInitialModel, model-resolver.js:415-428 in pi-coding-agent 1.10.0).
       session.model = opts.model ?? services.modelRuntime.getAvailableSnapshot()[0];
       return { session };
     }),
@@ -268,7 +268,7 @@ const H = vi.hoisted(() => {
       let before: (() => void) | undefined;
       let rebind: ((s: unknown) => Promise<void>) | undefined;
       let disposed = false;
-      // pi emits `session_shutdown` to the session it replaces or holds, then disposes it after the invalidate hook (agent-session-runtime.js:121-132, :329-338 in pi-coding-agent 1.8.0).
+      // pi emits `session_shutdown` to the session it replaces or holds, then disposes it after the invalidate hook (agent-session-runtime.js:121-132, :329-338 in pi-coding-agent 1.10.0).
       const invalidate = (): void => {
         captured.shutdowns.push(current);
         before?.();
@@ -1006,8 +1006,8 @@ describe('a daemon\'s core pins every run a panel\'s pi session starts', () => {
     it('refuses a built-in provider\'s model a host package re-registers, though the device holds its key', async () => {
       const { panel, messages, piPrompt } = await hostPanel(
         { providers: { openai: { type: 'api_key', hasKey: true, keySaved: true, flatFee: false } } },
-        { provider: 'openai', id: 'gpt-6.2-astra', api: 'openai-responses' },
-        'gpt-6.2-astra',
+        { provider: 'openai', id: 'gpt-6.3-astra', api: 'openai-responses' },
+        'gpt-6.3-astra',
       );
 
       expect(await panel.sendMessage('go', undefined, 'c1', { content: 'go' })).toBe('unsent');
@@ -1021,10 +1021,10 @@ describe('a daemon\'s core pins every run a panel\'s pi session starts', () => {
 
     // a host takes no sign-in, so an OpenAI sign-in could not make the pick run
     it('refuses a pick of a re-registered built-in provider\'s model with the host-credential reason, never a sign-in', async () => {
-      const { panel, messages } = await hostPanel({ providers: {} }, { provider: 'openai', id: 'gpt-6.2-astra', api: 'openai-responses' }, 'claude-opus-5-5');
+      const { panel, messages } = await hostPanel({ providers: {} }, { provider: 'openai', id: 'gpt-6.3-astra', api: 'openai-responses' }, 'claude-opus-5-5');
       const before = testPlatform.notifications.calls.length;
 
-      await panel.setModel('gpt-6.2-astra');
+      await panel.setModel('gpt-6.3-astra');
 
       expect(messages.filter((m) => m.type === 'openaiAuthRequired')).toEqual([]);
       expect(testPlatform.notifications.calls.slice(before).map((call) => call.text)).toEqual([hostOnly('OpenAI')]);
@@ -1117,8 +1117,8 @@ describe('PiSession lifecycle (US-P1-4)', () => {
   });
 
   it('the authoritative active set never carries pi\'s lowercase `powershell`', async () => {
-    // pi 0.85.0 has its own `powershell` built-in (`tools/index.ts:95-104`, in `ToolName` and
-    // `allToolNames`), so it is eligible to be registered. Damocles' shell tool is `PowerShell`, and
+    // pi has its own `powershell` built-in (in `ToolName` and in `allToolNames`, tools/index.js:19-28 in
+    // pi-coding-agent 1.10.0), so it is eligible to be registered. Damocles' shell tool is `PowerShell`, and
     // the two must not converge: `mapPiToolName`, the permission gate and the read-only-shell
     // classifier all key off the exact spelling.
     //
@@ -1304,7 +1304,7 @@ describe('PiSession lifecycle (US-P1-4)', () => {
     seedMcpNames(['mcp__ctx7__query_docs']);
     const live = H.getLastSession()!;
     const sm = H.getServices().settingsManager;
-    // pi's global layer, which its session reload replaces from the file (agent-session.js:3153); here a file
+    // pi's global layer, which its session reload replaces from the file (agent-session.js:3174); here a file
     // pi could not load at bind, so the values lived only in memory, then fixed with neither key in it.
     let global: { compaction?: { enabled?: boolean }; cacheWarming?: string } = { compaction: { enabled: false }, cacheWarming: 'idle' };
     sm.getGlobalSettings.mockImplementation(() => structuredClone(global));
@@ -2263,7 +2263,7 @@ describe('PiSession lifecycle (US-P1-4)', () => {
     expect(data).not.toBeNull();
     // One row per prompt piece, named by the section key, preamble first. Memory is off and no plan
     // file exists in this panel, so only the always-on pieces and the default-on web section are present.
-    expect(data!.systemPromptSections!.map((s) => s.name)).toEqual(['preamble', 'damocles_explore', 'damocles_web_verification', 'damocles_environment', 'damocles_model', 'damocles_tone']);
+    expect(data!.systemPromptSections!.map((s) => s.name)).toEqual(['preamble', 'damocles_explore', 'damocles_web_verification', 'damocles_environment', 'model', 'damocles_tone']);
     expect(data!.systemPromptSections!.every((s) => s.tokens > 0)).toBe(true);
     await session.dispose();
   });
@@ -2278,7 +2278,7 @@ describe('PiSession lifecycle (US-P1-4)', () => {
     await session.requestContextUsage();
     const msg = messages.find((m) => m.type === 'contextUsage');
     const data = (msg as { data: import('../../../shared/types/session').ContextUsageData | null }).data;
-    expect(data!.systemPromptSections!.map((s) => s.name)).toEqual(['preamble', 'damocles_explore', 'damocles_web_verification', 'damocles_memory', 'damocles_environment', 'damocles_model', 'damocles_tone']);
+    expect(data!.systemPromptSections!.map((s) => s.name)).toEqual(['preamble', 'damocles_explore', 'damocles_web_verification', 'damocles_memory', 'damocles_environment', 'model', 'damocles_tone']);
     await session.dispose();
   });
 
@@ -6482,7 +6482,7 @@ describe('PiSession — ToolSearch activation survives every recompute (Slice 2)
       browserOn = false;
       const after = new PiSession(makeOptions([]));
       await after.initializeEarly();
-      // pi drops the restored names that did not register once it opens the run (agent-session.js:1527-1533).
+      // pi drops the restored names that did not register once it opens the run (agent-session.js:1548-1554).
       H.getLastSession()!.prompt.mockImplementationOnce((async (_text: string, opts?: { preflightResult?: (d: string) => void }) => opts?.preflightResult?.('started')) as never);
       await after.sendMessage('go', undefined, 'c1', { content: 'go' });
       browserOn = true;
@@ -8419,8 +8419,8 @@ describe('PiSession — the on-disk invariant, against a REAL pi SessionManager'
       const block = formatMcpResourceAttachmentBlock(logo, { images: { first: 2, count: 1 } });
 
       /**
-       * pi 1.8.0's `_startRun` (agent-session.js:1589-1595): the prompt's images through pi's own `_normalizePromptImages`
-       * (:1667-1684), which drops an image `processImage` refuses and appends its hint to the text, then the stored message.
+       * pi's `_prepareRun` (agent-session.js:1610-1616 in pi-coding-agent 1.10.0): the prompt's images through pi's own `_normalizePromptImages`
+       * (:1710-1727), which drops an image `processImage` refuses and appends its hint to the text, then the stored message.
        */
       function piStartsRun(live: realPi.SessionManager) {
         return async (text: string, opts: { images?: unknown[]; preflightResult: (d: string) => void }) => {
@@ -13554,11 +13554,11 @@ describe('PiSession: the first prompt waits for servers with Always-loaded tools
   type FakeSession = NonNullable<ReturnType<typeof H.getLastSession>>;
 
   /**
-   * pi 1.8.0's `prompt()` for a run it opens (`agent-session.js`), with patches/README.md's prestart-throw, which the panel calls once
-   * its wait is over: `_startRun` marks the session busy (:1488), then calls `preflightResult('started')`, whose throw
-   * refuses the run and rejects `prompt()` with it. An `abort()` while busy marks the abort (:2074-2076) and waits for idle
-   * (:2083), which resolves at once on an idle session (:2085-2089); a run that starts after it is aborted at `agent_start`
-   * (:767-768), before any request.
+   * pi 1.10.0's `prompt()` for a run it opens (`agent-session.js`), with patches/README.md's prestart-throw, which the panel calls once
+   * its wait is over: `_startRun` marks the session busy (:1531), then calls `preflightResult('started')`, whose throw
+   * refuses the run and rejects `prompt()` with it. An `abort()` while busy marks the abort (:2134-2136) and waits for idle
+   * (:2143), which resolves at once on an idle session (:2145-2148); a run that starts after it is aborted at `agent_start`
+   * (:784-785), before any request.
    */
   function piPromptAfterWait(live: FakeSession): { requests: number } {
     const provider = { requests: 0 };
@@ -13725,7 +13725,7 @@ describe('PiSession: the first prompt waits for servers with Always-loaded tools
     stubPanelMcp(connectingSource().source);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     live.extensionRunner.getCommand.mockImplementation((name: string) => (name === 'todos' ? { name } : undefined));
-    // pi runs an extension command inside prompt() and reports it handled (agent-session.js:1727-1732).
+    // pi runs an extension command inside prompt() and reports it handled (agent-session.js:1748-1753).
     live.prompt.mockImplementationOnce((async (_text: string, opts?: { preflightResult?: (d: string) => void }) => opts?.preflightResult?.('handled')) as never);
 
     expect(await session.sendMessage('/todos', undefined, 'c0', { content: '/todos' })).toBe('unsent');
@@ -13771,7 +13771,7 @@ describe('PiSession: the first prompt waits for servers with Always-loaded tools
     const streaming = live as unknown as { isStreaming: boolean };
     let endRun!: () => void;
     const steered: Array<{ text: string; behavior?: string }> = [];
-    // pi 1.8.0: the prompt opens a run, busy from `_startRun` (agent-session.js:1510); a prompt while busy queues (:1747-1749, :1806-1816).
+    // pi 1.10.0: the prompt opens a run, busy from `_startRun` (agent-session.js:1531); a prompt while busy queues (:1768-1770, :1827-1837).
     live.prompt.mockImplementation((async (text: string, opts?: { streamingBehavior?: string; preflightResult?: (d: string) => void }) => {
       if (streaming.isStreaming) {
         steered.push({ text, ...(opts?.streamingBehavior ? { behavior: opts.streamingBehavior } : {}) });
@@ -14685,7 +14685,7 @@ describe("a resume switch pi does not install leaves the chat's model, window an
     const session = new PiSession(makeOptions(messages, { onRecordedSelection: restored, onModelChange: (model, contextWindow) => published.push([model, contextWindow]) }));
     await session.initializeEarly();
     const manager = H.fakePi.SessionManager.create.mock.results.at(-1)!.value as { getBranch: () => unknown[] };
-    // Only the switch opens the stored file; pi's newSession builds on a fresh manager (agent-session-runtime.js:174 in pi-coding-agent 1.8.0).
+    // Only the switch opens the stored file; pi's newSession builds on a fresh manager (agent-session-runtime.js:174 in pi-coding-agent 1.10.0).
     let opened = false;
     manager.getBranch = () => (opened ? [] : ((opened = true), STORED));
     const accountModels = () => messages.filter((m): m is Extract<ExtensionToWebviewMessage, { type: 'accountInfo' }> => m.type === 'accountInfo').map((m) => m.data.model);
@@ -14723,7 +14723,7 @@ describe("a resume switch pi does not install leaves the chat's model, window an
 
   it('a switch pi refuses', async () => {
     const { session, restored, published } = await panelOnOpus();
-    // pi returns a session_before_switch cancel before teardown and createRuntime (agent-session-runtime.js:147-151 in pi-coding-agent 1.8.0).
+    // pi returns a session_before_switch cancel before teardown and createRuntime (agent-session-runtime.js:147-151 in pi-coding-agent 1.10.0).
     (session as unknown as Internals).runtime!.switchSession = async () => ({ cancelled: true });
     session.setResumeSession('stored');
     await session.whenReplaced();
@@ -14733,7 +14733,7 @@ describe("a resume switch pi does not install leaves the chat's model, window an
 
   it('a switch whose session build throws', async () => {
     const { session, restored, published, accountModels } = await panelOnOpus();
-    // A createRuntime that rejects never reaches apply, so pi is left holding the session its teardown disposed (agent-session-runtime.js:155-156 in pi-coding-agent 1.8.0).
+    // A createRuntime that rejects never reaches apply, so pi is left holding the session its teardown disposed (agent-session-runtime.js:155-156 in pi-coding-agent 1.10.0).
     H.fakePi.createAgentSessionFromServices.mockRejectedValueOnce(new Error('an extension failed to load'));
     session.setResumeSession('stored');
     await session.whenReplaced();
@@ -14745,7 +14745,7 @@ describe("a resume switch pi does not install leaves the chat's model, window an
 
   it('a switch whose rebind throws after pi installed its session', async () => {
     const { session, restored, published, accountModels } = await panelOnOpus();
-    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:133-146, :156-164 in pi-coding-agent 1.8.0).
+    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:133-146, :156-164 in pi-coding-agent 1.10.0).
     vi.spyOn(cwdFolder()!, 'registerPanel').mockImplementationOnce(() => { throw new Error('the gate registry refused the session'); });
     session.setResumeSession('stored');
     await session.whenReplaced();
@@ -14992,7 +14992,7 @@ describe('a start or rebind that fails once pi installed its session leaves no r
     seeded.appendMessage({ role: 'user', content: 'hello', timestamp: 1 } as never);
     const file = seeded.getSessionFile()!;
     const target = seeded.getSessionId();
-    // pi builds the AgentSession on the manager it is given (sdk.js:77 and :304-306 in pi-coding-agent 1.8.0), one per open of the file.
+    // pi builds the AgentSession on the manager it is given (sdk.js:77 and :304-306 in pi-coding-agent 1.10.0), one per open of the file.
     const opened: unknown[] = [];
     (H.fakePi.SessionManager as Record<string, unknown>)['openAsync'] = () => {
       const manager = realPi.SessionManager.open(file, dir);
@@ -15067,7 +15067,7 @@ describe('a start or rebind that fails once pi installed its session leaves no r
     (H.fakePi.SessionManager as Record<string, unknown>)['openAsync'] = () => ({ kind: 'opened', getBranch: () => [] });
     vi.mocked(resolvePiSessionFile).mockResolvedValue('/fake/agent/sessions/cwd/2026-01-01T00-00-00-000Z_stored.jsonl');
     H.setSessionSetup((s) => { (s as unknown as { sessionId: string }).sessionId = 'stored'; });
-    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:133-146, :156-164 in pi-coding-agent 1.8.0).
+    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:133-146, :156-164 in pi-coding-agent 1.10.0).
     vi.spyOn(cwdFolder()!, 'registerPanel').mockImplementationOnce(() => { throw new Error(FAILURE); });
 
     session.setResumeSession('stored');
@@ -15171,7 +15171,7 @@ describe('a chat disposed while its resumed conversation starts takes on none of
     const stored = fsSync.readFileSync(file, 'utf8');
     const opened = realPi.SessionManager.open(file, dir);
     (H.fakePi.SessionManager as Record<string, unknown>)['openAsync'] = () => opened;
-    // pi builds the AgentSession on the manager it is given (sdk.js:77 and :304-306 in pi-coding-agent 1.8.0), so the panel's writes reach this file.
+    // pi builds the AgentSession on the manager it is given (sdk.js:77 and :304-306 in pi-coding-agent 1.10.0), so the panel's writes reach this file.
     H.setSessionManagerFactory(() => opened);
     vi.mocked(resolvePiSessionFile).mockResolvedValue(file);
 
@@ -15817,7 +15817,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
     fsSync.rmSync(dir, { recursive: true, force: true });
   });
 
-  /** A conversation pi stored: pi writes the file once it holds a user or assistant message (session-manager.js:823-844 in pi-coding-agent 1.8.0). */
+  /** A conversation pi stored: pi writes the file once it holds a user or assistant message (session-manager.js:823-844 in pi-coding-agent 1.10.0). */
   function stored(text: string): { id: string; file: string } {
     const sm = realPi.SessionManager.create('/cwd', dir);
     sm.appendMessage({ role: 'user', content: [{ type: 'text', text }], timestamp: 0 } as never);
@@ -15868,10 +15868,10 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
       fake.sessionId = fake.sessionManager.getSessionId();
       let disposed = false;
       fake.dispose.mockImplementation(() => { disposed = true; });
-      // pi emits the prompt's message_end, then appends it to the session's file (agent-session.js:827-843 in pi-coding-agent 1.8.0).
+      // pi emits the prompt's message_end, then appends it to the session's file (agent-session.js:827-843 in pi-coding-agent 1.10.0).
       fake.prompt.mockImplementation(async (text: string, opts?: { preflightResult?: (disposition: string) => void }) => {
         opts?.preflightResult?.('started');
-        // A disposed session is cut off from its agent and listeners, so its run reports and persists nothing (agent-session.js:1099-1100 in pi-coding-agent 1.8.0).
+        // A disposed session is cut off from its agent and listeners, so its run reports and persists nothing (agent-session.js:1099-1100 in pi-coding-agent 1.10.0).
         if (disposed) return;
         const message = { role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() };
         H.fireEvent({ type: 'message_end', message });
@@ -15896,7 +15896,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
     });
   }
 
-  /** pi's switchSession opens the target before it tears the bound session down, so a file it cannot read rejects with the old session still bound (agent-session-runtime.js:147-155 in pi-coding-agent 1.8.0). */
+  /** pi's switchSession opens the target before it tears the bound session down, so a file it cannot read rejects with the old session still bound (agent-session-runtime.js:147-155 in pi-coding-agent 1.10.0). */
   function switchesAsPi(session: PiSession): void {
     type Switching = { switchSession: (p: string, o?: { cwdOverride?: string }) => Promise<{ cancelled: boolean }> };
     const runtime = (session as unknown as { runtime: Switching }).runtime;
@@ -16234,7 +16234,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
         opensInOrder(b.file);
         filesOnDisk(b);
         if (failure === piThrows) {
-          // pi's createAgentSessionRuntime awaits the factory, so a throw building the session rejects it (agent-session-runtime.js:346-349 in pi-coding-agent 1.8.0).
+          // pi's createAgentSessionRuntime awaits the factory, so a throw building the session rejects it (agent-session-runtime.js:346-349 in pi-coding-agent 1.10.0).
           H.fakePi.createAgentSessionFromServices.mockRejectedValueOnce(new Error(failure.reason));
         }
         const session = recordsStart(reloadableSession());
@@ -16317,7 +16317,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
     const a = created[0]!;
     expect(session.storedSessionId).toBe(a.getSessionId());
     filesAt({ [a.getSessionId()]: a.getSessionFile()!, [b.id]: b.file });
-    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:133-146, :156-164 in pi-coding-agent 1.8.0).
+    // pi installs the session before it awaits the rebind and lets the rebind's throw reject the switch (agent-session-runtime.js:133-146, :156-164 in pi-coding-agent 1.10.0).
     vi.spyOn(cwdFolder()!, 'registerPanel').mockImplementationOnce(() => { throw new Error('the gate registry refused the session'); });
 
     await resumeStoredSession(resumeDeps(session), 'p1', b.id);
@@ -16338,7 +16338,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
     const BUILD_FAILURE = 'an extension failed to load';
     const panelRegistry = (): Map<string, unknown> => (cwdFolder() as unknown as { _panelRegistry: Map<string, unknown> })._panelRegistry;
 
-    /** Chat on stored conversation A whose next session build throws (once `gate` lets it) after pi tore A down (agent-session-runtime.js:155-156, :179-180 in pi-coding-agent 1.8.0). */
+    /** Chat on stored conversation A whose next session build throws (once `gate` lets it) after pi tore A down (agent-session-runtime.js:155-156, :179-180 in pi-coding-agent 1.10.0). */
     async function chatOnA(gate?: { building: () => void; held: Promise<void> }) {
       H.captured.shutdowns.length = 0;
       const created = opensWhatPiIsAsked();
@@ -16527,7 +16527,7 @@ describe('a resume shows its conversation only once pi bound it, and a send reac
       entered();
       await held;
       const runtime = await base(...args);
-      // pi returns a session_before_switch cancel as is, with nothing replaced (agent-session-runtime.js:166-170 in pi-coding-agent 1.8.0).
+      // pi returns a session_before_switch cancel as is, with nothing replaced (agent-session-runtime.js:166-170 in pi-coding-agent 1.10.0).
       runtime.newSession = async () => ({ cancelled: true });
       return runtime;
     });

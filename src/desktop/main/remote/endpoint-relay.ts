@@ -14,6 +14,8 @@ export interface HostAttach {
   readonly asker: EndpointAsker;
   // the host's daemon lists userModels, so its core serves endpoint.execute
   readonly executes: boolean;
+  // the host's daemon lists userModels.templateVars
+  readonly templateVars: boolean;
   // the attach's core is ready and has not ended
   readonly ready: () => boolean;
   // the attach is ready and its connection is neither suspect nor lost
@@ -188,6 +190,12 @@ export class EndpointRelay implements Disposable {
   needsUpdate(hostId: string): boolean {
     const attach = this.present(hostId);
     return attach !== undefined && !attach.executes;
+  }
+
+  /** Whether the host is connected as connected() reads it but its daemon predates chat template variables. */
+  templateVarsNeedUpdate(hostId: string): boolean {
+    const attach = this.present(hostId);
+    return attach !== undefined && attach.executes && !attach.templateVars;
   }
 
   /** The reconnect loop moved: each host's connected state turns at its grace's end, one timer per host, then hostsChanged. */

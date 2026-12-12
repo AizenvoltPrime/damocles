@@ -689,10 +689,10 @@ export class FolderRuntime {
   /**
    * Take the asset snapshot and update the skill roots in place, so the next `reload()` rebuilds from what the link policy
    * admits right now, in `assetSourceDirs` order. pi aliases `additionalSkillPaths` rather than copying it
-   * (`resource-loader.ts:426-427` in pi 1.8.0) and re-reads it per reload (`:640`), so only an in-place splice reaches it.
+   * (`resource-loader.js:281` in pi-coding-agent 1.10.0) and re-reads it per reload (`:448-449`), so only an in-place splice reaches it.
    *
    * This has to happen before the reload rather than after it. `extendResources` merges primary-first
-   * (`resource-loader.ts:516-520`), so a root that reaches the loader only through that call lands BEHIND the base entries
+   * (`resource-loader.js:358-361`), so a root that reaches the loader only through that call lands BEHIND the base entries
    * and loses a name collision it should win (a trust grant admitting the project roots, a root created after creation).
    * Returns the trust the snapshot was taken under. `user`, PiRuntime's one scan of the user roots for a burst of user asset
    * changes, stands in for this folder's own walk of them.
@@ -790,7 +790,7 @@ export class FolderRuntime {
     try {
       await this._services.resourceLoader.reload();
     } finally {
-      // pi's loader reload re-reads the settings manager (resource-loader.js:384 in pi-coding-agent 1.8.0) before work that can still throw.
+      // pi's loader reload re-reads the settings manager (resource-loader.js:390 in pi-coding-agent 1.10.0) before work that can still throw.
       for (const reapply of this._settingsReappliers.values()) reapply();
     }
     // Only past here is the outgoing instance definitively superseded. On a throw we never arrive — pi
@@ -802,7 +802,7 @@ export class FolderRuntime {
     this.applyAssetResources();
     this.logPiWarnings();
     // pi rebuilds a live session's prompt sections (context files, skills) from this loader only when the session's tools are
-    // set (agent-session.js `_rebuildSystemPrompt` in pi 1.8.0); a session-bound reload leaves it to the binding session
+    // set (agent-session.js `_rebuildSystemPrompt` in pi 1.10.0); a session-bound reload leaves it to the binding session
     if (binding === 'bare') this.refreshActiveTools();
   }
 
@@ -1012,7 +1012,7 @@ export class FolderRuntime {
         appendSystemPromptOverride: () => [],
         noContextFiles: true,
         // No `agentsFilesOverride` here: pi applies it AFTER the `noContextFiles` check
-        // (resource-loader.ts:686-694 in pi 1.8.0), so an override would repopulate the list `noContextFiles`
+        // (resource-loader.js:488-496 in pi-coding-agent 1.10.0), so an override would repopulate the list `noContextFiles`
         // just emptied and hand `prompt_mode: replace` agents the context they must not see.
         noSkills: true,
         noPromptTemplates: true,
@@ -1085,11 +1085,11 @@ export class FolderRuntime {
     // a name in `tools:` with no matching definition is dropped with no error at all.
     //
     // Residual fragility: with an allowlist set, `_refreshToolRegistry` takes the
-    // `if (allowedTools)` branch (agent-session.js:3068, pi 1.8.0) and force-activates every allowed
-    // `direct` tool, undoing this baseline. Verified it still cannot fire after this line in a nested session:
+    // `if (allowedTools)` branch (agent-session.js:3089 in pi-coding-agent 1.10.0) and force-activates every allowed
+    // declarable (`direct` or `model-only`, `_isDeclarable` at :3116-3119) tool, undoing this baseline. Verified it still cannot fire after this line in a nested session:
     //  - `customTools` are captured at construction (`this._customTools = config.customTools ?? []`,
     //    agent-session.js:225) and merged into the registry INSIDE `_refreshToolRegistry` itself
-    //    (:3019), which the constructor's `_buildRuntime` runs (:3133). So the MCP tools are
+    //    (:3040), which the constructor's `_buildRuntime` runs (:3154). So the MCP tools are
     //    force-activated during construction and this `setActiveToolsByName` still lands LAST.
     //  - The only `registerTool` in a nested session is ToolSearch, during extension LOAD, where pi's
     //    `runtime.refreshTools` is still a no-op stub (extensions/loader.js:134-135 "registerTool() is

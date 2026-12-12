@@ -40,7 +40,7 @@ A rule that named a former `get_` resource tool, such as `mcp__secret__get_passw
 
 Config fields follow pi's `mcp.json`:
 
-- `description`: the server's ToolSearch menu line, else the first line of the server's own instructions
+- `description`: the server's ToolSearch menu line. The line is the first line of `description`, or, without one, of the instructions the server sends when it connects; blank lines and lines that end in `:` (a heading such as "Azure MCP server usage rules:") are skipped, but when every line ends in `:` the first line is used. A server with neither has no menu line.
 - `timeout`: seconds per request, default 120, reset by progress notifications
 - `enabled: false`: listed as disabled until you enable it in the panel
 - `oauth.clientName`, `oauth.authServerMetadataUrl`, `oauth.callbackUrl` and `oauth.callbackPort`: a fixed loopback redirect URI for a pre-registered OAuth client, sent exactly as written
@@ -72,11 +72,13 @@ OAuth uses PKCE with dynamic client registration (as `oauth.clientName`, default
 Each tool row in the MCP panel has an **Off / On / Always loaded** control and names where its state comes from (Config, User, Project or Local).
 
 - **On** is the default: the agent loads the tool with ToolSearch when it needs it.
-- **Always loaded** declares the tool from the first turn, which costs context on every turn. The first prompt of a session waits up to 10 seconds for a server with such a tool to connect before it is sent. In a chat on a remote host, that wait also covers the time Damocles needs to read the MCP servers of your computer that you made available on remote hosts. Stopping the turn, starting a new chat, resuming another conversation or closing the chat during that wait sends nothing to the model and puts your message and its attachments back in the composer, and a message you type meanwhile joins the turn once it starts.
+- **Always loaded** declares the tool from the first turn, which costs context on every turn. The first prompt of a session waits up to 10 seconds for a server with such a tool to connect before it is sent. Within the same 10 seconds it also waits for Damocles to load its MCP client, so the tools Damocles remembers from a server's last connection are offered to the agent, and loaded again in a reopened chat, before that server has connected. In a chat on a remote host, that wait also covers the time Damocles needs to read the MCP servers of your computer that you made available on remote hosts. Stopping the turn, starting a new chat, resuming another conversation or closing the chat during that wait sends nothing to the model and puts your message and its attachments back in the composer, and a message you type meanwhile joins the turn once it starts.
 
 The choice is saved to `damocles.mcp.toolExposure` (`{ "<server>": { "<tool>": "off" | "deferred" | "direct" } }`) at the scope picked in **Save to** at the top of the panel (User, Project, or Local on desktop). Local beats project beats user per tool, and project and local apply only in a trusted folder, so a save that a higher scope still overrides for that tool says so. A change to the setting made anywhere, such as `settings.json`, Settings Sync or another window, applies to every open chat from its next turn. On desktop, Project and Local are saved to the default project, so they are offered only when it is trusted too.
 
 A server's `exposure` and `toolExposure` fields in `mcp.json` (pi's values, `*` patterns allowed) give the starting state. Tools you disabled before this version stay off.
+
+A tool whose input has a property name model providers refuse (anything outside letters, digits, `_`, `.` and `-`, or longer than 64 characters, such as `$vectorSearch`) is never sent to a model: not loaded directly, not through ToolSearch, not in a subagent or team, and not on a remote host, since one such declaration makes the provider reject the whole request. The same holds for a tool whose input schema nests deeper than 48 levels (each object and each list counts one). Its row shows it as unavailable, in the place the server lists it, with the reason and no control.
 
 ## Resources
 

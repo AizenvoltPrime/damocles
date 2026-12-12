@@ -12,6 +12,7 @@ import {
   type BuiltinModelsChange,
   type EndpointLocation,
   type EndpointPreset,
+  type RouterModelKind,
   type ToolCallingReport,
   type UserModelDefinitionModel,
   type UserModelFieldError,
@@ -39,7 +40,7 @@ import {
   type SchemaCheck,
 } from './validate';
 import type { ImportedProvider } from './import-export';
-import { normalizeRouterUrl } from './llama-router';
+import { normalizeRouterUrl, ROUTER_EFFORT_KWARGS, ROUTER_EFFORT_LEVELS, type RouterThinking } from './llama-router';
 import type { DiscoveredRouterModel } from './llama-routers';
 
 /** `unknown`: a location kind this version cannot read, which is never run as Direct. */
@@ -53,6 +54,10 @@ export interface SidecarEntry {
   secretHeaderNames: string[];
   keyless: boolean;
   toolCalling: Record<string, ToolCallingReport>;
+  /** A llama.cpp router's model kinds by model id, as its latest discovery classified them. */
+  routerKinds?: Record<string, RouterModelKind>;
+  /** The stored kinds this version cannot read, as the file holds them, which a discovery keeps (`routerKindsToWrite`). */
+  routerKindsUnread?: Record<string, unknown>;
 }
 
 export interface UserModelsSidecar {
@@ -287,6 +292,22 @@ function parseLocation(value: unknown): SidecarLocation {
   return { kind: 'unknown' };
 }
 
+function parseRouterKind(raw: unknown): RouterModelKind | undefined {
+  if (!isRecord(raw)) return undefined;
+  switch (raw['type']) {
+    case 'preset':
+    case 'models-dir':
+    case 'cache':
+    case 'unknown':
+      return { type: raw['type'] };
+    case 'preset-repo':
+    case 'preset-draft':
+      return typeof raw['preset'] === 'string' ? { type: raw['type'], preset: raw['preset'] } : undefined;
+    default:
+      return undefined;
+  }
+}
+
 /** One sidecar entry as typed fields; undefined when it lacks the address its secrets are bound to, so it reads as pi-native. */
 function parseEntry(raw: unknown): SidecarEntry | undefined {
   if (!isRecord(raw) || typeof raw['baseUrlAtWrite'] !== 'string') return undefined;
@@ -294,6 +315,15 @@ function parseEntry(raw: unknown): SidecarEntry | undefined {
   const toolCalling = bareRecord<ToolCallingReport>();
   if (isRecord(raw['toolCalling'])) {
     for (const [model, report] of Object.entries(raw['toolCalling'])) if (report === 'yes' || report === 'no') toolCalling[model] = report;
+  }
+  const routerKinds = bareRecord<RouterModelKind>();
+  const routerKindsUnread = bareRecord<unknown>();
+  if (isRecord(raw['routerKinds'])) {
+    for (const [model, value] of Object.entries(raw['routerKinds'])) {
+      const kind = parseRouterKind(value);
+      if (kind !== undefined) routerKinds[model] = kind;
+      else routerKindsUnread[model] = value;
+    }
   }
   return {
     location: parseLocation(raw['location']),
@@ -304,6 +334,8 @@ function parseEntry(raw: unknown): SidecarEntry | undefined {
     secretHeaderNames: names,
     keyless: raw['keyless'] === true,
     toolCalling,
+    ...(isRecord(raw['routerKinds']) ? { routerKinds } : {}),
+    ...(Object.keys(routerKindsUnread).length > 0 ? { routerKindsUnread } : {}),
   };
 }
 
@@ -461,13 +493,46 @@ function builtinChangeOf(
   }
 }
 
-// pi's llama.cpp provider for a model whose chat template asks for `enable_thinking` (provider.js `toPiModel`)
-const ROUTER_THINKING_LEVELS = { off: 'off', minimal: null, low: null, medium: 'medium', high: null, xhigh: null } as const;
-const ROUTER_THINKING_FORMAT = 'qwen-chat-template';
+// pi's llama.cpp provider for a template that reads only `enable_thinking` (provider.js `thinkingFromProps`)
+const ROUTER_SWITCH_LEVELS = { off: 'off', minimal: null, low: null, medium: 'medium', high: null, xhigh: null } as const;
+
+function isRouterEffortKwarg(key: string, value: unknown): boolean {
+  return Object.hasOwn(ROUTER_EFFORT_KWARGS, key) && JSON.stringify(value) === JSON.stringify(ROUTER_EFFORT_KWARGS[key as keyof typeof ROUTER_EFFORT_KWARGS]);
+}
+
+/**
+ * `entry` with the thinking fields pi's llama.cpp provider gives a model that thinks as `thinking` says. Of `chatTemplateKwargs`,
+ * only the values a levels entry writes are taken back, so hand-written ones stay.
+ */
+function withRouterThinking(entry: Record<string, unknown>, thinking: RouterThinking): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...entry, reasoning: thinking.kind !== 'none' };
+  const { thinkingFormat: _format, chatTemplateKwargs, ...compat } = isRecord(out['compat']) ? out['compat'] : {};
+  const kwargs = Object.fromEntries(Object.entries(isRecord(chatTemplateKwargs) ? chatTemplateKwargs : {}).filter(([key, value]) => !isRouterEffortKwarg(key, value)));
+  const kept = Object.keys(kwargs).length > 0 ? { chatTemplateKwargs: kwargs } : {};
+  let next: Record<string, unknown>;
+  switch (thinking.kind) {
+    case 'levels':
+      // an unmapped off keeps the switch; `off: null` would hide it
+      out['thinkingLevelMap'] = { ...(thinking.none ? { off: 'none' } : {}), ...Object.fromEntries(ROUTER_EFFORT_LEVELS.map((level) => [level, thinking.levels.includes(level) ? level : null])) };
+      next = { ...compat, supportsReasoningEffort: false, thinkingFormat: 'chat-template', chatTemplateKwargs: { ...kwargs, ...ROUTER_EFFORT_KWARGS } };
+      break;
+    case 'switch':
+      out['thinkingLevelMap'] = { ...ROUTER_SWITCH_LEVELS };
+      next = { ...compat, thinkingFormat: 'qwen-chat-template', ...kept };
+      break;
+    case 'none':
+      delete out['thinkingLevelMap'];
+      next = { ...compat, ...kept };
+      break;
+  }
+  if (Object.keys(next).length > 0) out['compat'] = next;
+  else delete out['compat'];
+  return out;
+}
 
 /**
  * A router's `models` entries from discovery, in the router's order: a new model gets its id and name; an existing entry keeps
- * its own fields except the input, the context the router reports now, and the reasoning once a loaded model's template told.
+ * its own fields except the input, the context the router reports now, and the thinking once a loaded or sleeping model's template told.
  */
 export function routerModelsToWrite(previous: readonly unknown[], discovered: readonly DiscoveredRouterModel[]): Record<string, unknown>[] {
   return discovered.map((model) => {
@@ -477,20 +542,24 @@ export function routerModelsToWrite(previous: readonly unknown[], discovered: re
     const priorContext = typeof prior?.['contextWindow'] === 'number' ? prior['contextWindow'] : undefined;
     const context = model.context ?? priorContext ?? model.trainedContext;
     if (context !== undefined) out['contextWindow'] = context;
-    if (model.reasoning !== undefined) {
-      out['reasoning'] = model.reasoning;
-      const { thinkingFormat: _format, ...compat } = isRecord(out['compat']) ? out['compat'] : {};
-      if (model.reasoning) {
-        out['thinkingLevelMap'] = { ...ROUTER_THINKING_LEVELS };
-        out['compat'] = { ...compat, thinkingFormat: ROUTER_THINKING_FORMAT };
-      } else {
-        delete out['thinkingLevelMap'];
-        if (Object.keys(compat).length > 0) out['compat'] = compat;
-        else delete out['compat'];
-      }
-    }
-    return out;
+    return model.thinking === undefined ? out : withRouterThinking(out, model.thinking);
   });
+}
+
+/** The discovered kinds, keeping each model's stored value this version cannot read, which a newer version wrote. */
+function routerKindsToWrite(discovered: readonly DiscoveredRouterModel[], stored: unknown): Record<string, unknown> {
+  const kinds = bareRecord<unknown>();
+  for (const model of discovered) {
+    if (model.kind === undefined) continue;
+    const prior = isRecord(stored) ? own(stored, model.id) : undefined;
+    kinds[model.id] = prior !== undefined && parseRouterKind(prior) === undefined ? prior : model.kind;
+  }
+  return kinds;
+}
+
+function sameKinds(a: Readonly<Record<string, unknown>>, b: Readonly<Record<string, unknown>>): boolean {
+  const ids = Object.keys(a);
+  return ids.length === Object.keys(b).length && ids.every((id) => Object.hasOwn(b, id) && JSON.stringify(a[id]) === JSON.stringify(b[id]));
 }
 
 type FileRead = { kind: 'text'; text: string } | { kind: 'absent' } | { kind: 'unreadable' };
@@ -977,6 +1046,14 @@ export class UserModelsStore {
       const before = await this._apply();
       const entry = before.sidecar === undefined ? undefined : own(before.sidecar.providers, providerId);
       if (entry?.router !== 'llama.cpp' || before.stale.includes(providerId)) return before;
+      const stored = Object.assign(bareRecord<unknown>(), entry.routerKinds, entry.routerKindsUnread);
+      const address = own(before.config.providers, providerId)?.['baseUrl'];
+      if (!sameKinds(stored, routerKindsToWrite(discovered, stored)) && typeof address === 'string' && normalizeRouterUrl(address) === serverUrl) {
+        await this._writeSidecar((sidecar) => {
+          const raw = own(sidecar.providers, providerId);
+          if (isRecord(raw)) sidecar.providers[providerId] = { ...raw, routerKinds: routerKindsToWrite(discovered, raw['routerKinds']) };
+        });
+      }
       const schema = await this._loadSchema();
       try {
         await writeJsonConfig(this._modelsPath, (current) => {

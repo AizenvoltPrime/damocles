@@ -27,7 +27,7 @@ const NO_RESOURCE_RULES = async (): Promise<McpResourceRuleFilter> => ({ serverC
  *
  * These drive the REAL `createSubagentExtensionFactory` against a fake that implements the two pi
  * `ExtensionAPI` methods the port actually uses (`getActiveTools`/`setActiveTools`, both `string[]`-based
- * per `dist/core/extensions/types.d.ts:1340,1349`) plus `registerTool`. The fake's active-set array IS the
+ * per `extensions/types.d.ts:1355`, `:1374` in pi-coding-agent 1.10.0) plus `registerTool`. The fake's active-set array IS the
  * thing under test: the port's whole contract is what it does to that array.
  */
 

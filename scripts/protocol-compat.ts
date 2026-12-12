@@ -307,6 +307,16 @@ function compare(previous: Description, next: Description, where: string, found:
     compare(previous.array, next.array, `${where}[]`, found, false, dropsUnknown);
     return;
   }
+  // A lone value is a union of one value beside a union of values.
+  const valuesOnly = (union: readonly Description[]): boolean => union.every((member) => typeof member === 'string');
+  if (typeof previous === 'string' && typeof next === 'object' && 'union' in next && valuesOnly(next.union)) {
+    compare({ union: [previous] }, next, where, found, table, dropsUnknown);
+    return;
+  }
+  if (typeof next === 'string' && typeof previous === 'object' && 'union' in previous && valuesOnly(previous.union)) {
+    compare(previous, { union: [next] }, where, found, table, dropsUnknown);
+    return;
+  }
   // A union's values (literals and primitives) compare as sets. Its other members are sorted by their text, so one whose shape
   // grew is compared with the one it replaced only while the order holds; a reorder is compared pairwise and reads as
   // breaking unless each pair only gains optional fields.

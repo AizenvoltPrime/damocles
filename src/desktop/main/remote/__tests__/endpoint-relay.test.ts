@@ -23,7 +23,7 @@ interface FakeHost {
   reconnect: HostReconnect | undefined;
 }
 
-function fakeHost(asker: EndpointAsker, executes = true): FakeHost {
+function fakeHost(asker: EndpointAsker, executes = true, templateVars = true): FakeHost {
   const calls: string[] = [];
   let next = 0;
   const execute: EndpointRelayCalls<ExecuteEndpointTarget> = {
@@ -47,7 +47,7 @@ function fakeHost(asker: EndpointAsker, executes = true): FakeHost {
       calls.push(`close ${handle}`);
     },
   };
-  const host: FakeHost = { attach: { asker, executes, ready: () => host.ready, usable: () => host.usable, reconnect: () => host.reconnect, execute }, calls, usable: true, ready: true, reconnect: undefined };
+  const host: FakeHost = { attach: { asker, executes, templateVars, ready: () => host.ready, usable: () => host.usable, reconnect: () => host.reconnect, execute }, calls, usable: true, ready: true, reconnect: undefined };
   return host;
 }
 
@@ -181,6 +181,15 @@ describe('EndpointRelay', () => {
     expect(older.calls).toEqual([]);
     expect(relay.connected('x')).toBe(false);
     expect(relay.needsUpdate('x')).toBe(true);
+    expect(relay.templateVarsNeedUpdate('x')).toBe(false);
+  });
+
+  it('says a connected host whose daemon predates chat template variables needs an update for them alone', () => {
+    const { relay } = relayOf();
+    relay.attached(fakeHost(ASKER_X, true, false).attach);
+    expect(relay.connected('x')).toBe(true);
+    expect(relay.needsUpdate('x')).toBe(false);
+    expect(relay.templateVarsNeedUpdate('x')).toBe(true);
   });
 
   it('keeps a host connected through a heartbeat blip shorter than the grace, turns it once past the grace and once on the resume, and refuses an open during the blip at once', async () => {

@@ -19,7 +19,7 @@ const UTF8_OUTPUT_PREFIX = 'try { [Console]::OutputEncoding=[System.Text.Encodin
 
 /**
  * Windows PowerShell 5.1 turns redirected native stderr into error records and sets $? to false, so a native command that
- * exited 0 exits 1 (pi #8842). pi-coding-agent 1.8.0 `dist/core/tools/powershell.js:11`, which its package does not export.
+ * exited 0 exits 1 (pi #8842). pi-coding-agent 1.10.0 `dist/core/tools/powershell.js:11`, which its package does not export.
  */
 const WINDOWS_POWERSHELL_EXIT_SUFFIX = '\n;\nif ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and ("$($Error[0].FullyQualifiedErrorId)" -like "NativeCommandError*")) { exit 0 }\nexit 1';
 

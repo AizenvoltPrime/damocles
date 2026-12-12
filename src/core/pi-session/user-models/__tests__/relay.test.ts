@@ -116,6 +116,52 @@ describe('buildClientModelsSource', () => {
     }
   });
 
+  it('relays a chat template variable only as a direct value under a compat\'s chatTemplateKwargs or chatTemplateArgs', () => {
+    const vars = { enable_thinking: { $var: 'thinking.enabled' }, reasoning_effort: { $var: 'thinking.effort', omitWhenOff: true } };
+    const at = (baseUrl: string, model: Record<string, unknown>) => ({ baseUrl, api: 'openai-completions', models: [{ id: 'm', ...model }] });
+    const source = buildClientModelsSource(applied({
+      kwargs: at('https://a.example.com', { compat: { thinkingFormat: 'chat-template', chatTemplateKwargs: { ...vars, preserve_thinking: true } } }),
+      args: { ...at('https://b.example.com', {}), compat: { chatTemplateArgs: { budget: { $var: 'thinking.budget' } } } },
+      othervar: at('https://c.example.com', { compat: { chatTemplateKwargs: { x: { $var: 'env.HOME' } } } }),
+      extrakey: at('https://d.example.com', { compat: { chatTemplateKwargs: { x: { $var: 'thinking.enabled', $default: true } } } }),
+      notboolean: at('https://e.example.com', { compat: { chatTemplateKwargs: { x: { $var: 'thinking.enabled', omitWhenOff: 'yes' } } } }),
+      nested: at('https://f.example.com', { compat: { chatTemplateKwargs: { x: { y: { $var: 'thinking.enabled' } } } } }),
+      othercompat: at('https://g.example.com', { compat: { openRouterRouting: { x: { $var: 'thinking.enabled' } } } }),
+      sampling: at('https://h.example.com', { samplingParams: { chatTemplateKwargs: { x: { $var: 'thinking.enabled' } } } }),
+    }), SOURCE_INPUTS);
+    expect(source.definitions.map((d) => d.id).sort()).toEqual(['args', 'kwargs']);
+    expect(source.definitions.find((d) => d.id === 'kwargs')!.models[0]!.compat).toEqual({ thinkingFormat: 'chat-template', chatTemplateKwargs: { ...vars, preserve_thinking: true } });
+    expect(source.definitions.find((d) => d.id === 'args')!.models[0]!.compat).toEqual({ chatTemplateArgs: { budget: { $var: 'thinking.budget' } } });
+  });
+
+  // the slot is counted from the model, so a compat.chatTemplateKwargs path ending at any other depth holds no variable
+  it('relays a chat template variable only under a model\'s own compat, never under another field or deeper', () => {
+    const kwargs = { x: { $var: 'thinking.enabled' } };
+    const at = (baseUrl: string, model: Record<string, unknown>) => ({ baseUrl, api: 'openai-completions', models: [{ id: 'm', ...model }] });
+    const source = buildClientModelsSource(applied({
+      own: at('https://a.example.com', { compat: { chatTemplateKwargs: kwargs } }),
+      sampling: at('https://b.example.com', { samplingParams: { compat: { chatTemplateKwargs: kwargs } } }),
+      deeper: at('https://c.example.com', { compat: { foo: { compat: { chatTemplateKwargs: kwargs } } } }),
+      inkwarg: at('https://d.example.com', { compat: { chatTemplateKwargs: { compat: { chatTemplateKwargs: kwargs } } } }),
+    }), SOURCE_INPUTS);
+    expect(source.definitions.map((d) => d.id)).toEqual(['own']);
+  });
+
+  it('relays a chat template variable in a built-in entry\'s extra model and model change, and no entry holding one elsewhere', () => {
+    const kwargs = { x: { $var: 'thinking.enabled' } };
+    const entries = (entry: Record<string, unknown>) => buildClientModelsSource(applied({ openai: entry }), SOURCE_INPUTS).builtinEntries;
+    const kept = { models: [{ id: 'gpt-x', compat: { chatTemplateKwargs: kwargs } }], modelOverrides: { 'gpt-5': { compat: { chatTemplateArgs: { budget: { $var: 'thinking.budget' } } } } } };
+    expect(entries(kept)).toEqual([expect.objectContaining({ provider: 'openai', ...kept })]);
+    for (const bad of [
+      { samplingParams: { compat: { chatTemplateKwargs: kwargs } } },
+      { compat: { foo: { compat: { chatTemplateKwargs: kwargs } } } },
+      { compat: { chatTemplateKwargs: { compat: { chatTemplateKwargs: kwargs } } } },
+    ]) {
+      expect(entries({ models: [{ id: 'gpt-x', ...bad }] }), JSON.stringify(bad)).toEqual([]);
+      expect(entries({ modelOverrides: { 'gpt-5': bad } }), JSON.stringify(bad)).toEqual([]);
+    }
+  });
+
   it('relays no base URL with a user name, password or query, no other scheme, and no definition of more than 16 headers', () => {
     const headers = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`X-H${i}`, 'v']));
     const source = buildClientModelsSource(applied({
@@ -158,6 +204,19 @@ describe('buildClientModelsSource', () => {
     const b = buildClientModelsSource(applied({ lab: { models: [{ contextWindow: 1, id: 'm' }], baseUrl: 'https://x.example.com', api: 'openai-completions' } }), SOURCE_INPUTS);
     expect(a.definitions[0]!.digest).toBe(b.definitions[0]!.digest);
     expect(canonicalJson({ b: 1, a: [{ d: 2, c: 3 }] })).toBe('{"a":[{"c":3,"d":2}],"b":1}');
+  });
+
+  it('relays a router\'s model kinds outside the digest, for the models that cross, each preset name as relayed text, and none of a stale entry', () => {
+    const lab = { api: 'openai-completions', baseUrl: 'http://127.0.0.1:8080/v1', models: [{ id: 'gemma' }, { id: 'g/gemma:Q8_0' }, { id: 'odd' }] };
+    const entry = (routerKinds?: Record<string, unknown>) => ({ location: { kind: 'direct' }, baseUrlAtWrite: 'http://127.0.0.1:8080/v1', preset: 'llamacpp', router: 'llama.cpp', secretHeaderNames: [], keyless: true, toolCalling: {}, ...(routerKinds ? { routerKinds } : {}) }) as never;
+    const kinds = { gemma: { type: 'preset' }, 'g/gemma:Q8_0': { type: 'preset-repo', preset: 'gemma' }, odd: { type: 'preset-draft', preset: '$x' }, gone: { type: 'cache' } };
+    const [kinded] = buildClientModelsSource(applied({ lab }, { providers: { lab: entry(kinds) } }), SOURCE_INPUTS).definitions;
+    expect(kinded!.routerKinds).toEqual({ gemma: { type: 'preset' }, 'g/gemma:Q8_0': { type: 'preset-repo', preset: 'gemma' } });
+    const [plain] = buildClientModelsSource(applied({ lab }, { providers: { lab: entry() } }), SOURCE_INPUTS).definitions;
+    expect(plain).not.toHaveProperty('routerKinds');
+    expect(kinded!.digest).toBe(plain!.digest);
+    const [stale] = buildClientModelsSource(applied({ lab }, { providers: { lab: entry(kinds) } }, ['lab']), SOURCE_INPUTS).definitions;
+    expect(stale).not.toHaveProperty('routerKinds');
   });
 });
 
@@ -297,6 +356,20 @@ describe('RelayRegistrar', () => {
     expect(changed).toHaveBeenCalledTimes(1);
     attach('client-b', models([definition('other'), definition('lab'), definition('openai', { route: 'relay', builtinBaseUrl: 'http://127.0.0.1:4000/v1', models: [] })]));
     expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  it('registers nothing anew when only a router\'s model kinds change, and tells the model lists, which show them', () => {
+    const { runtime, attach, changed, registrationChanged } = setUp();
+    attach('client-a', models([definition('lab')]));
+    changed.mockClear();
+    registrationChanged.mockClear();
+    attach('client-a', models([definition('lab', { routerKinds: { m1: { type: 'cache' } } })]));
+    expect(changed).toHaveBeenCalledTimes(1);
+    attach('client-a', models([definition('lab', { routerKinds: { m1: { type: 'cache' } } })]));
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(runtime.registerProvider.mock.calls.filter(([id]) => id === 'lab')).toHaveLength(1);
+    expect(runtime.unregisterProvider).not.toHaveBeenCalled();
+    expect(registrationChanged).not.toHaveBeenCalled();
   });
 
   it('registers one definition per id once, and merges a compatible second client into it, counted per client', () => {
@@ -989,6 +1062,20 @@ describe('relayedModelInfos', () => {
     expect(plain!.reach).toBeUndefined();
   });
 
+  it('gives each model the router kind its device relays, run or not, its preset name escaped, and none to a model without one', () => {
+    const routerKinds = { m1: { type: 'preset-repo' as const, preset: 'g\u0007' }, m2: { type: 'cache' as const } };
+    const kinded = (id: string) => definition(id, { models: [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }], routerKinds });
+    const listed = infos([kinded('lab'), kinded('far')], { far: { reason: 'endpoint-host-offline' } });
+    expect(listed.map((model) => [model.value, model.routerKind, model.unavailable?.reason])).toEqual([
+      ['lab/m1', { type: 'preset-repo', preset: 'g\\u0007' }, undefined],
+      ['lab/m2', { type: 'cache' }, undefined],
+      ['lab/m3', undefined, undefined],
+      ['far/m1', { type: 'preset-repo', preset: 'g\\u0007' }, 'endpoint-host-offline'],
+      ['far/m2', { type: 'cache' }, 'endpoint-host-offline'],
+      ['far/m3', undefined, 'endpoint-host-offline'],
+    ]);
+  });
+
   it('marks route-unsupported-api with the API\'s name, an away endpoint host with its name and id, and a relay route of a gone client device-offline', () => {
     const [gemini, nas] = infos(
       [definition('gemini', { route: 'relay', api: 'google-generative-ai' }), definition('nas', { route: 'relay', endpointHost: { id: 'h2', name: 'nas-box', connected: false } })],
@@ -1093,5 +1180,32 @@ describe('remoteChatModelsState', () => {
     expect(old.chat).toMatchObject({ host: 'gpu-2' });
     expect(old.providers[1]!.reason).toMatchObject({ reason: 'needs-update', detail: { host: 'gpu-2' } });
     expect(old.providers[1]!.reason?.detail.hostId).toBeUndefined();
+  });
+
+  it('says a definition holding a chat template variable needs an update on a host whose daemon predates them, and only that one', () => {
+    const base = {
+      providers: [{ id: 'llama', name: 'Llama', location: { kind: 'direct' } } as never, { id: 'lab', name: 'Lab', location: { kind: 'direct' } } as never],
+      builtins: [], chatApis: [], reservedIds: [], piProviders: [], extensionProviders: [], scope: 'thisComputer', locations: { hosts: [] },
+    } as unknown as Parameters<typeof remoteChatModelsState>[0];
+    const hosts = [{ id: 'h1', name: 'gpu-box', connected: true, templateVarsNeedUpdate: true as const }];
+    const state = remoteChatModelsState(base, { hostId: 'h1', sharedLoopback: false }, { definitions: {}, builtins: {} }, hosts, 'laptop', new Set(['llama', 'lab']), new Set(['llama']));
+    expect(state.providers[0]!.reason).toMatchObject({ reason: 'needs-update', detail: { host: 'gpu-box' }, text: { message: 'Needs a newer Damocles on {0}', args: ['gpu-box'] } });
+    expect(state.providers[1]!.reason).toBeUndefined();
+    const current = remoteChatModelsState(base, { hostId: 'h1', sharedLoopback: false }, { definitions: {}, builtins: {} }, [{ id: 'h1', name: 'gpu-box', connected: true }], 'laptop', new Set(['llama', 'lab']), new Set(['llama']));
+    expect(current.providers[0]!.reason).toBeUndefined();
+  });
+
+  it('says a built-in entry holding a chat template variable needs an update on a host whose daemon predates them, in place of Add to <host>', () => {
+    const base = {
+      providers: [],
+      builtins: [{ provider: 'openai' } as never, { provider: 'anthropic' } as never], chatApis: [], reservedIds: [], piProviders: [], extensionProviders: [], scope: 'thisComputer', locations: { hosts: [] },
+    } as unknown as Parameters<typeof remoteChatModelsState>[0];
+    const verdicts = { definitions: {}, builtins: { openai: 'add-to-host' as const, anthropic: 'add-to-host' as const } };
+    const old = [{ id: 'h1', name: 'gpu-box', connected: true, templateVarsNeedUpdate: true as const }];
+    const state = remoteChatModelsState(base, { hostId: 'h1', sharedLoopback: false }, verdicts, old, 'laptop', new Set(), new Set(['openai']));
+    expect(state.builtins[0]!.hostReason).toEqual({ reason: 'needs-update', host: 'gpu-box', text: { message: 'Needs a newer Damocles on {0}', args: ['gpu-box'] }, action: { message: 'Update' } });
+    expect(state.builtins[1]!.hostReason).toMatchObject({ reason: 'add-to-host' });
+    const current = remoteChatModelsState(base, { hostId: 'h1', sharedLoopback: false }, verdicts, [{ id: 'h1', name: 'gpu-box', connected: true }], 'laptop', new Set(), new Set(['openai']));
+    expect(current.builtins[0]!.hostReason).toMatchObject({ reason: 'add-to-host' });
   });
 });

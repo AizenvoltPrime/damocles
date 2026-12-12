@@ -33,7 +33,7 @@ import type { Disposable } from '../../platform/disposable';
 import type { InputBoxOptions } from '../../platform/dialog-service';
 import type { PanelOptions } from '../../platform/window-service';
 import type { ChatPermissions, CoreRequests, PanelCreate, SettingsViewRemoteChat } from '../core-protocol';
-import { CLIENT_MODELS_FEATURE } from '../../shared/remote-user';
+import { CLIENT_MODELS_FEATURE, modelsFeaturesCurrent } from '../../shared/remote-user';
 import type { HostActionResult } from '../../shared/connect-failure';
 import { NO_MODAL_LAYERS } from '../../shared/damocles-bridge';
 import type { RelayView } from './core-services/host-services';
@@ -3449,7 +3449,7 @@ class DesktopApp {
     const hostId = this.savedHostRecord(authority)?.id;
     // the held connection, so a heartbeat blip does not drop needs-update; the page applies the grace to the rest
     const held = this.authorities?.heldConnection(authority);
-    const needsUpdate = held !== undefined && !held.features.includes(CLIENT_MODELS_FEATURE);
+    const needsUpdate = held !== undefined && !modelsFeaturesCurrent(held.features);
     return {
       host: { authority, name: this.hostName(authority), ...(color !== undefined ? { color } : {}), ...(hostId !== undefined ? { hostId } : {}), ...this.settingsHostConnection(authority, hostId), ...(needsUpdate ? { needsUpdate } : {}) },
       ...(projectFile !== undefined ? { projectFile } : {}),
@@ -3518,13 +3518,13 @@ class DesktopApp {
     });
   }
 
-  // Update in a remote chat's settings: Switch now of the host's pending switch, so a daemon that predates userModels is
+  // Update in a remote chat's settings: Switch now of the host's pending switch, so a daemon that predates a user models feature is
   // replaced only where the update flow would replace it, never one other devices keep or one newer than this app.
   private async updateSettingsHost(authority: string): Promise<OverlayUpdateHostResult> {
     const host = this.hostName(authority);
     const connection = this.authorities?.connection(authority);
     if (!connection) return { outcome: 'failed', error: l('{0} is not connected.', host) };
-    if (connection.features.includes(CLIENT_MODELS_FEATURE)) return { outcome: 'current' };
+    if (modelsFeaturesCurrent(connection.features)) return { outcome: 'current' };
     const pending = this.pendingSwitches.get(authority);
     if (pending === undefined) {
       return { outcome: 'failed', error: this.olderInUse.has(connection) ? l('{0} keeps its Damocles server while other devices use it, so this app cannot switch it now.', host) : l('{0} runs a Damocles server this app does not replace.', host) };
@@ -11156,6 +11156,7 @@ class DesktopApp {
       name: record.name,
       connected: this.endpointRelay?.connected(record.id) === true,
       ...(this.endpointRelay?.needsUpdate(record.id) === true ? { needsUpdate: true as const } : {}),
+      ...(this.endpointRelay?.templateVarsNeedUpdate(record.id) === true ? { templateVarsNeedUpdate: true as const } : {}),
     })) ?? [];
     const sent = JSON.stringify(hosts);
     if (this.sentModelHosts.get(client) === sent) return Promise.resolve();

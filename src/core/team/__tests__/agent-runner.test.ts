@@ -1102,7 +1102,7 @@ describe('AgentRunner tool count', () => {
     type: 'tool_execution_end', toolCallId: id, toolName: 'read', result: { content: [{ type: 'text', text }], details: {} }, isError,
   });
 
-  // pi emits `tool_execution_start` (agent-loop.js:384, :417 in pi-agent-core 1.8.0) before `beforeToolCall`, where the gate blocks a call (:499).
+  // pi emits `tool_execution_start` (agent-loop.js:384, :417 in pi-agent-core 1.10.0) before `beforeToolCall`, where the gate blocks a call (:499).
   it('counts each call as pi starts it, a blocked call included', async () => {
     const messages: ExtensionToWebviewMessage[] = [];
     const counts: Array<[string, number]> = [];
@@ -1184,7 +1184,7 @@ describe('AgentRunner tool count', () => {
 type ProgressMessage = Extract<ExtensionToWebviewMessage, { type: 'teamAgentToolProgress' }>;
 
 /**
- * A pi partial tool result, shaped exactly as `pi/packages/coding-agent/src/core/tools/bash.ts:327`
+ * A pi partial tool result, shaped exactly as `tools/bash.js:213-219` in pi-coding-agent 1.10.0
  * emits it: `details` is always present and `truncation` is set to `undefined`, not omitted, when the
  * output is not truncated. Never change this to omit `details` without re-reading that emitter.
  */
@@ -1441,7 +1441,7 @@ async function withStopHook(body: (hook: StopHook, fake: FakeSession) => Promise
 
 /**
  * A completed assistant message carrying one tool call per name, each paired with the successful result
- * pi builds for it (`createToolResultMessage`, `agent-loop.js:656-670` in pi-agent-core 1.8.0, keys the result to the call id and carries `isError`).
+ * pi builds for it (`createToolResultMessage`, `agent-loop.js:656-670` in pi-agent-core 1.10.0, keys the result to the call id and carries `isError`).
  */
 function turnWith(...names: string[]): AgentTurnContext {
   return {
@@ -1461,7 +1461,7 @@ describe('AgentRunner terminal-tool turn stop', () => {
 
   it('does not stop the turn while the session has a queued message', async () => {
     // pi polls its steering queue only after this check, so stopping here would make it end the loop and
-    // start another for the message (`agent-session.js:1617-1651` in pi 1.8.0): an extra request.
+    // start another for the message (`agent-session.js:1638-1672` in pi 1.10.0): an extra request.
     await withStopHook(async (hook, fake) => {
       fake.queueSteer('[Message from Lead]: one more thing');
       expect(await hook(turnWith('team_standby'))).toBe(false);
@@ -2176,6 +2176,104 @@ describe('AgentRunner image steers', () => {
   });
 });
 
+/** Resolves with pi's verdict on the prompt of `text` once the runner heard it, and whether pi had committed the prompt by then. */
+function verdictOn(fake: FakeSession, text: string): Promise<{ disposition: string; committed: boolean }> {
+  return new Promise((resolve) => {
+    const prompt = fake.prompt.bind(fake);
+    fake.prompt = (t, options) => {
+      const report = options?.preflightResult;
+      if (t !== text || !report) return prompt(t, options);
+      return prompt(t, {
+        ...options,
+        preflightResult: (disposition) => {
+          report(disposition);
+          resolve({ disposition, committed: persistedUserTexts(fake).includes(text) });
+        },
+      });
+    };
+  });
+}
+
+describe('AgentRunner images of messages pi will not deliver from its queue', () => {
+  const image: ImageBlock = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } };
+  const note = 'use this layout';
+
+  function member(fake: FakeSession, config: Partial<AgentRunConfig> = {}): {
+    sink: ReturnType<typeof noteSink>; taker: ReturnType<typeof undeliveredTaker>; abort: AbortController; run: Promise<unknown>;
+  } {
+    const sink = noteSink();
+    const taker = undeliveredTaker();
+    const abort = new AbortController();
+    const run = new AgentRunner().startAgent(baseConfig({
+      createSession: async () => fake as never,
+      abortSignal: abort.signal,
+      keepAlive: () => false,
+      bindNoteDelivery: sink.bind,
+      bindTakeUndelivered: taker.bind,
+      ...config,
+    }));
+    return { sink, taker, abort, run };
+  }
+
+  it('keeps no images of a follow-up pi delivered before it reported it queued for a later copy of its text', async () => {
+    const openCalls: Array<() => void> = [];
+    const fake = new FakeSession({
+      onModelCall: (call, s) => {
+        if (call.index === 0) void s.endTurn();
+        else openCalls.push(() => void s.endTurn());
+      },
+    });
+    let parked!: () => void;
+    const idle = new Promise<void>((resolve) => { parked = resolve; });
+    const m = member(fake, { keepAlive: () => true, onTurnEnd: () => parked() });
+    await idle;
+    // A run a user's pi extension opens while pi's input handlers hold the note, so pi queues the note into it.
+    const input = holdInput(fake, note);
+    const verdict = verdictOn(fake, note);
+    expect(m.sink.deliver(note, [image])).toBe(true);
+    await input.entered;
+    void fake.prompt('extension prompt');
+    await fake.whenModelCalled(2);
+    let enterQueue!: () => void;
+    let releaseQueue!: () => void;
+    const queueEntered = new Promise<void>((resolve) => { enterQueue = resolve; });
+    const queueReleased = new Promise<void>((resolve) => { releaseQueue = resolve; });
+    fake.whileQueueing = async () => {
+      fake.whileQueueing = null;
+      enterQueue();
+      await queueReleased;
+    };
+    input.release();
+    await queueEntered;
+    // The extension's run delivers the note at its turn end, before pi reports it queued.
+    openCalls.shift()!();
+    await fake.whenModelCalled(3);
+    releaseQueue();
+
+    expect(await verdict).toEqual({ disposition: 'queued', committed: true });
+    fake.queueSteer(note);
+    expect(m.taker.take()).toEqual([{ text: note, echoed: true }]);
+    m.abort.abort();
+    await m.run;
+  });
+
+  it('lists a steer an input handler handled neither as undelivered nor for a later copy of its text', async () => {
+    const fake = heldOpening({ end: null });
+    fake.inputHandler = async (text) => (text === note ? 'handled' : undefined);
+    const m = member(fake);
+    await fake.whenModelCalled(1);
+    const verdict = verdictOn(fake, note);
+    expect(m.sink.deliver(note, [image])).toBe(true);
+
+    expect(await verdict).toEqual({ disposition: 'handled', committed: false });
+    expect(m.taker.peek()).toEqual([]);
+    fake.queueSteer(note);
+    expect(m.taker.take()).toEqual([{ text: note, echoed: true }]);
+    m.abort.abort();
+    await m.run;
+  });
+});
+
 /** A call that streams `text` and answers with it, from its `message_start` to its `message_end` (`agent-loop.js:292-325`). */
 function emitAnsweredCall(s: FakeSession, text: string): void {
   s.emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
@@ -2476,7 +2574,7 @@ describe('AgentRunner reloaded transcript of a failed call', () => {
 
   // A pi 1.5.2 run: pi finalized the call it was running, started none after it, drained steers and made the next request
   // under the aborted signal, whose
-  // setup rejects it, so it ends on an aborted stop (`model-runtime.js:529-532` in pi-coding-agent 1.8.0, pi-ai
+  // setup rejects it, so it ends on an aborted stop (`model-runtime.js:533-536` in pi-coding-agent 1.10.0, pi-ai
   // `lazy.js:57-65`).
   it('re-seals a batch an abort cut short with its skipped calls stopped, the blocks its reload builds', async () => {
     const call = (id: string) => ({ type: 'toolCall', id, name: 'read', arguments: { path: `/${id}.ts` } });
@@ -2515,9 +2613,9 @@ describe('AgentRunner reloaded transcript of a failed call', () => {
     expect(JSON.stringify(sealed[1]!.content)).toBe(JSON.stringify(reloaded!.content));
   });
 
-  // The nested extension records a call the abort settled at the gate (agent-loop.js:506-510 in pi-agent-core 1.8.0)
+  // The nested extension records a call the abort settled at the gate (agent-loop.js:506-510 in pi-agent-core 1.10.0)
   // and pi emits the entry inside the extension pass, before listeners get that call's tool_execution_end
-  // (agent-session.js:828, :2919-2924 in pi 1.8.0).
+  // (agent-session.js:828, :2940-2945 in pi 1.10.0).
   it('re-seals a call the turn-stopped record names as stopped, sends no result for it, and matches its reload', async () => {
     const call = (id: string) => ({ type: 'toolCall', id, name: 'bash', arguments: { command: `run ${id}` } });
     const batch = { role: 'assistant', content: [call('tc-gated'), call('tc-skipped')], stopReason: 'toolUse' };
@@ -2607,10 +2705,10 @@ describe('AgentRunner reloaded transcript of a failed call', () => {
 });
 
 /**
- * A team cancel while a member runs a tool, in pi 1.8.0's order, on a provider that reports the abort as an error: the
+ * A team cancel while a member runs a tool, in pi 1.10.0's order, on a provider that reports the abort as an error: the
  * runner's abort listener aborts the session, pi records the killed call with its `durationMs` (`agent-loop.js:584-592`
- * in pi-agent-core 1.8.0), and the loop's next request, made under the aborted signal (`:146`), ends on an error stop
- * (pi-ai's own rejected setup ends aborted, `lazy.js:57-65` in pi-ai 1.8.0). The nested extension names its entry at its
+ * in pi-agent-core 1.10.0), and the loop's next request, made under the aborted signal (`:146`), ends on an error stop
+ * (pi-ai's own rejected setup ends aborted, `lazy.js:57-65` in pi-ai 1.10.0). The nested extension names its entry at its
  * `turn_end` boundary (`registerWindDownErrorRecord`), which pi commits before the listeners get that `turn_end`
  * (`agent-session.js:586`, `:707-712`).
  */

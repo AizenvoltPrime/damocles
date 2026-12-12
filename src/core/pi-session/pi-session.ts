@@ -405,7 +405,7 @@ interface QueuedInput {
   design?: HeldDesignPrompt;
   /** pi's steering queue holds it, so its delivery is its own. */
   steered?: boolean;
-  /** pi delivered it, which can come before its `prompt()` reports `queued` (agent-session.js:1810-1816 in pi-coding-agent 1.8.0). */
+  /** pi delivered it, which can come before its `prompt()` reports `queued` (agent-session.js:1831-1837 in pi-coding-agent 1.10.0). */
   delivered?: boolean;
 }
 
@@ -1309,9 +1309,9 @@ export class PiSession implements ChatSession {
       // factory runs before `setMcpServers`, a frozen list would permanently exclude later-registered
       // mcp__ tools (the first-connect bug). Omitting it admits every non-excluded tool into the registry;
       // the active set is governed by `applyActiveToolsForMode`. `excludeTools` still drops pi's `edit`.
-      // Given no model, pi picks one itself (sdk.js:87-118 in pi-coding-agent 1.8.0), so it always gets the chat's.
+      // Given no model, pi picks one itself (sdk.js:87-118 in pi-coding-agent 1.10.0), so it always gets the chat's.
       const model = built ? built.model ?? this.shownPiModel(built.value) : this.desiredModel ?? this.shownPiModel(this.modelValue);
-      // pi runs the given model as it is and the given level clamped to it (sdk.js:87, :121-144 and :252-257 in pi-coding-agent 1.8.0).
+      // pi runs the given model as it is and the given level clamped to it (sdk.js:87, :121-144 and :252-257 in pi-coding-agent 1.10.0).
       const result = await pi.createAgentSessionFromServices({
         services: shared,
         sessionManager,
@@ -1397,7 +1397,7 @@ export class PiSession implements ChatSession {
     this.runtime.setBeforeSessionInvalidate(() => {
       this.unsubscribe?.();
       this.unsubscribe = null;
-      // pi disposes this session right after the hook (agent-session-runtime.js:130-131 in pi-coding-agent 1.8.0).
+      // pi disposes this session right after the hook (agent-session-runtime.js:130-131 in pi-coding-agent 1.10.0).
       this.tornDown.add(runtime.session);
     });
     // A rebind that throws rejects pi's replacement, whose caller then releases the runtime (`releaseIfTornDown`).
@@ -1501,7 +1501,7 @@ export class PiSession implements ChatSession {
     return session !== undefined && run?.session === session ? run : null;
   }
 
-  /** pi defers a prompt made while it runs a run's `agent_settled` handlers and returns at once (agent-session.js:1719-1721), and `waitForIdle()` no longer waits then (:757, :2124-2126). */
+  /** pi defers a prompt made while it runs a run's `agent_settled` handlers and returns at once (agent-session.js:1740-1742 in pi-coding-agent 1.10.0), and `waitForIdle()` no longer waits then (agent-session.js:757, :2145-2147). */
   private piSettling(session: AgentSession, signal?: AbortSignal): Promise<void> | null {
     return this.runOf(session)?.untilSettled(signal) ?? null;
   }
@@ -2346,7 +2346,7 @@ export class PiSession implements ChatSession {
       }
       hookContext = verdict?.additionalContext;
     }
-    // A run that streamed at the settle wait above can reach its `agent_settled` handlers while the steps since awaited, and pi defers a prompt made then (agent-session.js:1719-1721).
+    // A run that streamed at the settle wait above can reach its `agent_settled` handlers while the steps since awaited, and pi defers a prompt made then (agent-session.js:1740-1742 in pi-coding-agent 1.10.0).
     for (let settling = this.piSettling(session, outgoing.signal); settling; settling = this.piSettling(session, outgoing.signal)) await settling;
     if (this.sendOvertaken(outgoing, session)) return withdrawnAfterTurnBegan();
 
@@ -2491,7 +2491,7 @@ export class PiSession implements ChatSession {
     return this.runtime?.session.resourceLoader.getPrompts().prompts.some((prompt) => prompt.name === name) ?? false;
   }
 
-  /** pi opened a run on `session` and dropped the restored names that did not register (agent-session.js:1531-1533), so this panel drops them too. */
+  /** pi opened a run on `session` and dropped the restored names that did not register (agent-session.js:1552-1554 in pi-coding-agent 1.10.0), so this panel drops them too. */
   private runStarted(session: AgentSession): void {
     if (this.runtime?.session !== session) return;
     this.pendingRestoredTools.clear();
@@ -2583,7 +2583,7 @@ export class PiSession implements ChatSession {
       .catch((err) => log("[PiSession] queueing UserPromptSubmit context failed: %O", err));
   }
 
-  /** `queueHookContext` for the prompt a run opens with, from its `started`: the run's first drain takes it (agent-loop.js:90 in pi-agent-core 1.8.0). */
+  /** `queueHookContext` for the prompt a run opens with, from its `started`: the run's first drain takes it (agent-loop.js:90 in pi-agent-core 1.10.0). */
   private steerRunStartContext(session: AgentSession, context: string | undefined): void {
     if (!context) return;
     this.queueHookContext(session, context, "steer");
@@ -3658,7 +3658,7 @@ export class PiSession implements ChatSession {
       }
       if (this.abortPromise) await this.abortPromise;
       const waitedOn = this.runtime?.session;
-      // pi's `compact()` aborts and waits for idle first, which returns at once while it settles a run (agent-session.js:2366, :2124-2126).
+      // pi's `compact()` aborts and waits for idle first, which returns at once while it settles a run (agent-session.js:2387, :2145-2147 in pi-coding-agent 1.10.0).
       const settling = waitedOn ? this.piSettling(waitedOn, beforePi.signal) : null;
       if (settling) await settling;
       if (beforePi.signal.aborted) {
@@ -3666,7 +3666,7 @@ export class PiSession implements ChatSession {
         if (waitedOn && this.runtime?.session === waitedOn) this.emit({ type: "compactionAborted", trigger: "manual", willRetry: false, timestamp: Date.now() });
         return;
       }
-      // pi's `compact()` aborts the run it finds open (agent-session.js:2366), one no send opened included.
+      // pi's `compact()` aborts the run it finds open (agent-session.js:2387 in pi-coding-agent 1.10.0), one no send opened included.
       if (this.runOf(waitedOn)?.streaming) {
         this.emit({ type: "notification", message: l("Finish or stop the current turn before compacting."), notificationType: "warning" });
         return;
@@ -3706,7 +3706,7 @@ export class PiSession implements ChatSession {
       onAccepted?.();
       this.commitShownModel();
       const trimmed = instructions?.trim();
-      // From here a Stop aborts the compaction through pi (`abort()` runs `abortCompaction()`, agent-session.js:2117).
+      // From here a Stop aborts the compaction through pi (`abort()` runs `abortCompaction()`, agent-session.js:2138 in pi-coding-agent 1.10.0).
       this.compactionBeforePi = null;
       try {
         await this.pinned(() => session.compact(trimmed && trimmed.length > 0 ? trimmed : undefined));
@@ -4173,7 +4173,7 @@ export class PiSession implements ChatSession {
     this.releaseBrowserScopes();
   }
 
-  /** A replacement that rejected after pi tore `left` down (agent-session-runtime.js:121-146 in pi-coding-agent 1.8.0) left this chat no live session, so the runtime goes and the next start builds one. */
+  /** A replacement that rejected after pi tore `left` down (agent-session-runtime.js:121-146 in pi-coding-agent 1.10.0) left this chat no live session, so the runtime goes and the next start builds one. */
   private async releaseIfTornDown(runtime: AgentSessionRuntime, left: AgentSession): Promise<boolean> {
     if (this._disposed || this.runtime !== runtime || !this.tornDown.has(left)) return false;
     await this.releaseRuntime();
@@ -4203,7 +4203,7 @@ export class PiSession implements ChatSession {
     try {
       // The runtime owns the AgentSession it created via the factory and disposes it here; the
       // session was never registered with the folder runtime (createSession), so there is nothing to forget.
-      // A session pi already tore down got its `session_shutdown`; runtime.dispose only repeats that teardown (agent-session-runtime.js:121-132, :329-338 in pi-coding-agent 1.8.0).
+      // A session pi already tore down got its `session_shutdown`; runtime.dispose only repeats that teardown (agent-session-runtime.js:121-132, :329-338 in pi-coding-agent 1.10.0).
       if (this.runtime && !this.tornDown.has(this.runtime.session)) await this.runtime.dispose();
     } catch (err) {
       log("[PiSession] dispose failed: %O", err);
@@ -4611,7 +4611,7 @@ export class PiSession implements ChatSession {
 
   /**
    * On a daemon's core the tool switches read the pinned device's settings, so each run start applies the active set inside
-   * its pin, before pi declares the run's tools (agent-loop.js:49, pi-agent-core 1.8.0). Install before `pinRunStarts`.
+   * its pin, before pi declares the run's tools (agent-loop.js:49, pi-agent-core 1.10.0). Install before `pinRunStarts`.
    */
   private applyToolsAtRunStarts(session: AgentSession): void {
     if (!this.options.platform.remote) return;
@@ -5029,7 +5029,7 @@ export class PiSession implements ChatSession {
       // The switched-in session reads the current tool set on build, so a deferred reload is moot.
       this.mcpReloadPendingAfterTurn = false;
       if (target.cancelled) return RESUME_CANCELLED;
-      // pi opens a file that went missing after the lookup as a new conversation (session-manager.js:707-711 in pi-coding-agent 1.8.0).
+      // pi opens a file that went missing after the lookup as a new conversation (session-manager.js:707-711 in pi-coding-agent 1.10.0).
       return this.runtime?.session.sessionId === sessionId ? RESUME_SWITCHED : { kind: "failed", reason: l("its file was not found") };
     } finally {
       this.piReplacement = null;
@@ -5506,9 +5506,10 @@ export class PiSession implements ChatSession {
   }
 
   /**
-   * The first prompt of each session waits, up to `MCP_STARTUP_WAIT_MS`, for enabled servers that have
-   * Always-loaded tools and are still connecting, so those tools are declared in its first request.
-   * Other servers never hold a prompt. A tool whose server connects later is active from the next turn.
+   * The first prompt of each session waits, up to `MCP_STARTUP_WAIT_MS`, until the MCP client has loaded and
+   * no enabled server with Always-loaded tools is still connecting (`pendingDirectServers`), so those tools
+   * are declared in its first request and cached tools are on its ToolSearch menu. Other servers never hold
+   * a prompt. A tool whose server connects later is active from the next turn.
    * The folder's own tools-changed listener registers and activates the tools before this wait sees
    * the change, because it subscribed to the view first. `signal` is the waiting send's, which a Stop,
    * New chat, resume switch or disposal aborts. On a daemon's core the same wait first waits while the
@@ -5674,7 +5675,7 @@ export class PiSession implements ChatSession {
           this.refreshActiveTools();
           return;
         }
-        // pi 1.8.0 refuses a reload while a run streams or compacts (agent-session.js:3139-3144); a run can open at any
+        // pi refuses a reload while a run streams or compacts (agent-session.js:3160-3165 in pi-coding-agent 1.10.0); a run can open at any
         // await above, so this check and the call stay with no await between them.
         if (this.isSessionBusy(session, flushing)) {
           this.mcpReloadPendingAfterTurn = true;
@@ -5683,7 +5684,7 @@ export class PiSession implements ChatSession {
         try {
           await session.reload();
         } finally {
-          // pi's session reload re-reads the settings manager (agent-session.js:3153) before work that can still throw.
+          // pi's session reload re-reads the settings manager (agent-session.js:3174 in pi-coding-agent 1.10.0) before work that can still throw.
           this.reapplyPiSettings();
         }
         // pi's session reload reloads the folder's shared resource loader
@@ -6038,7 +6039,7 @@ export class PiSession implements ChatSession {
     // The boundary event carries no per-turn message list, so both predicates read the session
     // projection. `turnHasNonErrorExitPlanModeResult` scopes itself to the current turn; `lastAssistant`
     // does not need to, because every run reaching this boundary has appended an assistant message, a
-    // synthetic one even on hard failure (`agent.js:368-384` in pi-agent-core 1.8.0), so the last one is always this turn's.
+    // synthetic one even on hard failure (`agent.js:368-384` in pi-agent-core 1.10.0), so the last one is always this turn's.
     const messages = event.context.contextMessages;
     if (turnHasNonErrorExitPlanModeResult(messages)) return undefined;
     if (lastAssistant(messages)?.stopReason !== "stop") return undefined;
@@ -7517,9 +7518,8 @@ export class PiSession implements ChatSession {
    * bounded: enforcement fires at `message_end`, which pi emits BEFORE it executes the message's tool
    * calls, so those tools still run — including an `Agent`/`create_team` call that spawns agents this
    * `abortAll()` never saw. Auto-compaction does not add to that: pi reaches `prepareNextTurn` only at
-   * the top of the next inner-loop iteration (`@earendil-works/pi-agent-core@1.8.0`,
-   * `agent-loop.ts:194-198`), and a decider answering `{ action: 'end' }` returns from the loop at
-   * `:295-300` before it. So the bound is the tool calls of the message that tripped the limit and
+   * the top of the next inner-loop iteration (`agent-loop.js:97-101` in pi-agent-core 1.10.0), and a
+   * decider answering `{ action: 'end' }` returns from the loop at `:184-189` before it. So the bound is the tool calls of the message that tripped the limit and
    * nothing else.
    * And an in-flight TEAM keeps running to completion: unlike `beginAbort`, this
    * deliberately does not `cancelActiveTeam()` (product decision), so a team can exceed the limit without
@@ -7531,7 +7531,7 @@ export class PiSession implements ChatSession {
     this.subagentManager?.abortAll("budget");
     // A queued steer would force one more billed round trip past the limit: the loop itself ends the run
     // without polling, but `_runBeforeSettleBoundary` continues on `hasQueuedMessages()`
-    // (`agent-session.ts:2137` in pi 1.8.0) whatever the decider answered. `queueInput` and the cancel-note delivery
+    // (`agent-session.js:1685` in pi-coding-agent 1.10.0) whatever the decider answered. `queueInput` and the cancel-note delivery
     // refuse new ones from here on. Restoring a held note would let that continuation drain it and bill
     // past the limit, so its echo is corrected instead of honoured.
     this.withdrawQueue(
@@ -7759,7 +7759,7 @@ export class PiSession implements ChatSession {
    */
   private startDeliveryRun(session: AgentSession, message: DesignCustomMessage<unknown>): void {
     let started = false;
-    // pi drops the restored tools and runs the shown model only once it opened the run (agent-session.js:1530-1533).
+    // pi drops the restored tools and runs the shown model only once it opened the run (agent-session.js:1551-1554 in pi-coding-agent 1.10.0).
     const stopWatching = this.runOf(session)?.onChange((event) => {
       if (event.type !== "agent_start") return;
       started = true;

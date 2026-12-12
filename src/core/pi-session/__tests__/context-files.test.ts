@@ -11,8 +11,8 @@ import {
 } from '../context-files';
 
 /**
- * Copied by hand from pi `packages/coding-agent/src/core/resource-loader.ts:214-215`
- * (`loadContextFileFromDir`) at the pinned `@earendil-works/pi-coding-agent@1.8.0`. It is a literal, not an import,
+ * Copied by hand from `loadContextFileFromDir` (`resource-loader.js:129-130`) at the pinned
+ * `@earendil-works/pi-coding-agent@1.10.0`, which the version pin test below reads. It is a literal, not an import,
  * so a pi upgrade that changes the candidate order fails here instead of silently diverging.
  */
 const PI_CONTEXT_FILE_CANDIDATES = [
@@ -314,6 +314,24 @@ describe('context-files', () => {
         ancestorB,
       ]);
       expect(result.filter((e) => e.path === globalPath)).toHaveLength(1);
+    });
+
+    // pi keys its own dedupe by real path and Windows casing (`getResourcePathKey`, pi 1.10.0).
+    it('emits the global once when pi walked it in through a link onto ~/.damocles, or in other casing', () => {
+      fs.writeFileSync(path.join(damoclesDir, 'AGENTS.md'), 'global agents');
+      const linked = path.join(home, 'linked-home');
+      fs.symlinkSync(damoclesDir, linked, 'junction');
+      const recased = process.platform === 'win32' ? path.join(damoclesDir.toUpperCase(), 'agents.md') : path.join(linked, 'AGENTS.md');
+      const base = [
+        { path: path.join(linked, 'AGENTS.md'), content: 'linked copy' },
+        { path: recased, content: 'recased copy' },
+        ancestorA,
+      ];
+
+      expect(overrideGlobalContextFile(base, { agentDir, homeDir: home, trusted: true })).toEqual([
+        { path: path.join(damoclesDir, 'AGENTS.md'), content: 'global agents' },
+        ancestorA,
+      ]);
     });
 
     it('keeps a sibling path that merely shares a string prefix with agentDir', () => {

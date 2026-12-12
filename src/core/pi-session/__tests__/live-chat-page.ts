@@ -55,7 +55,7 @@ const FAILED_CALL_ENTRY = 'e-failed';
 
 // One turn: the prompt, an answer that calls a streaming shell tool and a read in parallel (the read ends first and fails, and
 // pi stores both results only once both ended), a failed call pi re-runs after a retry wait, then a second answer. pi ends the
-// failed call's run, starts the wait and only then takes the call out of model context (`_prepareRetry`, `agent-session.js:3245-3253`).
+// failed call's run, starts the wait and only then takes the call out of model context (`_prepareRetry`, `agent-session.js:3266-3274` in pi-coding-agent 1.10.0).
 export const TURN: unknown[] = [
   { type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } },
   { type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } },

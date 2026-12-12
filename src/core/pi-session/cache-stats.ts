@@ -1,4 +1,4 @@
-// Ported from pi-coding-agent `dist/core/cache-stats.js` @1.8.0, which does not export it; keep in sync
+// Ported from pi-coding-agent `dist/core/cache-stats.js` @1.10.0, which does not export it; keep in sync
 // on pi upgrades. Damocles ports only the live-notice path: `detectMiss`, `asPreviousRequest` and the
 // baseline walk of `scan` (compaction/branch_summary reset, `cache_warm` usage entry as the new
 // baseline, assistant message as the new baseline). Two intentional divergences a re-sync must keep:
@@ -93,8 +93,13 @@ function detectMiss(
 		missedTokens,
 		missedCost: missedTokens * Math.max(0, paidPerToken - readPerToken),
 		idleMs: Math.max(0, message.timestamp - prev.timestamp),
-		modelChanged: `${message.provider}/${message.model}` !== prev.modelKey,
+		modelChanged: servedModelKey(message) !== prev.modelKey,
 	};
+}
+
+/** The model that served the request, which a `cache_warm` entry records, so a configured id the provider serves under another spelling reads as no switch. */
+function servedModelKey(message: AssistantMessage): string {
+	return `${message.provider}/${message.responseModel ?? message.model}`;
 }
 
 function asPreviousRequest(message: AssistantMessage, reportedCache: boolean): PreviousRequest | undefined {
@@ -103,7 +108,7 @@ function asPreviousRequest(message: AssistantMessage, reportedCache: boolean): P
 	if (promptTokens <= 0) return undefined;
 	return {
 		promptTokens,
-		modelKey: `${message.provider}/${message.model}`,
+		modelKey: servedModelKey(message),
 		timestamp: message.timestamp,
 		reportedCache: reportedCache || usage.cacheRead + usage.cacheWrite > 0,
 	};

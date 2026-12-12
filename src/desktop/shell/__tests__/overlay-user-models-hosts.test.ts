@@ -114,6 +114,8 @@ const KIMI: BuiltinProviderModels = {
   credential: text('Kimi Code key'),
   hostReason: { reason: 'add-to-host', host: HOST, text: text('Not on {0} yet', HOST), action: text('Add to {0}', HOST) },
 };
+// the same extras, held back from gpu-box's daemon, which predates their chat template variables
+const WAITING_KIMI: BuiltinProviderModels = { ...KIMI, hostReason: { reason: 'needs-update', host: HOST, text: text('Needs a newer Damocles on {0}', HOST), action: text('Update') } };
 
 function state(providers: UserModelProvider[], over: Partial<UserModelsState> = {}): UserModelsState {
   return { providers, chatApis: [...FORM_APIS], reservedIds: [], builtins: [], piProviders: [], extensionProviders: [], scope: 'thisComputer', locations: { hosts: [{ id: 'h-gpu', name: HOST }] }, ...over };
@@ -661,6 +663,41 @@ describe("the User tab of a chat on gpu-box", () => {
     api.settingsAttached(2, scopes('user'), { authority: 'local', chat: 'chat-1' });
     await core(undefined, userTab({ builtins: [present] }));
     expect(id('host-add-done')!.textContent!.trim()).toBe('Added to gpu-box.');
+  });
+
+  it("says this computer's Kimi Code extras wait for gpu-box's update, and runs Update from the row as a provider row does", async () => {
+    await openOn('user', { ...ONLINE, needsUpdate: true });
+    await core(undefined, userTab({ builtins: [WAITING_KIMI] }));
+    const subrow = id('host-add-subrow')!;
+    expect(subrow.textContent).toContain('kimi-k3-preview');
+    expect(id('host-add-reason')!.textContent!.trim()).toBe('Needs a newer Damocles on gpu-box');
+    expect(id('host-add-button')).toBeNull();
+    vi.mocked(api.updateScopeHost).mockResolvedValueOnce({ ok: true, value: { outcome: 'failed', error: text('{0} did not stop its old server.', HOST) } });
+    const update = id('host-add-update')!;
+    expect(update.textContent!.trim()).toBe('Update');
+    expect(update.getAttribute('aria-label')).toBe('Update: gpu-box');
+    update.click();
+    await flushPromises();
+    expect(api.updateScopeHost).toHaveBeenCalledTimes(1);
+    expect(api.addToScopeHost).not.toHaveBeenCalled();
+    expect(id('host-add-error')!.textContent!.trim()).toBe('gpu-box did not stop its old server.');
+
+    // main started the update: every Update of the page is busy until the newer daemon answers
+    id('host-add-update')!.click();
+    await flushPromises();
+    expect(api.updateScopeHost).toHaveBeenCalledTimes(2);
+    expect(id('host-add-update')!.getAttribute('aria-disabled')).toBe('true');
+    expect(id('user-provider-update')!.getAttribute('aria-disabled')).toBe('true');
+    pushHost(ONLINE);
+    await flushPromises();
+    expect(id('host-add-update')!.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it("offers no Update on a built-in row for a host this computer has no saved record of", async () => {
+    await openOn('user', { connected: true, needsUpdate: true });
+    await core(undefined, userTab({ builtins: [WAITING_KIMI] }));
+    expect(id('host-add-reason')!.textContent!.trim()).toBe('Needs a newer Damocles on gpu-box');
+    expect(id('host-add-update')).toBeNull();
   });
 
   it("shows main's refusal of the add and offers it again", async () => {
