@@ -901,17 +901,22 @@ function defaultWordReadings(text: string, structure: ShellStructure, scan: Text
 /** Where the top-level command holding offset `at` of the parsed text starts; 0 where none holds it (a comment). */
 function commandStart(structure: ShellStructure, at: number): number {
   for (const segment of structure.unparsable ? [] : structure.segments) {
-    const spans = [
-      ...segment.offsets.map((offset, k): [number, number] => [offset, offset + segment.rawWords[k]!.length]),
-      ...segment.assignments.map(({ offset, name, append, raw }): [number, number] => [offset, offset + name.length + (append ? 2 : 1) + (raw?.length ?? 0)]),
-      ...segment.redirects.map(({ offset, raw }): [number, number] => [offset, offset + raw.length]),
-      ...segment.heredocs.map(({ offset, body }): [number, number] => [offset, offset + body.length]),
-    ];
+    const spans = segmentSpans(segment);
     if (spans.length === 0) continue;
     const start = Math.min(...spans.map(([from]) => from));
     if (start <= at && at < Math.max(...spans.map(([, to]) => to))) return start;
   }
   return 0;
+}
+
+/** Where a top-level segment's own text lies in the parsed text: its words, substitutions included, assignments, redirections and heredoc bodies. */
+function segmentSpans(segment: ShellSegment): Array<readonly [number, number]> {
+  return [
+    ...segment.offsets.map((offset, k) => [offset, offset + segment.rawWords[k]!.length] as const),
+    ...segment.assignments.map(({ offset, name, append, raw }) => [offset, offset + name.length + (append ? 2 : 1) + (raw?.length ?? 0)] as const),
+    ...segment.redirects.map(({ offset, raw }) => [offset, offset + raw.length] as const),
+    ...segment.heredocs.map(({ offset, body }) => [offset, offset + body.length] as const),
+  ];
 }
 
 /** `word` as an assignment's value, which bash gives the text the unquoted word gives: each blank or operator outside its quotes and expansions quoted. */
@@ -1756,8 +1761,9 @@ function declarationOptions(words: ReadonlyArray<string | undefined>): { readonl
 /**
  * Marks each variable bash text uses where no assignment of its own certainly ran first (`TextScan.inherits`): a plain
  * assignment, or one `export`, `declare`, `typeset` or `readonly` makes with only the options `declarationOptions` calls
- * plain, that runs exactly once in the text's own shell (`ShellSegment.unconditional`) and ends before the use. A prefix
- * assignment (`X=1 cmd`) sets only its command's environment. A variable something may set that the scan does not read as an
+ * plain, that runs exactly once in the text's own shell (`ShellSegment.unconditional`) and ends before the use, or a `for`
+ * header, which assigns its variable before each pass of its body (`bodyUses`). A prefix assignment (`X=1 cmd`) sets only
+ * its command's environment. A variable something may set that the scan does not read as an
  * assignment (`TextScan.computes`): a name a builtin sets, arithmetic, `${X:=...}`, a declaration option that changes the value,
  * and every variable where the text runs code the scan does not read, a computed command, or a builtin given a computed word.
  */
@@ -1860,17 +1866,30 @@ function markInheritedUses(command: string, structure: ShellStructure, scan: Tex
       });
     }
   }
+  const inBody = bodyUses(structure);
   for (const use of command.matchAll(VARIABLE_USE)) {
     const name = use[1] ?? use[2]!;
     // a shell a wrapper started may lack or hold any value the text's own shell inherited, but those bash reads its own way,
     // HOME among them only where a user switch, not a dropped variable, decides it
     if (anyName || (scan.inheritedUnknown && !BASH_UNREAD.test(name)) || (name === 'HOME' && scan.homeUnknown)) scan.computes(name);
     const end = assignedBy.get(name);
-    if (end === undefined || use.index < end) scan.inherits(name);
+    if ((end === undefined || use.index < end) && !inBody(name, use.index)) scan.inherits(name);
   }
   for (const name of computed) scan.computes(name);
   // the runtime reads these itself, so a text that may set any variable may set them, read or not
   if (anyName) for (const name of CONVERSION_SETTINGS) scan.computes(name);
+}
+
+/**
+ * Whether a use of `name` at offset `at` of the parsed text lies in a segment of the body of a `for` loop over `name`, whose
+ * header assigned it before that pass; its list and a redirection after `done`, which bash opens before the loop runs, lie
+ * outside the body. Only top-level segments' offsets are the text's own, so a loop inside `$( )` holds no use.
+ */
+function bodyUses(structure: ShellStructure): (name: string, at: number) => boolean {
+  const bodies = (structure.unparsable ? [] : structure.loops).flatMap(({ variable, start, end }) =>
+    variable === undefined ? [] : [{ variable, spans: structure.segments.slice(start, end).flatMap(segmentSpans) }],
+  );
+  return (name, at) => bodies.some(({ variable, spans }) => variable === name && spans.some(([from, to]) => from <= at && at < to));
 }
 
 /** The command lines cmd may get from its words, as the shell that starts it builds one (`ShellText.args`). */

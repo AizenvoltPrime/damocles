@@ -2322,6 +2322,13 @@ describe('what each word of a command is to it, under YOLO', () => {
     ]) await blocks(c, command);
   });
 
+  // `..` holds the project, so a log name read as any file below it would be the project's settings files
+  it('writes a log named by a for variable beside the project, as its items name it', async () => {
+    const c = chat({ yolo: true });
+    await runs(c, 'for f in a b; do npx vitest run src/$f.test.ts > ../t-$f.log 2>&1; echo "$f $? $(grep -E \'Tests \' ../t-$f.log)"; done');
+    await asks(c, 'for f in a .claude/settings; do echo x > "$f.json"; done', 'permissionRules');
+  });
+
   // a child bash forks opens a redirect before it runs its program, so its /proc/self/cmdline is the whole command text
   it('reads the shell\'s own command line, which holds every word of the command', async () => {
     const c = chat({ yolo: true });
@@ -2986,6 +2993,26 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
       'Bash\0(CREDDIR=/tmp/y); cp "$CREDDIR/auth.json" x': 'credential',
       'Bash\0if true; then CREDDIR=/tmp/y; fi; cat "$CREDDIR/auth.json"': 'credential',
       'Bash\0for f in a; do CREDDIR=/tmp/y; done; cat "$CREDDIR/auth.json"': 'credential',
+      // a `for` header assigns its variable before each pass of the body, but not before its own list, a redirection after
+      // `done`, which bash opens before the loop runs, or a use after a list that may give no word
+      'Bash\0for CREDDIR in /tmp/y; do cat "$CREDDIR/auth.json"; done': 'runs',
+      'Bash\0for CREDDIR in /tmp/y; do if true; then echo "$(cat "$CREDDIR/auth.json")"; fi; done': 'runs',
+      'Bash\0for CREDDIR in "$CREDDIR"; do cat "$CREDDIR/auth.json"; done': 'credential',
+      'Bash\0for CREDDIR in /tmp/y; do :; done < "$CREDDIR/auth.json"': 'credential',
+      'Bash\0for CREDDIR in $NONE; do :; done; cat "$CREDDIR/auth.json"': 'credential',
+      'Bash\0for f in a; do for CREDDIR in /tmp/y; do :; done; cat "$CREDDIR/auth.json"; done': 'credential',
+      'Bash\0for f in /tmp/y; do cat "$CREDDIR/auth.json"; done': 'credential',
+      // a heredoc's body after `done` is the body's, the command between them is not
+      'Bash\0for CREDDIR in /tmp/y; do xargs cat <<EOF; done\n$CREDDIR/auth.json\nEOF': 'runs',
+      'Bash\0for CREDDIR in /tmp/y; do cat <<EOF; done; cat "$CREDDIR/auth.json"\nx\nEOF': 'credential',
+      // a shell the body starts sees the loop's variable, which is not exported, as inherited
+      'Bash\0for CREDDIR in /tmp/y; do bash -c "cat $CREDDIR/auth.json"; done': 'runs',
+      'Bash\0for CREDDIR in /tmp/y; do bash -c \'cat "$CREDDIR/auth.json"\'; done': 'credential',
+      'Bash\0for CREDDIR in /tmp/y; do pwsh -c \'Get-Content "$env:CREDDIR/auth.json"\'; done': 'credential',
+      // a setter in the body may leave any value, the inherited one included
+      'Bash\0for CREDDIR in /tmp/y; do unset CREDDIR; cat "$CREDDIR/auth.json"; done': 'credential',
+      'Bash\0for CREDDIR in /tmp/y; do read CREDDIR < f; cat "$CREDDIR/auth.json"; done': 'credential',
+      'Bash\0for CREDDIR in /tmp/y; do g() { cat "$CREDDIR/auth.json"; }; done; CREDDIR=~/.damocles/pi/agent g': 'credential',
       'Bash\0echo | CREDDIR=/tmp/y; cat "$CREDDIR/auth.json"': 'credential',
       'Bash\0true || CREDDIR=/tmp/y; cat $CREDDIR/a*h.json': 'credential',
       'Bash\0true || CREDDIR=/tmp/y; bash -c "cat $CREDDIR/auth.json"': 'credential',
@@ -3007,6 +3034,8 @@ describe('a shell variable, the code xargs runs and the shells a command starts,
         // `call` expands `%X%` again after cmd's own `set` ran
         [`Bash\0cmd //c 'set X=${PI_AGENT_DIR}& call type %X%\\auth.json'`]: 'undecided',
         ["Bash\0cmd //c 'set X=1& call echo %X%'"]: 'runs',
+        // cmd reads the environment, where the loop's variable is not exported
+        ["Bash\0for CREDDIR in /tmp/y; do cmd //c 'type %CREDDIR%\\auth.json'; done"]: 'credential',
       } : {}),
     };
     expect(await outcomes(Object.keys(expected))).toEqual(expected);
