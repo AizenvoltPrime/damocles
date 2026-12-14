@@ -10,7 +10,7 @@ import { MAX_THEME_AUTHOR_CHARS, MAX_THEME_DESCRIPTION_CHARS, MAX_THEME_LICENSE_
 import type { Look, LookColors } from '../../shared/themes/schema';
 import { opaqueOver } from '../../shared/themes/schemes';
 import { SEMANTIC_SCOPES, SYNTAX_SCOPES, type SyntaxToken } from '../../shared/themes/syntax-scopes';
-import { ANSI_TOKENS, SYNTAX_TOKENS, type LookKind, type TokenName } from '../../shared/themes/tokens';
+import { ANSI_TOKENS, FOLLOWING_TOKENS, SYNTAX_TOKENS, type LookKind, type TokenName } from '../../shared/themes/tokens';
 import { oneLine } from '../pi-session/untrusted-text';
 import { l, verbatim } from '../l10n';
 import { MAX_ARCHIVE_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES, MAX_ENTRY_RATIO, type ArchiveLimits, type ZipReader } from './archive';
@@ -110,11 +110,18 @@ export const VSCODE_TOKEN_KEYS: Readonly<Partial<Record<TokenName, readonly stri
   '--d-hue-amber': ['charts.yellow'],
   '--d-hue-red': ['charts.red'],
   '--d-hue-purple': ['charts.purple'],
+  ...ansiKeys(),
 };
 
-// terminal.ansi* in --d-ansi-0..15 order
-const ANSI_COLORS = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'];
-const ANSI_KEYS = [...ANSI_COLORS.map((color) => `terminal.ansi${color}`), ...ANSI_COLORS.map((color) => `terminal.ansiBright${color}`)];
+/** terminal.ansi* as --d-ansi-0..15, but for a token that follows another, as --d-ansi-2 follows success. */
+function ansiKeys(): Partial<Record<TokenName, readonly string[]>> {
+  const colors = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'];
+  const keys = [...colors.map((color) => `terminal.ansi${color}`), ...colors.map((color) => `terminal.ansiBright${color}`)];
+  return Object.fromEntries(ANSI_TOKENS.flatMap((token, i) => (Object.hasOwn(FOLLOWING_TOKENS, token) ? [] : [[token, [keys[i]!]]])));
+}
+
+// Read opaque, as the seeds are; the other token overrides keep their alpha.
+const OPAQUE_TOKENS: ReadonlySet<TokenName> = new Set(ANSI_TOKENS);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -307,13 +314,14 @@ function lookOf(theme: MergedTheme, uiTheme: UiTheme, label: string, warnings: L
   })) as unknown as LookColors;
   const tokens: Partial<Record<TokenName, string>> = { ...syntaxTokens(theme, base, background) };
   for (const [token, keys] of Object.entries(VSCODE_TOKEN_KEYS) as [TokenName, readonly string[]][]) {
-    const found = keys.map((key) => colorOf(theme.colors[key])).find((value) => value !== undefined);
-    if (found) tokens[token] = formatHex(found);
+    const read = (key: string): string | undefined => {
+      if (OPAQUE_TOKENS.has(token)) return opaque(theme.colors[key], background);
+      const color = colorOf(theme.colors[key]);
+      return color && formatHex(color);
+    };
+    const found = keys.map(read).find((value) => value !== undefined);
+    if (found !== undefined) tokens[token] = found;
   }
-  ANSI_KEYS.forEach((key, i) => {
-    const value = opaque(theme.colors[key], background);
-    if (value !== undefined) tokens[ANSI_TOKENS[i]!] = value;
-  });
   if (theme.tmTheme) warnings.push(l('{0} keeps its syntax colors in a .tmTheme file, which Damocles does not read; they come from VS Code\'s defaults.', verbatim(label)));
   if (uiTheme === 'hc-black') warnings.push(l('{0} is a high contrast theme. Damocles has no high contrast looks, so it becomes a dark look; Windows contrast themes keep high contrast everywhere.', verbatim(label)));
   if (uiTheme === 'hc-light') warnings.push(l('{0} is a high contrast theme. Damocles has no high contrast looks, so it becomes a light look; Windows contrast themes keep high contrast everywhere.', verbatim(label)));

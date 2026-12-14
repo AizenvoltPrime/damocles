@@ -101,9 +101,12 @@ export const THINKING_TOKENS: Readonly<Record<ThinkingToken, TokenName>> = {
   '--d-thinking-time': '--d-faint',
   '--d-thinking-text': '--d-muted',
 };
-export type FollowingToken = StatusToken | RunToken | ThinkingToken | PaneToken | HeaderToken;
+// Terminal green follows success, which tokens.css reads from terminal.ansiGreen, so the VS Code import stays its inverse.
+type AnsiFollowingToken = '--d-ansi-2';
+export const ANSI_SOURCES: Readonly<Record<AnsiFollowingToken, TokenName>> = { '--d-ansi-2': '--d-success' };
+export type FollowingToken = StatusToken | RunToken | ThinkingToken | PaneToken | HeaderToken | AnsiFollowingToken;
 // Every token that shows the token it names until a look overrides it; tokens.css aliases each the same way.
-export const FOLLOWING_TOKENS: Readonly<Record<FollowingToken, TokenName>> = { ...STATUS_TOKENS, ...RUN_TOKENS, ...THINKING_TOKENS, ...PANE_SOURCES };
+export const FOLLOWING_TOKENS: Readonly<Record<FollowingToken, TokenName>> = { ...STATUS_TOKENS, ...RUN_TOKENS, ...THINKING_TOKENS, ...PANE_SOURCES, ...ANSI_SOURCES };
 
 // The tokens a look's Advanced table may override: every color plus the shadow; never fonts, sizes, safety tokens, a hue's text
 // or label, or --d-danger-press. A hue token is a seed the derivation tunes, never a value it keeps as given (deriveHues).
@@ -111,7 +114,8 @@ export const OVERRIDABLE_TOKENS: readonly TokenName[] = [
   ...SURFACE_TOKENS,
   '--d-text', '--d-muted', '--d-faint', '--d-faint-text',
   ...TONES.flatMap((tone) => [toneToken(tone), fillToken(tone), onToken(tone), toneTextToken(tone)]),
-  ...(Object.keys(FOLLOWING_TOKENS) as FollowingToken[]),
+  // --d-ansi-2 is listed once, in ANSI_TOKENS' place
+  ...(Object.keys(FOLLOWING_TOKENS) as FollowingToken[]).filter((token) => !Object.hasOwn(ANSI_SOURCES, token)),
   ...TINT_TOKENS, SHADOW_TOKEN,
   ...SYNTAX_TOKENS,
   ...ANSI_TOKENS,

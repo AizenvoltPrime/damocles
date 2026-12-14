@@ -201,6 +201,7 @@ function deriveColors(colors: LookColors, kind: LookKind, pairs: readonly Contra
   set('--d-faint-text', mixUntil(faint, text, 0, constraintsOf('--d-faint-text', pairs, palette)));
 
   for (const token of [...SYNTAX_TOKENS, ...ANSI_TOKENS]) {
+    if (Object.hasOwn(FOLLOWING_TOKENS, token)) continue;
     const builtin = builtinColor(kind, token);
     set(token, token === BACKGROUND_ANSI[kind] ? builtin : adjustLightness(builtin, constraintsOf(token, pairs, palette)));
   }

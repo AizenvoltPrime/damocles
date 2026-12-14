@@ -37,7 +37,7 @@ const MAX_DEPTH = 16;
 // Why a field stays `string`: its words are no one's to translate, so every language shows them as written.
 const MODEL = "the model's, a subagent's or a tool's own words, which the model reads in English";
 const USER = "the user's own text, given back as written";
-const THIRD_PARTY = 'text another program wrote: an MCP server, a pi extension, a provider, a model catalog, a web page, git or the file system';
+const THIRD_PARTY = 'text another program wrote: an MCP server, a pi extension, a provider, a model catalog, a web page, a GitHub or GitLab server, git or the file system';
 const NAME = 'a name or title of a file, folder, model, session or memory, or a description the user wrote for an agent, command or skill';
 const COMPASS = "Compass's index data, which its tools give the model in English too";
 const CODE = 'a code or raw error text the view words itself or shows beside its own words';
@@ -51,6 +51,18 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'MainRequests.user.forge.describe.result.answer.text': MODEL,
   'MainRequests.user.forge.describe.result.detail.content.text': MODEL,
   'MainRequests.user.forge.describe.result.detail.facts[].detail': THIRD_PARTY,
+  // a GitHub or GitLab tool result's card for a remote chat: a merge request's or issue's title and a job log's rows as the
+  // server serves them, which ForgeToolCard shows as data beside its own words
+  'MainRequests.user.forge.describe.result.answer.details.change.title': THIRD_PARTY,
+  'MainRequests.user.forge.describe.result.answer.details.changes[].title': THIRD_PARTY,
+  'MainRequests.user.forge.describe.result.answer.details.issue.title': THIRD_PARTY,
+  'MainRequests.user.forge.describe.result.answer.details.issues[].title': THIRD_PARTY,
+  'MainRequests.user.forge.describe.result.answer.details.rows[].spans[].text': THIRD_PARTY,
+  'MainRequests.user.forge.tool.result.details.change.title': THIRD_PARTY,
+  'MainRequests.user.forge.tool.result.details.changes[].title': THIRD_PARTY,
+  'MainRequests.user.forge.tool.result.details.issue.title': THIRD_PARTY,
+  'MainRequests.user.forge.tool.result.details.issues[].title': THIRD_PARTY,
+  'MainRequests.user.forge.tool.result.details.rows[].spans[].text': THIRD_PARTY,
   // a page's tool call's result: the GitHub or GitLab tool's text or the MCP server's, which the page gets as data
   'MainRequests.artifacts.toolCall.result.text': THIRD_PARTY,
   // a CI job's log as the server serves it, which the job log tab shows as written

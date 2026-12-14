@@ -254,7 +254,7 @@ const LIGHT: ThemePalette = {
   '--s-type': '#9f6002',
   '--d-ansi-0': '#0f1720',
   '--d-ansi-1': '#b42318',
-  '--d-ansi-2': '#046c45',
+  '--d-ansi-2': '#037e51',
   '--d-ansi-3': '#855400',
   '--d-ansi-4': '#1d4fb0',
   '--d-ansi-5': '#6d28d9',

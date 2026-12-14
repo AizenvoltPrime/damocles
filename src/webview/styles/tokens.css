@@ -124,7 +124,7 @@
   /* A job log's 16 terminal colors, in --d-ansi-0..15 order (ciColor in components/forge/ci-look.ts). */
   --d-ansi-0: var(--vscode-terminal-ansiBlack);
   --d-ansi-1: var(--vscode-terminal-ansiRed);
-  --d-ansi-2: var(--vscode-terminal-ansiGreen);
+  --d-ansi-2: var(--d-success);
   --d-ansi-3: var(--vscode-terminal-ansiYellow);
   --d-ansi-4: var(--vscode-terminal-ansiBlue);
   --d-ansi-5: var(--vscode-terminal-ansiMagenta);

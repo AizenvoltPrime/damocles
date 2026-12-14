@@ -39,7 +39,7 @@ const takeFrames = (view: Page): Promise<string[]> => view.evaluate(() => {
   return frames;
 });
 
-test("Chrome's DevTools and history keys reach the page without leaving it or shrinking it, and Ctrl+W closes the page's tab", async ({ home, launch }) => {
+test("Chrome's DevTools and history keys reach the page without leaving it or shrinking it, and Ctrl+W closes the page's tab", async ({ clipboard: _clipboard, home, launch }) => {
   const chrome = systemChrome();
   test.skip(chrome === undefined, 'No system-wide Chrome or Edge is installed on this runner, and the browser feature launches the installed browser by channel.');
   test.setTimeout(180_000);
