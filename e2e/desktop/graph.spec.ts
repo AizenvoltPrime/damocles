@@ -12,6 +12,7 @@ import { dockLayout, foldTools, growDock, openTool, shownTabs, splitTool, toolPa
 import { openProjectChat, setFont, settled } from './support/screenshots';
 import { answerToast, pressKeys, recordedToasts, recordToasts, selectedProjectKey, shellPage, shellState } from './support/shell';
 import { PORTABLE_CONTENT_SIZE, setContentSize } from './support/settings';
+import { useCompactTheme } from './support/themes';
 import { addProject, answerDialogs, askedDialogs, chatInput, clickMenu } from './support/ui';
 import { clickSectionAction, projectRow } from './support/shell-ui';
 import { filesChip, optIn, send, shownFolder, withStub } from './support/worktree-chat';
@@ -447,39 +448,112 @@ test('a commit\'s details card shows its message, stat and files, one tab stop, 
   expect((await activeTab(app))?.diff?.sides).toMatchObject({ original: { kind: 'notDisplayed', reason: 'missing' }, modified: { kind: 'text' } });
 });
 
-test('a long message and a long file list share the details card\'s room: each scrolls in its half, the files keep three rows, and the card stays inside the window', async ({ foreground: _foreground, home, launch }) => {
+test('the details card\'s message and file list share its room, each up to half or more while the other needs less, each keeping three file rows below which the whole middle scrolls, and the card stays inside the window', async ({ foreground: _foreground, home, launch }) => {
   await initRepo(home, home.project);
-  for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(home.project, `f${String(i).padStart(2, '0')}.ts`), `export const f${i} = ${i};\n`);
-  await git(home, home.project, 'add', '-A');
   const body = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of the body.`).join('\n');
-  await git(home, home.project, 'commit', '--quiet', '-m', 'Add forty files', '-m', body);
+  const addFiles = async (prefix: string, message: readonly string[]): Promise<void> => {
+    for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(home.project, `${prefix}${String(i).padStart(2, '0')}.ts`), `export const ${prefix}${i} = ${i};\n`);
+    await git(home, home.project, 'add', '-A');
+    await git(home, home.project, 'commit', '--quiet', ...message.flatMap((paragraph) => ['-m', paragraph]));
+  };
+  await addFiles('f', ['Add forty files', body]);
+  for (const name of ['f00.ts', 'f01.ts']) fs.appendFileSync(path.join(home.project, name), '// changed\n');
+  await git(home, home.project, 'commit', '--quiet', '-am', 'Change two files', '-m', body);
+  await addFiles('g', ['Add forty more files']);
   const { app } = await launch({ env: HOOKS });
   await setContentSize(app, 1400, 640);
   const shell = await openGraph(app, home.project);
   const overlay = await readyOverlay(app);
-  await row(shell, 'Add forty files').click();
-  const details = card(overlay, 'Add forty files');
-  await expect(details.getByTestId('commit-flyout-file')).not.toHaveCount(0);
-  const measure = () => details.evaluate((element) => {
+  const open = async (subject: string): Promise<Locator> => {
+    await row(shell, subject).click();
+    const details = card(overlay, subject);
+    await expect(details.getByTestId('commit-flyout-file')).not.toHaveCount(0);
+    return details;
+  };
+  const measure = (details: Locator) => details.evaluate((element) => {
     const box = (id: string): HTMLElement => element.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
     const message = box('commit-flyout-message');
     const files = box('commit-flyout-files').parentElement!;
     const middle = box('commit-flyout-body');
     return {
-      message: { height: message.clientHeight, scrolls: message.scrollHeight > message.clientHeight },
+      message: { height: message.clientHeight, scrolls: message.scrollHeight > message.clientHeight, own: box('commit-flyout-message-floor').offsetHeight },
       files: { height: files.clientHeight, scrolls: files.scrollHeight > files.clientHeight, row: box('commit-flyout-file').offsetHeight },
       middleScrolls: middle.scrollHeight > middle.clientHeight,
     };
   });
-  await expect.poll(async () => (await measure()).message.scrolls).toBe(true);
-  const shown = await measure();
+  const insideWindow = async (): Promise<void> => {
+    const view = await overlayViewState(app);
+    expect(view.bounds.y + view.bounds.height).toBeLessThanOrEqual(view.content.height);
+  };
+
+  const both = await open('Add forty files');
+  await expect.poll(async () => (await measure(both)).message.scrolls).toBe(true);
+  const shown = await measure(both);
   expect(shown.files.scrolls).toBe(true);
   expect(shown.middleScrolls).toBe(false);
   expect(shown.files.height).toBeGreaterThanOrEqual(3 * shown.files.row);
-  // the message takes half of the room the two share, rounded down
+  // the two take equal halves of the room they share
   expect(Math.abs(shown.message.height - shown.files.height)).toBeLessThanOrEqual(2);
-  const view = await overlayViewState(app);
-  expect(view.bounds.y + view.bounds.height).toBeLessThanOrEqual(view.content.height);
+  await insideWindow();
+
+  // two files keep their own height, and the long message takes the rest
+  const twoFiles = await open('Change two files');
+  await expect.poll(async () => (await measure(twoFiles)).message.scrolls).toBe(true);
+  const fewFiles = await measure(twoFiles);
+  expect(fewFiles.files.scrolls).toBe(false);
+  expect(fewFiles.files.height).toBe(2 * fewFiles.files.row);
+  expect(fewFiles.middleScrolls).toBe(false);
+  expect(fewFiles.message.height).toBeGreaterThan(shown.message.height);
+
+  // a one-line message keeps its own height, and the files take the rest
+  const oneLine = await open('Add forty more files');
+  await expect.poll(async () => (await measure(oneLine)).files.scrolls).toBe(true);
+  const shortMessage = await measure(oneLine);
+  expect(shortMessage.message.scrolls).toBe(false);
+  expect(shortMessage.message.height).toBe(shortMessage.message.own);
+  expect(shortMessage.middleScrolls).toBe(false);
+  expect(shortMessage.files.height).toBeGreaterThan(shown.files.height);
+
+  // at this window height both floors fit; at a 24px host font they do not, so each keeps three file rows and the whole
+  // middle scrolls
+  const again = await open('Add forty files');
+  await setFont(app, 24);
+  await expect.poll(async () => (await measure(again)).middleScrolls).toBe(true);
+  const floored = await measure(again);
+  expect(floored.message.height).toBe(3 * floored.files.row);
+  expect(floored.files.height).toBe(3 * floored.files.row);
+  await insideWindow();
+});
+
+test('at a compact density a file row of the details card is its hit floor, which the list places its rows by and the floors count', async ({ foreground: _foreground, home, launch }) => {
+  useCompactTheme(home);
+  await initRepo(home, home.project);
+  for (let i = 0; i < 10; i++) fs.writeFileSync(path.join(home.project, `f${i}.ts`), `export const f${i} = ${i};\n`);
+  await git(home, home.project, 'add', '-A');
+  await git(home, home.project, 'commit', '--quiet', '-m', 'Add ten files');
+  const { app } = await launch({ env: HOOKS });
+  const shell = await openGraph(app, home.project);
+  const overlay = await readyOverlay(app);
+  await row(shell, 'Add ten files').click();
+  const details = card(overlay, 'Add ten files');
+  await expect(details.getByTestId('commit-flyout-file')).not.toHaveCount(0);
+  const measure = () => details.evaluate((element) => {
+    const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const buttons = [...element.querySelectorAll<HTMLElement>('[data-testid="commit-flyout-file"]')].slice(0, 2).map((button) => button.getBoundingClientRect());
+    const inRem = (value: string): number => Number.parseFloat(value) / rem;
+    return {
+      height: buttons[0]!.height / rem,
+      pitch: (buttons[1]!.top - buttons[0]!.top) / rem,
+      filesFloor: inRem(getComputedStyle(element.querySelector('[data-testid="commit-flyout-files"]')!.parentElement!).minHeight),
+      messageFloor: inRem(getComputedStyle(element.querySelector('[data-testid="commit-flyout-message-floor"]')!).maxHeight),
+    };
+  });
+  // in rem: the 1.5rem hit floor is taller than 6.5 spacing steps at density 0.85
+  await expect.poll(async () => (await measure()).pitch).toBeCloseTo(1.5, 3);
+  const rows = await measure();
+  expect(rows.height).toBeCloseTo(1.5, 3);
+  expect(rows.filesFloor).toBeCloseTo(4.5, 3);
+  expect(rows.messageFloor).toBeCloseTo(4.5, 3);
 });
 
 test('at the narrowest sidebar the details card stays inside the window, its message keeps a tab, and the header\'s actions show beside the title, which reads whole at rest', async ({ foreground: _foreground, home, launch }) => {

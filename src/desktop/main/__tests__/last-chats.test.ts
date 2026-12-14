@@ -1,5 +1,7 @@
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { projectStays } from '../chat-project';
+import { folderKey } from '../../../core/workspace-folders/folder-key';
+import { homeTargetKey, projectStays } from '../chat-project';
 import { LastChats, openProjectChat } from '../last-chats';
 import type { PersistedSelection } from '../panel-state-store';
 import type { RemoteSelection } from '../remote/remote-state';
@@ -80,13 +82,34 @@ describe('LastChats', () => {
     const movedProjects = new Map([[moved, REMOTE]]);
     chats.relocate(REMOTE, moved);
     let listed = new Set([REMOTE]);
-    chats.forgetProjectsExcept((key) => projectStays(key, (candidate) => listed.has(candidate), movedProjects));
+    chats.forgetProjectsExcept((key) => projectStays(key, (candidate) => listed.has(candidate), movedProjects, undefined));
     expect(chats.get(moved)).toBe('s-r');
     expect(chats.projects()).toEqual([moved]);
     expect(remote.at(-1)).toEqual(['ssh+h1', [{ projectKey: moved, sessionId: 's-r' }]]);
 
     listed = new Set();
-    chats.forgetProjectsExcept((key) => projectStays(key, (candidate) => listed.has(candidate), movedProjects));
+    chats.forgetProjectsExcept((key) => projectStays(key, (candidate) => listed.has(candidate), movedProjects, undefined));
+    expect(chats.projects()).toEqual([]);
+  });
+
+  it('a list change keeps the home target\'s entry, which no list names, only while no local project is listed', () => {
+    const { chats } = lastChats();
+    const home = path.resolve('/users/me');
+    const homeKey = folderKey(home);
+    chats.seed([{ projectKey: homeKey, panelId: 'panel-h' }, { projectKey: P, sessionId: 's-1' }, { projectKey: REMOTE, sessionId: 's-r' }]);
+    const listChanged = (local: readonly string[]): void => chats.forgetProjectsExcept((key) => projectStays(key, (candidate) => candidate === REMOTE || local.includes(candidate), new Map(), homeTargetKey(local.map((fsPath) => ({ fsPath })), home)));
+    listChanged([]);
+    expect(chats.get(homeKey)).toBe('new:panel-h');
+    expect(chats.projects()).toEqual([homeKey, REMOTE]);
+    listChanged([Q]);
+    expect(chats.projects()).toEqual([REMOTE]);
+  });
+
+  // removing the selected or only project, which core's default target named until core heard of the change
+  it('a removed project loses its entry whatever core last reported as its default target', () => {
+    const { chats } = lastChats();
+    chats.seed([{ projectKey: P, sessionId: 's-1' }]);
+    chats.forgetProjectsExcept((key) => projectStays(key, () => false, new Map(), homeTargetKey([], path.resolve('/users/me'))));
     expect(chats.projects()).toEqual([]);
   });
 

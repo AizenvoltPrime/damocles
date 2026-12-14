@@ -18,7 +18,7 @@ export interface LiveRoot extends LiveFolder {
 
 export interface ViewStateScope {
   readonly roots: readonly LiveRoot[];
-  // a listed project, or a move's destination whose list change is pending (projectStays)
+  // a listed project, the home target, or a move's destination whose list change is pending (projectStays)
   readonly stays: (projectKey: string) => boolean;
   // the folders moves of staying projects went to, which roots may not list yet
   readonly destinations: readonly LiveFolder[];
@@ -115,7 +115,7 @@ export interface ViewStateOwnerDeps {
   readonly store: Pick<WindowLayoutStore, 'saveViewState' | 'viewStateFor' | 'relocateProject' | 'forgetProjectsExcept' | 'forgetRoot' | 'forgetHost' | 'clearSearchHistory'>;
   // each listed project's folder and its live chat worktrees', only projectKey's when given
   readonly roots: (projectKey?: string) => readonly LiveRoot[];
-  // a listed project, or a move's destination whose list change is pending (projectStays)
+  // a listed project, the home target, or a move's destination whose list change is pending (projectStays)
   readonly stays: (projectKey: string) => boolean;
   // listed, with no move from it under way
   readonly listedAgain: (projectKey: string) => boolean;

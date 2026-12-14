@@ -4,7 +4,7 @@ import type { ElectronApplication, Page } from '@playwright/test';
 import { activeChat, chatIdOf, expect, nextChat, selectChatPage, test } from './support/fixtures';
 import { overlayPage, selectedProjectKey, shellPage, shellState, viewBounds } from './support/shell';
 import { chooseMenuItem, menuItem, overlayMenu, readyOverlay } from './support/overlay';
-import { closeSettingsModal, openSettingsModal, setContentSize, settingsRow } from './support/settings';
+import { closeSettingsModal, openSettingsModal, PORTABLE_CONTENT_SIZE, setContentSize, settingsRow } from './support/settings';
 import { hostMessage, openProjectChat, settled } from './support/screenshots';
 import { activeTabTopRow, editorState, openInEditor, toggleTerminal } from './support/editor';
 import { initRepo } from './support/git';
@@ -629,7 +629,7 @@ test('keyboard focus on the New split button shows a whole focus ring on New and
   expect(await ringShown('new-chat')).toBe(true);
 });
 
-// A chat's own pane layout as window-layout.json keeps it, under its project beside the project's last-used one.
+// A chat's own pane layout as window-layout.json keeps it, under its project beside the project's last-changed one.
 interface SavedPane {
   readonly sidebarVisible: boolean;
   readonly sidebarWidth: number;
@@ -690,7 +690,7 @@ async function recordSizeTransitions(shell: Page): Promise<() => Promise<string[
   };
 }
 
-test('each chat keeps its own pane layout: a switch restores it at once with no transition, a new chat takes its project\'s last-used one, and a restart restores each', async ({ home, launch }) => {
+test('each chat keeps its own pane layout: a switch restores it at once with no transition, a new chat takes its project\'s last-changed one, and a restart restores each', async ({ home, launch }) => {
   test.setTimeout(300_000);
   const stub = await startOpenAIStub();
   try {
@@ -713,7 +713,7 @@ test('each chat keeps its own pane layout: a switch restores it at once with no 
     const paneA = await shownPane(app);
     await expect.poll(() => ownPane(savedPanes(home)[alpha]?.chats[a])).toEqual(paneA);
 
-    // chat B starts from A's, the project's last-used, then hides the terminal and the sidebar and narrows the editor
+    // chat B starts from A's, the project's last-changed, then hides the terminal and the sidebar and narrows the editor
     const b = await storedChat(app, alpha, 'chat b');
     expect(await shownPane(app)).toEqual(paneA);
     await toggleTerminal(app);
@@ -744,7 +744,7 @@ test('each chat keeps its own pane layout: a switch restores it at once with no 
     await expect.poll(() => ownPane(savedPanes(home)[alpha]?.chats[b])).toEqual(paneB);
     await transitions();
 
-    // a new chat of alpha shown from another project's chat takes alpha's last-used layout, chat B's
+    // a new chat of alpha shown from another project's chat takes alpha's last-changed layout, chat B's
     const beta = path.join(home.root, 'beta');
     fs.mkdirSync(beta, { recursive: true });
     await openProjectChat(app, beta);
@@ -829,7 +829,7 @@ test('a saved layout decides the editor pane on a switch: a chat left with it hi
   }
 });
 
-test('a theme\'s arrangement and Restore default layout change only the current chat and its project\'s last-used layout', async ({ home, launch }) => {
+test('a theme\'s arrangement and Restore default layout change only the current chat and its project\'s last-changed layout', async ({ home, launch }) => {
   test.setTimeout(300_000);
   const theme = 'a1b2c3d4-0000-4000-8000-000000000031';
   const colors = { background: '#1a1033', panel: '#22163f', text: '#f0e8ff', accent: '#ff7ad9', success: '#5be3a0', warning: '#ffc857', danger: '#ff6b6b', info: '#8fb8ff' };
@@ -843,6 +843,8 @@ test('a theme\'s arrangement and Restore default layout change only the current 
     await openProjectChat(app, home.project);
     const key = await selectedProjectKey(app);
     const shell = await shellPage(app);
+    // wide enough for the arrangement's sidebar and side slot beside the 300 px work column, which a 1024 px screen is not
+    await setContentSize(app, PORTABLE_CONTENT_SIZE.width, PORTABLE_CONTENT_SIZE.height);
 
     // chat A with its editor hidden; chat B starts from it
     const a = await storedChat(app, key, 'chat a');

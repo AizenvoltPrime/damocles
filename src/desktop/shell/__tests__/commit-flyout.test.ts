@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import CommitFlyout from '../overlay/components/CommitFlyout.vue';
+import { remPx, spacedRemPx } from '@/composables/useRemPx';
+import CommitFlyout, { MESSAGE_TEXT } from '../overlay/components/CommitFlyout.vue';
 import { applyShellLocale, shellI18n } from '../i18n';
 import type { CommitFlyoutView, OverlayAnswer, OverlayRequest } from '../../preload/overlay-channels';
 import type { ScmCommitDetails } from '../../preload/scm-channels';
@@ -40,6 +41,23 @@ async function mountCard(extra: Partial<CommitFlyoutView> = {}, forge: CommitFly
 }
 
 const byTestId = (wrapper: VueWrapper, id: string) => wrapper.get(`[data-testid="${id}"]`);
+
+// useRemPx's probes, as density-minimums.test.ts drives them: the root font's 1rem, and Tailwind's --spacing, whose
+// calc(var()) width happy-dom drops; back to density 1 after the test.
+function atDensity(density: number): void {
+  remPx(1);
+  spacedRemPx(1);
+  const report = (root: boolean, width: number): void => {
+    const probe = FakeResizeObserver.instances.find((observer) => {
+      const element = observer.observed[0] as HTMLElement | undefined;
+      return element?.style.visibility === 'hidden' && (element.style.width === '1rem') === root;
+    })!;
+    (probe.callback as (entries: unknown[]) => void)([{ contentRect: { width } }]);
+  };
+  report(true, 16);
+  report(false, 16 * density);
+  onTestFinished(() => report(false, 16));
+}
 const press = (key: string, shiftKey = false): void => {
   document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true }));
 };
@@ -231,33 +249,66 @@ describe('the commit details card', () => {
     expect(byTestId(wrapper, 'commit-flyout-message').text()).toBe('Fix <img src=x onerror=alert(1)> in #7');
   });
 
-  // Flex shrinks by natural height, so a shrinking message beside a long file list would keep a line or two.
-  it('never shrinks the message for the file list, and shares with it the room the card\'s other rows leave', async () => {
-    // Card at its 776px cap (820 window, title bar to 36, 8px edge): the other rows take 776 - 300 - 300 = 176px, leaving 600.
-    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
-      if (this.dataset['testid'] === 'commit-flyout') return 776;
-      if (this.dataset['testid'] === 'commit-flyout-message') return 300;
-      return (this.firstElementChild as HTMLElement | null)?.dataset['testid'] === 'commit-flyout-files' ? 300 : 0;
-    });
+  // The split itself is grid layout (graph.spec.ts measures it); these are the floors it grows from, equal while both
+  // contents are taller than the floor.
+  it('gives the message and the file list the same floor of three file rows, or their whole height when shorter', async () => {
     const many = Array.from({ length: 60 }, (_, index) => ({ path: `src/f${index}.ts`, status: 'M' as const, insertions: 1, deletions: 0 }));
     const wrapper = await mountCard({ details: { state: 'ready', details: { ...DETAILS, files: many } } });
-    const message = byTestId(wrapper, 'commit-flyout-message');
-    const cap = (): string => (message.element as HTMLElement).style.maxHeight;
-    expect(message.classes()).toContain('shrink-0');
-    // 60 files need far more than the room: half of it
-    expect(cap()).toBe('300px');
-    // a 400px window leaves 356 - 176 = 180px: half is 90, and the files keep their three rows of 26px
-    await wrapper.setProps({ request: { ...request({ details: { state: 'ready', details: { ...DETAILS, files: many } } }), anchor: { ...ANCHOR, viewport: { ...ANCHOR.viewport, height: 400 } } } });
+    const floor = byTestId(wrapper, 'commit-flyout-message-floor');
+    const list = (): HTMLElement => byTestId(wrapper, 'commit-flyout-files').element.parentElement!;
+    // the message's hidden copy, clipped at the floor, sizes the message's row from below
+    expect(floor.attributes('aria-hidden')).toBe('true');
+    expect(floor.text()).toBe(MESSAGE);
+    expect((floor.element as HTMLElement).style.maxHeight).toBe('calc(var(--file-row) * 3)');
+    expect(list().style.minHeight).toBe('calc(var(--file-row) * 3)');
+    // the copy wraps as the message does: the same box and type, its references inline-blocks as their buttons are, and
+    // nothing in it can take focus
+    const shared = MESSAGE_TEXT.split(' ');
+    expect(byTestId(wrapper, 'commit-flyout-message').classes()).toEqual(expect.arrayContaining(shared));
+    expect(floor.classes().sort()).toEqual([...shared, 'invisible', 'col-start-1', 'row-start-1', 'overflow-clip'].sort());
+    expect(floor.findAll('span.inline-block').map((span) => span.text())).toEqual(['#123', '!45', 'damocles/forge#12']);
+    expect(floor.findAll('button, [tabindex]')).toHaveLength(0);
+
+    await wrapper.setProps({ request: request({ details: { state: 'ready', details: { ...DETAILS, message: 'Short', files: DETAILS.files } } }) });
     await flushPromises();
-    expect(cap()).toBe('90px');
-    // a 330px window leaves 110px: the three file rows take 78, and the message keeps its one line of 40px, so the middle scrolls
-    await wrapper.setProps({ request: { ...request({ details: { state: 'ready', details: { ...DETAILS, files: many } } }), anchor: { ...ANCHOR, viewport: { ...ANCHOR.viewport, height: 330 } } } });
+    expect(byTestId(wrapper, 'commit-flyout-message-floor').text()).toBe('Short');
+    expect(list().style.minHeight).toBe('calc(var(--file-row) * 2)');
+  });
+
+  it.each([
+    { density: 0.85, row: 24 },
+    { density: 1.15, row: 29.9 },
+  ])('places the file rows at their height on the spacing scale, or at the hit floor when that is taller, at density $density', async ({ density, row }) => {
+    atDensity(density);
+    const wrapper = await mountCard();
+    expect(Number.parseFloat((byTestId(wrapper, 'commit-flyout-files').element as HTMLElement).style.height)).toBeCloseTo(2 * row, 6);
+    const rows = wrapper.findAll<HTMLElement>('[data-testid="commit-flyout-files"] > li');
+    expect(rows.map((each) => Number.parseFloat(each.element.style.top))).toEqual([0, expect.closeTo(row, 6)]);
+  });
+
+  // the card's own observer misses a message row that shrinks while the card stays at its greatest height
+  it('puts the message in the tab order once its own box starts to scroll, and takes it out once it fits', async () => {
+    const wrapper = await mountCard();
+    const message = () => byTestId(wrapper, 'commit-flyout-message');
+    const observer = FakeResizeObserver.instances.find((each) => each.observed.includes(message().element))!;
+    let content = 400;
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset['testid'] === 'commit-flyout-message' ? content : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset['testid'] === 'commit-flyout-message' ? 256 : 0;
+    });
+    observer.callback();
     await flushPromises();
-    expect(cap()).toBe('40px');
-    // two files need 52px of the 600, so the message may take the rest
-    await wrapper.setProps({ request: request() });
+    expect(message().attributes('tabindex')).toBe('0');
+    expect(message().attributes('role')).toBe('region');
+
+    content = 256;
+    observer.callback();
     await flushPromises();
-    expect(cap()).toBe('548px');
+    expect(message().attributes('tabindex')).toBeUndefined();
+    expect(message().attributes('role')).toBeUndefined();
+    expect(api.placeCommitFlyout).toHaveBeenCalledTimes(1);
   });
 
   it('puts the message in the tab order, named, only when it scrolls', async () => {

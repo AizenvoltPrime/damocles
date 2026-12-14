@@ -79,8 +79,10 @@ test.describe('renderer security at runtime', () => {
     // the attempt ended, setModalLayers, whether a layer is open and how many scrims show, which main takes only from a chat
     // page's own frame, and importBundle, exportArtifact and exportDesign, which main takes only from a chat page with an exact
     // payload and core checks against the chat (views.ts), and toggleStar, which main takes only from a chat page with no payload and
-    // applies to that page's own chat; pathsForFiles calls no main and names only files the user dropped or picked; the getters and
-    // on* listeners only read what main's init and pushes name
+    // applies to that page's own chat, and openForgePage, which main takes only from a chat page on a user gesture as a parsed
+    // ForgePageTarget whose address this computer's core builds from a server's web URL and main opens only on that web origin;
+    // pathsForFiles calls no main and names only files the user dropped or picked; the getters and on* listeners only read what
+    // main's init and pushes name
     expect(await tab.evaluate(() => Object.keys(window.damoclesBridge ?? {}).sort())).toEqual([
       'allowYolo',
       'connectHost',
@@ -98,6 +100,7 @@ test.describe('renderer security at runtime', () => {
       'onHostNames',
       'onMessage',
       'onStar',
+      'openForgePage',
       'pathsForFiles',
       'postMessage',
       'queueAction',

@@ -2,10 +2,10 @@
 // pane layout"). No electron: main's chats, focus and store are given.
 import { NEW_CHAT_ID_PREFIX, type ShellLayout, type ShellLayoutScope } from '../preload/shell-channels';
 import type { FocusPart } from './menu';
-import { samePane, withPaneLayout } from './pane-layouts';
+import { samePane, withPaneLayout, type PaneLayout } from './pane-layouts';
 import type { WindowLayoutStore } from './window-layout-store';
 
-type LayoutStore = Pick<WindowLayoutStore, 'sidebar' | 'setSidebar' | 'savePane' | 'paneLayoutFor'>;
+type LayoutStore = Pick<WindowLayoutStore, 'sidebar' | 'setSidebar' | 'savePane' | 'paneLayoutFor' | 'chatShown'>;
 
 export interface ChatScopes<Chat> {
   // a loaded chat by its id, a `new:<panelId>` id by its panel
@@ -45,8 +45,9 @@ export interface ChatSwitch<Chat> {
 }
 
 /**
- * A chat switch, before its tab swaps: its saved layout, else its project's last-used, shows at once; true when one decided
- * the panes, so the swaps leave the editor pane as it has it.
+ * A chat switch, before its tab swaps: its saved layout, else its project's last-changed, shows at once; true when one decided
+ * the panes, so the swaps leave the editor pane as it has it. The chat's layout becomes its newest used, and one with none keeps
+ * the one it shows now, so a later change in another chat of its project never becomes its layout.
  */
 export function applyChatLayout<Chat>(deps: ChatSwitch<Chat>, chat: Chat | undefined): boolean {
   const scope = chat === undefined ? undefined : deps.scopeOf(chat);
@@ -56,15 +57,19 @@ export function applyChatLayout<Chat>(deps: ChatSwitch<Chat>, chat: Chat | undef
     return true;
   }
   const pane = deps.store.paneLayoutFor(scope);
-  if (!pane) return false;
+  if (pane) showLayout(deps, pane);
+  deps.store.chatShown(scope);
+  return pane !== undefined;
+}
+
+function showLayout<Chat>(deps: ChatSwitch<Chat>, pane: PaneLayout): void {
   const current = deps.store.sidebar();
   const next = withPaneLayout(current, pane);
-  if (samePane(current, next)) return true;
+  if (samePane(current, next)) return;
   const focused = deps.focused();
   deps.store.setSidebar(next);
   deps.shownChanged(current, next);
   if (focusAfterSwitch(focused, current, next)) deps.focusChat();
-  return true;
 }
 
 /** The grid toggle's and Toggle Sidebar's rule: a part that hides while it holds focus gives focus to the chat. */
@@ -73,7 +78,10 @@ export function focusAfterSwitch(focused: FocusPart | undefined, current: ShellL
   return focused === 'sidebar' && current.sidebarVisible && !next.sidebarVisible;
 }
 
-/** A chat left memory: a new chat with no session file, closed for good rather than kept for a restore, loses its entry. */
-export function chatClosed(store: Pick<WindowLayoutStore, 'forgetChat'>, chatId: string, keptForRestore: boolean): void {
-  if (chatId.startsWith(NEW_CHAT_ID_PREFIX) && !keptForRestore) store.forgetChat(chatId);
+/**
+ * A chat left memory: a new chat with no session file loses its entry unless its panel id comes back, which only a local
+ * chat's kept for a restore does; a kept remote chat reopens in a new view (keptRemoteChatView).
+ */
+export function chatClosed(store: Pick<WindowLayoutStore, 'forgetChat'>, chatId: string, closed: { readonly local: boolean; readonly keptForRestore: boolean }): void {
+  if (chatId.startsWith(NEW_CHAT_ID_PREFIX) && !(closed.local && closed.keptForRestore)) store.forgetChat(chatId);
 }

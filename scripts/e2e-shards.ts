@@ -6,18 +6,23 @@
  *
  *   node scripts/e2e-shards.ts plan --shard 2/7 --target mac-arm64 --out <file>   # that shard's files, as a --test-list
  *   node scripts/e2e-shards.ts timings --target mac-arm64 <report.json>...       # records the seconds of the reports' files
+ *   node scripts/e2e-shards.ts check-duration <report.json>                      # a warning annotation for a run past its plan
  */
 
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntryPoint } from './entry-point.ts';
 import { DESKTOP_TARGETS } from './release-targets.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-export const TIMINGS_FILE = join(ROOT, 'e2e', 'desktop', 'shard-timings.json');
+const SUITE_DIR = join(ROOT, 'e2e', 'desktop');
+export const TIMINGS_FILE = join(SUITE_DIR, 'shard-timings.json');
 const PROJECT = 'dev';
+
+// docs/release.md "Time limits": the share of globalTimeout each target's shard count is sized to keep its longest shard within.
+export const SHARD_PLAN_SHARE = 2 / 3;
 
 export interface SpecFile {
   readonly file: string;
@@ -40,6 +45,12 @@ interface ReportSuite {
 /** A Playwright JSON report, or the --list of one. */
 export interface Report {
   readonly suites: readonly ReportSuite[];
+}
+
+/** The run-wide part of a Playwright JSON report: its config and its run time in ms. */
+export interface RunReport {
+  readonly config?: { readonly globalTimeout?: number };
+  readonly stats?: { readonly duration?: number };
 }
 
 function specsOf(report: Report): ReportSpec[] {
@@ -76,14 +87,19 @@ export function fileSeconds(report: Report): Record<string, number> {
   return seconds;
 }
 
+/** Each file's estimated seconds: its record, or its tests at the median seconds per test of the recorded files. */
+export function fileWeights(files: readonly SpecFile[], seconds: Readonly<Record<string, number>>): Record<string, number> {
+  const perTest = files.filter((spec) => seconds[spec.file] !== undefined && spec.tests > 0).map((spec) => seconds[spec.file]! / spec.tests).sort((a, b) => a - b);
+  const median = perTest.length === 0 ? 1 : perTest[Math.floor(perTest.length / 2)]!;
+  return Object.fromEntries(files.map((spec) => [spec.file, seconds[spec.file] ?? spec.tests * median]));
+}
+
 /**
  * `total` lists of files of about equal estimated time, each in name order; a file always goes to the same shard. Throws when a
  * shard would be empty, since Playwright passes a run of an empty test list.
  */
 export function planShards(files: readonly SpecFile[], seconds: Readonly<Record<string, number>>, total: number): string[][] {
-  const perTest = files.filter((spec) => seconds[spec.file] !== undefined && spec.tests > 0).map((spec) => seconds[spec.file]! / spec.tests).sort((a, b) => a - b);
-  const median = perTest.length === 0 ? 1 : perTest[Math.floor(perTest.length / 2)]!;
-  const weighted = files.map((spec) => ({ file: spec.file, weight: seconds[spec.file] ?? spec.tests * median }))
+  const weighted = Object.entries(fileWeights(files, seconds)).map(([file, weight]) => ({ file, weight }))
     .sort((a, b) => b.weight - a.weight || (a.file < b.file ? -1 : 1));
   const shards = Array.from({ length: total }, () => ({ load: 0, files: [] as string[] }));
   for (const { file, weight } of weighted) {
@@ -106,9 +122,32 @@ export function parseShard(value: string | undefined): { readonly current: numbe
   return { current, total };
 }
 
-const readTimings = (): Timings => JSON.parse(readFileSync(TIMINGS_FILE, 'utf8')) as Timings;
+export const readTimings = (): Timings => JSON.parse(readFileSync(TIMINGS_FILE, 'utf8')) as Timings;
 
-function listedFiles(): SpecFile[] {
+/** Whether the suite still has the spec file a report names, relative to its test folder. */
+export const specExists = (file: string): boolean => existsSync(join(SUITE_DIR, file));
+
+/** `recorded` with the reports' file times put in, to 0.1 s and sorted by file, less the files `exists` no longer finds. */
+export function mergeTimings(recorded: Readonly<Record<string, number>>, reports: readonly Report[], exists: (file: string) => boolean): Record<string, number> {
+  const merged = { ...recorded };
+  for (const report of reports) {
+    for (const [file, seconds] of Object.entries(fileSeconds(report))) merged[file] = Math.round(seconds * 10) / 10;
+  }
+  return Object.fromEntries(Object.entries(merged).filter(([file]) => exists(file)).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+const minutes = (ms: number): string => (ms / 60_000).toFixed(1);
+
+/** A GitHub warning annotation when the run took longer than the share of its globalTimeout its shard count is planned for. */
+export function durationWarning(report: RunReport): string | undefined {
+  const limit = (report.config?.globalTimeout ?? 0) * SHARD_PLAN_SHARE;
+  const ran = report.stats?.duration;
+  if (limit === 0 || ran === undefined || ran <= limit) return undefined;
+  return `::warning title=Shard run time::Playwright ran ${minutes(ran)} min, past the ${minutes(limit)} min of globalTimeout this target's shard count is planned for; refresh the timings and add a shard (docs/release.md "Shard balance")`;
+}
+
+/** The suite's spec files as Playwright lists them, the files CI plans. */
+export function listedFiles(): SpecFile[] {
   // with this set, the json reporter writes the listing to that file instead of stdout
   const env = { ...process.env };
   delete env['PLAYWRIGHT_JSON_OUTPUT_FILE'];
@@ -150,14 +189,22 @@ function timings(args: readonly string[]): void {
   const reports = args.filter((arg, at) => !arg.startsWith('--') && args[at - 1] !== '--target');
   if (reports.length === 0) throw new Error('Usage: e2e-shards.ts timings --target <target> <report.json>...');
   const all = readTimings();
-  const recorded = { ...all[target] };
-  for (const report of reports) {
-    for (const [file, seconds] of Object.entries(fileSeconds(JSON.parse(readFileSync(report, 'utf8')) as Report))) recorded[file] = Math.round(seconds * 10) / 10;
-  }
-  all[target] = Object.fromEntries(Object.entries(recorded).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const recorded = mergeTimings(all[target] ?? {}, reports.map((report) => JSON.parse(readFileSync(report, 'utf8')) as Report), specExists);
+  all[target] = recorded;
   const sorted = Object.fromEntries(Object.entries(all).sort(([a], [b]) => (a < b ? -1 : 1)));
   writeFileSync(TIMINGS_FILE, `${JSON.stringify(sorted, null, 2)}\n`);
   console.log(`${TIMINGS_FILE}: ${Object.keys(recorded).length} files for ${target}`);
+}
+
+function checkDuration(args: readonly string[]): void {
+  const [report] = args;
+  if (!report) throw new Error('Usage: e2e-shards.ts check-duration <report.json>');
+  if (!existsSync(report)) {
+    console.log(`${report}: no report, so no run time to check`);
+    return;
+  }
+  const run = JSON.parse(readFileSync(report, 'utf8')) as RunReport;
+  console.log(durationWarning(run) ?? `Playwright ran ${minutes(run.stats?.duration ?? 0)} min, within the share of globalTimeout this target's shard count is planned for`);
 }
 
 if (isEntryPoint(import.meta.url)) {
@@ -165,7 +212,8 @@ if (isEntryPoint(import.meta.url)) {
     const [command, ...args] = process.argv.slice(2);
     if (command === 'plan') plan(args);
     else if (command === 'timings') timings(args);
-    else throw new Error('Usage: e2e-shards.ts plan|timings ...');
+    else if (command === 'check-duration') checkDuration(args);
+    else throw new Error('Usage: e2e-shards.ts plan|timings|check-duration ...');
   } catch (err) {
     console.error(err instanceof Error ? err.message : err);
     process.exit(1);

@@ -21,11 +21,11 @@ export interface PaneLayout {
   readonly grid: { readonly visible: ShellGridLayout['visible']; readonly sideWidth: number; readonly bottomHeight: number; readonly maximized: GridPane | null };
 }
 
-// saved: the order of saves across every project, newest highest, which the bound keeps the newest of
+// saved: the order of use across every project (a change, or the chat shown), newest highest, which the bound keeps the newest of
 export type SavedPane = PaneLayout & { readonly saved: number };
 
 export interface ProjectPanes {
-  // the project's last-used layout, a new chat's
+  // the project's last-changed layout, a new chat's
   readonly last?: SavedPane;
   readonly chats: { readonly [chatId: string]: SavedPane };
 }
@@ -65,7 +65,7 @@ export function samePane(a: PaneLayout, b: PaneLayout): boolean {
   return JSON.stringify(paneLayoutOf(a)) === JSON.stringify(paneLayoutOf(b));
 }
 
-/** The chat's own layout, else its project's last-used one, else undefined. */
+/** The chat's own layout, else its project's last-changed one, else undefined. */
 export function paneFor(map: PaneLayouts, scope: ShellLayoutScope): PaneLayout | undefined {
   const project = Object.hasOwn(map, scope.projectKey) ? map[scope.projectKey] : undefined;
   if (!project) return undefined;
@@ -79,17 +79,36 @@ function newestSave(map: PaneLayouts): number {
 // fromEntries defines each key, so a "__proto__" key stays an entry and never sets the prototype
 const recordOf = <T>(entries: ReadonlyArray<readonly [string, T]>): Record<string, T> => Object.fromEntries(entries);
 
-/** The pane as the scope's chat's layout and its project's last-used one; the same map when both hold it already. */
+// `entry` as the chat's under projectKey, and as the project's last-changed one when `last`; a chat is one project's, so an entry
+// left under another project goes.
+function placeChat(map: PaneLayouts, projectKey: string, chatId: string, entry: SavedPane, last: boolean): PaneLayouts {
+  const project = Object.hasOwn(map, projectKey) ? map[projectKey] : undefined;
+  const kept = last ? entry : project?.last;
+  const others = Object.entries(forgetChat(map, chatId)).filter(([key]) => key !== projectKey);
+  const chats = Object.entries(project?.chats ?? {}).filter(([id]) => id !== chatId);
+  return bounded(recordOf([...others, [projectKey, { ...(kept ? { last: kept } : {}), chats: recordOf([...chats, [chatId, entry]]) }]]));
+}
+
+/** The pane as the scope's chat's layout and its project's last-changed one; the same map when both hold it already. */
 export function recordPane(map: PaneLayouts, scope: ShellLayoutScope, pane: PaneLayout): PaneLayouts {
   const { projectKey, chatId } = scope;
   const project = Object.hasOwn(map, projectKey) ? map[projectKey] : undefined;
   const own = project && Object.hasOwn(project.chats, chatId) ? project.chats[chatId] : undefined;
   if (own && project?.last && samePane(own, pane) && samePane(project.last, pane)) return map;
-  const saved: SavedPane = { ...paneLayoutOf(pane), saved: newestSave(map) + 1 };
-  // a chat is one project's: an entry left under another project goes
-  const others = Object.entries(forgetChat(map, chatId)).filter(([key]) => key !== projectKey);
-  const chats = Object.entries(project?.chats ?? {}).filter(([id]) => id !== chatId);
-  return bounded(recordOf([...others, [projectKey, { last: saved, chats: recordOf([...chats, [chatId, saved]]) }]]));
+  return placeChat(map, projectKey, chatId, { ...paneLayoutOf(pane), saved: newestSave(map) + 1 }, true);
+}
+
+/**
+ * The scope's chat shows `pane`: its entry, under whichever project holds it, becomes the newest used, unchanged; a chat with
+ * none adopts `pane`. No project's last-changed layout changes; the same map when the entry is the newest already.
+ */
+export function chatShown(map: PaneLayouts, scope: ShellLayoutScope, pane: PaneLayout): PaneLayouts {
+  const newest = newestSave(map);
+  const holder = Object.entries(map).find(([, project]) => Object.hasOwn(project.chats, scope.chatId));
+  if (!holder) return placeChat(map, scope.projectKey, scope.chatId, { ...paneLayoutOf(pane), saved: newest + 1 }, false);
+  const [projectKey, project] = holder;
+  const entry = project.chats[scope.chatId]!;
+  return entry.saved === newest ? map : placeChat(map, projectKey, scope.chatId, { ...entry, saved: newest + 1 }, false);
 }
 
 /** A new chat's first save gave it its stored id: its entry follows, the newer one kept when both have one. */
@@ -133,7 +152,7 @@ export function forgetProjectsExcept(map: PaneLayouts, stays: (projectKey: strin
   return kept.length === Object.keys(map).length ? map : recordOf(kept);
 }
 
-/** A relocated project's layouts move to `to`; where `to` has a last-used layout or a chat's already (a merge), the target's stays. */
+/** A relocated project's layouts move to `to`; where `to` has a last-changed layout or a chat's already (a merge), the target's stays. */
 export function relocate(map: PaneLayouts, from: string, to: string): PaneLayouts {
   if (from === to || !Object.hasOwn(map, from)) return map;
   const moving = map[from]!;

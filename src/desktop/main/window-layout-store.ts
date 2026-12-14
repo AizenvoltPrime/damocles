@@ -1376,7 +1376,7 @@ export class WindowLayoutStore {
     this.persist();
   }
 
-  /** The shown layout; with a scope, its per-chat parts become that chat's layout and its project's last-used one. */
+  /** The shown layout; with a scope, its per-chat parts become that chat's layout and its project's last-changed one. */
   setSidebar(layout: ShellLayout, scope?: ShellLayoutScope): void {
     if (this.sealed) return;
     const paneLayouts = scope ? chatPanes.recordPane(this.paneLayouts, scope, chatPanes.paneLayoutOf(layout)) : this.paneLayouts;
@@ -1404,9 +1404,14 @@ export class WindowLayoutStore {
     this.persist();
   }
 
-  /** The chat's own pane layout, else its project's last-used one, else undefined. */
+  /** The chat's own pane layout, else its project's last-changed one, else undefined. */
   paneLayoutFor(scope: ShellLayoutScope): chatPanes.PaneLayout | undefined {
     return chatPanes.paneFor(this.paneLayouts, scope);
+  }
+
+  /** The chat shows: its pane is the newest used, or the shown pane becomes its own while it has none; no `last` changes. */
+  chatShown(scope: ShellLayoutScope): void {
+    this.setPaneLayouts(chatPanes.chatShown(this.paneLayouts, scope, chatPanes.paneLayoutOf(this.sidebarLayout)));
   }
 
   /** A new chat's first save gave it its stored id. */

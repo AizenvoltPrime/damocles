@@ -1,5 +1,5 @@
 export interface SwitchOptions {
-  // the chat's saved layout, its own or its project's last-used, decided whether the editor pane shows
+  // the chat's saved layout, its own or its project's last-changed, decided whether the editor pane shows
   readonly layoutDecided: boolean;
 }
 

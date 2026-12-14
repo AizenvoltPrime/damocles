@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, type ShellLayout, type ShellLayoutScope } from '../../preload/shell-channels';
 import { applyChatLayout, chatClosed, focusAfterSwitch, layoutReported, type ChatScopes, type ChatSwitch } from '../chat-pane-layout';
 import type { FocusPart } from '../menu';
+import { MAX_PANE_CHATS } from '../pane-layouts';
 import { DEFAULT_SHELL_LAYOUT, WindowLayoutStore } from '../window-layout-store';
 
 let dir: string;
@@ -23,6 +24,7 @@ afterEach(async () => {
 const A = { projectKey: 'p', chatId: 'a' };
 const B = { projectKey: 'p', chatId: 'b' };
 const wide = (sidebarWidth: number): ShellLayout => ({ ...DEFAULT_SHELL_LAYOUT, sidebarWidth });
+const editorShown = (editor: boolean): ShellLayout => ({ ...DEFAULT_SHELL_LAYOUT, grid: { ...DEFAULT_SHELL_LAYOUT.grid, visible: { ...DEFAULT_SHELL_LAYOUT.grid.visible, editor } } });
 const order = [...DEFAULT_DOCK_LAYOUT.order].reverse();
 // a report's per-chat part (the width) and window-wide part (the dock's order)
 const report = (sidebarWidth: number) => (layout: ShellLayout): ShellLayout => ({ ...layout, sidebarWidth, dock: { ...layout.dock, order } });
@@ -113,6 +115,52 @@ describe('applyChatLayout', () => {
     expect(store.sidebar().sidebarWidth).toBe(400);
   });
 
+  // chat A shows an artifact with the editor open; a new chat B hides the empty editor; A comes back with the editor open
+  it('a chat shown with no layout of its own keeps the one it showed, whatever another chat of its project changes later', () => {
+    store.setSidebar(editorShown(true));
+    const deps = switchTo(false);
+    expect(applyChatLayout(deps, A)).toBe(false);
+    expect(store.paneLayoutFor(A)?.grid.visible.editor).toBe(true);
+    // the adoption gave the project no last-changed layout
+    expect(store.paneLayoutFor(B)).toBeUndefined();
+    expect(applyChatLayout(deps, B)).toBe(false);
+    store.setSidebar(editorShown(false), B);
+    expect(applyChatLayout(deps, A)).toBe(true);
+    expect(store.sidebar().grid.visible.editor).toBe(true);
+  });
+
+  it('a chat shown first with its project\'s last-changed layout keeps that one as its own, and the project\'s stays the last changed', () => {
+    store.setSidebar(wide(300), A);
+    store.setSidebar(wide(400), B);
+    store.setSidebar(wide(500));
+    const C = { projectKey: 'p', chatId: 'c' };
+    const fresh = { projectKey: 'p', chatId: 'new:9' };
+    const deps = switchTo(false);
+    expect(applyChatLayout(deps, C)).toBe(true);
+    expect(store.sidebar().sidebarWidth).toBe(400);
+    // showing A again changes no layout, so B's stays the project's
+    expect(applyChatLayout(deps, A)).toBe(true);
+    expect(store.sidebar().sidebarWidth).toBe(300);
+    expect(store.paneLayoutFor(fresh)?.sidebarWidth).toBe(400);
+    store.setSidebar(wide(600), B);
+    expect(store.paneLayoutFor(fresh)?.sidebarWidth).toBe(600);
+    expect(applyChatLayout(deps, C)).toBe(true);
+    expect(store.sidebar().sidebarWidth).toBe(400);
+  });
+
+  it('a shown chat outlives, under the bound, the chats changed after it', () => {
+    const deps = switchTo(false);
+    const glanced = { projectKey: 'q', chatId: 'glanced' };
+    store.setSidebar(wide(300), A);
+    expect(applyChatLayout(deps, glanced)).toBe(false);
+    store.setSidebar(wide(350), B);
+    for (let index = 3; index < MAX_PANE_CHATS; index++) store.setSidebar(wide(400), { projectKey: 'r', chatId: `c${index}` });
+    expect(applyChatLayout(deps, A)).toBe(true);
+    store.setSidebar(wide(500), { projectKey: 'r', chatId: 'newest' });
+    expect(store.paneLayoutFor(A)?.sidebarWidth).toBe(300);
+    expect(store.paneLayoutFor(glanced)).toBeUndefined();
+  });
+
   it('gives focus to the chat when the switch hides the part that holds it', () => {
     store.setSidebar({ ...wide(300), sidebarVisible: false }, A);
     store.setSidebar(wide(400), B);
@@ -148,12 +196,24 @@ describe('chatClosed', () => {
     store.setSidebar(wide(300), fresh);
     store.setSidebar(wide(400), A);
     store.setSidebar(wide(500), { projectKey: 'q', chatId: 'x' });
-    chatClosed(store, 'new:1', true);
-    chatClosed(store, 'a', false);
+    chatClosed(store, 'new:1', { local: true, keptForRestore: true });
+    chatClosed(store, 'a', { local: true, keptForRestore: false });
     expect(store.paneLayoutFor(fresh)?.sidebarWidth).toBe(300);
     expect(store.paneLayoutFor(A)?.sidebarWidth).toBe(400);
-    chatClosed(store, 'new:1', false);
-    // the project's last-used layout is what a chat without its own gets
+    chatClosed(store, 'new:1', { local: true, keptForRestore: false });
+    // the project's last-changed layout is what a chat without its own gets
     expect(store.paneLayoutFor(fresh)?.sidebarWidth).toBe(400);
+  });
+
+  // a kept remote chat reopens in a new view, at a reconnect as at a relaunch, so its `new:<panelId>` id never comes back
+  it('a remote new chat loses its entry however it closes; a remote stored chat keeps its own', () => {
+    const fresh = { projectKey: 'ssh+h|/srv', chatId: 'new:2' };
+    const stored = { projectKey: 'ssh+h|/srv', chatId: 's2' };
+    store.setSidebar(wide(300), fresh);
+    store.setSidebar(wide(400), stored);
+    chatClosed(store, 'new:2', { local: false, keptForRestore: true });
+    chatClosed(store, 's2', { local: false, keptForRestore: true });
+    expect(store.paneLayoutFor(fresh)?.sidebarWidth).toBe(400);
+    expect(store.paneLayoutFor(stored)?.sidebarWidth).toBe(400);
   });
 });

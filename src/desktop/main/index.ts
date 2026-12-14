@@ -122,7 +122,7 @@ import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../shared/relati
 import type { DesignPreviewFile, JourneyStep } from '../../shared/types/design';
 import { parseJourneySteps } from '../../shared/design-journey';
 import { ChatUnloads, chatsToUnload, ChatWorkQueue } from './chat-pool';
-import { chatProjectKey, keptRemoteChatProjectKey, projectStays, savedChatProjectKey } from './chat-project';
+import { chatProjectKey, homeTargetKey, keptRemoteChatProjectKey, projectStays, savedChatProjectKey } from './chat-project';
 import { ViewStateOwner, type LiveRoot } from './view-state-saves';
 import { showHeldChat } from './held-chat';
 import { isActiveActivity } from '../../shared/chat-retention';
@@ -3595,7 +3595,7 @@ class DesktopApp {
   }
 
   // Restore default layout: window-layout.json back to its defaults, applied to this window now, which become the shown chat's
-  // layout and its project's last-used one (docs/invariants.md "Each chat keeps its own pane layout").
+  // layout and its project's last-changed one (docs/invariants.md "Each chat keeps its own pane layout").
   private resetLayout(): void {
     const scope = this.paneScope();
     this.windowLayout.reset(scope);
@@ -4994,7 +4994,7 @@ class DesktopApp {
       this.foreignViews.viewClosed(panel.panelId);
     }
     const views = this.views;
-    paneChatClosed(this.windowLayout, this.chatIdOf(panel), !views || views.retaining(panel) || this.lifecycle.phase !== 'running');
+    paneChatClosed(this.windowLayout, this.chatIdOf(panel), { local: panel.authority === 'local', keptForRestore: !views || views.retaining(panel) || this.lifecycle.phase !== 'running' });
     if (this.closingForWorktree.has(panel) || (projectKey !== undefined && this.removingProjects.has(projectKey))) return;
     if (!views || views.retaining(panel) || this.lifecycle.phase !== 'running' || views.selected() !== undefined) return;
     // a chat of another authority than the selected project's was never the selected chat: a hidden local chat unloading while
@@ -5861,7 +5861,7 @@ class DesktopApp {
   }
 
   // A theme's arrangement in this window, clamped to its size and to the minimums at the text size and `density`; the shell
-  // takes it as main's own layout (layoutRevision), and it becomes the shown chat's layout and its project's last-used
+  // takes it as main's own layout (layoutRevision), and it becomes the shown chat's layout and its project's last-changed
   // (docs/invariants.md "Each chat keeps its own pane layout").
   private applyArrangement(arrangement: Arrangement, density: number = currentDensity()): void {
     const window = this.window && !this.window.isDestroyed() ? this.window : undefined;
@@ -8457,7 +8457,7 @@ class DesktopApp {
 
   // relocateStores re-keys a remote move's entry before replaceProject lists its key; a host-store write in between keeps it
   private projectStays(key: string): boolean {
-    return projectStays(key, (listed) => this.projectListed(listed), this.movedProjects);
+    return projectStays(key, (listed) => this.projectListed(listed), this.movedProjects, homeTargetKey(this.projects.folders(), homeDirectory()));
   }
 
   // The folders main resolves now: each listed project's and its live chat worktrees', on the machine that holds them; only

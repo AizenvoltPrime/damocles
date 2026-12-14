@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { parse } from 'yaml';
+import { fileWeights, listedFiles, planShards, readTimings, SHARD_PLAN_SHARE, specExists } from '../e2e-shards.ts';
 import { RELEASE_TARGETS, MIN_VSIX_BYTES, DESKTOP_TARGETS, DESKTOP_ARTIFACT_PATTERN, desktopArtifacts, desktopArtifactProblems, type DesktopTargetSpec, type ReleaseTargetSpec } from '../release-targets.ts';
 
 /**
@@ -11,7 +12,7 @@ import { RELEASE_TARGETS, MIN_VSIX_BYTES, DESKTOP_TARGETS, DESKTOP_ARTIFACT_PATT
  * desktop installer the release never attaches, so this is the seam that reports it.
  */
 
-type Step = { id?: string; name?: string; uses?: string; run?: string; if?: string; with?: Record<string, string>; env?: Record<string, string>; 'timeout-minutes'?: number };
+type Step = { id?: string; name?: string; uses?: string; run?: string; if?: string; with?: Record<string, string>; env?: Record<string, string>; 'timeout-minutes'?: number; 'continue-on-error'?: boolean };
 type Matrix = { include: Record<string, string | number | boolean>[]; target?: string[]; shard?: number[]; shards?: number[]; exclude?: { target: string; shard: number }[] };
 type Job = { needs?: string | string[]; if?: string; env?: Record<string, string>; permissions?: Record<string, string>; steps: Step[]; strategy?: { matrix: Matrix }; 'timeout-minutes'?: number };
 
@@ -141,6 +142,9 @@ describe('release-targets.ts mirrors the release workflow desktop matrix', () =>
   });
 });
 
+// docs/release.md "Time limits": the most Playwright run time per second of summed test time measured on a Windows shard's two workers.
+const WINDOWS_TWO_WORKER_RUN_RATIO = 0.78;
+
 describe('the dev end-to-end suite runs in shards on every desktop target', () => {
   const job = workflow.jobs['e2e-desktop'];
   const matrix = job?.strategy?.matrix;
@@ -169,6 +173,39 @@ describe('the dev end-to-end suite runs in shards on every desktop target', () =
     expect(runs[0]).toContain(`--test-list="$1" --add-reporter=json' sh "$SHARD_TESTS"`);
     expect(runs[1]).toContain('--test-list="$SHARD_TESTS" --add-reporter=json');
     expect(suite?.run).not.toContain('--shard=');
+  });
+
+  it('records times for every target, and only for spec files the suite still has', () => {
+    const timings = readTimings();
+    expect(matrix!.include.map((leg) => leg.target as string).filter((target) => Object.keys(timings[target] ?? {}).length === 0)).toEqual([]);
+    const stale = Object.entries(timings).flatMap(([target, seconds]) => Object.keys(seconds).filter((file) => !specExists(file)).map((file) => `${target}: ${file}`));
+    expect(stale).toEqual([]);
+  });
+
+  it('gives every target enough shards that the plan CI makes keeps each shard within the planning share of globalTimeout', { timeout: 120_000 }, async () => {
+    const { globalTimeout } = await loadPlaywrightConfig('1');
+    const limitMinutes = (SHARD_PLAN_SHARE * globalTimeout!) / 60_000;
+    const timings = readTimings();
+    const files = listedFiles();
+    const planned = matrix!.include.map((leg) => {
+      const seconds = timings[leg.target as string] ?? {};
+      const weights = fileWeights(files, seconds);
+      const longest = Math.max(...planShards(files, seconds, leg.shards as number).map((shard) => shard.reduce((sum, file) => sum + weights[file]!, 0)));
+      return { target: leg.target, minutes: (longest / 60) * (leg.os === 'win32' ? WINDOWS_TWO_WORKER_RUN_RATIO : 1) };
+    });
+    expect(planned.filter((leg) => leg.minutes > limitMinutes)).toEqual([]);
+  });
+
+  it('warns, without failing the job, when a shard\'s Playwright run passes the planning share of globalTimeout', () => {
+    const suiteAt = job!.steps.findIndex((step) => step.run?.includes('npm run test:desktop'));
+    const checks = job!.steps.filter((step) => step.run?.includes('e2e-shards.ts check-duration'));
+    expect(checks).toHaveLength(1);
+    expect(job!.steps.indexOf(checks[0]!)).toBeGreaterThan(suiteAt);
+    expect({ run: checks[0]!.run?.trim(), if: checks[0]!.if, continue: checks[0]!['continue-on-error'] }).toEqual({
+      run: `node scripts/e2e-shards.ts check-duration ${job!.steps[suiteAt]!.env!.PLAYWRIGHT_JSON_OUTPUT_FILE}`,
+      if: '${{ !cancelled() }}',
+      continue: true,
+    });
   });
 
   // Playwright empties its report and results folders as a run starts

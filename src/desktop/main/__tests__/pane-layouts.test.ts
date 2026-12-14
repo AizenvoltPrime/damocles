@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_ID_LENGTH, MAX_PANE_SIZE, MIN_PANE_SIZE, MIN_SIDEBAR_WIDTH } from '../../preload/shell-channels';
 import {
+  chatShown,
   forgetChat,
   forgetProjectsExcept,
   MAX_PANE_CHATS,
@@ -22,7 +23,7 @@ const pane = (sidebarWidth: number, overrides: Partial<PaneLayout> = {}): PaneLa
 const widthOf = (map: PaneLayouts, projectKey: string, chatId: string): number | undefined => paneFor(map, { projectKey, chatId })?.sidebarWidth;
 
 describe('pane layouts', () => {
-  it('falls back from the chat\'s own layout to its project\'s last-used one, else to none', () => {
+  it('falls back from the chat\'s own layout to its project\'s last-changed one, else to none', () => {
     let map = recordPane({}, { projectKey: 'p', chatId: 'a' }, pane(300));
     map = recordPane(map, { projectKey: 'p', chatId: 'b' }, pane(400));
     expect(widthOf(map, 'p', 'a')).toBe(300);
@@ -51,6 +52,35 @@ describe('pane layouts', () => {
     expect(Object.hasOwn(projects, 'p0')).toBe(false);
   });
 
+  it('a shown chat adopts the pane on screen only while it has none in any project, its project\'s last-changed one unchanged', () => {
+    let map = recordPane({}, { projectKey: 'p', chatId: 'b' }, pane(400));
+    map = chatShown(map, { projectKey: 'p', chatId: 'a' }, pane(300));
+    expect(widthOf(map, 'p', 'a')).toBe(300);
+    expect(map['p']!.last?.sidebarWidth).toBe(400);
+    // already the newest used: nothing to write
+    expect(chatShown(map, { projectKey: 'p', chatId: 'a' }, pane(500))).toBe(map);
+    map = chatShown(map, { projectKey: 'q', chatId: 'c' }, pane(300));
+    expect(map['q']!.last).toBeUndefined();
+    expect(widthOf(map, 'q', 'c')).toBe(300);
+    // shown under p while its entry is q's: moveChat carries it, the view never replaces it
+    map = chatShown(map, { projectKey: 'p', chatId: 'a' }, pane(500));
+    map = chatShown(map, { projectKey: 'p', chatId: 'c' }, pane(350));
+    expect(widthOf(map, 'q', 'c')).toBe(300);
+    expect(Object.hasOwn(map['p']!.chats, 'c')).toBe(false);
+    expect(widthOf(map, 'p', 'a')).toBe(300);
+  });
+
+  it('a shown chat becomes the most recently used, so the bound evicts the least recently used, and its project\'s last-changed one stays', () => {
+    let map: PaneLayouts = {};
+    for (let index = 0; index < MAX_PANE_CHATS; index++) map = recordPane(map, { projectKey: `p${index % 3}`, chatId: `c${index}` }, pane(MIN_SIDEBAR_WIDTH + index));
+    const last = map['p0']!.last;
+    map = chatShown(map, { projectKey: 'p0', chatId: 'c0' }, pane(999));
+    expect(map['p0']!.last).toBe(last);
+    map = recordPane(map, { projectKey: 'p1', chatId: 'c-new' }, pane(1000));
+    expect(widthOf(map, 'p0', 'c0')).toBe(MIN_SIDEBAR_WIDTH);
+    expect(Object.hasOwn(map['p1']!.chats, 'c1')).toBe(false);
+  });
+
   it('renames a new chat to its stored id, moves a chat between projects and forgets a deleted one', () => {
     let map = recordPane({}, { projectKey: 'p', chatId: 'new:1' }, pane(300));
     map = recordPane(map, { projectKey: 'p', chatId: 'b' }, pane(400));
@@ -63,7 +93,7 @@ describe('pane layouts', () => {
     map = moveChat(map, 's1', 'q');
     expect(Object.keys(map['p']!.chats)).toEqual(['b']);
     expect(widthOf(map, 'q', 's1')).toBe(300);
-    // the project it moved into has no last-used layout of its own yet
+    // the project it moved into has no last-changed layout of its own yet
     expect(map['q']!.last).toBeUndefined();
     expect(moveChat(map, 's1', 'q')).toBe(map);
     map = forgetChat(map, 's1');

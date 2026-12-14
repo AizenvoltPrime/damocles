@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { desktopTarget, fileSeconds, parseShard, planShards, specFiles, testList, type Report } from '../e2e-shards.ts';
+import { desktopTarget, durationWarning, fileSeconds, fileWeights, mergeTimings, parseShard, planShards, SHARD_PLAN_SHARE, specFiles, testList, type Report } from '../e2e-shards.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -45,6 +45,39 @@ describe('the desktop suite\'s shards', () => {
     const interrupted = { file: 'c.spec.ts', tests: [{ results: [{ duration: 9000, status: 'interrupted' }] }] };
     const report: Report = { suites: [{ specs: [spec('a.spec.ts', [[1000]]), spec('b.spec.ts', [[1000], []]), interrupted] }] };
     expect(fileSeconds(report)).toEqual({ 'a.spec.ts': 1 });
+  });
+
+  it('weighs each file by its record, or by its tests at the median seconds per test, as the plan deals them', () => {
+    const files = [{ file: 'a.spec.ts', tests: 2 }, { file: 'b.spec.ts', tests: 4 }, { file: 'new.spec.ts', tests: 10 }];
+    expect(fileWeights(files, { 'a.spec.ts': 100, 'b.spec.ts': 40 })).toEqual({ 'a.spec.ts': 100, 'b.spec.ts': 40, 'new.spec.ts': 500 });
+  });
+
+  // a deleted or renamed spec would otherwise keep adding its seconds to every later sum of the target's times
+  it('records the reports\' file times over the earlier ones and drops the files no longer in the suite', () => {
+    const report: Report = { suites: [{ specs: [spec('a.spec.ts', [[1240]]), spec('new.spec.ts', [[2000]])] }] };
+    const recorded = { 'a.spec.ts': 9, 'b.spec.ts': 3, 'gone.spec.ts': 7 };
+    expect(mergeTimings(recorded, [report], (file) => file !== 'gone.spec.ts')).toEqual({ 'a.spec.ts': 1.2, 'b.spec.ts': 3, 'new.spec.ts': 2 });
+  });
+
+  it('warns when a run passes the share of globalTimeout its shard count is planned for, from the run\'s own config', () => {
+    const run = (minutes: number, globalTimeout = 45 * 60_000) => ({ config: { globalTimeout }, stats: { duration: minutes * 60_000 } });
+    const limit = 45 * SHARD_PLAN_SHARE;
+    expect(durationWarning(run(limit))).toBeUndefined();
+    expect(durationWarning(run(limit + 1))).toMatch(/^::warning title=Shard run time::Playwright ran 31\.0 min, past the 30\.0 min /);
+    expect(durationWarning(run(60, 0))).toBeUndefined();
+  });
+
+  it('check-duration prints the warning annotation, and passes without one when the run wrote no report', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'damocles-shards-'));
+    try {
+      const check = (file: string) => spawnSync(process.execPath, [join(ROOT, 'scripts', 'e2e-shards.ts'), 'check-duration', file], { encoding: 'utf8' });
+      const over = join(dir, 'over.json');
+      writeFileSync(over, JSON.stringify({ config: { globalTimeout: 45 * 60_000 }, stats: { duration: 40 * 60_000 } }));
+      expect(check(over)).toMatchObject({ status: 0, stdout: expect.stringMatching(/^::warning /) });
+      expect(check(join(dir, 'missing.json'))).toMatchObject({ status: 0, stdout: expect.stringContaining('no report') });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('takes a shard as <current>/<total> within its total, and a target the release builds', () => {

@@ -2,7 +2,9 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { FolderTargetEntry } from '../../core-protocol';
 import type { WorktreeRecord } from '../../../core/worktrees/registry';
-import { chatProjectKey, keptRemoteChatProjectKey, savedChatProjectKey, type SavedChatProjectDeps } from '../chat-project';
+import { createFakePlatform } from '../../../__mocks__/fake-platform';
+import { homeDirectory, WorkspaceFolderRegistry } from '../../../core/workspace-folders/folder-registry';
+import { chatProjectKey, homeTargetKey, keptRemoteChatProjectKey, savedChatProjectKey, type SavedChatProjectDeps } from '../chat-project';
 
 const target = (key: string, ownerKey?: string): FolderTargetEntry => ({
   key,
@@ -110,5 +112,22 @@ describe('keptRemoteChatProjectKey', () => {
     const moved = (key: string): string | undefined => (key === 'host/beta-moved' ? 'host/beta' : undefined);
     expect(keptRemoteChatProjectKey({ projectKey: 'host/beta-moved' }, { listed, movedFrom: moved, defaultKey: 'host/alpha' })).toBe('host/beta');
     expect(keptRemoteChatProjectKey({ projectKey: 'host/gone' }, { listed, movedFrom: moved, defaultKey: 'host/alpha' })).toBe('host/alpha');
+  });
+});
+
+describe('homeTargetKey', () => {
+  // main's local core reads the same project list, and HOME and USERPROFILE pass to it unchanged (hostEnvironment)
+  it('names core\'s home target exactly while no local project is listed', () => {
+    const fake = createFakePlatform();
+    const registry = new WorkspaceFolderRegistry(fake.workspaceFolders, fake.state.workspace, fake.fileWatchers);
+    try {
+      expect(registry.defaultTarget().projectScope).toBe(false);
+      expect(homeTargetKey(fake.workspaceFolders.folders(), homeDirectory())).toBe(registry.defaultTarget().key);
+      fake.workspaceFolders.setFolders([{ fsPath: path.resolve('/projects/alpha'), name: 'alpha' }]);
+      expect(registry.targets().some((target) => !target.projectScope)).toBe(false);
+      expect(homeTargetKey(fake.workspaceFolders.folders(), homeDirectory())).toBeUndefined();
+    } finally {
+      registry.dispose();
+    }
   });
 });

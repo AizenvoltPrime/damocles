@@ -1,3 +1,8 @@
+<script lang="ts">
+// The message's box and type, which its hidden copy carries too, so the two wrap alike.
+export const MESSAGE_TEXT = 'px-3 py-2.5 text-12.5/5 wrap-anywhere whitespace-pre-wrap';
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -5,7 +10,7 @@ import { useResizeObserver } from '@vueuse/core';
 import { Cloud, Copy, GitBranch, GitCompare, GitMerge, LoaderCircle, MessageSquarePlus, Tag, Target, TriangleAlert, X } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { useOverlayEscape } from '@/composables/useOverlayEscape';
-import { remPx } from '@/composables/useRemPx';
+import { remPx, spacedRemPx } from '@/composables/useRemPx';
 import { commitTime } from '@/utils/clock';
 import { scanReferences, type ForgeReference } from '@shared/forge/references';
 import { visibleLines, visibleText } from '@shared/visible-text';
@@ -30,17 +35,20 @@ const translate = (key: string, values?: Record<string, unknown>): string => (va
 // ms the "Opened … on …" line stays
 const OPENED_MS = 10_000;
 const FOCUSABLE = 'button:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
-// rem of a file row, its h-6.5, by which the file list places its rows; rows drawn beyond those in view on either side
-const FILE_ROW_REM = 1.625;
+// A file row's height (--file-row), which fileRowHeight gives in px to place the rows: 6.5 spacing steps, or the 1.5rem hit
+// floor (--d-hit-min) a density below 1 gives every button, whichever is taller. Rows drawn beyond those in view on either side.
+const FILE_ROW_STEPS = 6.5;
+const HIT_FLOOR_REM = 1.5;
+const FILE_ROW = `max(calc(var(--spacing) * ${FILE_ROW_STEPS}), ${HIT_FLOOR_REM}rem)`;
 const FILE_OVERSCAN = 10;
-// rows the message's cap leaves the file list, and rem of a one-line message: its 1.25rem line and py-2.5
+// file rows the list keeps before the whole middle scrolls. The message's floor is the same height, or its whole height
+// when shorter: the two rows grow by equal shares from their floors, so unequal floors would split the room unequally.
 const FILE_FLOOR_ROWS = 3;
-const MESSAGE_MIN_REM = 2.5;
+const rowsTall = (rows: number): string => `calc(var(--file-row) * ${rows})`;
 
 const subjectId = useId();
 const card = ref<HTMLElement | null>(null);
 const closeButton = ref<InstanceType<typeof Button> | null>(null);
-const body = ref<HTMLElement | null>(null);
 const messageBox = ref<HTMLElement | null>(null);
 const fileList = ref<HTMLElement | null>(null);
 
@@ -48,8 +56,6 @@ const target = computed(() => ({ repoId: props.request.repoId, hash: props.reque
 const view = computed(() => props.request.view);
 const commit = computed(() => view.value.commit);
 const frame = computed(() => flyoutFrame(props.request.anchor));
-// px; undefined until place() measured the card
-const messageMaxHeight = ref<number | undefined>();
 const side = ref<'beside' | 'over'>(frame.value.side);
 
 const subject = computed(() => visibleText(commit.value.subject));
@@ -141,7 +147,7 @@ function fileRow(file: ScmCommitFileChange, index: number) {
 
 // The file list draws only the rows in view and a few around them, and is one tab stop with a roving tabindex (WAI-ARIA
 // APG): the active row is always drawn, wherever the list scrolled, so focus never falls out of it.
-const fileRowHeight = computed(() => remPx(FILE_ROW_REM));
+const fileRowHeight = computed(() => Math.max(spacedRemPx(FILE_ROW_STEPS / 4), remPx(HIT_FLOOR_REM)));
 const fileScroll = ref(0);
 const fileViewHeight = ref(0);
 const fileChoice = ref(0);
@@ -280,19 +286,12 @@ function onKeydown(event: KeyboardEvent): void {
   act(props.api.leaveCommitFlyout(target.value, event.shiftKey ? 'backward' : 'forward'), 'leave');
 }
 
-// The message never shrinks for the file list. The two share the room the card's other rows leave under its cap, as panes
-// of VS Code's SplitView share theirs: the message shows whole up to half of it, or more while the files need less, and it
-// leaves the files FILE_FLOOR_ROWS rows. Below a one-line message and those rows the whole middle scrolls.
-function messageCap(element: HTMLElement): number | undefined {
-  const middle = body.value;
+// a list shorter than the floor is its whole height, so its row never grows
+const filesFloor = computed(() => rowsTall(Math.min(files.value.length, FILE_FLOOR_ROWS)));
+
+function measureMessage(): void {
   const message = messageBox.value;
-  if (!middle || !message) return undefined;
-  const others = element.offsetHeight + middle.scrollHeight - middle.clientHeight - message.offsetHeight - (fileList.value?.offsetHeight ?? 0);
-  const room = frame.value.maxHeight - others;
-  const row = fileRowHeight.value;
-  const filesNeed = files.value.length * row;
-  const filesFloor = Math.min(files.value.length, FILE_FLOOR_ROWS) * row;
-  return Math.max(remPx(MESSAGE_MIN_REM), Math.min(room - filesFloor, Math.max(Math.floor(room / 2), room - filesNeed)));
+  messageScrolls.value = message !== null && message.scrollHeight > message.clientHeight;
 }
 
 // Main renders a hidden view no frames, so the first rect is measured by layout, not by an observer; the rect is shell CSS px.
@@ -301,13 +300,7 @@ async function place(): Promise<void> {
   await nextTick();
   const element = card.value;
   if (!element) return;
-  const cap = messageCap(element);
-  if (cap !== messageMaxHeight.value) {
-    messageMaxHeight.value = cap;
-    await nextTick();
-  }
-  const message = messageBox.value;
-  messageScrolls.value = message !== null && message.scrollHeight > message.clientHeight;
+  measureMessage();
   measureFiles();
   const { side: at, ...rect } = placeFlyout(props.request.anchor, element.offsetHeight);
   side.value = at;
@@ -319,6 +312,7 @@ async function place(): Promise<void> {
 
 watch(() => props.request, () => void place(), { flush: 'post' });
 useResizeObserver(card, () => void place());
+useResizeObserver(messageBox, measureMessage);
 useResizeObserver(fileList, measureFiles);
 
 // Another commit in the same card starts at the top of its message and files, with no line from the last one.
@@ -386,14 +380,15 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
       </Button>
     </header>
 
-    <!-- Only the message and the file list scroll at a normal height; the whole middle scrolls only in a window too short for
-         a one-line message and the files' floor (messageCap). -->
+    <!-- Auto rows grow by equal shares up to their content (docs/desktop-app.md "Source control", the details card).
+         content-start is required: the default lets grid's stretch step grow every auto row past its content. No row but
+         the message and the file list may be a scrolling box, or it takes a share of the room. -->
     <div
-      ref="body"
       data-testid="commit-flyout-body"
-      class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3.5 pt-2 pb-3"
+      class="grid min-h-0 flex-1 grid-cols-1 content-start gap-2.5 overflow-y-auto px-3.5 pt-2 pb-3"
+      :style="{ '--file-row': FILE_ROW }"
     >
-      <div class="flex shrink-0 flex-wrap items-center gap-1.25 text-11 text-(--d-muted)">
+      <div class="flex flex-wrap items-center gap-1.25 text-11 text-(--d-muted)">
         <span
           data-testid="commit-flyout-author"
           class="min-w-0 truncate text-(--d-text)"
@@ -425,7 +420,7 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
         v-if="refs.length > 0"
         data-testid="commit-flyout-refs"
         :aria-label="t('graph.details.refs')"
-        class="m-0 flex shrink-0 list-none flex-wrap gap-1 p-0"
+        class="m-0 flex list-none flex-wrap gap-1 p-0"
       >
         <li
           v-for="badge in refs"
@@ -449,7 +444,7 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
       <p
         v-if="view.refsOmitted"
         data-testid="commit-flyout-refs-omitted"
-        class="m-0 shrink-0 text-11 text-(--d-faint)"
+        class="m-0 text-11 text-(--d-faint)"
       >
         {{ t('graph.details.refsOmitted', view.refsOmitted, { named: { n: view.refsOmitted.toLocaleString(locale) } }) }}
       </p>
@@ -459,7 +454,7 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
         data-testid="commit-flyout-note"
         :data-state="view.details.state"
         :aria-busy="view.details.state === 'loading' || undefined"
-        class="m-0 flex shrink-0 items-center gap-1.5 text-11 text-(--d-faint)"
+        class="m-0 flex items-center gap-1.5 text-11 text-(--d-faint)"
       >
         <LoaderCircle
           v-if="view.details.state === 'loading'"
@@ -469,41 +464,63 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
       </p>
 
       <template v-else-if="details">
+        <!-- The subgrid puts both boxes in the body's row, so the hidden copy, clipped at the split's floor, gives the row a
+             floor of that or the message's whole height, which the scrolling box alone would not. -->
         <div
           v-if="messageText !== ''"
-          ref="messageBox"
-          data-testid="commit-flyout-message"
-          :role="messageScrolls ? 'region' : undefined"
-          :aria-label="messageScrolls ? t('graph.details.message') : undefined"
-          :tabindex="messageScrolls ? 0 : undefined"
-          :style="messageMaxHeight === undefined ? undefined : { maxHeight: `${messageMaxHeight}px` }"
-          class="shrink-0 overflow-y-auto rounded-8 bg-(--d-text)/4 px-3 py-2.5 text-12.5/5 wrap-anywhere whitespace-pre-wrap select-text focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)] focus-visible:outline-hidden"
+          class="grid grid-cols-1 grid-rows-subgrid"
         >
-          <!-- inline elements only, so pre-wrap keeps the message's whitespace -->
-          <template
-            v-for="(segment, index) in messageSegments"
-            :key="index"
+          <div
+            ref="messageBox"
+            data-testid="commit-flyout-message"
+            :role="messageScrolls ? 'region' : undefined"
+            :aria-label="messageScrolls ? t('graph.details.message') : undefined"
+            :tabindex="messageScrolls ? 0 : undefined"
+            :class="MESSAGE_TEXT"
+            class="col-start-1 row-start-1 overflow-y-auto rounded-8 bg-(--d-text)/4 select-text focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)] focus-visible:outline-hidden"
           >
-            <button
-              v-if="segment.reference"
-              type="button"
-              role="link"
-              data-testid="commit-flyout-message-ref"
-              class="text-(--d-accent-text)"
-              :class="LINK"
-              @click="openReference(segment.reference)"
-              v-text="segment.text"
-            />
+            <!-- inline elements only, so pre-wrap keeps the message's whitespace -->
+            <template
+              v-for="(segment, index) in messageSegments"
+              :key="index"
+            >
+              <button
+                v-if="segment.reference"
+                type="button"
+                role="link"
+                data-testid="commit-flyout-message-ref"
+                class="text-(--d-accent-text)"
+                :class="LINK"
+                @click="openReference(segment.reference)"
+                v-text="segment.text"
+              />
+              <span
+                v-else
+                v-text="segment.text"
+              />
+            </template>
+          </div>
+          <div
+            data-testid="commit-flyout-message-floor"
+            aria-hidden="true"
+            :class="MESSAGE_TEXT"
+            class="invisible col-start-1 row-start-1 overflow-clip"
+            :style="{ maxHeight: rowsTall(FILE_FLOOR_ROWS) }"
+          >
+            <!-- spans, so nothing here is focusable; a reference breaks lines as its button does, an inline-block that
+                 takes the base layer's hit floor -->
             <span
-              v-else
+              v-for="(segment, index) in messageSegments"
+              :key="index"
+              :class="segment.reference ? 'inline-block min-h-(--d-hit-min) min-w-(--d-hit-min)' : undefined"
               v-text="segment.text"
             />
-          </template>
+          </div>
         </div>
         <p
           v-if="details.messageTruncated"
           data-testid="commit-flyout-message-truncated"
-          class="m-0 shrink-0 text-11 text-(--d-faint)"
+          class="m-0 text-11 text-(--d-faint)"
         >
           {{ t('graph.details.truncated') }}
         </p>
@@ -516,7 +533,7 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
         tabindex="-1"
         :data-state="ci.kind"
         :aria-busy="ci.kind === 'loading' || undefined"
-        class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-5 text-11 text-(--d-muted) focus-visible:outline-hidden focus-visible:shadow-[0_0_0_1px_var(--d-accent-fill)]"
+        class="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-5 text-11 text-(--d-muted) focus-visible:outline-hidden focus-visible:shadow-[0_0_0_1px_var(--d-accent-fill)]"
       >
         <span
           v-if="ci.kind === 'loading'"
@@ -592,7 +609,7 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
       <p
         role="status"
         data-testid="commit-flyout-opened"
-        :class="opened ? 'm-0 shrink-0 text-11 text-(--d-muted)' : 'sr-only'"
+        :class="opened ? 'm-0 text-11 text-(--d-muted)' : 'sr-only'"
       >
         {{ opened || retryOutcome }}
       </p>
@@ -600,19 +617,17 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
         v-if="openFailed"
         role="alert"
         data-testid="commit-flyout-open-failed"
-        class="m-0 shrink-0 text-11 text-(--d-danger-text)"
+        class="m-0 text-11 text-(--d-danger-text)"
       >
         {{ openFailed }}
       </p>
 
-      <div
-        v-if="details && (stat || files.length > 0)"
-        class="flex min-h-0 shrink flex-col gap-1"
-      >
+      <!-- The stat's -mb-1.5 and the truncation line's -mt-1.5 take the body's gap-2.5 down to 0.25rem beside the list. -->
+      <template v-if="details && (stat || files.length > 0)">
         <span
           v-if="stat"
           data-testid="commit-flyout-stat"
-          class="block shrink-0 text-11 text-(--d-faint-text)"
+          class="-mb-1.5 block text-11 text-(--d-faint-text)"
         ><template
           v-for="(part, index) in stat"
           :key="index"
@@ -620,7 +635,8 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
         <!-- Rows sit at their place in the whole list, so only those in view are drawn; the active row is the one tab stop. -->
         <div
           ref="fileList"
-          class="-mx-1.5 min-h-6.5 shrink overflow-y-auto"
+          class="-mx-1.5 overflow-y-auto"
+          :style="{ minHeight: filesFloor }"
           @scroll.passive="measureFiles"
           @keydown="onFileKeydown"
         >
@@ -644,7 +660,7 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
                 :data-path="file.path"
                 :data-file-index="file.index"
                 :tabindex="file.index === activeFile ? 0 : -1"
-                class="flex h-6.5 w-full items-center gap-2 rounded-6 px-1.5 text-start focus-visible:outline-hidden hover:bg-(--d-hover) focus-visible:bg-(--d-hover) focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
+                class="flex h-(--file-row) w-full items-center gap-2 rounded-6 px-1.5 text-start focus-visible:outline-hidden hover:bg-(--d-hover) focus-visible:bg-(--d-hover) focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
                 :aria-label="file.label"
                 :title="file.title"
                 @focus="fileChoice = file.index"
@@ -678,11 +694,11 @@ const ACTION = 'd-press h-7 gap-1.5 rounded-6 px-2.5 text-12 font-normal focus-v
         <p
           v-if="details.filesTruncated"
           data-testid="commit-flyout-files-truncated"
-          class="m-0 shrink-0 text-11 text-(--d-faint)"
+          class="-mt-1.5 text-11 text-(--d-faint)"
         >
           {{ t('graph.details.filesTruncated', { n: files.length.toLocaleString(locale) }) }}
         </p>
-      </div>
+      </template>
     </div>
 
     <footer class="flex shrink-0 flex-wrap gap-1.5 border-t border-(--d-border) px-3.5 py-2.5">

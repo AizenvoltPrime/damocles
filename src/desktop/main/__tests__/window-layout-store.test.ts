@@ -624,6 +624,7 @@ describe('pane layouts', () => {
   it('seal blocks pane writes', async () => {
     const store = new WindowLayoutStore(dir, log);
     store.setSidebar(wide(300), A);
+    store.setSidebar(wide(310), B);
     await store.flush();
     const file = path.join(dir, WINDOW_LAYOUT_FILE);
     const before = fs.readFileSync(file, 'utf8');
@@ -631,6 +632,8 @@ describe('pane layouts', () => {
     store.setSidebar(wide(400), A);
     store.savePane(A, (layout) => ({ ...layout, sidebarWidth: 500 }));
     store.reset(A);
+    store.chatShown(A);
+    store.chatShown(OTHER);
     store.renameChat('a', 's');
     store.moveChat('a', 'q');
     store.forgetChat('a');
@@ -641,6 +644,25 @@ describe('pane layouts', () => {
     await store.flush();
     expect(store.paneLayoutFor(A)?.sidebarWidth).toBe(300);
     expect(fs.readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it('a chat shown is its newest use, written in the file\'s own format; showing the newest again writes nothing', async () => {
+    const store = new WindowLayoutStore(dir, log);
+    store.setSidebar(wide(300), A);
+    store.setSidebar(wide(400), B);
+    await store.flush();
+    const file = path.join(dir, WINDOW_LAYOUT_FILE);
+    const savedOf = (text: string, chatId: string): number => JSON.parse(text).paneLayouts.p.chats[chatId].saved;
+    const before = fs.readFileSync(file, 'utf8');
+    store.chatShown(B);
+    await store.flush();
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    store.chatShown(A);
+    await store.flush();
+    const after = fs.readFileSync(file, 'utf8');
+    expect(savedOf(after, 'a')).toBeGreaterThan(savedOf(after, 'b'));
+    expect(JSON.parse(after).paneLayouts.p.last.sidebarWidth).toBe(400);
+    expect(after).toBe(`${JSON.stringify(JSON.parse(after), null, 2)}\n`);
   });
 
   it('follows a chat\'s rename, move and delete, and a project\'s relocation and removal', () => {

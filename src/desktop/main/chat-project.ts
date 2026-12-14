@@ -1,3 +1,4 @@
+import { folderKey } from '../../core/workspace-folders/folder-key';
 import type { WorktreeRecord } from '../../core/worktrees/registry';
 import type { FolderTargetEntry } from '../core-protocol';
 import type { CoreClient } from './core-client';
@@ -15,12 +16,17 @@ export interface SavedChatProjectDeps {
 }
 
 /**
- * Whether a project key keeps its per-project state through a list change: it is listed, or a finished move whose source is
- * still listed re-keyed it there (movedProjects: destination key to source key) before the move's host part changed the list.
+ * Whether a project key keeps its per-project state through a list change: listed, the home target (homeKey, homeTargetKey), or
+ * re-keyed by a finished move whose source is still listed (movedProjects: destination key to source key).
  */
-export function projectStays(key: string, listed: (key: string) => boolean, movedProjects: ReadonlyMap<string, string>): boolean {
+export function projectStays(key: string, listed: (key: string) => boolean, movedProjects: ReadonlyMap<string, string>, homeKey: string | undefined): boolean {
   const from = movedProjects.get(key);
-  return listed(key) || (from !== undefined && listed(from));
+  return listed(key) || key === homeKey || (from !== undefined && listed(from));
+}
+
+/** The key of this computer's core's home target, which exists exactly while no local project is listed (readTargets). */
+export function homeTargetKey(localProjects: readonly unknown[], home: string): string | undefined {
+  return localProjects.length === 0 ? folderKey(home) : undefined;
 }
 
 /**

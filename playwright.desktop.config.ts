@@ -21,6 +21,7 @@ export default defineConfig({
   // Each test launches its own Electron app and pi runtime; more workers than this starves the stub's streaming. Linux and
   // macOS give keyboard focus to one app's window and each test's app takes it on launch, so a parallel test there loses
   // native key presses.
+  // WINDOWS_TWO_WORKER_RUN_RATIO in release-targets.test.ts holds only at two Windows workers (docs/release.md "Time limits").
   workers: process.platform === 'win32' ? 2 : 1,
   fullyParallel: true,
   timeout: 120_000,
