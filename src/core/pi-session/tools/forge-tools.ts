@@ -2,6 +2,7 @@ import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { ForgeKind } from '../../../shared/forge/accounts';
 import type { ForgeApprovalAnswer, ForgeTarget, ForgeToolAnswer } from '../../../shared/forge/tools';
+import type { ForgeToolDetails } from '../../../shared/forge/tool-details';
 import { FORGE_READ_TOOLS, FORGE_WRITE_TOOLS } from '../../../shared/tool-names';
 import { FORGE_TOOL_SPECS } from './forge-tool-specs';
 
@@ -55,8 +56,8 @@ export function isForgeTool(name: string): boolean {
   return FORGE_READ_TOOLS.has(name) || FORGE_WRITE_TOOLS.has(name);
 }
 
-function resultOf(answer: ForgeToolAnswer): AgentToolResult<undefined> {
-  return { content: [{ type: 'text', text: answer.text }], details: undefined, ...(answer.isError === true ? { isError: true } : {}) } as AgentToolResult<undefined>;
+function resultOf(answer: ForgeToolAnswer): AgentToolResult<ForgeToolDetails | undefined> {
+  return { content: [{ type: 'text', text: answer.text }], details: answer.details, ...(answer.isError === true ? { isError: true } : {}) } as AgentToolResult<ForgeToolDetails | undefined>;
 }
 
 /** The ten tools, each running through the port. */

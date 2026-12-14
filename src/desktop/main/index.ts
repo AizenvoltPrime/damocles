@@ -64,6 +64,8 @@ import {
   type ShellChat,
   type ShellChatList,
   type ShellFocusPart,
+  type ShellLayout,
+  type ShellLayoutScope,
   type ShellBrowserPage,
   type ShellProject,
   type ShellRelocation,
@@ -121,6 +123,7 @@ import type { DesignPreviewFile, JourneyStep } from '../../shared/types/design';
 import { parseJourneySteps } from '../../shared/design-journey';
 import { ChatUnloads, chatsToUnload, ChatWorkQueue } from './chat-pool';
 import { chatProjectKey, keptRemoteChatProjectKey, projectStays, savedChatProjectKey } from './chat-project';
+import { ViewStateOwner, type LiveRoot } from './view-state-saves';
 import { showHeldChat } from './held-chat';
 import { isActiveActivity } from '../../shared/chat-retention';
 import { chatTitle, panelTitle, storedTitle } from './chat-title';
@@ -238,6 +241,8 @@ import { ProjectPresences, remotePathPresence, type CheckedProject, type Project
 import { SelectionTurns, UNTRACKED } from './selection-turns';
 import { restoredWorkspaceFolderKey } from '../../shared/restored-folder-key';
 import { LastChats, openProjectChat } from './last-chats';
+import { chatSelected } from './chat-selected';
+import { applyChatLayout, chatClosed as paneChatClosed, layoutReported } from './chat-pane-layout';
 import { recordProjectSelection, recordSelection } from './selection-record';
 import { chatMutationResult } from './chat-mutation-result';
 import { chatsGroupedUnder, deleteRemovedWorktreeChats, deleteStoredChat, type DeleteToast } from './chat-delete';
@@ -729,6 +734,7 @@ class DesktopApp {
   private readonly logSink = this.logSinks.create(MAIN_LOG_NAME);
   private readonly states: PanelStateStore;
   private readonly windowLayout: WindowLayoutStore;
+  private readonly viewState: ViewStateOwner;
   private readonly chatLists: ChatListsStore;
   private readonly projects: ProjectList;
   private readonly state: DesktopKeyValueState;
@@ -1436,8 +1442,13 @@ class DesktopApp {
   // The selected project; the selected chat belongs to it once one is selected. Its own look shows once shellStateChanged
   // tells the theme of it, which every change of the selection ends in.
   private selectedProjectKey: string | undefined;
-  // ShellState.layoutRevision
+  // ShellState.layoutRevision and layoutCause, set together on every bump
   private layoutRevision = 0;
+  private layoutCause: ShellState['layoutCause'] = 'replace';
+  // A theme's arrangement or Restore default layout replaced the shown layout while no chat showed (a launch's put-back of a
+  // reverted change): the next chat shown takes it as its own rather than its saved one (docs/invariants.md "Each chat keeps
+  // its own pane layout").
+  private layoutOwedToNextChat = false;
   // the chat last viewed in each project, which selecting the project selects again
   private readonly lastChats = new LastChats({
     writeLocal: (entries) => this.states.setLastChats(entries),
@@ -1578,13 +1589,13 @@ class DesktopApp {
         if (skipped.projectKey === from.key) this.skippedChats.set(panelId, { saved: this.states.get(panelId) ?? skipped.saved, projectKey: to.key });
       }
       this.lastChats.relocate(from.key, to.key);
-      this.windowLayout.relocateProject(from, to, path);
+      this.viewState.relocate(from, to, process.platform);
       await this.chatLists.relocateProject(from.key, to.key);
     },
     relocateWorktreeStores: (worktree, fromKey, toKey) => {
       const from = { key: rootKey({ projectKey: fromKey, worktreeId: worktree.worktreeId }), fsPath: worktree.from };
       const to = { key: rootKey({ projectKey: toKey, worktreeId: worktree.worktreeId }), fsPath: worktree.to };
-      this.windowLayout.relocateProject(from, to, path);
+      this.viewState.relocate(from, to, process.platform);
     },
     revokeTrust: (fsPath) => this.trust.revoke(fsPath),
     applyHostState: (view) => this.core.run('Locate Project', (core) => core.client.applyRelocationHostState(view.id)),
@@ -1698,6 +1709,14 @@ class DesktopApp {
     logUncaughtErrors(process, 'main', (line) => log(line));
     this.states = new PanelStateStore(this.userDataDir, (line) => log(line));
     this.windowLayout = new WindowLayoutStore(this.userDataDir, (line) => log(line));
+    this.viewState = new ViewStateOwner({
+      store: this.windowLayout,
+      roots: (projectKey) => this.liveRoots(projectKey),
+      stays: (key) => this.projectStays(key),
+      listedAgain: (key) => this.projectListed(key) && ![...this.movedProjects.values()].includes(key),
+      registriesKnown: () => this.workspaceProjects().every((project) => this.worktreeRegistry(authorityKeyOfProject(project.key))?.known() === true),
+      published: () => this.shellStateChanged(),
+    });
     this.chatLists = new ChatListsStore(this.userDataDir, (line) => log(line), {
       setAside: (backupPath) => {
         const warn = (): Promise<unknown> => this.notifications.warn(this.requireLocalization().t('Damocles couldn\'t read your starred chats and worktree group order, so they start empty. The unreadable file was kept as {0}.', backupPath));
@@ -2239,7 +2258,6 @@ class DesktopApp {
         this.worktreesChanged();
       }),
       this.shownFolders.onDidChange((shown, rootChanged) => {
-        this.shell?.shownFolderChanged(shown);
         // a running search and the selected repository follow the folder shown, never its worktree's chats working
         if (rootChanged && shown.projectKey === this.selectedProjectKey) {
           this.search?.stopAll();
@@ -2248,6 +2266,8 @@ class DesktopApp {
         this.refreshScmRoots();
         this.refreshMenuState();
         this.shellStateChanged();
+        // one state carries the new root with its Files place, and reaches the page before showFolder resolves
+        if (rootChanged) this.shell?.sendStateNow();
       }),
       // a revoke may name a listed project, whose previews and served pages must lose its trust
       this.trust.onDidChange(() => this.localTrustChanged()),
@@ -2913,7 +2933,7 @@ class DesktopApp {
   }
 
   // The view for a panel core creates: a chat core opens itself, or a browser page of a loaded chat.
-  private createCoreView(panelId: string, create: Omit<PanelCreate, 'owner' | 'parent'> & { readonly owner?: RelayView; readonly parent?: RelayView }, authority = 'local'): RelayView {
+  private createCoreView(panelId: string, create: Omit<PanelCreate, 'owner' | 'parent' | 'opener'> & { readonly owner?: RelayView; readonly parent?: RelayView; readonly opener?: RelayView }, authority = 'local'): RelayView {
     const { owner, ...rest } = create;
     const options: PanelOptions = { ...rest, localResourceRoots: [...rest.localResourceRoots], ...(owner ? { owner } : {}) };
     if (options.kind === 'chat') return this.openCoreChat(options, panelId, authority);
@@ -3064,6 +3084,7 @@ class DesktopApp {
       copy: (text) => this.requirePlatform().clipboard.writeText(text),
       focusAway: () => this.focusAwayFromPage(),
       focusPart: (step) => this.focusPart(step),
+      focusedContents: () => webContents.getFocusedWebContents() ?? undefined,
     });
     const themeDock = this.createThemeDock(window, overlay);
     // Every view added goes under the editor dock, and the dock under the overlay.
@@ -3112,6 +3133,7 @@ class DesktopApp {
             watch.dispose();
           }
         },
+        openForgePage: (panel, target) => this.requireForgeHost().openToolPage(target, this.projectOf(panel)),
         connection: (panel) => this.panelConnection(panel),
         onQueueAction: (panel, action) => this.heldMessageAction(panel, action),
         onArtifactImport: (panel, filePath) => {
@@ -3132,7 +3154,13 @@ class DesktopApp {
           pageRemoved: (page) => browserTabs.pageRemoved(page),
           pageChanged: (page) => browserTabs.pageChanged(page),
           pageRevealed: (page) => browserTabs.pageRevealed(page),
-          chatSelected: (chat) => artifactTabs.chatSelected(chat, () => designPreviews.chatSelected(chat, () => browserTabs.chatSelected(chat))),
+          chatSelected: (chat) => chatSelected({
+            applyLayout: (shown) => this.applyChatLayout(shown),
+            editor: (shown, options) => this.editorPane?.chatSelected(shown?.panelId, options),
+            artifactTabs: (shown, swapPages, options) => artifactTabs.chatSelected(shown, swapPages, options),
+            designPreviews: (shown, swapPages, options) => designPreviews.chatSelected(shown, swapPages, options),
+            browserTabs: (shown, options) => browserTabs.chatSelected(shown, options),
+          }, chat),
           chatClosed: (chat) => {
             browserTabs.chatClosed(chat);
             designPreviews.chatClosed(chat);
@@ -3566,10 +3594,14 @@ class DesktopApp {
     }));
   }
 
-  // Restore default layout: window-layout.json back to its defaults, applied to this window now.
+  // Restore default layout: window-layout.json back to its defaults, applied to this window now, which become the shown chat's
+  // layout and its project's last-used one (docs/invariants.md "Each chat keeps its own pane layout").
   private resetLayout(): void {
-    this.windowLayout.reset();
+    const scope = this.paneScope();
+    this.windowLayout.reset(scope);
+    this.layoutOwedToNextChat = scope === undefined;
     this.layoutRevision += 1;
+    this.layoutCause = 'replace';
     const window = this.window;
     if (window && !window.isDestroyed()) {
       if (window.isFullScreen()) window.setFullScreen(false);
@@ -4830,6 +4862,7 @@ class DesktopApp {
     if (!chat) return false;
     this.forgetHeldMessages(chat);
     this.lastChats.forgetChat(chatId);
+    this.windowLayout.forgetChat(chatId);
     chat.close();
     return true;
   }
@@ -4858,6 +4891,7 @@ class DesktopApp {
       },
       deleted: (id, holder) => {
         this.lastChats.forgetChat(id);
+        this.windowLayout.forgetChat(id);
         void this.chatLists.unstar(id).then((unstarred) => {
           if (unstarred) this.shellStateChanged();
         }, this.report('Unstarring a deleted chat'));
@@ -4960,6 +4994,7 @@ class DesktopApp {
       this.foreignViews.viewClosed(panel.panelId);
     }
     const views = this.views;
+    paneChatClosed(this.windowLayout, this.chatIdOf(panel), !views || views.retaining(panel) || this.lifecycle.phase !== 'running');
     if (this.closingForWorktree.has(panel) || (projectKey !== undefined && this.removingProjects.has(projectKey))) return;
     if (!views || views.retaining(panel) || this.lifecycle.phase !== 'running' || views.selected() !== undefined) return;
     // a chat of another authority than the selected project's was never the selected chat: a hidden local chat unloading while
@@ -4992,6 +5027,8 @@ class DesktopApp {
       // A chat remembered before its first file write is remembered by its session id once it has one.
       this.lastChats.renamed(`${NEW_CHAT_ID_PREFIX}${panel.panelId}`, chatId);
       this.lastChats.chatMoved(chatId, projectKey);
+      this.windowLayout.renameChat(`${NEW_CHAT_ID_PREFIX}${panel.panelId}`, chatId);
+      this.windowLayout.moveChat(chatId, projectKey);
       if (panel === this.views?.selected() && !this.chatElsewhereSelected()) this.selectionChanged(panel);
     }
     if (panel.authority !== 'local') this.saveRemoteChats(panel.authority);
@@ -5487,7 +5524,6 @@ class DesktopApp {
     const { t } = this.requireLocalization();
     const located = authority === 'loopback' ? { kind: 'loopback' as const } : this.hostAuthority(authority);
     if (!located) throw new Error(`No saved host is named ${authority}`);
-    const flavor = pathFor({ os });
     const remote = remoteRelocation({
       authority: located,
       authorityKey: authority,
@@ -5519,7 +5555,7 @@ class DesktopApp {
       relocateStores: async (from, to) => {
         this.movedProjects.set(to.key, from.key);
         this.lastChats.relocate(from.key, to.key);
-        this.windowLayout.relocateProject(from, to, flavor);
+        this.viewState.relocate(from, to, os);
         await this.chatLists.relocateProject(from.key, to.key);
         for (const [panelToken, skipped] of [...this.skippedRemoteChats]) if (skipped.projectKey === from.key) this.skippedRemoteChats.set(panelToken, { ...skipped, projectKey: to.key });
         this.saveRemoteChats(authority);
@@ -5527,10 +5563,10 @@ class DesktopApp {
         if (selected?.projectKey === from.key) await this.remoteState?.select({ ...selected, projectKey: to.key });
       },
       relocateWorktreeStores: (worktree, fromKey, toKey) => {
-        this.windowLayout.relocateProject(
+        this.viewState.relocate(
           { key: rootKey({ projectKey: fromKey, worktreeId: worktree.worktreeId }), fsPath: worktree.from },
           { key: rootKey({ projectKey: toKey, worktreeId: worktree.worktreeId }), fsPath: worktree.to },
-          flavor,
+          os,
         );
       },
       // HostStore.replaceProject revokes it in the same write that moves the list entry
@@ -5722,7 +5758,7 @@ class DesktopApp {
 
   private toggleSidebar(): void {
     const current = this.windowLayout.sidebar();
-    this.windowLayout.setSidebar({ ...current, sidebarVisible: !current.sidebarVisible });
+    this.windowLayout.setSidebar({ ...current, sidebarVisible: !current.sidebarVisible }, this.paneScope());
     if (current.sidebarVisible && this.shellFocusedPart === 'sidebar') this.views?.focusChat();
     this.shellStateChanged();
   }
@@ -5730,7 +5766,7 @@ class DesktopApp {
   private showSidebar(): void {
     const current = this.windowLayout.sidebar();
     if (current.sidebarVisible) return;
-    this.windowLayout.setSidebar({ ...current, sidebarVisible: true });
+    this.windowLayout.setSidebar({ ...current, sidebarVisible: true }, this.paneScope());
     this.shellStateChanged();
   }
 
@@ -5825,7 +5861,8 @@ class DesktopApp {
   }
 
   // A theme's arrangement in this window, clamped to its size and to the minimums at the text size and `density`; the shell
-  // takes it as main's own layout (layoutRevision).
+  // takes it as main's own layout (layoutRevision), and it becomes the shown chat's layout and its project's last-used
+  // (docs/invariants.md "Each chat keeps its own pane layout").
   private applyArrangement(arrangement: Arrangement, density: number = currentDensity()): void {
     const window = this.window && !this.window.isDestroyed() ? this.window : undefined;
     const [width = DEFAULT_WINDOW_WIDTH, height = DEFAULT_WINDOW_HEIGHT] = window ? window.getContentSize() : [];
@@ -5836,8 +5873,11 @@ class DesktopApp {
       { width: DEFAULT_WINDOW_WIDTH, height: DEFAULT_WINDOW_HEIGHT },
     );
     const next = withArrangement(current, arrangement, room, minimumScale(currentTextSize(), density));
-    this.windowLayout.setSidebar(next);
+    const scope = this.paneScope();
+    this.windowLayout.setSidebar(next, scope);
+    this.layoutOwedToNextChat = scope === undefined;
     this.layoutRevision += 1;
+    this.layoutCause = 'replace';
     this.shellStateChanged();
     if (current.grid.visible.terminal !== next.grid.visible.terminal) this.postTerminalShown();
   }
@@ -6340,13 +6380,12 @@ class DesktopApp {
         if (this.window && !this.window.isDestroyed()) this.themeAcks.forget(this.window.webContents);
       },
       rendererGone: () => this.rendererCrashed('the window'),
-      // Main owns the sidebar's visibility and the grid's slots, visibility and maximized pane. The shell owns the sizes and
-      // Search states while it runs, each part reporting only its own fields, so main stores them without publishing.
-      setSidebarLayout: (reported) => this.windowLayout.setSidebar({ ...this.windowLayout.sidebar(), ...reported }),
-      setGridSizes: (sizes) => {
-        const current = this.windowLayout.sidebar();
-        this.windowLayout.setSidebar({ ...current, grid: { ...current.grid, ...sizes } });
-      },
+      // Main owns the sidebar's visibility and the grid's slots, visibility and maximized pane. The shell owns the sizes, the
+      // dock, View & Sort and the chat grouping while it runs, each part reporting only its own fields, so main stores them
+      // without publishing.
+      setSidebarLayout: (reported, scope) => this.layoutReported(scope, (layout) => ({ ...layout, ...reported })),
+      setGridSizes: (sizes, scope) => this.layoutReported(scope, (layout) => ({ ...layout, grid: { ...layout.grid, ...sizes } })),
+      saveViewState: (save) => this.viewState.save(save),
       layoutMove: (pane, slot) => this.layoutMove(pane, slot),
       toggleEditor: () => this.toggleGridPane('editor'),
       toggleTerminal: () => this.toggleTerminal(false),
@@ -6812,10 +6851,7 @@ class DesktopApp {
       copy: (text) => platform.clipboard.writeText(text),
       selectedText: () => editorPane.activeContext()?.selection?.text,
       showSidebar: () => this.showSidebar(),
-      clearSearchHistory: () => {
-        this.windowLayout.clearSearchHistory();
-        this.shellStateChanged();
-      },
+      clearSearchHistory: () => this.viewState.clearSearchHistory(this.shownProjectKey()),
       sendResults: (batch) => this.shell?.searchResults(batch),
       sendFileUpdate: (update) => this.shell?.searchFileUpdate(update),
       sendDone: (done) => this.shell?.searchDone(done),
@@ -6876,7 +6912,7 @@ class DesktopApp {
         // the shell keeps focus on the chip, which gets it back when the popover closes
         await overlay.request({ kind: 'pipeline', repoId, anchor, ...(refusal !== undefined ? { addToChatRefusal: refusal } : {}) }, this.window?.webContents);
       },
-      openJobLog: (repoId, jobId) => this.requireJobLogTabs().open(repoId, jobId, { focus: true }),
+      openJobLog: (repoId, jobId, serverName) => this.requireJobLogTabs().open(repoId, jobId, { focus: true, ...(serverName !== undefined ? { serverName } : {}) }),
       addToChat: (projectKey, attachment) => this.addAttachmentToChat(projectKey, attachment, t('The chat could not be loaded, so the CI was not added to it.')),
       chatRefusal: (projectKey) => ciMenuRefusal(this.ciChatGate(), this.views?.selected()?.authority, projectKey),
       writeClipboard: (text) => platform.clipboard.writeText(text),
@@ -8412,10 +8448,24 @@ class DesktopApp {
     return folder && (this.client()?.resolve(key)?.label ?? folder.name);
   }
 
-  // A removed project's last chat goes with it, whichever path removed it.
+  // A removed project's last chat, view state and pane layouts go with it, whichever path removed it (docs/invariants.md
+  // "Main applies the bounds of the shell's slots").
   private forgetUnlistedProjects(): void {
-    // relocateStores re-keys a remote move's entry before replaceProject lists its key; a host-store write in between keeps it
-    this.lastChats.forgetProjectsExcept((key) => projectStays(key, (listed) => this.projectListed(listed), this.movedProjects));
+    this.lastChats.forgetProjectsExcept((key) => this.projectStays(key));
+    this.viewState.forgetUnlisted();
+  }
+
+  // relocateStores re-keys a remote move's entry before replaceProject lists its key; a host-store write in between keeps it
+  private projectStays(key: string): boolean {
+    return projectStays(key, (listed) => this.projectListed(listed), this.movedProjects);
+  }
+
+  // The folders main resolves now: each listed project's and its live chat worktrees', on the machine that holds them; only
+  // projectKey's when given.
+  private liveRoots(projectKey?: string): LiveRoot[] {
+    return this.roots.all()
+      .filter((root) => projectKey === undefined || root.root.projectKey === projectKey)
+      .map((root) => ({ key: root.key, fsPath: root.fsPath, os: this.projectOs(root.root.projectKey) }));
   }
 
   // Files, the editor, Search, Quick Open, the formatter and terminals: every shown project, in the sidebar order.
@@ -9468,6 +9518,7 @@ class DesktopApp {
       forgetChats: () => {
         this.offlineQueue?.forgetAuthority(authority);
         this.lastChats.forgetAuthority(authority);
+        this.viewState.forgetHost(authority);
         void this.chatLists.forgetProjects((key) => authorityKeyOfProject(key) === authority).then((changed) => {
           if (changed) this.shellStateChanged();
         }, this.report('Forgetting the host\'s chat lists'));
@@ -11935,11 +11986,16 @@ class DesktopApp {
   }
 
   private worktreeClosed(authority: string, worktreeId: string, removed: boolean): void {
-    const projectPath = this.worktreeRegistry(authority)?.get(worktreeId)?.projectPath;
+    const record = this.worktreeRegistry(authority)?.get(worktreeId);
+    const projectPath = record?.projectPath;
+    // a project in a subfolder of its repository works in a subfolder of the worktree, whose Graph root is the worktree's
+    const worktreeRoot = record?.worktreeRoot;
     // a remote project removed meanwhile has no key left to select
     const projectKey = projectPath === undefined ? undefined
       : authority === 'local' ? folderKey(projectPath) : this.remoteProjects().find((project) => project.authorityKey === authority && project.fsPath === projectPath)?.key;
-    if (removed && projectKey !== undefined) this.windowLayout.forgetRoot(rootKey({ projectKey, worktreeId }));
+    if (removed && projectKey !== undefined) {
+      this.viewState.forgetRoot(rootKey({ projectKey, worktreeId }), worktreeRoot === undefined ? undefined : { fsPath: worktreeRoot, os: this.projectOs(projectKey) });
+    }
     this.worktreesChanged();
     if (this.views && !this.views.selected() && projectKey !== undefined) this.selectProject(projectKey, false).catch(this.report('Selecting a chat after a worktree delete'));
   }
@@ -11954,7 +12010,7 @@ class DesktopApp {
 
   private setGrid(grid: ShellGridLayout): void {
     const current = this.windowLayout.sidebar();
-    this.windowLayout.setSidebar({ ...current, grid });
+    this.windowLayout.setSidebar({ ...current, grid }, this.paneScope());
     this.shellStateChanged();
     if (current.grid.visible.terminal !== grid.visible.terminal) this.postTerminalShown();
   }
@@ -12392,6 +12448,41 @@ class DesktopApp {
     if (!next.visible[pane] && focused) this.views?.focusChat();
   }
 
+  // The chat whose layout a change of the shown layout is: the chat on screen, by the project main places it in and its chat id.
+  private paneScope(): ShellLayoutScope | undefined {
+    const selected = this.views?.selected();
+    return selected && this.scopeOf(selected);
+  }
+
+  private scopeOf(panel: DesktopPanel): ShellLayoutScope | undefined {
+    const projectKey = this.projectOf(panel);
+    return projectKey === undefined ? undefined : { projectKey, chatId: this.chatIdOf(panel) };
+  }
+
+  private layoutReported(scope: ShellLayoutScope | null, change: (layout: ShellLayout) => ShellLayout): void {
+    layoutReported(this.windowLayout, { loadedChat: (chatId) => this.loadedChat(chatId), scopeOf: (panel) => this.scopeOf(panel) }, scope, this.paneScope(), change);
+  }
+
+  private applyChatLayout(chat: DesktopPanel | undefined): boolean {
+    return applyChatLayout({
+      store: this.windowLayout,
+      scopeOf: (panel) => this.scopeOf(panel),
+      takeOwed: () => {
+        const owed = this.layoutOwedToNextChat;
+        this.layoutOwedToNextChat = false;
+        return owed;
+      },
+      focused: () => this.focusedPart(),
+      shownChanged: (current, next) => {
+        this.layoutRevision += 1;
+        this.layoutCause = 'switch';
+        this.shellStateChanged();
+        if (current.grid.visible.terminal !== next.grid.visible.terminal) this.postTerminalShown();
+      },
+      focusChat: () => this.views?.focusChat(),
+    }, chat);
+  }
+
   private async openQuickOpen(mode: QuickOpenMode, scope?: QuickOpenScope): Promise<void> {
     const picker = this.quickOpenPicker;
     if (!picker) return;
@@ -12577,9 +12668,13 @@ class DesktopApp {
     return { shown, states, ...(selected !== undefined ? { selected } : {}) };
   }
 
+  // The project ShellState.selected names, whose view state the shell shows: the selected one, else core's default target.
+  private shownProjectKey(): string | undefined {
+    return this.selectedProjectKey ?? this.client()?.defaultTarget()?.key;
+  }
+
   private shellState(views: PanelViews): Omit<ShellState, 'revision'> {
     const client = this.client();
-    const defaultKey = client?.defaultTarget()?.key;
     const counts = this.projectCounts(views);
     const { t } = this.requireLocalization();
     const local = this.projects.folders().map((folder): ShellProject => {
@@ -12646,7 +12741,8 @@ class DesktopApp {
     const selectedId = selected ? this.chatIdOf(selected) : undefined;
     const selectedTitle = selected ? this.titleOf(selected) : undefined;
     const selectedDesign = selected ? this.designOf(selected) : undefined;
-    const projectKey = this.selectedProjectKey ?? defaultKey;
+    const projectKey = this.shownProjectKey();
+    const shownFolders = this.shownFolders.all();
     const relocationNotice = this.relocationNotices.notice(projects, projectKey);
     const safeStart = safeStartReason();
     const kept = this.agentThemes.keepState();
@@ -12666,7 +12762,9 @@ class DesktopApp {
       ...(selected && selectedId !== undefined ? { selectedChat: { id: selectedId, ...(selectedTitle !== undefined ? { title: selectedTitle } : {}), status: statusOf(this.activityOf(selected)), ...(selectedDesign !== undefined ? { design: selectedDesign } : {}) } } : {}),
       effectiveTheme: currentThemeKind(),
       layout: this.windowLayout.sidebar(),
+      viewState: this.viewState.shown(projectKey, projectKey !== undefined && Object.hasOwn(shownFolders, projectKey) ? shownFolders[projectKey]!.rootKey : projectKey),
       layoutRevision: this.layoutRevision,
+      layoutCause: this.layoutCause,
       dockInset: this.themeDock?.isOpen() === true ? THEME_DOCK_REM : 0,
       dockPeek: this.themeDock?.peeking() === true,
       ...(safeStart !== undefined ? { safeStart: { reason: safeStart } } : {}),
@@ -12682,7 +12780,7 @@ class DesktopApp {
       engines: this.engines(),
       hosts: this.requireRemoteHosts().shellHosts(),
       search: shellSearchSettings(this.requirePlatform().settings),
-      shownFolders: this.shownFolders.all(),
+      shownFolders,
       sidebar: { alwaysShowHeaderActions: this.requirePlatform().settings.get<unknown>(SIDEBAR_ALWAYS_SHOW_HEADER_ACTIONS_SETTING) === true },
       tagColors: parseTagColors(this.requirePlatform().settings.get<unknown>(CHATS_TAG_COLORS_SETTING)),
       ...(tagColorsFull(this.requirePlatform().settings.get<unknown>(CHATS_TAG_COLORS_SETTING)) ? { tagColorsFull: true as const } : {}),

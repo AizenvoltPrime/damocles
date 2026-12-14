@@ -127,9 +127,8 @@ afterEach(() => {
   vi.useRealTimers();
   for (const name of installedNames) delete g[name];
   installedNames.length = 0;
-  // The once-guard registry hangs off a global Symbol.for key. happy-dom keeps ONE realm across tests,
-  // whereas production gets a fresh one per document, so it must be cleared explicitly or the second
-  // test using a key would see the first test's guard.
+  // The once-guard registry hangs off a global Symbol.for key, and happy-dom keeps one realm across tests,
+  // so a second test using a key would see the first test's guard.
   for (const key of installedGuardKeys) delete g[Symbol.for(key) as unknown as string];
   installedGuardKeys.length = 0;
   Object.assign(console, originalConsole);
@@ -278,6 +277,50 @@ describe('double injection (Patchright runs every init script TWICE per document
     // A per-channel marker would have let the console script block the title observer entirely.
     const titles = messagesOf(spy).filter((m) => m.kind === 'title').map((m) => m.value);
     expect(titles).toEqual(['guarded']);
+  });
+});
+
+describe('a document that keeps the Window of the initial about:blank (a same-origin window.open popup)', () => {
+  /** Chrome keeps the Window, and so every global, when a popup's first document replaces its about:blank. */
+  function inNextDocument(title: string, run: () => void): void {
+    const own = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const next = document.implementation.createHTMLDocument();
+    next.title = title;
+    Object.defineProperty(globalThis, 'document', { value: next, configurable: true, writable: true });
+    try {
+      run();
+    } finally {
+      if (own) Object.defineProperty(globalThis, 'document', own);
+      else delete g['document'];
+    }
+  }
+
+  it('gets its own title and cursor observers, and the one console wrapper reaches it, early entries included', () => {
+    const names = newBridgeNames();
+    vi.useFakeTimers();
+    const scripts = [
+      buildCursorObserverScript(names.channel, names.guardKey),
+      buildTitleObserverScript(names.channel, names.guardKey),
+      buildConsoleBridgeScript(names.channel, names.guardKey),
+    ];
+    for (const source of scripts) runScript(source);
+
+    inNextDocument('signin popup', () => {
+      for (const source of scripts) runScript(source);
+      console.log('logged before the bridge');
+      vi.advanceTimersByTime(150);
+      const spy = installIsolatedHalf(names);
+
+      expect(messagesOf(spy).filter((m) => m.kind === 'title').map((m) => m.value)).toEqual(['signin popup']);
+      const anchor = document.body.appendChild(document.createElement('a'));
+      const move = new Event('mousemove');
+      Object.defineProperty(move, 'target', { value: anchor });
+      document.dispatchEvent(move);
+      vi.advanceTimersByTime(50);
+      expect(messagesOf(spy).filter((m) => m.kind === 'cursor').map((m) => m.value)).toEqual(['pointer']);
+      // One wrapper: the console guard stays with the Window, whose console it wrapped.
+      expect(consoleEntriesOf(spy).map((e) => e.text)).toEqual(['logged before the bridge']);
+    });
   });
 });
 

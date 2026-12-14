@@ -14,6 +14,7 @@
 @source "../../webview/components/design/design-strip.ts";
 @source "../../webview/components/design/design-tone.ts";
 @source "../../webview/components/design/JourneyStepText.vue";
+@source "../../webview/components/forge/ci-look.ts";
 
 @theme {
   --font-mono: var(--d-mono);

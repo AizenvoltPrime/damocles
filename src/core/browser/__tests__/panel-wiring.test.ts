@@ -37,6 +37,7 @@ function fakePage(url = 'about:blank') {
     url: () => url,
     close: vi.fn(async () => {}),
     opener: async () => null,
+    isClosed: () => false,
     goBack: vi.fn(async () => null),
     goForward: vi.fn(async () => null),
     reload: vi.fn(async () => null),
@@ -621,7 +622,7 @@ describe('a deserialized panel is DISPOSED and recreated, never adopted', () => 
     p.downloadManager.downloadsDir = '/tmp/damocles-restore/dl';
     const page = {
       on: () => {}, url: () => 'about:blank', close: vi.fn(async () => {}),
-      opener: async () => null, evaluate: async () => 'Mozilla/5.0 Chrome/120',
+      opener: async () => null, isClosed: () => false, evaluate: async () => 'Mozilla/5.0 Chrome/120',
     };
     const chat = platform.window.createPanel({ kind: 'chat', title: 'chat', localResourceRoots: [] });
     service.setChatOwners(ownersOf(chat));

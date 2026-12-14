@@ -29,6 +29,8 @@ function world(overrides: { features?: readonly string[]; endpoints?: () => Prom
     forgeCiUnwatch: vi.fn(async () => undefined),
     forgeCiJobAction: vi.fn(async (): Promise<{ ok: boolean; jobId?: number }> => ({ ok: true, jobId: 9103 })),
     forgeCiWebUrl: vi.fn(async (): Promise<{ url: string; serverName: string } | null> => ({ url: 'https://gitlab.com/grp/proj/-/pipelines/4312', serverName: 'gitlab.com' })),
+    forgeToolPageUrl: vi.fn(async (): Promise<{ url: string } | null> => ({ url: 'https://gitlab.com/grp/proj/-/merge_requests/45' })),
+    forgeCiMatchRepository: vi.fn(async (_params: { repos: readonly unknown[]; serverId: string; repoPath: string }): Promise<{ index: number; serverName: string } | null> => null),
     forgeCiCommitStatus: vi.fn(async (): Promise<CiCommitStatus | null> => ({ status: 'none' })),
     forgeHistoryContext: vi.fn(async () => ({ kind: 'gitlab' as const, serverName: 'gitlab.com', showAvatars: true })),
     forgeHistoryAvatars: vi.fn(async (): Promise<Record<string, string>> => ({ 'a.stefanopoulos@indigital.gr': 'f'.repeat(64) })),
@@ -62,6 +64,8 @@ function world(overrides: { features?: readonly string[]; endpoints?: () => Prom
   const popovers: { repoId: string; anchor: unknown }[] = [];
   const scm = {
     repository: (repoId: string) => (repoId === 'local-repo' ? LOCAL_REPO : repoId === 'remote-repo' ? REMOTE_REPO : undefined),
+    projectKeys: () => ['c:/src/damocles', 'ssh+prod-1|/home/alexios/api'],
+    view: (projectKey: string) => ({ repos: [{ repoId: projectKey.startsWith('ssh+') ? 'remote-repo' : 'local-repo' }] }),
     remoteEndpoints: vi.fn(overrides.endpoints ?? (async () => ENDPOINTS)),
     remotes: vi.fn(async () => [{ name: 'origin', fetchUrl: 'git@gl-work:grp/proj.git' }]),
     commitOnRemote: vi.fn(async () => ({ onRemote: true, ahead: false, dirty: false })),
@@ -299,6 +303,57 @@ describe('forge host CI', () => {
     expect(await w.host.openOnServer('local-repo', { pipelineId: 4312 })).toBeNull();
     expect(w.opens).toHaveLength(1);
     await expect(w.host.openOnServerFromShell({ repoId: 'local-repo', target: { url: 'https://gitlab.com' } })).rejects.toThrow('Malformed');
+  });
+
+  it("opens a forge card row's page from the address core built, only as https on a managed server's web origin", async () => {
+    const w = world();
+    const target = { serverId: 'gitlab.com', repoPath: 'grp/proj', page: 'mergeRequest' as const, id: 45 };
+    await expect(w.host.openToolPage(target)).resolves.toBe('opened');
+    expect(w.client.forgeToolPageUrl).toHaveBeenLastCalledWith({ target });
+    expect(w.opens).toEqual(['https://gitlab.com/grp/proj/-/merge_requests/45']);
+    // a server this computer's core holds no account on
+    w.client.forgeToolPageUrl.mockResolvedValueOnce(null);
+    await expect(w.host.openToolPage({ ...target, serverId: 'gitlab.other.example' })).resolves.toBe('unknownServer');
+    w.client.forgeToolPageUrl.mockResolvedValueOnce({ url: 'https://evil.test/grp/proj/-/merge_requests/45' });
+    await expect(w.host.openToolPage(target)).rejects.toThrow("not on a managed server's web origin");
+    w.client.forgeToolPageUrl.mockResolvedValueOnce({ url: 'http://gitlab.com/grp/proj/-/merge_requests/45' });
+    await expect(w.host.openToolPage(target)).rejects.toThrow("not on a managed server's web origin");
+    expect(w.opens).toHaveLength(1);
+  });
+
+  it("a job row opens the log tab of the matching repository with the server's name, else the job page", async () => {
+    const w = world();
+    const job = { serverId: 'gitlab.com', repoPath: 'grp/proj', page: 'job' as const, id: 9102 };
+    w.client.forgeCiMatchRepository.mockResolvedValueOnce({ index: 1, serverName: 'gitlab.com' });
+    await expect(w.host.openToolPage(job, 'ssh+prod-1|/home/alexios/api')).resolves.toBe('opened');
+    // the chat's project's repositories are asked about first, and the one core matched opens with the server's name
+    expect(w.client.forgeCiMatchRepository).toHaveBeenCalledWith({ repos: [expect.objectContaining({ projectKey: 'ssh+prod-1|/home/alexios/api' }), expect.objectContaining({ projectKey: 'c:/src/damocles' })], serverId: 'gitlab.com', repoPath: 'grp/proj' });
+    expect(w.deps.openJobLog).toHaveBeenCalledWith('local-repo', 9102, 'gitlab.com');
+    expect(w.client.forgeToolPageUrl).not.toHaveBeenCalled();
+    expect(w.opens).toEqual([]);
+    // no repository open here matches: the job's page on the server, as a merge request row opens
+    w.client.forgeToolPageUrl.mockResolvedValueOnce({ url: 'https://gitlab.com/grp/proj/-/jobs/9102' });
+    await expect(w.host.openToolPage(job)).resolves.toBe('opened');
+    expect(w.client.forgeToolPageUrl).toHaveBeenLastCalledWith({ target: job });
+    expect(w.opens).toEqual(['https://gitlab.com/grp/proj/-/jobs/9102']);
+    // a pipeline row never opens a tab
+    w.client.forgeToolPageUrl.mockResolvedValueOnce({ url: 'https://gitlab.com/grp/proj/-/pipelines/4312' });
+    await expect(w.host.openToolPage({ ...job, page: 'pipeline', id: 4312 })).resolves.toBe('opened');
+    expect(w.client.forgeCiMatchRepository).toHaveBeenCalledTimes(2);
+    expect(w.deps.openJobLog).toHaveBeenCalledTimes(1);
+    expect(w.opens).toHaveLength(2);
+  });
+
+  it("a job row skips a repository whose CI details cannot be read, and asks core about the others", async () => {
+    const w = world();
+    // the chat's project's repository, asked about first, is on a host whose remotes cannot be read
+    w.scm.remotes.mockRejectedValueOnce(new Error('git remote failed'));
+    const job = { serverId: 'gitlab.com', repoPath: 'grp/proj', page: 'job' as const, id: 9102 };
+    w.client.forgeCiMatchRepository.mockResolvedValueOnce({ index: 0, serverName: 'gitlab.com' });
+    await expect(w.host.openToolPage(job, 'ssh+prod-1|/home/alexios/api')).resolves.toBe('opened');
+    expect(w.client.forgeCiMatchRepository).toHaveBeenCalledWith({ repos: [expect.objectContaining({ projectKey: 'c:/src/damocles' })], serverId: 'gitlab.com', repoPath: 'grp/proj' });
+    expect(w.deps.openJobLog).toHaveBeenCalledWith('local-repo', 9102, 'gitlab.com');
+    expect(w.logs.join('\n')).toContain('[forge] CI of remote-repo failed: git remote failed');
   });
 
   it('copies a CI page\'s link from main, only on its server\'s web origin', async () => {

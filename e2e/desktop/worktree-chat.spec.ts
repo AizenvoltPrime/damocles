@@ -587,13 +587,13 @@ test('chats list under worktree headers, newest first; a moved group keeps its p
       await groupHeader(shell, newer).click();
       await expect(groupHeader(shell, newer)).toHaveAttribute('data-folded', 'true');
       await expect(firstChatOf(shell, newer)).toHaveCount(0);
-      await expect.poll(async () => (await shellState(app)).layout.chatView.folded[projectKey]).toEqual([newer]);
+      await expect.poll(async () => (await shellState(app)).viewState.folded).toMatchObject({ key: projectKey, groups: [newer] });
 
       // Date view lists no groups; back by worktree, the order and the fold are as they were.
       await groupingOption(shell, 'date').click();
       await expect(groupHeader(shell, older)).toHaveCount(0);
       await expect(chatList(shell)).toContainText('Today');
-      await expect.poll(async () => (await shellState(app)).layout.chatView.grouping).toBe('date');
+      await expect.poll(async () => (await shellState(app)).layout.chatGrouping).toBe('date');
       await groupingOption(shell, 'worktree').click();
       await expect.poll(async () => (await groupKeys(shell)).filter((key) => key !== 'project')).toEqual([older, newer]);
       await expect(groupHeader(shell, newer)).toHaveAttribute('data-folded', 'true');

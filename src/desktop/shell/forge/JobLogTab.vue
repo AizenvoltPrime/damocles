@@ -7,7 +7,7 @@ import { remPx } from '@/composables/useRemPx';
 import { prefersReducedMotion } from '@/utils/reducedMotion';
 import { CI_ACTIVE_STATES, type CiAction, type CiJobView } from '@shared/forge/ci';
 import type { DamoclesShellApi, ShellEditorTab } from '../../preload/shell-channels';
-import { ciDuration, ciLook, ciStateWord } from './ci-view';
+import { ciDuration, ciLook, ciStateWord } from '@/components/forge/ci-look';
 import { jobLogSession, type JobLogApplied } from './job-log-session';
 import JobLogView from './JobLogView.vue';
 

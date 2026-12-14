@@ -127,8 +127,10 @@ import {
   type SearchStartRequest,
   type SearchStartResult,
   type ShellGridSizes,
+  type ShellLayoutScope,
   type ShellLocale,
   type ShellSidebarLayout,
+  type ShellViewStateSave,
   type ShellState,
   type WindowControl,
   WORKTREE_FINISH_ACTIONS,
@@ -136,7 +138,6 @@ import {
   type NewChatInWorktreeRequest,
   type NewChatWorktree,
   type ShowFolderRequest,
-  type ShownFolder,
   type WorktreeFinishAction,
   type WorktreeFinishRequest,
   type ScreenshotNoticeHold,
@@ -219,7 +220,18 @@ import { parseCommitFlyoutMove, parseCommitFlyoutRequest, parseOverlayRequest, p
 import { APP_ORIGIN, SHELL_PAGE_URL } from './protocol';
 import { loadAppPage, loggableUrl, mainFrameLoadFailed } from './security';
 import { asJsonValue, isPanelSender } from './views';
-import { parseGridSizes, parseSearchEditorConfig, parseSidebarLayout } from './window-layout-store';
+import {
+  isGraphRoot,
+  parseFilesViewState,
+  parseFoldedGroups,
+  parseGraphChoice,
+  parseGridSizes,
+  parseRepositoryRows,
+  parseSearchEditorConfig,
+  parseSearchViewState,
+  parseSidebarLayout,
+} from './window-layout-store';
+import { parseRootKey } from '../preload/folder-root';
 import { TWEAK_ID, TWEAK_TOKEN_NAME } from '../../shared/design-tweaks';
 import { MAX_DESIGN_NAME_CHARS } from '../../shared/design-paths';
 import { MAX_MARKUP_JSON_CHARS } from '../../shared/design-markup';
@@ -332,8 +344,11 @@ export interface ShellActions {
   documentGone(): void;
   // the shell's renderer went away other than by a clean exit (the theme crash loop counts it)
   rendererGone(): void;
-  setSidebarLayout(layout: ShellSidebarLayout): void;
-  setGridSizes(sizes: ShellGridSizes): void;
+  // scope: the selection the report was made under, null when none was
+  setSidebarLayout(layout: ShellSidebarLayout, scope: ShellLayoutScope | null): void;
+  setGridSizes(sizes: ShellGridSizes, scope: ShellLayoutScope | null): void;
+  // one key of the view state, parsed whole; main checks its key and revision
+  saveViewState(save: ShellViewStateSave): void;
   setFocusedPart(part: ShellFocusPart | null): void;
   update(): UpdateSnapshot;
   runUpdateAction(action: UpdateAction): Promise<void>;
@@ -858,6 +873,46 @@ export function parseNewChatWorktree(raw: unknown): NewChatWorktree | undefined 
   const value = exactRecord(raw, ['startRef', 'bringChanges']);
   if (!value || typeof value['bringChanges'] !== 'boolean' || !(value['startRef'] === 'HEAD' || isFullRefName(value['startRef'], ['refs/heads/', 'refs/remotes/']))) return undefined;
   return { startRef: value['startRef'], bringChanges: value['bringChanges'] };
+}
+
+/** One key of the view state from the shell, each field checked as the layout file's own; undefined for anything else. */
+export function parseViewStateSave(raw: unknown): ShellViewStateSave | undefined {
+  const kind = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)['kind'] : undefined;
+  const payload = kind === 'files' || kind === 'search' ? 'state' : kind === 'repositories' ? 'rows' : kind === 'folded' ? 'groups' : kind === 'graph' ? 'choice' : undefined;
+  const value = payload && exactRecord(raw, ['kind', 'key', 'revision', payload]);
+  if (!value) return undefined;
+  const { key, revision } = value;
+  if (typeof key !== 'string' || !Number.isSafeInteger(revision) || (revision as number) < 0) return undefined;
+  const at = { key, revision: revision as number };
+  switch (kind) {
+    case 'files': {
+      const state = parseRootKey(key) && parseFilesViewState(value['state']);
+      return state ? { kind, ...at, state } : undefined;
+    }
+    case 'search': {
+      const state = isShellId(key) ? parseSearchViewState(value['state']) : undefined;
+      return state ? { kind, ...at, state } : undefined;
+    }
+    case 'repositories': {
+      const rows = isShellId(key) ? parseRepositoryRows(value['rows']) : undefined;
+      return rows ? { kind, ...at, rows } : undefined;
+    }
+    case 'folded': {
+      const groups = isShellId(key) ? parseFoldedGroups(value['groups']) : undefined;
+      return groups ? { kind, ...at, groups } : undefined;
+    }
+    default: {
+      const choice = isGraphRoot(key) ? parseGraphChoice(value['choice']) : undefined;
+      return choice ? { kind: 'graph', ...at, choice } : undefined;
+    }
+  }
+}
+
+/** A layout report's scope: null, or exactly a project key and a chat id; undefined for anything else. */
+export function parseLayoutScope(raw: unknown): ShellLayoutScope | null | undefined {
+  if (raw === null) return null;
+  const value = exactRecord(raw, ['projectKey', 'chatId']);
+  return value && isShellId(value['projectKey']) && isShellId(value['chatId']) ? { projectKey: value['projectKey'], chatId: value['chatId'] } : undefined;
 }
 
 export function parseShowFolder(raw: unknown): ShowFolderRequest | undefined {
@@ -1540,7 +1595,7 @@ export class ShellHost {
   private readonly sendHandlers: Array<[string, (event: IpcMainEvent, ...args: unknown[]) => void]> = [];
   // the page's requests main is still answering
   private readonly answering = new Set<Promise<unknown>>();
-  private stateScheduled = false;
+  private stateScheduled: NodeJS.Immediate | undefined;
   // ShellState.revision of the last state given to the page
   private revision = 0;
   // The project keys the states given to the page named, from the revision each set took effect, oldest first; only states
@@ -1838,21 +1893,28 @@ export class ShellHost {
       if (Number.isSafeInteger(raw) && (raw as number) >= 0) this.actions.themeApplied(raw as number);
       else this.log('[shell] ignoring a malformed theme acknowledgement');
     });
-    this.on(SHELL_CHANNELS.sidebarLayout, (raw) => {
+    this.on(SHELL_CHANNELS.sidebarLayout, (raw, rawScope) => {
       const layout = parseSidebarLayout(raw);
-      if (!layout) {
-        this.log('[shell] ignoring a malformed sidebar layout');
+      const scope = parseLayoutScope(rawScope);
+      if (!layout || scope === undefined) {
+        this.log(layout ? '[shell] ignoring a sidebar layout with a malformed scope' : '[shell] ignoring a malformed sidebar layout');
         return;
       }
-      this.actions.setSidebarLayout(layout);
+      this.actions.setSidebarLayout(layout, scope);
     });
-    this.on(SHELL_CHANNELS.gridSizes, (raw) => {
+    this.on(SHELL_CHANNELS.viewStateSave, (raw) => {
+      const save = parseViewStateSave(raw);
+      if (save) this.actions.saveViewState(save);
+      else this.log('[shell] ignoring a malformed view state save');
+    });
+    this.on(SHELL_CHANNELS.gridSizes, (raw, rawScope) => {
       const sizes = parseGridSizes(raw);
-      if (!sizes) {
-        this.log('[shell] ignoring malformed grid sizes');
+      const scope = parseLayoutScope(rawScope);
+      if (!sizes || scope === undefined) {
+        this.log(sizes ? '[shell] ignoring grid sizes with a malformed scope' : '[shell] ignoring malformed grid sizes');
         return;
       }
-      this.actions.setGridSizes(sizes);
+      this.actions.setGridSizes(sizes, scope);
     });
     this.on(SHELL_CHANNELS.focusedPart, (part) => {
       if (part !== null && !SHELL_FOCUS_PARTS.includes(part as ShellFocusPart)) {
@@ -2654,11 +2716,17 @@ export class ShellHost {
   // Coalesces bursts (an activity event per chat) into one snapshot per turn of the event loop.
   stateChanged(): void {
     if (this.stateScheduled || this.disposed) return;
-    this.stateScheduled = true;
-    setImmediate(() => {
-      this.stateScheduled = false;
+    this.stateScheduled = setImmediate(() => {
+      this.stateScheduled = undefined;
       this.sendState();
     });
+  }
+
+  // A change the page must hold before main answers the request that made it; it replaces a coalesced send still pending.
+  sendStateNow(): void {
+    clearImmediate(this.stateScheduled);
+    this.stateScheduled = undefined;
+    this.sendState();
   }
 
   sendTheme(theme: PanelTheme): void {
@@ -2672,10 +2740,6 @@ export class ShellHost {
 
   chatsChanged(projectKey: string): void {
     this.send(SHELL_CHANNELS.chatsChanged, projectKey);
-  }
-
-  shownFolderChanged(shown: ShownFolder): void {
-    this.send(SHELL_CHANNELS.shownFolder, shown);
   }
 
   // main → shell editor and Files pushes; each is dropped while the page is not loaded, which refetches on load

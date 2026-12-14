@@ -242,6 +242,14 @@ describe('QuestionDesignGrid choice semantics', () => {
     expect(wrapper.emitted('confirm')).toBeUndefined();
   });
 
+  it('does not continue on an Enter repeated from a held key, so it never answers the next question', async () => {
+    const wrapper = mountGrid({ selected: new Set(['Cards']) });
+    await flushPromises();
+
+    await wrapper.findAll('[role="radio"]')[1]!.trigger('keydown', { key: 'Enter', repeat: true });
+    expect(wrapper.emitted('confirm')).toBeUndefined();
+  });
+
   it('uses checkboxes in a group, never radios, for a multi-select question', async () => {
     const wrapper = mountGrid({ question: { ...QUESTION, multiSelect: true }, selected: new Set(['Table']) });
 

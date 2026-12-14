@@ -33,7 +33,18 @@ interface WorldState {
   newerState?: CiState;
 }
 
-function world(options: { readonly liveLogs?: boolean; readonly attempts?: boolean; readonly enabled?: () => boolean; readonly resolutions?: CiResolution[]; readonly secrets?: KnownSecrets } = {}) {
+interface WorldOptions {
+  readonly liveLogs?: boolean;
+  readonly attempts?: boolean;
+  readonly enabled?: () => boolean;
+  readonly resolutions?: CiResolution[];
+  readonly secrets?: KnownSecrets;
+  // own: the world's resolution
+  readonly resolve?: (repo: CiRepo, own: CiResolution) => Promise<CiResolution>;
+  readonly locate?: (repo: CiRepo) => { readonly serverId: string; readonly repoPath: string } | undefined;
+}
+
+function world(options: WorldOptions = {}) {
   const calls = { pipeline: 0, job: 0, log: 0, action: 0, attempts: 0 };
   const state: WorldState = { pipeline: 'running', job: 'running', log: 'line 1\n' };
   const logs: string[] = [];
@@ -103,7 +114,8 @@ function world(options: { readonly liveLogs?: boolean; readonly attempts?: boole
     },
   };
   const watcher: CiWatcher = createCiWatcher({
-    resolve: async () => options.resolutions?.shift() ?? resolution,
+    resolve: async (repo) => (options.resolve ? options.resolve(repo, resolution) : options.resolutions?.shift() ?? resolution),
+    locate: options.locate ?? (() => ({ serverId: SERVER.id, repoPath: 'alexios-s/damocles' })),
     enabled: options.enabled ?? (() => true),
     emit: (event) => events.push(event),
     secrets: options.secrets ?? createKnownSecrets(),
@@ -594,6 +606,32 @@ describe('log polling', () => {
     const pieces = [first.text, ...logViews(w.events).map((view) => (view.status === 'ready' ? view.text : ''))];
     expect(pieces.join('')).toBe('line 1\n$ export T=***\nmore\n');
     expect(pieces.some((piece) => piece.includes('glpat-') || piece.includes('Split'))).toBe(false);
+    w.watcher.dispose();
+  });
+});
+
+describe('matchRepository', () => {
+  it("resolves, in order, only the repositories on the row's server and path, and stops at the first match", async () => {
+    const at = (project: string): CiRepo => ({ ...REPO, project });
+    const resolved: string[] = [];
+    // only 'own' answers; any other resolution waits on a server that never answers
+    const w = world({
+      locate: (repo) => ({ serverId: SERVER.id, repoPath: repo.project === 'elsewhere' ? 'grp/other' : 'alexios-s/damocles' }),
+      resolve: (repo, own) => {
+        resolved.push(repo.project);
+        return repo.project === 'own' ? Promise.resolve(own) : new Promise<CiResolution>(() => undefined);
+      },
+    });
+    const match = async (repos: readonly CiRepo[]): Promise<unknown> => {
+      let answer: unknown = 'pending';
+      void w.watcher.matchRepository(repos, SERVER.id, 'alexios-s/damocles').then((value) => (answer = value));
+      await vi.advanceTimersByTimeAsync(0);
+      return answer;
+    };
+    expect(await match([at('own'), at('elsewhere'), at('same')])).toEqual({ index: 0, serverName: 'gitlab.com' });
+    expect(resolved).toEqual(['own']);
+    expect(await match([at('elsewhere'), at('own')])).toEqual({ index: 1, serverName: 'gitlab.com' });
+    expect(resolved).toEqual(['own', 'own']);
     w.watcher.dispose();
   });
 });

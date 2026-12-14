@@ -1,10 +1,11 @@
-// Stash argv and outcomes (VS Code's extensions/git/src/git.ts createStash, applyStash, popStash, dropStash). A stash is
-// named by the commit main listed: apply takes the commit itself, and pop and drop, which need its reflog entry, check that
-// stash@{n} still names that commit in the same mutation slot.
+// Stash argv and outcomes. Apply and Pop pass `--index`, which VS Code's applyStash and popStash (extensions/git/src/git.ts)
+// do not; Migrate Changes pops without it, as VS Code does. A stash is named by the commit main listed: apply takes the
+// commit itself, and pop and drop, which need its reflog entry, check that stash@{n} still names that commit in the same
+// mutation slot.
 import { gitAtLeast, type GitVersion } from './git-runner';
 import { failed, hasUnmerged } from './branches';
 import { isObjectName } from './artifacts';
-import { checkRepoPath, type Repository } from './repository';
+import { checkRepoPath, DIFF, type Repository } from './repository';
 import { LocalizedError, type LocalizedText } from '../../shared/localized-text';
 
 export type StashScope = 'default' | 'includeUntracked' | 'staged';
@@ -49,21 +50,40 @@ const stashRef = (index: number): string => {
   return `stash@{${index}}`;
 };
 
+/** index: restore the stash's staged changes as staged (`--index`); unstaged: restore everything unstaged. */
+export type StashApplyMode = 'index' | 'unstaged';
+
 /**
- * Apply or Pop: conflict when git stopped with unmerged entries (the stash is kept, as git keeps it); moved when stash@{n}
- * no longer names the commit (pop only). Refused with conflicted as the message while the index has unmerged entries, which
- * git cannot write, so any found after the apply are its own; `--quiet` prints no CONFLICT line to read instead.
+ * conflict: git stopped with unmerged entries and kept the stash; indexLost: the stash had staged changes and was applied
+ * with `--index`, and git left every cleanly merged path staged, its unstaged changes included. moved: stash@{n} no longer
+ * names the commit (pop only). indexConflict: git refused `--index` because the stash's staged changes do not apply to the
+ * current index, before it wrote anything. indexBusy: not run, since the stash has staged changes and other changes are
+ * staged, which git's `--index` apply would unstage before it fails.
  */
-export function stashApply(repo: Repository, target: StashTarget, pop: boolean, conflicted: LocalizedText): Promise<'ok' | 'conflict' | 'moved'> {
+export type StashApplyOutcome =
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'conflict'; readonly indexLost: boolean }
+  | { readonly kind: 'moved' }
+  | { readonly kind: 'indexConflict' }
+  | { readonly kind: 'indexBusy' };
+
+/**
+ * Apply or Pop. Refused with conflicted as the message while the index has unmerged entries, which git cannot write, so any
+ * found after the apply are its own; `--quiet` prints no CONFLICT line to read instead. git's words are read in the C locale.
+ */
+export function stashApply(repo: Repository, target: StashTarget, pop: boolean, mode: StashApplyMode, conflicted: LocalizedText): Promise<StashApplyOutcome> {
   if (!isObjectName(target.hash)) throw new Error('A stash is named by its full object name');
-  return repo.mutate(async (git) => {
+  return repo.mutate(async (git): Promise<StashApplyOutcome> => {
     if (await hasUnmerged(git)) throw new LocalizedError(conflicted);
-    if (pop && !(await names(git, target))) return 'moved';
+    if (pop && !(await names(git, target))) return { kind: 'moved' };
+    if (mode === 'index' && (await stagedAnything(git, target.hash)) && (await indexChanged(git))) return { kind: 'indexBusy' };
     // --quiet: otherwise git runs a status that enters every submodule, a declined project's included
-    const args = ['stash', pop ? 'pop' : 'apply', '--quiet', ...repo.endOfOptions(), pop ? stashRef(target.index) : target.hash];
-    const result = await git(args, { allowFailure: true });
-    if (result.exitCode === 0) return 'ok';
-    if (await hasUnmerged(git)) return 'conflict';
+    const args = ['stash', pop ? 'pop' : 'apply', ...(mode === 'index' ? ['--index'] : []), '--quiet', ...repo.endOfOptions(), pop ? stashRef(target.index) : target.hash];
+    const result = await git(args, { allowFailure: true, english: true });
+    if (result.exitCode === 0) return { kind: 'ok' };
+    if (await hasUnmerged(git)) return { kind: 'conflict', indexLost: mode === 'index' && (await stagedAnything(git, target.hash)) };
+    // git-stash.sh wrote "Conflicts in index."
+    if (mode === 'index' && /^(?:error: )?conflicts in index/im.test(result.stderr)) return { kind: 'indexConflict' };
     throw failed(args, result);
   });
 }
@@ -81,6 +101,21 @@ export function stashDrop(repo: Repository, target: StashTarget): Promise<'ok' |
 /** Drop All Stashes: `stash clear`. */
 export async function stashClear(repo: Repository): Promise<void> {
   await repo.write(['stash', 'clear']);
+}
+
+// A stash whose index tree equals its base's has nothing staged, and `--index` changes nothing for it.
+async function stagedAnything(git: Parameters<Parameters<Repository['mutate']>[0]>[0], hash: string): Promise<boolean> {
+  const result = await git(['rev-parse', `${hash}^1^{tree}`, `${hash}^2^{tree}`], { allowFailure: true, english: true });
+  const [base, index] = result.stdout.toString('utf8').trim().split('\n');
+  return result.exitCode === 0 && base !== index;
+}
+
+// exit 1: the index differs from HEAD (the empty tree on an unborn branch); a staged gitlink counts whatever diff.ignoreSubmodules says
+async function indexChanged(git: Parameters<Parameters<Repository['mutate']>[0]>[0]): Promise<boolean> {
+  const args = [...DIFF, '--cached', '--quiet', '--ignore-submodules=none'];
+  const result = await git(args, { allowFailure: true });
+  if (result.exitCode > 1) throw failed(args, result);
+  return result.exitCode === 1;
 }
 
 async function names(git: Parameters<Parameters<Repository['mutate']>[0]>[0], target: StashTarget): Promise<boolean> {

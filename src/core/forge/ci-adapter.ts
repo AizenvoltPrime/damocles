@@ -91,7 +91,7 @@ export interface CiAdapter {
   /** retry answers the job that replaced jobId when the server lists it (a retried job gets a new id). */
   action(ctx: CiContext, target: CiTarget, action: CiAction): Promise<{ readonly jobId?: number }>;
   /** The server's page for the target, from its web URL, the checked repository path and the id or commit. */
-  webUrl(server: ForgeServer, repoPath: string, target: CiTarget & { readonly pipelineIdOfJob?: number }): string;
+  webUrl(server: Pick<ForgeServer, 'webUrl'>, repoPath: string, target: CiTarget & { readonly pipelineIdOfJob?: number }): string;
   /** Whether the server serves a log while the job runs (GitHub does not). */
   readonly liveLogs: boolean;
   /** GitHub: the id of a newer attempt of the job (a rerun), once its run lists one. */

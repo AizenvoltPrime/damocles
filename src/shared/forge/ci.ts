@@ -148,5 +148,8 @@ export function plainCiTarget(target: CiTarget): CiTarget {
   return { sha: target.sha };
 }
 
+/** The repositories main asks forge.ci.matchRepository about at most, the chat's project's first. */
+export const MAX_CI_MATCH_REPOS = 200;
+
 /** A job log's bound: a longer log keeps its last this many bytes (docs/invariants.md "GitHub and GitLab accounts"). */
 export const MAX_JOB_LOG_BYTES: number = 16 * 1024 * 1024;

@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { activeChat, expect, nextChat, test } from './support/fixtures';
-import { DEFAULT_CHAT_VIEW, DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT } from '../../src/desktop/preload/shell-channels';
+import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT } from '../../src/desktop/preload/shell-channels';
 import { readSettingsFile, readUserSettings, seedStubModel, writeAuth, writeUserSettings, type HermeticHome } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
 import { listChats, projectKeyOf } from './support/shell-ui';
@@ -421,7 +421,8 @@ test('Restore default layout resets window-layout.json, and with Reopen where I 
       scm: { viewMode: 'list', sortKey: 'path' },
       repositories: {},
       graph: {},
-      chatView: DEFAULT_CHAT_VIEW,
+      chatView: { grouping: 'worktree', folded: {} },
+      files: {},
       // the dock again as the stacked sections and order a build before it reads
       sections: expect.any(Object),
       sectionOrder: expect.any(Array),

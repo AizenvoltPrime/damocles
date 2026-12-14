@@ -5,12 +5,12 @@ import { useVirtualList } from '@vueuse/core';
 import { ArrowDown, ChevronRight } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { remPx } from '@/composables/useRemPx';
-import type { CiLogLevel, CiLogRow, CiLogSection } from '@shared/forge/ci-log';
+import type { CiLogRow, CiLogSection } from '@shared/forge/ci-log';
 import type { DamoclesShellApi } from '../../preload/shell-channels';
 import TerminalFind from '../terminal/TerminalFind.vue';
 import { createLogSearch, MAX_LOG_MATCHES, type LogMatch } from './log-find';
-import { ciDuration } from './ci-view';
-import { hiddenLines, rowPieces, sectionsAround, spanClass, spanStyle, stampText, visibleIndexOf, visibleRowIndexes, type RowPiece } from './log-model';
+import { ciDuration, LEVEL_TONE, spanClass, spanStyle } from '@/components/forge/ci-look';
+import { hiddenLines, rowPieces, sectionsAround, stampText, visibleIndexOf, visibleRowIndexes, type RowPiece } from './log-model';
 
 /**
  * A job's log: a windowed list of the parser's rows (useVirtualList, as GraphSection.vue is), so a 16 MiB log keeps a screenful
@@ -201,8 +201,6 @@ function pieceClass(piece: RowPiece): string[] {
   if (!piece.control) return [spanClass(piece.span), mark];
   return ['mx-px rounded-xs border border-(--d-border2) px-0.5 text-10', piece.mark === 'current' ? mark : `${mark} text-(--d-faint-text)`];
 }
-
-const LEVEL_TONE: Readonly<Record<CiLogLevel, string>> = { error: 'text-(--d-danger-text)', warning: 'text-(--d-warning-text)', notice: 'text-(--d-info-text)' };
 
 const shown = computed(() => list.value.map(({ data: index }) => {
   const row = rowAt(index);

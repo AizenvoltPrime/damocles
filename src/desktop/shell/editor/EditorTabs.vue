@@ -30,7 +30,7 @@ import { draggedTerminal, endTerminalDrag, startTerminalDrag, terminalDragOf, te
 import { terminalGlyph } from '../terminal/terminal-icons';
 import { runTerminalTabAction, terminalProjectLabel, terminalStatusLabel, terminalTabMenuItems } from '../terminal/terminal-menu';
 import TerminalRename from '../terminal/TerminalRename.vue';
-import { ciLook, ciStateWord } from '../forge/ci-view';
+import { ciLook, ciStateWord } from '@/components/forge/ci-look';
 import { useReorderFeedback } from '../layout/useReorderFeedback';
 
 const props = defineProps<{

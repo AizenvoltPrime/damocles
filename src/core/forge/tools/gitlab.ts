@@ -33,6 +33,7 @@ function required<T>(value: T | undefined, what: string): T {
 }
 
 function pipelineOf(body: unknown): Pipeline {
+  const number = numberField(body, 'iid');
   const ref = stringField(body, 'ref');
   const sha = stringField(body, 'sha');
   const name = stringField(body, 'name');
@@ -40,6 +41,7 @@ function pipelineOf(body: unknown): Pipeline {
   const webUrl = stringField(body, 'web_url');
   return {
     id: required(numberField(body, 'id'), 'a pipeline id'),
+    ...(number !== undefined ? { number } : {}),
     status: stringField(body, 'status') ?? 'unknown',
     ...(ref !== undefined ? { ref } : {}),
     ...(sha !== undefined ? { sha } : {}),
@@ -116,12 +118,38 @@ function notesOf(body: unknown, limit: number): Note[] {
   return notes.slice(0, limit).reverse();
 }
 
+// must list what the REST pipeline list lists (same ref, newest first): its entries carry no duration and are matched by iid
+const DURATIONS_QUERY = `query DamoclesPipelineDurations($fullPath: ID!, $ref: String, $first: Int!) {
+  project(fullPath: $fullPath) { pipelines(ref: $ref, first: $first) { nodes { iid duration } } }
+}`;
+
 const GITLAB_STATE: Readonly<Record<string, string>> = { open: 'opened', closed: 'closed', merged: 'merged', all: 'all' };
 
 export const gitlabRepoApi: ForgeRepoApi = {
   async pipelines(ctx, { ref, limit }) {
     const body = await get(ctx, '/pipelines', '/pipelines', { per_page: String(limit), order_by: 'id', sort: 'desc', ...(ref !== undefined ? { ref } : {}) });
     return list(body).map(pipelineOf);
+  },
+
+  async pipelineDurations(ctx, { ref, limit }) {
+    const response = await ctx.http.request({
+      server: ctx.server,
+      method: 'POST',
+      url: `${ctx.server.webUrl}/api/graphql`,
+      template: '/api/graphql pipelines',
+      credential: { bearer: ctx.token },
+      json: { query: DURATIONS_QUERY, variables: { fullPath: ctx.repoPath, ref: ref ?? null, first: limit } },
+      signal: ctx.signal,
+    });
+    const pipelines = field(field(field(response.body, 'data'), 'project'), 'pipelines');
+    if (pipelines === undefined || pipelines === null) throw new ForgeHttpError('server', 'GitLab answered the pipeline durations without the project\'s pipelines');
+    const durations = new Map<number, number>();
+    for (const node of list(field(pipelines, 'nodes'))) {
+      const iid = Number(stringField(node, 'iid'));
+      const duration = numberField(node, 'duration');
+      if (Number.isSafeInteger(iid) && duration !== undefined && duration >= 0) durations.set(iid, Math.round(duration));
+    }
+    return durations;
   },
 
   async jobs(ctx, pipelineId) {

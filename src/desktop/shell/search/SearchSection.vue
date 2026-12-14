@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { remPx } from '@/composables/useRemPx';
 import { visibleText } from '@shared/visible-text';
 import type { OverlayMenuItem } from '../../preload/overlay-channels';
-import type { DamoclesShellApi, FileRef, SearchCommandMessage, SearchViewState, ShellPlatform, ShellSearchSettings, ShellState } from '../../preload/shell-channels';
+import type { DamoclesShellApi, FileRef, SearchCommandMessage, SearchViewState, ShellPlatform, ShellSearchSettings, ShellState, ShellViewState } from '../../preload/shell-channels';
 import { MAX_REPLACEMENT_LENGTH, MAX_SEARCH_GLOBS_LENGTH, MAX_SEARCH_PATTERN_LENGTH, folderGlob } from '../../../shared/text-search';
 import { EDITOR_STORE } from '../editor/editor-store';
 import { tidyMenu } from '../../preload/overlay-channels';
@@ -24,13 +24,13 @@ const props = defineProps<{
   projectKey: string | undefined;
   projectName: string;
   platform: ShellPlatform;
-  // the project's saved query, toggles and histories from the window layout
-  saved: SearchViewState | undefined;
+  // ShellViewState.search: the selected project's saved query, toggles and histories
+  saved: ShellViewState['search'];
   settings: ShellSearchSettings;
   shortcuts: ShellState['shortcuts'];
   collapsed: boolean;
 }>();
-const emit = defineEmits<{ expand: []; viewState: [state: SearchViewState]; revealInFiles: [file: FileRef] }>();
+const emit = defineEmits<{ expand: []; revealInFiles: [file: FileRef] }>();
 const { t, locale } = useI18n();
 const editor = inject(EDITOR_STORE)!;
 const store = createSearchStore(props.api, editor, () => props.settings);
@@ -100,12 +100,23 @@ const treeLabel = computed(() => (hasResults.value ? t('search.treeLabel', { sum
 
 // --- the view state: query changes search on type (main debounces), toggles and Enter search at once ------------------
 
+// The project key and revision of the saved state the view applied, which its saves carry, and the histories it applied,
+// which are no change of the user's to save.
+let applied: { readonly key: string; readonly revision: number } | undefined;
+let appliedHistory: SearchViewState['history'] | undefined;
 let persistTimer: ReturnType<typeof setTimeout> | undefined;
+function saveNow(): void {
+  clearTimeout(persistTimer);
+  persistTimer = undefined;
+  if (applied) props.api.saveViewState({ kind: 'search', key: applied.key, revision: applied.revision, state: store.persistedView() });
+}
 function persist(): void {
   clearTimeout(persistTimer);
-  persistTimer = setTimeout(() => emit('viewState', store.persistedView()), PERSIST_DELAY_MS);
+  persistTimer = setTimeout(saveNow, PERSIST_DELAY_MS);
 }
-watch(() => view.value.history, persist);
+watch(() => view.value.history, (history) => {
+  if (history !== appliedHistory) persist();
+});
 
 function update(patch: Partial<SearchViewState>): void {
   view.value = { ...view.value, ...patch };
@@ -289,14 +300,24 @@ function addFileType(fileName: string, exclude: boolean): void {
 
 // --- project switch, Find in Files, main's commands ------------------------------------------------------------------
 
-watch(() => props.projectKey, (key) => {
-  store.setProject(key, props.saved);
+// Main's saved state applies when the project changes; another folder of the same project keeps the view, whose newest
+// state may not be back from main yet. A new revision under the same project is main's change of its histories (Clear Search
+// History), which replaces them. No other state push touches the view, and nothing applied is saved back.
+watch([() => props.projectKey, () => props.saved?.key, () => props.saved?.revision], ([key, savedKey], [previousFolder, previousKey]) => {
+  const saved = props.saved ?? undefined;
+  if (persistTimer !== undefined && (savedKey !== previousKey || key !== previousFolder)) saveNow();
+  if (!saved || savedKey !== previousKey || !applied) {
+    store.setProject(key, saved?.state ?? undefined);
+  } else {
+    if (applied.revision !== saved.revision) store.syncHistories(saved.state ?? { ...store.view.value, history: { query: [], replace: [], include: [], exclude: [] } });
+    if (key !== previousFolder) store.setProject(key, store.persistedView());
+  }
+  applied = saved && { key: saved.key, revision: saved.revision };
+  appliedHistory = store.view.value.history;
+}, { immediate: true });
+watch(() => props.projectKey, () => {
   notices.value = [];
   focusedKey.value = null;
-}, { immediate: true });
-// Clear Search History empties every project's history in main.
-watch(() => props.saved?.history, () => {
-  if (props.saved) store.syncHistories(props.saved);
 });
 
 function seedFromEditor(): boolean {

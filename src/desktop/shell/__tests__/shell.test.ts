@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { MAX_REPOSITORY_ROW_ID_LENGTH, MAX_REPOSITORY_VIEW_STATES, type ContentBounds, type DamoclesShellApi, type DesignFreeze, type ShellChat, type ShellEditorTab, type ShellHost, type ShellProject, type ShellRelocation, type ShellState, type ShellTagColors } from '../../preload/shell-channels';
+import { type ContentBounds, type DamoclesShellApi, type DesignFreeze, type ShellChat, type ShellEditorTab, type ShellHost, type ShellProject, type ShellRelocation, type ShellState, type ShellTagColors } from '../../preload/shell-channels';
 import type { OverlayRequest } from '../../preload/overlay-channels';
 import type { RelocationStepName } from '../../../core/project-relocation/types';
 import App from '../App.vue';
@@ -11,7 +11,11 @@ import ProjectRail from '../components/ProjectRail.vue';
 import { createWslReopens } from '../components/wsl-reopen';
 import FolderCard from '../components/FolderCard.vue';
 import Sidebar from '../components/Sidebar.vue';
+import FilesSection from '../components/FilesSection.vue';
 import RepositoriesSection from '../scm/RepositoriesSection.vue';
+import GraphSection from '../graph/GraphSection.vue';
+import SearchSection from '../search/SearchSection.vue';
+import { DEFAULT_SEARCH_VIEW } from '../search/search-store';
 import Sash from '../layout/Sash.vue';
 import { shellI18n } from '../i18n';
 import { OFFLINE_GRACE_MS } from '@shared/host-connection';
@@ -1222,7 +1226,7 @@ const CHATS: ShellChat[] = [
 
 function mountChats(api: DamoclesShellApi, selectedChatId: string | undefined = 'c1', tagColors: ShellTagColors = {}) {
   return track(mount(ChatsSection, {
-    props: { api, store: createChatListStore(api), grouping: 'date', folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId, newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors },
+    props: { api, store: createChatListStore(api), grouping: 'date', folded: null, worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId, newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors },
     global: { plugins: [shellI18n] },
     attachTo: document.body,
   }));
@@ -1233,7 +1237,7 @@ describe('chats section', () => {
   it('drops the shared list as it unmounts, and a list still in flight lands nowhere', async () => {
     const api = fakeShellApi(CHATS);
     const store = createChatListStore(api);
-    const props = { api, store, grouping: 'date' as const, folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'c1', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {} };
+    const props = { api, store, grouping: 'date' as const, folded: null, worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'c1', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {} };
     const wrapper = mount(ChatsSection, { props, global: { plugins: [shellI18n] }, attachTo: document.body });
     await flushPromises();
     expect(store.list.value?.chats.map((each) => each.id)).toEqual(['c1', 'c2', 'c3']);
@@ -1884,31 +1888,30 @@ describe('sidebar layout', () => {
     expect(api.reportSidebarLayout).toHaveBeenLastCalledWith({
       sidebarWidth: 300,
       dock: { ...STATE.layout.dock, height: 64 },
-      search: {},
       scm: { viewMode: 'list', sortKey: 'path' },
-      repositories: {},
-      graph: {},
-      chatView: { grouping: 'worktree', folded: {} },
-    });
+      chatGrouping: 'worktree',
+    }, { projectKey: 'p1', chatId: 'c1' });
     // The report crosses the context bridge, which cannot clone a Vue proxy.
     expect(() => structuredClone(vi.mocked(api.reportSidebarLayout).mock.lastCall![0])).not.toThrow();
     expect((wrapper.get('[data-testid="sidebar"]').element as HTMLElement).style.transition).toContain('margin-left');
   });
 
-  it('reports the chat grouping and each project\'s folded groups, and lists by the saved order of the selected project', async () => {
+  it('reports the chat grouping, saves the selected project\'s folded groups as one key, and lists by the saved order of the selected project', async () => {
     const worktree = (key: string, createdAt: number) => ({ key, worktreeId: key, branch: `ax/${key}`, status: 'live' as const, createdAt, counts: { needsYou: 0, running: 0 } });
     const api = fakeShellApi(CHATS, {
       listChats: vi.fn(async (projectKey: string) => ({ projectKey, chats: CHATS, tags: [], worktrees: [worktree('w1', 2), worktree('w2', 1)], projectFolder: { counts: { needsYou: 0, running: 0 } } })),
     });
-    const state: ShellState = { ...STATE, layout: { ...STATE.layout, chatView: { grouping: 'worktree', folded: { p2: ['w9'] } } }, chatList: { projectKey: 'p1', worktreeOrder: ['w2', 'w1'] } };
+    const state: ShellState = { ...STATE, viewState: { ...STATE.viewState, folded: { key: 'p1', revision: 2, groups: null } }, chatList: { projectKey: 'p1', worktreeOrder: ['w2', 'w1'] } };
     const wrapper = track(mount(Sidebar, { props: { api, state }, global: sidebarGlobal(api), attachTo: document.body }));
     await flushPromises();
     const groups = () => wrapper.findAll('[data-testid="chat-group"]').map((row) => row.attributes('data-group-key'));
     expect(groups()).toEqual(['project', 'w2', 'w1']);
     await wrapper.get('[data-group-key="w1"]').trigger('click');
-    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0].chatView).toEqual({ grouping: 'worktree', folded: { p2: ['w9'], p1: ['w1'] } });
+    expect(api.saveViewState).toHaveBeenLastCalledWith({ kind: 'folded', key: 'p1', revision: 2, groups: ['w1'] });
+    expect(api.reportSidebarLayout).not.toHaveBeenCalled();
     await wrapper.get('[data-testid="chat-grouping-option"][data-mode="date"]').trigger('click');
-    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0].chatView).toEqual({ grouping: 'date', folded: { p2: ['w9'], p1: ['w1'] } });
+    expect(vi.mocked(api.reportSidebarLayout).mock.lastCall![0]).toMatchObject({ sidebarWidth: 300, scm: STATE.layout.scm, chatGrouping: 'date' });
+    expect(Object.keys(vi.mocked(api.reportSidebarLayout).mock.lastCall![0]).sort()).toEqual(['chatGrouping', 'dock', 'scm', 'sidebarWidth']);
     expect(groups()).toEqual([]);
     expect(() => structuredClone(vi.mocked(api.reportSidebarLayout).mock.lastCall![0])).not.toThrow();
   });
@@ -1985,16 +1988,46 @@ describe('sidebar layout', () => {
     expect(display('[data-testid="files-section"]')).toBe('');
   });
 
-  it('reports the expanded Repositories rows of the newest projects only, without an id main would refuse', async () => {
+  it('hands each section main\'s view state of what the window shows, and its saves go to main one key at a time', async () => {
     const api = fakeShellApi(CHATS);
-    const saved = Object.fromEntries(Array.from({ length: MAX_REPOSITORY_VIEW_STATES }, (_, index) => [`q${index}`, ['["group","","tags"]']]));
-    const wrapper = track(mount(Sidebar, { props: { api, state: { ...STATE, layout: { ...STATE.layout, repositories: saved } } }, global: sidebarGlobal(api), attachTo: document.body }));
+    const left = { expanded: [], scrollRows: 1 };
+    const viewState: ShellState['viewState'] = {
+      files: { key: 'p1', revision: 4, state: left },
+      search: { key: 'p1', revision: 1, state: { ...DEFAULT_SEARCH_VIEW, pattern: 'needle' } },
+      repositories: { key: 'p1', revision: 0, rows: ['["group","","tags"]'] },
+      folded: { key: 'p1', revision: 0, groups: ['w1'] },
+      graph: [{ key: '/w/alpha', revision: 2, choice: 'all' }],
+    };
+    const wrapper = track(mount(Sidebar, { props: { api, state: { ...STATE, viewState } }, global: sidebarGlobal(api), attachTo: document.body }));
     await flushPromises();
-    wrapper.getComponent(RepositoriesSection).vm.$emit('expanded', ['["group","","branches"]', `["folder","","branches","${'x'.repeat(MAX_REPOSITORY_ROW_ID_LENGTH)}"]`]);
+    expect(wrapper.getComponent(FilesSection).props('saved')).toEqual(viewState.files);
+    expect(wrapper.getComponent(SearchSection).props('saved')).toEqual(viewState.search);
+    expect(wrapper.getComponent(RepositoriesSection).props('saved')).toEqual(viewState.repositories);
+    expect(wrapper.getComponent(GraphSection).props('saved')).toEqual(viewState.graph);
+    expect(wrapper.getComponent(ChatsSection).props('folded')).toEqual(viewState.folded);
+
+    // the shown folder moves to a chat worktree: Files' place of the project folder goes to main under its key and revision,
+    // with no check of whether main still holds that root
+    await wrapper.setProps({ state: {
+      ...STATE,
+      shownFolders: { ...STATE.shownFolders, p1: { ...STATE.shownFolders['p1']!, root: { projectKey: 'p1', worktreeId: 'w1' }, rootKey: 'p1\0w1' } },
+      viewState: { ...viewState, files: { key: 'p1\0w1', revision: 0, state: null } },
+    } });
     await flushPromises();
-    const reported = vi.mocked(api.reportSidebarLayout).mock.lastCall![0].repositories;
-    expect(Object.keys(reported)).toEqual([...Object.keys(saved).slice(1), 'p1']);
-    expect(reported['p1']).toEqual(['["group","","branches"]']);
+    expect(api.saveViewState).toHaveBeenCalledWith({ kind: 'files', key: 'p1', revision: 4, state: left });
+    expect(api.reportSidebarLayout).not.toHaveBeenCalled();
+  });
+
+  it('Clear Search History: the shown project\'s histories empty once main\'s revision of its Search state changes', async () => {
+    const api = fakeShellApi(CHATS);
+    const search = (revision: number, query: string[]): ShellState['viewState'] => ({ ...STATE.viewState, search: { key: 'p1', revision, state: { ...DEFAULT_SEARCH_VIEW, history: { query, replace: [], include: [], exclude: [] } } } });
+    const wrapper = track(mount(Sidebar, { props: { api, state: { ...STATE, viewState: search(0, ['old']) } }, global: sidebarGlobal(api), attachTo: document.body }));
+    await flushPromises();
+    const query = () => wrapper.get('[data-testid="search-query"]');
+    expect(query().attributes('placeholder')).toBe('Search (⇅ for history)');
+    await wrapper.setProps({ state: { ...STATE, viewState: search(1, []) } });
+    await flushPromises();
+    expect(query().attributes('placeholder')).toBe('Search');
   });
 
   it('has no Projects or Chats section to fold or resize, and the dock sash alone between the chats and the tools', async () => {
@@ -2027,9 +2060,9 @@ describe('sidebar layout', () => {
     await flushPromises();
     const sash = wrapper.get('[data-testid="sidebar-sash"]');
     await sash.trigger('keydown', { key: 'Home' });
-    expect(api.reportSidebarLayout).toHaveBeenLastCalledWith(expect.objectContaining({ sidebarWidth: 220 }));
+    expect(api.reportSidebarLayout).toHaveBeenLastCalledWith(expect.objectContaining({ sidebarWidth: 220 }), { projectKey: 'p1', chatId: 'c1' });
     // The editor shows beside the chat: two 300px columns and the 5px sash between them.
     await sash.trigger('keydown', { key: 'End' });
-    expect(api.reportSidebarLayout).toHaveBeenLastCalledWith(expect.objectContaining({ sidebarWidth: 900 - 605 }));
+    expect(api.reportSidebarLayout).toHaveBeenLastCalledWith(expect.objectContaining({ sidebarWidth: 900 - 605 }), { projectKey: 'p1', chatId: 'c1' });
   });
 });

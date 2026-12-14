@@ -300,7 +300,7 @@ test('picking two branches shows both and keeps the choice for the repository; d
   await expect(row(shell, 'A work')).toBeVisible();
   await expect(row(shell, 'B work')).toBeVisible();
   await expect(row(shell, 'Main only')).toHaveCount(0);
-  await expect.poll(async () => (await shellState(app)).layout.graph[home.project]).toEqual(['refs/heads/a', 'refs/heads/b']);
+  await expect.poll(async () => (await shellState(app)).viewState.graph.find((entry) => entry.key === home.project)?.choice).toEqual(['refs/heads/a', 'refs/heads/b']);
 
   await answerDialogs(app, { 'Are you sure you want to delete branch': 'Delete Branch', 'is not fully merged': 'Delete Branch' });
   await rowMenu(app, badge(row(shell, 'B work'), 'refs/heads/b'), 'deleteBranchRef');
@@ -308,7 +308,7 @@ test('picking two branches shows both and keeps the choice for the repository; d
   await expect(row(shell, 'B work')).toHaveCount(0);
   await expect(row(shell, 'A work')).toBeVisible();
   await expect(chipText(shell)).toHaveText('a');
-  await expect.poll(async () => (await shellState(app)).layout.graph[home.project]).toEqual(['refs/heads/a']);
+  await expect.poll(async () => (await shellState(app)).viewState.graph.find((entry) => entry.key === home.project)?.choice).toEqual(['refs/heads/a']);
 });
 
 test('Incoming Changes appears after an autofetch with "Pull 2 commits from origin/main" and opens its changes; scrolled down, the Outdated badge shows instead of a jump', async ({ foreground: _foreground, home, launch }) => {

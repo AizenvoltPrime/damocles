@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useVirtualList } from '@vueuse/core';
 import { Calendar, ChevronDown, GitBranch, MessageSquareDashed, Search, X } from 'lucide-vue-next';
-import { CHAT_GROUPINGS, MAX_SEARCH_LENGTH, PROJECT_GROUP_KEY, type DamoclesShellApi, type ShellChat, type ShellChatView, type ShellStarredChat, type ShellTagColors, type ShellWorktreeGroup, type WorktreeFinishAction } from '../../preload/shell-channels';
+import { CHAT_GROUPINGS, MAX_FOLDED_GROUPS, MAX_SEARCH_LENGTH, PROJECT_GROUP_KEY, type DamoclesShellApi, type ShellChat, type ShellChatGrouping, type ShellStarredChat, type ShellTagColors, type ShellViewState, type ShellWorktreeGroup, type WorktreeFinishAction } from '../../preload/shell-channels';
 import { tagColorOf } from '@shared/tag-colors';
 import TagDot from './TagDot.vue';
 import { MAX_OVERLAY_ITEMS, tidyMenu, type OverlayMenuItem, type OverlayRect } from '../../preload/overlay-channels';
@@ -37,17 +37,17 @@ const props = defineProps<{
   tagColors: ShellTagColors;
   // ShellState.tagColorsFull
   tagColorsFull?: true | undefined;
-  // the sidebar's ShellLayout.chatView: the global grouping and this project's folded group keys
-  grouping: ShellChatView['grouping'];
-  folded: readonly string[];
+  // ShellLayout.chatGrouping, global
+  grouping: ShellChatGrouping;
+  // ShellViewState.folded: the selected project's folded group keys
+  folded: ShellViewState['folded'];
   // ShellState.chatList.worktreeOrder of projectKey
   worktreeOrder: readonly string[];
   // ShellState.starred, of every project; absent: none
   starred?: readonly ShellStarredChat[];
 }>();
 const emit = defineEmits<{
-  grouping: [grouping: ShellChatView['grouping']];
-  folded: [projectKey: string, folded: string[]];
+  grouping: [grouping: ShellChatGrouping];
 }>();
 const { t } = useI18n();
 
@@ -116,10 +116,16 @@ const shown = computed(() => {
 // A search answer or a tag narrows the chats; the rows group them by the groups of the answer they came from, whose counts
 // main takes over all the project's chats.
 const filtering = computed(() => found.value !== null || tagFilter.value !== undefined);
+// The folded groups the list shows and saves. Main's apply only when the project changes or main changed them (a new
+// revision), never on another state push, which may not carry the list's newest save yet.
+const foldedKeys = shallowRef<readonly string[]>([]);
+watch([() => props.folded?.key, () => props.folded?.revision], () => {
+  foldedKeys.value = props.folded?.groups ?? [];
+}, { immediate: true });
 const rows = computed<ChatListRow[]>(() => {
   const answer = found.value ?? list.value;
   if (!answer) return [];
-  return chatListRows(shown.value, answer, now.value, { grouping: props.grouping, order: props.worktreeOrder, folded: props.folded, filtering: filtering.value });
+  return chatListRows(shown.value, answer, now.value, { grouping: props.grouping, order: props.worktreeOrder, folded: foldedKeys.value, filtering: filtering.value });
 });
 
 // A design chat that appears after the project's first list slides in once; the first list, and a virtual row scrolled back in, stay still.
@@ -462,11 +468,13 @@ const dropLine = computed((): number | null => {
 });
 
 function toggleFold(row: HeaderRow): void {
-  const projectKey = props.projectKey;
-  if (projectKey === undefined) return;
+  const saved = props.folded;
+  if (saved === null) return;
   const key = headerKey(row);
   activeKey.value = `group:${key}`;
-  emit('folded', projectKey, props.folded.includes(key) ? props.folded.filter((each) => each !== key) : [...props.folded, key]);
+  // main keeps the newest MAX_FOLDED_GROUPS
+  foldedKeys.value = (foldedKeys.value.includes(key) ? foldedKeys.value.filter((each) => each !== key) : [...foldedKeys.value, key]).slice(-MAX_FOLDED_GROUPS);
+  props.api.saveViewState({ kind: 'folded', key: saved.key, revision: saved.revision, groups: [...foldedKeys.value] });
 }
 
 function finishGroup(group: ShellWorktreeGroup, action: WorktreeFinishAction): void {
@@ -530,7 +538,7 @@ function onGroupMenu(row: HeaderRow, event: MouseEvent): void {
 
 function onHeaderKeydown(event: KeyboardEvent, row: HeaderRow, index: number): boolean {
   const group = row.kind === 'worktreeGroup' ? row.group : undefined;
-  const folded = props.folded.includes(headerKey(row));
+  const folded = foldedKeys.value.includes(headerKey(row));
   if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
     if (row.kind === 'worktreeGroup' && row.movable) feedback.step(row.group.key, event.key === 'ArrowUp' ? -1 : 1);
   } else if (event.key === 'Enter' || event.key === ' ' || (event.key === 'ArrowRight' && folded) || (event.key === 'ArrowLeft' && !folded)) toggleFold(row);

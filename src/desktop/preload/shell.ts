@@ -7,7 +7,6 @@ import {
   SHELL_CHANNELS,
   type ChatMutationResult,
   type ChatsWorktreeOptions,
-  type ShownFolder,
   type EditorCommand,
   type EditorConflictResult,
   type EditorDocumentChange,
@@ -49,7 +48,9 @@ import {
   type ShellDocumentContent,
   type ShellEditorState,
   type ShellFocusPart,
+  type ShellLayoutScope,
   type ShellState,
+  type ShellViewStateSave,
 } from './shell-channels';
 import type { UpdateSnapshot } from './updates';
 import {
@@ -119,6 +120,27 @@ function searchEditorConfigOf<T extends Partial<SearchEditorConfig>>(config: T):
   const copy: Record<string, unknown> = {};
   for (const key of SEARCH_EDITOR_CONFIG_KEYS) if (config[key] !== undefined) copy[key] = config[key];
   return copy as T;
+}
+
+function layoutScope(scope: ShellLayoutScope | null): ShellLayoutScope | null {
+  return scope && { projectKey: scope.projectKey, chatId: scope.chatId };
+}
+
+// The save's own fields and nothing else.
+function viewStateSaveOf(save: ShellViewStateSave): ShellViewStateSave {
+  const { key, revision } = save;
+  switch (save.kind) {
+    case 'files':
+      return { kind: 'files', key, revision, state: save.state };
+    case 'search':
+      return { kind: 'search', key, revision, state: save.state };
+    case 'repositories':
+      return { kind: 'repositories', key, revision, rows: save.rows };
+    case 'folded':
+      return { kind: 'folded', key, revision, groups: save.groups };
+    case 'graph':
+      return { kind: 'graph', key, revision, choice: save.choice };
+  }
 }
 
 function subscribe<T>(channel: string, listener: (value: T) => void): () => void {
@@ -346,7 +368,6 @@ const api: DamoclesShellApi = {
   newChatInWorktree: (request) => ipcRenderer.invoke(SHELL_CHANNELS.chatsNewInWorktree, { projectKey: request.projectKey, worktreeId: request.worktreeId }) as Promise<void>,
   chatsWorktreeOptions: (projectKey) => ipcRenderer.invoke(SHELL_CHANNELS.chatsWorktreeOptions, { projectKey }) as Promise<ChatsWorktreeOptions>,
   showFolder: (request) => ipcRenderer.invoke(SHELL_CHANNELS.showFolder, { projectKey: request.projectKey, show: request.show }) as Promise<void>,
-  onShownFolder: (listener) => subscribe<ShownFolder>(SHELL_CHANNELS.shownFolder, listener),
   worktreeFinish: (request) => ipcRenderer.invoke(SHELL_CHANNELS.worktreeFinish, { projectKey: request.projectKey, worktreeId: request.worktreeId, action: request.action }) as Promise<void>,
   renameChat: (chatId, name) => ipcRenderer.invoke(SHELL_CHANNELS.chatsRename, chatId, name) as Promise<ChatMutationResult>,
   tagChat: (chatId, tag) => ipcRenderer.invoke(SHELL_CHANNELS.chatsTag, chatId, tag) as Promise<ChatMutationResult>,
@@ -432,11 +453,14 @@ const api: DamoclesShellApi = {
   reportThemeApplied: (revision) => {
     ipcRenderer.send(SHELL_CHANNELS.themeApplied, Number(revision));
   },
-  reportSidebarLayout: (layout) => {
-    ipcRenderer.send(SHELL_CHANNELS.sidebarLayout, { sidebarWidth: layout.sidebarWidth, dock: layout.dock, search: layout.search, scm: layout.scm, repositories: layout.repositories, graph: layout.graph, chatView: layout.chatView });
+  reportSidebarLayout: (layout, scope) => {
+    ipcRenderer.send(SHELL_CHANNELS.sidebarLayout, { sidebarWidth: layout.sidebarWidth, dock: layout.dock, scm: layout.scm, chatGrouping: layout.chatGrouping }, layoutScope(scope));
   },
-  reportGridSizes: (sizes) => {
-    ipcRenderer.send(SHELL_CHANNELS.gridSizes, { sideWidth: sizes.sideWidth, bottomHeight: sizes.bottomHeight });
+  saveViewState: (save) => {
+    ipcRenderer.send(SHELL_CHANNELS.viewStateSave, viewStateSaveOf(save));
+  },
+  reportGridSizes: (sizes, scope) => {
+    ipcRenderer.send(SHELL_CHANNELS.gridSizes, { sideWidth: sizes.sideWidth, bottomHeight: sizes.bottomHeight }, layoutScope(scope));
   },
   reportFocusedPart: (part) => {
     ipcRenderer.send(SHELL_CHANNELS.focusedPart, part);

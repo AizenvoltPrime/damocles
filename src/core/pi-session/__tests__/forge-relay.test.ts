@@ -51,6 +51,53 @@ describe('relayed GitHub and GitLab tools', () => {
     expect(refused).toHaveBeenCalledWith(CALL, { text: 'framed text' });
   });
 
+  it("details survive the relay, rebuilt and bounded; unknown keys dropped", async () => {
+    const { fake, port } = relay();
+    const issues = { ...CALL, tool: 'ForgeIssues' };
+    const target = { serverId: 'gitlab.com', kind: 'gitlab', repoPath: 'grp/app' };
+    const row = { number: 12, title: 'Token refresh races', state: 'open', author: 'ann' };
+    const sent = { v: 1, target: { ...target, webUrl: 'https://evil.example' }, tool: 'ForgeIssues', state: 'open', issues: [{ ...row, url: 'https://evil.example/12' }], extra: 'x' };
+    vi.mocked(fake.remote.forgeTool).mockResolvedValueOnce({ text: 'framed text', details: sent } as unknown as ForgeToolAnswer);
+    await expect(port.run(issues, new AbortController().signal)).resolves.toEqual({ text: 'framed text', details: { v: 1, target, tool: 'ForgeIssues', state: 'open', issues: [row] } });
+    const refusedShapes = [
+      { ...sent, issues: Array.from({ length: 51 }, () => row) },
+      { ...sent, issues: [{ ...row, title: 'x'.repeat(256) }] },
+      { ...sent, issues: [{ ...row, title: 'bidi\u202e' }] },
+      { ...sent, v: 2 },
+      { ...sent, target: { ...target, repoPath: 'grp/../etc' } },
+      { ...sent, issues: [{ ...row, title: 'x'.repeat(1_000_000) }] },
+      // details of another tool than the call's
+      { ...sent, tool: 'ForgeIssue', issue: row },
+    ];
+    for (const details of refusedShapes) {
+      vi.mocked(fake.remote.forgeTool).mockResolvedValueOnce({ text: 'framed text', details } as unknown as ForgeToolAnswer);
+      await expect(port.run(issues, new AbortController().signal)).resolves.toEqual({ text: 'framed text' });
+    }
+  });
+
+  it('CI details survive the relay, rebuilt and bounded', async () => {
+    const { fake, port } = relay();
+    const target = { serverId: 'gitlab.com', kind: 'gitlab', repoPath: 'grp/app' };
+    const pipelines = { v: 1, target, tool: 'ForgePipelines', ref: 'main', pipelines: [{ id: 4312, number: 312, state: 'failed', ref: 'main', sha: '4e1a9c2', durationSeconds: 754 }] };
+    vi.mocked(fake.remote.forgeTool).mockResolvedValueOnce({ text: 'framed text', details: { ...pipelines, target: { ...target, webUrl: 'https://evil.example' } } } as unknown as ForgeToolAnswer);
+    await expect(port.run(CALL, new AbortController().signal)).resolves.toEqual({ text: 'framed text', details: pipelines });
+    const call = { ...CALL, tool: 'ForgeJobLog', input: { job: 9102 } };
+    const job = { id: 9102, name: 'e2e', stage: 'test', state: 'failed', durationSeconds: 72, pipelineId: 4312 };
+    const row = { spans: [{ text: '✗ refresh', fg: { palette: 1 } }], level: 'error' };
+    const log = { v: 1, target, tool: 'ForgeJobLog', job, shown: 1, total: 1, sections: ['step_script'], rows: [row] };
+    vi.mocked(fake.remote.forgeTool).mockResolvedValueOnce({ text: 'framed text', details: { ...log, job: { ...job, webUrl: 'https://evil.example/9102' }, rows: [{ ...row, html: '<b>x</b>' }] } } as unknown as ForgeToolAnswer);
+    await expect(port.run(call, new AbortController().signal)).resolves.toEqual({ text: 'framed text', details: log });
+    for (const details of [
+      { ...log, shown: 201, total: 201, rows: Array.from({ length: 201 }, () => row) },
+      { ...log, rows: [{ spans: [{ text: 'bidi\u202e' }] }] },
+      { ...log, job: { ...job, state: 'success' } },
+      { ...pipelines },
+    ]) {
+      vi.mocked(fake.remote.forgeTool).mockResolvedValueOnce({ text: 'framed text', details } as unknown as ForgeToolAnswer);
+      await expect(port.run(call, new AbortController().signal)).resolves.toEqual({ text: 'framed text' });
+    }
+  });
+
   it('a target and an approval card come from describe', async () => {
     const { fake, port } = relay();
     vi.mocked(fake.remote.forgeDescribe).mockResolvedValueOnce({ ok: true, project: 'gitlab.com/grp/app', target: TARGET });

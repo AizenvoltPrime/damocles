@@ -130,11 +130,12 @@ const PLAYWRIGHT_DISABLED_FEATURES = [
   'msEdgeUpdateLaunchServicesPreferredVersion',
 ];
 const DAMOCLES_DISABLED_FEATURES = [
-  // cookies keep working on strict sites, and FedCM prompts stay silent
+  // cookies keep working on strict sites
   'ThirdPartyCookiePhaseout',
   'TrackingProtection3pcd',
   'SameSiteByDefaultCookies',
   'CookiesWithoutSameSiteMustBeSecure',
+  // FedCM's account chooser is browser UI the screencast never shows, so sites fall back to their popup or redirect sign-in
   'FedCm',
   'FedCmIdpSigninStatusEnabled',
   'FedCmAutoSelectedFlag',

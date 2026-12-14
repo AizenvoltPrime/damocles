@@ -160,7 +160,7 @@ export interface HostServicesDeps {
   readonly terminalToggle: () => { readonly shown: boolean; readonly shortcut: string };
   readonly resolveProxy: (url: string) => Promise<string>;
   // the view for a panel core creates, with the id core issued; a browser page's owner is its chat's view
-  readonly createView: (panelId: string, create: Omit<PanelCreate, 'owner' | 'parent'> & { readonly owner?: RelayView; readonly parent?: RelayView }) => RelayView;
+  readonly createView: (panelId: string, create: Omit<PanelCreate, 'owner' | 'parent' | 'opener'> & { readonly owner?: RelayView; readonly parent?: RelayView; readonly opener?: RelayView }) => RelayView;
   readonly git: CoreInit['git'];
   readonly e2eHooks: boolean;
   // this computer's core only
@@ -349,14 +349,16 @@ export function createHostServices(deps: HostServicesDeps): HostServices {
 
   const createView = (panelId: string, create: PanelCreate): RelayView => {
     refuseRelayed(panelId);
-    const { owner, parent, ...options } = create;
-    // A parent that closed meanwhile leaves the design chat at the top of the list.
+    const { owner, parent, opener, ...options } = create;
+    // A parent that closed meanwhile leaves the design chat at the top of the list, and an opener that closed meanwhile leaves
+    // its page's tab last.
     const parentView = parent !== undefined ? views.get(parent) : undefined;
-    const withParent = parentView ? { ...options, parent: parentView } : options;
-    if (owner === undefined) return deps.createView(panelId, withParent);
+    const openerView = opener !== undefined ? views.get(opener) : undefined;
+    const resolved = { ...options, ...(parentView ? { parent: parentView } : {}), ...(openerView ? { opener: openerView } : {}) };
+    if (owner === undefined) return deps.createView(panelId, resolved);
     const chat = views.get(owner) ?? deps.foreignOwner?.(owner);
     if (!chat) throw new Error('A browser page opens only in a loaded chat');
-    return deps.createView(panelId, { ...withParent, owner: chat });
+    return deps.createView(panelId, { ...resolved, owner: chat });
   };
 
   const refused = (type: unknown): boolean => {

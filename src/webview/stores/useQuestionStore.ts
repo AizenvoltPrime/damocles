@@ -170,13 +170,14 @@ export const useQuestionStore = defineStore('question', () => {
       const newSet = new Set([optionLabel]);
       selectedOptions.value = new Map(selectedOptions.value).set(questionText, newSet);
       customInputs.value = new Map(customInputs.value).set(questionText, '');
-      if (!isOnSubmitTab.value) {
-        const isLastQuestion = currentTabIndex.value === questions.value.length - 1;
-        if (!isLastQuestion || allAnswered.value) {
-          nextTab();
-        }
-      }
+      advanceAfterChoice();
     }
+  }
+
+  function advanceAfterChoice() {
+    if (isOnSubmitTab.value) return;
+    const isLastQuestion = currentTabIndex.value === questions.value.length - 1;
+    if (!isLastQuestion || allAnswered.value) nextTab();
   }
 
   /** A single-select choice that stays on its tab: a design grid's radios check as the arrow keys move. */
@@ -185,10 +186,13 @@ export const useQuestionStore = defineStore('question', () => {
     customInputs.value = new Map(customInputs.value).set(questionText, '');
   }
 
-  function setCustomInput(questionText: string, value: string, isMultiSelect: boolean) {
+  /** A saved non-empty single-select reply moves on as an option click in the list does; an empty one clears the reply and stays. */
+  function saveCustomReply(questionText: string, value: string, isMultiSelect: boolean) {
     customInputs.value = new Map(customInputs.value).set(questionText, value);
+    isCustomInputMode.value = false;
     if (!isMultiSelect && value.trim()) {
       selectedOptions.value = new Map(selectedOptions.value).set(questionText, new Set());
+      advanceAfterChoice();
     }
   }
 
@@ -232,7 +236,7 @@ export const useQuestionStore = defineStore('question', () => {
     prevTab,
     toggleOption,
     chooseOption,
-    setCustomInput,
+    saveCustomReply,
     enterCustomInputMode,
     exitCustomInputMode,
     $reset,

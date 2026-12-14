@@ -1,34 +1,13 @@
-import type { Component } from 'vue';
-import { CircleCheck, CircleDashed, CircleMinus, CirclePause, CircleSlash, CircleX, Clock, Hand, LoaderCircle, TriangleAlert } from 'lucide-vue-next';
-import type { CiJobView, CiPipelineView, CiState, CiStatusView } from '@shared/forge/ci';
+import { TriangleAlert } from 'lucide-vue-next';
+import type { CiJobView, CiPipelineView, CiStatusView } from '@shared/forge/ci';
+import { ciLook, ciStateWord, type CiLook } from '@/components/forge/ci-look';
 
 type Translate = (key: string, values?: Record<string, unknown>) => string;
-
-/** A CI state's icon and tone: every state has its own shape, so colour is never the only signal. */
-export interface CiLook {
-  readonly icon: Component;
-  readonly tone: string;
-  readonly spin: boolean;
-}
-
-const LOOKS: Readonly<Record<CiState, CiLook>> = {
-  running: { icon: LoaderCircle, tone: 'text-(--d-accent-text)', spin: true },
-  passed: { icon: CircleCheck, tone: 'text-(--d-success-text)', spin: false },
-  failed: { icon: CircleX, tone: 'text-(--d-danger-text)', spin: false },
-  canceled: { icon: CircleSlash, tone: 'text-(--d-faint-text)', spin: false },
-  skipped: { icon: CircleMinus, tone: 'text-(--d-faint-text)', spin: false },
-  created: { icon: CirclePause, tone: 'text-(--d-faint-text)', spin: false },
-  pending: { icon: CircleDashed, tone: 'text-(--d-faint-text)', spin: false },
-  scheduled: { icon: Clock, tone: 'text-(--d-faint-text)', spin: false },
-  manual: { icon: Hand, tone: 'text-(--d-faint-text)', spin: false },
-};
-
-export const ciLook = (state: CiState): CiLook => LOOKS[state];
 
 const ALLOWED_FAILURE: CiLook = { icon: TriangleAlert, tone: 'text-(--d-warning-text)', spin: false };
 
 /** A job's look: a failure its pipeline allows is a warning. */
-export const ciJobLook = (job: Pick<CiJobView, 'state' | 'allowedFailure'>): CiLook => (job.allowedFailure === true ? ALLOWED_FAILURE : LOOKS[job.state]);
+export const ciJobLook = (job: Pick<CiJobView, 'state' | 'allowedFailure'>): CiLook => (job.allowedFailure === true ? ALLOWED_FAILURE : ciLook(job.state));
 
 /** A job's state in words, an allowed failure said as one. */
 export const ciJobStateWord = (job: Pick<CiJobView, 'state' | 'allowedFailure'>, t: (key: string) => string): string =>
@@ -40,18 +19,6 @@ export const ciPipelineName = (pipeline: Pick<CiPipelineView, 'kind' | 'number'>
 
 /** A stage's heading: checks of other apps that name no stage show under "Other checks". */
 export const ciStageName = (stage: string, t: (key: string) => string): string => (stage === '' ? t('forge.ci.stage.other') : stage);
-
-/** The state in words ("running", "passed"), as the accessible names and the announcements say it. */
-export const ciStateWord = (state: CiState, t: (key: string) => string): string => t(`forge.ci.state.${state}`);
-
-/** A job's or pipeline's duration as the design writes it: 38s, 2m 05s, 1h 04m. */
-export function ciDuration(seconds: number, t: Translate): string {
-  const whole = Math.max(0, Math.round(seconds));
-  const pad = (value: number): string => String(value).padStart(2, '0');
-  if (whole < 60) return t('forge.ci.duration.seconds', { s: whole });
-  if (whole < 3600) return t('forge.ci.duration.minutes', { m: Math.floor(whole / 60), s: pad(whole % 60) });
-  return t('forge.ci.duration.hours', { h: Math.floor(whole / 3600), m: pad(Math.floor((whole % 3600) / 60)) });
-}
 
 /** The pipeline's commit, short, when it is not HEAD's: HEAD has no pipeline yet, as an unpushed commit has none. */
 export function ciOtherCommit(status: Extract<CiStatusView, { status: 'ready' }>): string | undefined {

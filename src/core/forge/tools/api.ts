@@ -17,11 +17,15 @@ export interface RepoContext {
 export interface Pipeline {
   /** GitLab's pipeline id, GitHub's workflow run id: what ForgeJobs takes. */
   readonly id: number;
+  /** GitLab's iid, GitHub's run number. */
+  readonly number?: number;
   readonly status: string;
   readonly ref?: string;
   readonly sha?: string;
   readonly name?: string;
   readonly createdAt?: string;
+  /** GitHub: a completed run's; GitLab's list has none (pipelineDurations). */
+  readonly durationSeconds?: number;
   readonly webUrl?: string;
 }
 
@@ -69,6 +73,8 @@ export type ListState = 'open' | 'closed' | 'merged' | 'all';
 
 export interface ForgeRepoApi {
   pipelines(ctx: RepoContext, query: { readonly ref?: string; readonly limit: number }): Promise<Pipeline[]>;
+  /** GitLab: the duration in seconds of each pipeline the same query lists, by its number (iid), in one read. */
+  pipelineDurations?(ctx: RepoContext, query: { readonly ref?: string; readonly limit: number }): Promise<ReadonlyMap<number, number>>;
   /** truncated: the server listed more pages than MAX_LIST_PAGES, and jobs holds those read. */
   jobs(ctx: RepoContext, pipelineId: number): Promise<{ readonly jobs: Job[]; readonly truncated: boolean }>;
   job(ctx: RepoContext, jobId: number): Promise<Job>;

@@ -195,6 +195,7 @@ describe('ShellHost', () => {
       rendererGone: vi.fn(),
       setSidebarLayout: vi.fn(),
       setGridSizes: vi.fn(),
+      saveViewState: vi.fn(),
       setFocusedPart: vi.fn(),
       windowControl: vi.fn(),
       showSidebar: vi.fn(),
@@ -442,24 +443,85 @@ describe('ShellHost', () => {
 
   it('accepts only the sender\'s own in-range layout fields and only the shell parts as focused part', () => {
     host();
-    const { sidebarWidth, dock, search, scm, repositories, graph, chatView } = DEFAULT_SHELL_LAYOUT;
-    ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, { sidebarWidth: 100, search });
+    const { sidebarWidth, dock, scm, chatGrouping } = DEFAULT_SHELL_LAYOUT;
+    ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, { sidebarWidth: 100, scm }, null);
+    ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, { ...DEFAULT_SHELL_LAYOUT, chatGrouping: 'folder' }, null);
     // a dock that breaks a rule (here a hidden open tab) refuses the whole report
-    ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, { ...DEFAULT_SHELL_LAYOUT, dock: { ...dock, hidden: [dock.open] } });
+    ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, { ...DEFAULT_SHELL_LAYOUT, dock: { ...dock, hidden: [dock.open] } }, null);
     // A whole layout reaches main as the sidebar's fields alone, so a stale copy of the grid or the visibility never lands.
-    ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, { ...DEFAULT_SHELL_LAYOUT, sidebarVisible: false });
-    ipc.listeners.get(SHELL_CHANNELS.gridSizes)!(own, { sideWidth: -1, bottomHeight: 230 });
-    ipc.listeners.get(SHELL_CHANNELS.gridSizes)!(own, { sideWidth: 640, bottomHeight: 300, slots: { main: 'terminal', side: 'chat', bottom: 'editor' } });
+    ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, { ...DEFAULT_SHELL_LAYOUT, sidebarVisible: false }, null);
+    ipc.listeners.get(SHELL_CHANNELS.gridSizes)!(own, { sideWidth: -1, bottomHeight: 230 }, null);
+    ipc.listeners.get(SHELL_CHANNELS.gridSizes)!(own, { sideWidth: 640, bottomHeight: 300, slots: { main: 'terminal', side: 'chat', bottom: 'editor' } }, null);
     ipc.listeners.get(SHELL_CHANNELS.focusedPart)!(own, 'chat');
     ipc.listeners.get(SHELL_CHANNELS.focusedPart)!(own, 'sidebar');
     ipc.listeners.get(SHELL_CHANNELS.focusedPart)!(own, 'editor');
     ipc.listeners.get(SHELL_CHANNELS.focusedPart)!(own, null);
-    expect(vi.mocked(actions.setSidebarLayout).mock.calls).toEqual([[{ sidebarWidth, dock, search, scm, repositories, graph, chatView }]]);
-    expect(vi.mocked(actions.setGridSizes).mock.calls).toEqual([[{ sideWidth: 640, bottomHeight: 300 }]]);
+    expect(vi.mocked(actions.setSidebarLayout).mock.calls).toEqual([[{ sidebarWidth, dock, scm, chatGrouping }, null]]);
+    expect(vi.mocked(actions.setGridSizes).mock.calls).toEqual([[{ sideWidth: 640, bottomHeight: 300 }, null]]);
     expect((actions.setFocusedPart as ReturnType<typeof vi.fn>).mock.calls).toEqual([['sidebar'], ['editor'], [null]]);
     expect(lines).toContain('[shell] ignoring a malformed sidebar layout');
     expect(lines).toContain('[shell] ignoring malformed grid sizes');
     expect(lines).toContain('[shell] ignoring a malformed focused part');
+  });
+
+  it('takes a view state save of one key only whole, each field by the layout file\'s own rules', () => {
+    host();
+    const send = ipc.listeners.get(SHELL_CHANNELS.viewStateSave)!;
+    const repo = process.platform === 'win32' ? 'C:\\work\\repo' : '/work/repo';
+    const search = { pattern: 'x', isRegex: false, matchCase: false, wholeWord: false, useExcludeSettingsAndIgnoreFiles: true, replaceOpen: false, include: '', exclude: '', onlyOpenEditors: false, preserveCase: false, detailsOpen: false, viewMode: 'list', history: { query: ['x'], replace: [], include: [], exclude: [] }, replaceText: '' };
+    const valid = [
+      { kind: 'files', key: rootKey({ projectKey: 'p', worktreeId: 'abcd1234' }), revision: 0, state: { expanded: ['src', 'src/lib'], focused: 'src/a.ts', scrollRows: 3 } },
+      { kind: 'search', key: 'p', revision: 0, state: search },
+      { kind: 'repositories', key: 'p', revision: 2, rows: ['["group","","tags"]'] },
+      { kind: 'folded', key: 'p', revision: 0, groups: ['project'] },
+      { kind: 'graph', key: repo, revision: 1, choice: ['refs/heads/main'] },
+      { kind: 'graph', key: repo, revision: 0, choice: 'all' },
+    ];
+    const malformed: unknown[] = [
+      null,
+      'files',
+      { ...valid[1], extra: 1 },
+      { kind: 'search', key: 'p', state: search },
+      { ...valid[1], revision: -1 },
+      { ...valid[1], revision: 1.5 },
+      { ...valid[1], revision: '1' },
+      { ...valid[1], kind: 'layout' },
+      { kind: 'search', key: 'p', revision: 0, rows: [] },
+      { ...valid[0], key: '' },
+      { ...valid[0], state: { expanded: ['../up'], scrollRows: 0 } },
+      { ...valid[0], state: { expanded: [], scrollRows: -1 } },
+      { ...valid[1], key: 'p'.repeat(MAX_ID_LENGTH + 1) },
+      { ...valid[1], state: { ...search, pattern: undefined } },
+      { ...valid[2], rows: [''] },
+      { ...valid[2], rows: 'row' },
+      { ...valid[3], groups: [1] },
+      { ...valid[3], groups: ['g'.repeat(MAX_ID_LENGTH + 1)] },
+      { ...valid[4], key: 'relative/repo' },
+      { ...valid[4], choice: [] },
+      { ...valid[4], choice: ['main'] },
+      { ...valid[4], choice: ['refs/heads/main', 'refs/heads/main'] },
+    ];
+    for (const save of [...malformed, ...valid]) send(own, save);
+    expect(vi.mocked(actions.saveViewState).mock.calls).toEqual(valid.map((save) => [save]));
+    expect(lines.filter((line) => line === '[shell] ignoring a malformed view state save')).toHaveLength(malformed.length);
+  });
+
+  it('takes a layout report only with no scope or exactly a project key and a chat id, refusing the whole report otherwise', () => {
+    host();
+    const sizes = { sideWidth: 640, bottomHeight: 300 };
+    const longest = { projectKey: 'p'.repeat(MAX_ID_LENGTH), chatId: `new:${'1'.repeat(MAX_ID_LENGTH - 4)}` };
+    for (const scope of [undefined, 'p', [], { projectKey: 'p' }, { projectKey: 'p', chatId: '' }, { projectKey: 1, chatId: 'a' }, { projectKey: 'p', chatId: 'x'.repeat(MAX_ID_LENGTH + 1) }, { projectKey: 'p', chatId: 'a', panelId: 'x' }]) {
+      ipc.listeners.get(SHELL_CHANNELS.sidebarLayout)!(own, DEFAULT_SHELL_LAYOUT, scope);
+      ipc.listeners.get(SHELL_CHANNELS.gridSizes)!(own, sizes, scope);
+    }
+    expect(actions.setSidebarLayout).not.toHaveBeenCalled();
+    expect(actions.setGridSizes).not.toHaveBeenCalled();
+    ipc.listeners.get(SHELL_CHANNELS.gridSizes)!(own, sizes, longest);
+    ipc.listeners.get(SHELL_CHANNELS.gridSizes)!(own, sizes, { projectKey: 'p', chatId: 's-1' });
+    expect(vi.mocked(actions.setGridSizes).mock.calls).toEqual([[sizes, longest], [sizes, { projectKey: 'p', chatId: 's-1' }]]);
+    expect(lines.filter((line) => line === '[shell] ignoring a sidebar layout with a malformed scope')).toHaveLength(8);
+    expect(lines.filter((line) => line === '[shell] ignoring grid sizes with a malformed scope')).toHaveLength(8);
+    expect(lines).not.toContain('[shell] ignoring a malformed sidebar layout');
   });
 
   it('takes the remote host channels only with an issued host id and a bounded name, and passes them through', async () => {
@@ -741,6 +803,23 @@ describe('ShellHost', () => {
     // A reloaded page holds only the states given to it.
     shell.load();
     await expect(call(SHELL_CHANNELS.chatsList, 'a', latest)).rejects.toThrow('Malformed state revision');
+  });
+
+  // Reveal in Files reads the shown folder and its Files place from the state that reaches the page before showFolder resolves.
+  it('sends a state at once, before the request that changed it is answered, in place of the coalesced one pending', async () => {
+    actions.state = vi.fn(() => ({ projects: [], selected: {} }) as never);
+    const shell = host();
+    contents.emit('did-finish-load');
+    contents.send.mockClear();
+    const states = (): number => contents.send.mock.calls.filter(([channel]) => channel === SHELL_CHANNELS.state).length;
+    actions.showFolder = vi.fn(async () => {
+      shell.stateChanged();
+      shell.sendStateNow();
+    });
+    await ipc.handlers.get(SHELL_CHANNELS.showFolder)!(own, { projectKey: 'p', show: 'project' });
+    expect(states()).toBe(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(states()).toBe(1);
   });
 
   it('logs an action that fails before the page sees the rejection', async () => {

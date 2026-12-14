@@ -19,6 +19,7 @@ interface FakePage {
   url(): string;
   close: ReturnType<typeof vi.fn>;
   opener(): Promise<FakePage | null>;
+  isClosed(): boolean;
   mainFrame(): unknown;
   evaluate(): Promise<unknown>;
   // Chromium committing a main-frame document at url
@@ -39,6 +40,7 @@ function fakePage(opener: FakePage | null = null): FakePage {
       page.emit('close');
     }),
     opener: async () => opener,
+    isClosed: () => false,
     mainFrame: () => frame,
     evaluate: async () => undefined,
     commit: (url) => {
@@ -434,6 +436,20 @@ describe('desktop: a browser scope per chat, pages beside their chat', () => {
     opener.page.emit('popup', viaEvent);
     await settle();
     expect(priv(svc).pages.get(viaEvent)?.chat).toBe(a);
+  });
+
+  it('closing a popup makes its opener the active page, and names its opener to the host', async () => {
+    const svc = service();
+    const a = chatHost();
+    await svc.restoreChatPages(a, ['https://a.example/', 'https://b.example/'], 0);
+    const opener = entries(svc)[0]!;
+    const popup = (await priv(svc).registerPage(fakePage(opener.page)))!;
+    expect(entries(svc)).toHaveLength(3);
+    expect(hostOf(popup).options.opener).toBe(hostOf(opener));
+    (svc as unknown as { setActivePage(page: FakePage): void }).setActivePage(popup.page);
+
+    popup.page.emit('close');
+    expect((svc as unknown as { activePage: FakePage | null }).activePage).toBe(opener.page);
   });
 
   it('hands a popup of a finished subagent\'s kept page to its chat\'s human scope', async () => {

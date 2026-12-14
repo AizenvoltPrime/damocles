@@ -1,5 +1,5 @@
 import { catalogEntryOfPiModel, modelLabel as catalogModelLabel } from '@shared/model-vendor';
-import { PROJECT_GROUP_KEY, type ShellChat, type ShellChatAction, type ShellChatList, type ShellChatView, type ShellGroupCounts, type ShellWorktreeGroup } from '../preload/shell-channels';
+import { PROJECT_GROUP_KEY, type ShellChat, type ShellChatAction, type ShellChatGrouping, type ShellChatList, type ShellGroupCounts, type ShellWorktreeGroup } from '../preload/shell-channels';
 
 export type ChatGroup = 'today' | 'yesterday' | 'earlier';
 
@@ -18,7 +18,7 @@ export type ChatListRow =
 
 /** How the list groups its chats: the global grouping, this project's saved group order and folded groups, and whether a search or tag filter narrows the chats. */
 export interface ChatListView {
-  readonly grouping: ShellChatView['grouping'];
+  readonly grouping: ShellChatGrouping;
   // ShellState.chatList.worktreeOrder: worktree ids, the first on top
   readonly order: readonly string[];
   // group keys, PROJECT_GROUP_KEY for the Project folder

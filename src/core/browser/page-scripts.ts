@@ -65,13 +65,16 @@ export function createBindingName(): string {
  * the names to suppress our observers entirely. A `Symbol` is reachable only via
  * `Object.getOwnPropertySymbols`, and its `description` carries no channel material, so the recovery
  * path is closed on both counts. The uniqueness `onceGuard` needs is identity, which a `Symbol` in a
- * per-document registry gives directly.
+ * per-Window registry gives directly.
  *
- * The registry is keyed on a `Symbol.for` global-symbol key, which is per-DOCUMENT (a new document
- * gets a fresh realm and therefore a fresh registry) and per-launch random, so a page cannot pre-seed
- * it to make our scripts think they already ran.
+ * The registry is keyed on a per-launch random `Symbol.for` key on `globalThis`, so a page cannot pre-seed it
+ * to make our scripts think they already ran. A slot records what its script hooks: the `document` for the
+ * title and cursor observers, `true` for the console bridge, which wraps the Window's `console`. They differ
+ * when a document replaces the initial about:blank of a same-origin `window.open` popup: Chrome keeps that
+ * Window and its globals for the new document, which then needs its own document observers but keeps the one
+ * console wrapper.
  */
-function onceGuard(guardKey: string, scriptId: string, body: string): string {
+function onceGuard(guardKey: string, scriptId: string, scope: 'document' | 'window', body: string): string {
   // Per-SCRIPT, not per-guard-key: all three observers share one registry, so a single shared marker
   // would let whichever script ran first suppress the other two entirely.
   const registryKey = JSON.stringify(guardKey);
@@ -79,8 +82,9 @@ function onceGuard(guardKey: string, scriptId: string, body: string): string {
   return `(() => {
   const registrySymbol = Symbol.for(${registryKey});
   const registry = globalThis[registrySymbol] || {};
-  if (registry[${slot}]) return;
-  registry[${slot}] = true;
+  const mark = ${scope === 'document' ? 'document' : 'true'};
+  if (registry[${slot}] === mark) return;
+  registry[${slot}] = mark;
   Object.defineProperty(globalThis, registrySymbol, { value: registry, configurable: true });
 ${body}
 })();`;
@@ -107,6 +111,8 @@ ${body}
  */
 function channelEmitter(channel: string): string {
   const ch = JSON.stringify(channel);
+  // The `_ready` listener follows `document`: a console bridge outlives its first document when a popup
+  // keeps its about:blank Window (see onceGuard).
   return `const REPLAY_MAX = 50;
   const docId = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let seq = 0;
@@ -114,15 +120,22 @@ function channelEmitter(channel: string): string {
   const dispatch = (payload) => {
     document.dispatchEvent(new CustomEvent(${ch}, { detail: payload }));
   };
+  let readyDoc = null;
+  const listenForReady = () => {
+    if (readyDoc === document) return;
+    readyDoc = document;
+    document.addEventListener(${ch} + '_ready', () => {
+      for (const payload of replay.slice()) dispatch(payload);
+    });
+  };
   const emit = (message) => {
+    listenForReady();
     const payload = JSON.stringify({ doc: docId, seq: seq++, kind: message.kind, value: message.value });
     replay.push(payload);
     if (replay.length > REPLAY_MAX) replay.shift();
     dispatch(payload);
   };
-  document.addEventListener(${ch} + '_ready', () => {
-    for (const payload of replay.slice()) dispatch(payload);
-  });`;
+  listenForReady();`;
 }
 
 /**
@@ -185,7 +198,7 @@ export function isolatedBridgeInstaller(): (args: { channel: string; binding: st
  * than three of each.
  */
 export function buildTitleObserverScript(channel: string, guardKey: string): string {
-  return onceGuard(guardKey, 'title', `
+  return onceGuard(guardKey, 'title', 'document', `
   ${channelEmitter(channel)}
   let lastTitle = null;
   const report = () => {
@@ -214,7 +227,7 @@ export function buildTitleObserverScript(channel: string, guardKey: string): str
  * navigations.
  */
 export function buildCursorObserverScript(channel: string, guardKey: string): string {
-  return onceGuard(guardKey, 'cursor', `
+  return onceGuard(guardKey, 'cursor', 'document', `
   ${channelEmitter(channel)}
   let last = null;
   let pending = false;
@@ -261,7 +274,7 @@ export function buildCursorObserverScript(channel: string, guardKey: string): st
  * overflow is reported explicitly rather than dropped silently. Timestamps are added host-side.
  */
 export function buildConsoleBridgeScript(channel: string, guardKey: string): string {
-  return onceGuard(guardKey, 'console', `
+  return onceGuard(guardKey, 'console', 'window', `
   ${channelEmitter(channel)}
   const MAX_TEXT = 2000;
   const MAX_QUEUE = 50;

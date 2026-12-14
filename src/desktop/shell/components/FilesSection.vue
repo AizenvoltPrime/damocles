@@ -9,7 +9,8 @@ import { remPx } from '@/composables/useRemPx';
 import { useDragAutoScroll } from '@/composables/useDragAutoScroll';
 import { FILE_DRAG_MIME, FILES_ROW_DRAG_MIME, parseFileDragPayload, serializeFileDragPayload } from '@shared/file-drag';
 import { visibleText } from '@shared/visible-text';
-import { MAX_FILE_NAME_LENGTH, type DamoclesShellApi, type FileEntry, type FileRef, type FilesPasteResult, type FilesTransferStartResult, type ShellPlatform, type ShownFolder } from '../../preload/shell-channels';
+import { isRelativeFilePath } from '@shared/relative-path';
+import { MAX_FILE_NAME_LENGTH, type DamoclesShellApi, type FileEntry, type FileRef, type FilesPasteResult, type FilesTransferStartResult, type FilesViewState, type ShellPlatform, type ShellViewState, type ShownFolder } from '../../preload/shell-channels';
 import type { OverlayMenuItem } from '../../preload/overlay-channels';
 import type { ScmDecoration, ScmLetter, ScmResource, ScmTone } from '../../preload/scm-channels';
 import { parseRootKey } from '../../preload/folder-root';
@@ -53,6 +54,8 @@ const props = defineProps<{
   transfersUnsupportedOn?: string | undefined;
   // the shown folder is the project's own and is not there (ShellProject.presence): nothing lists until it is back
   presence?: 'missing' | 'unavailable' | undefined;
+  // ShellViewState.files: the place the shown root was left in, restored when the tree shows it
+  saved?: ShellViewState['files'] | undefined;
 }>();
 const emit = defineEmits<{ expand: [] }>();
 const { t } = useI18n();
@@ -138,6 +141,10 @@ function load(dir: string, report = false): Promise<void> {
     setListing(dir, result.ok ? { state: 'loaded', entries: result.entries } : { state: 'failed' });
     if (!result.ok && dir !== '') collapse(dir);
     if (result.ok) childrenChanged(key, dir, before);
+    if (result.ok && dir === '' && restoreOwed === restoreRun) {
+      restoreOwed = undefined;
+      restoring = restore(key, savedPart.value);
+    }
     return undefined;
   }).finally(() => {
     if (requests.get(dir) === request) requests.delete(dir);
@@ -216,6 +223,8 @@ function collapseAll(): void {
 
 // Forgets every listing and lists the root again, which lists nothing while the folder is not there.
 function relist(previousKey = props.projectKey): void {
+  restoreRun++;
+  restoredKey = undefined;
   collapsedIn(previousKey, expanded.value);
   listings.value = new Map();
   pending = new Map();
@@ -225,18 +234,131 @@ function relist(previousKey = props.projectKey): void {
   void load('');
 }
 
-// The tree fades in afresh when it shows another folder, so a switch between a worktree and the project folder reads as one.
-watch(() => props.projectKey, (key, previous) => {
+// Rows the tree is scrolled by, kept while the section is hidden, where the tree has no scroll position.
+let scrollRows = 0;
+function readScroll(): number {
+  const tree = containerProps.ref.value;
+  if (tree && !props.collapsed) scrollRows = tree.scrollTop / remPx(ROW_REM);
+  return scrollRows;
+}
+function applyScroll(): void {
+  const tree = containerProps.ref.value;
+  if (tree && !props.collapsed) tree.scrollTop = scrollRows * remPx(ROW_REM);
+}
+
+const depthOf = (path: string): number => path.split('/').length;
+
+// Parents before children, as a restore expands them. Main refuses a whole save for one path it does not take (a name with
+// '\' on a POSIX host), so those stay out.
+const viewState = (): FilesViewState => ({
+  expanded: [...expanded.value].filter(isRelativeFilePath).sort((a, b) => depthOf(a) - depthOf(b)),
+  ...(focusedPath.value === null || !isRelativeFilePath(focusedPath.value) ? {} : { focused: focusedPath.value }),
+  scrollRows: readScroll(),
+});
+
+// The root whose restore finished, and the revision of the saved place it applied, which its saves carry; until then the
+// tree holds only part of its place, which is never saved.
+let restoredKey: string | undefined;
+let restoredRevision = 0;
+let restoreRun = 0;
+let restoring: Promise<void> = Promise.resolve();
+// The restore run held back while the root lists nothing (not there, or its listing failed); its first listing runs it.
+let restoreOwed: number | undefined;
+
+function saveState(): void {
+  const key = props.projectKey;
+  if (key !== undefined && key === restoredKey) props.api.saveViewState({ kind: 'files', key, revision: restoredRevision, state: viewState() });
+}
+
+// A saved folder or focused row goes only when its loaded parent lacks it (deleted, or hidden by files.exclude), a folder with
+// every folder under it; under a parent that is collapsed or could not be listed it stays, hidden.
+async function restore(key: string | undefined, part: { readonly revision: number; readonly state: FilesViewState | null } | undefined): Promise<void> {
+  const run = restoreRun;
+  const saved = part?.state ?? undefined;
+  const stopped = (): boolean => run !== restoreRun;
+  await pending.get('');
+  if (stopped() || key === undefined) return;
+  if (rootListing.value?.state !== 'loaded') {
+    restoreOwed = run;
+    return;
+  }
+  const pruned = new Set<string>();
+  const folders = saved?.expanded ?? [];
+  const deepest = Math.max(0, ...folders.map(depthOf));
+  for (let depth = 1; depth <= deepest; depth++) {
+    await Promise.all(folders.filter((dir) => depthOf(dir) === depth).map((dir) => {
+      const parent = parentOf(dir);
+      if (pruned.has(parent)) {
+        pruned.add(dir);
+        return undefined;
+      }
+      const shows = parent === '' || expanded.value.has(parent);
+      if (shows && listings.value.get(parent)?.state === 'loaded') {
+        if (listed(dir)) return expand(dir);
+        pruned.add(dir);
+        return undefined;
+      }
+      expanded.value.add(dir);
+      triggerRef(expanded);
+      return undefined;
+    }));
+    if (stopped()) return;
+  }
+  const focused = saved?.focused;
+  const focusGone = focused !== undefined && (pruned.has(parentOf(focused)) || (listings.value.get(parentOf(focused))?.state === 'loaded' && !listed(focused)));
+  if (focused !== undefined && !focusGone) focusedPath.value = focused;
+  scrollRows = saved?.scrollRows ?? 0;
+  await nextTick();
+  if (stopped()) return;
+  applyScroll();
+  restoredKey = key;
+  restoredRevision = part?.revision ?? 0;
+  if (pruned.size > 0 || focusGone) {
+    props.api.saveViewState({ kind: 'files', key, revision: restoredRevision, state: { expanded: folders.filter((dir) => !pruned.has(dir)), ...(focusedPath.value === null ? {} : { focused: focusedPath.value }), scrollRows } });
+  }
+}
+
+// Main's saved place of the shown root; a part for another root is none.
+const savedPart = computed(() => {
+  const saved = props.saved ?? undefined;
+  return saved?.key === props.projectKey ? saved : undefined;
+});
+
+// The saved place applies when the tree shows another root or main changed the root's place (a new revision), never on
+// another state push, which would undo what the tree holds since its last save.
+watch([() => props.projectKey, () => savedPart.value?.revision], ([key], [previous]) => {
+  if (key === previous) {
+    relist();
+    restoring = restore(key, savedPart.value);
+    return;
+  }
+  // The tree fades in afresh when it shows another folder, so a switch between a worktree and the project folder reads as one.
   const tree = containerProps.ref.value;
   if (tree && previous !== undefined && key !== undefined) {
     tree.classList.remove('d-fade-in');
     void tree.offsetWidth;
     tree.classList.add('d-fade-in');
   }
+  if (previous !== undefined && previous === restoredKey) props.api.saveViewState({ kind: 'files', key: previous, revision: restoredRevision, state: viewState() });
   relist(previous);
+  restoring = restore(key, savedPart.value);
 }, { immediate: true });
 
-watch(() => props.presence, () => relist());
+watch(() => props.presence, () => {
+  relist();
+  restoring = restore(props.projectKey, savedPart.value);
+});
+
+watch([expanded, focusedPath], saveState);
+
+// A hidden tree lost its scroll position: it comes back once the tree shows, before the active file is revealed.
+watch(() => props.collapsed, (collapsed) => {
+  if (collapsed) return;
+  restoring = restoring.then(async () => {
+    await nextTick();
+    applyScroll();
+  });
+});
 onBeforeUnmount(() => collapsedIn(props.projectKey, expanded.value));
 
 // No directories named means the exclude settings changed: every listing shown may differ.
@@ -869,9 +991,11 @@ function onDragStart(event: DragEvent, row: Extract<TreeRow, { kind: 'entry' }>)
 async function reveal(file: FileRef): Promise<void> {
   if (file.projectKey !== props.projectKey && !(await showFolderOf(file))) return;
   if (props.collapsed) emit('expand');
+  // the restore of a root just shown, and the scroll of a tree shown again, land before the reveal
+  await nextTick();
+  await restoring;
   // The project root has no row of its own, so the tree itself takes focus.
   if (file.relativePath === '') {
-    await nextTick();
     containerProps.ref.value?.focus({ preventScroll: true });
   } else if (await expandTo(file.relativePath)) await focusRow(file.relativePath, 'center');
 }
@@ -895,7 +1019,8 @@ watch(
   [() => editor.activeTab.value?.projectKey, () => editor.activeTab.value?.relativePath, () => props.projectKey, () => props.collapsed],
   async ([tabProject, path, project, collapsed]) => {
     const run = ++autoRevealRun;
-    if (collapsed || path === undefined || tabProject !== project || autoRevealExcluded(path)) return;
+    await restoring;
+    if (run !== autoRevealRun || collapsed || path === undefined || tabProject !== project || autoRevealExcluded(path)) return;
     if (!(await expandTo(path)) || run !== autoRevealRun) return;
     if (rowHasFocus()) await focusRow(path, 'center');
     else {
@@ -1045,6 +1170,7 @@ defineExpose({ reveal, startCreate, collapseAll });
         @cut="onClipboardSet($event, 'cut')"
         @copy="onClipboardSet($event, 'copy')"
         @paste="onPaste"
+        @scrollend="saveState"
       >
         <div v-bind="wrapperProps">
           <template

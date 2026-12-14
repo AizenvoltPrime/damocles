@@ -29,7 +29,7 @@ const STATES: Readonly<Record<string, CiState>> = {
   scheduled: 'scheduled',
 };
 
-export const gitlabState = (status: string | undefined): CiState => STATES[status ?? ''] ?? 'pending';
+export const gitlabState = (status: string | undefined): CiState => (status !== undefined && Object.hasOwn(STATES, status) ? STATES[status]! : 'pending');
 
 const project = (ctx: CiContext): string => `/projects/${encodeURIComponent(ctx.repoPath)}`;
 const get = (ctx: CiContext, path: string, template: string, query: Readonly<Record<string, string>> = {}): Promise<unknown> =>

@@ -108,6 +108,7 @@ describe('a remote context\'s favicon fetch', () => {
       url: () => frameUrl,
       close: vi.fn(async () => {}),
       opener: async () => null,
+      isClosed: () => false,
       mainFrame: () => frame,
       evaluate: async () => JSON.stringify(icons),
       commit: (url: string) => {

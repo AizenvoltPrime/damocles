@@ -157,10 +157,11 @@ function pick(label: string): void {
   else emit('choose', label);
 }
 
-// Enter on a card's own buttons (Open live, Open in browser) only activates that button.
+// Enter on a card's own buttons (Open live, Open in browser) only activates that button. A held Enter would answer the
+// next question's grid as it takes focus.
 function onEnter(event: KeyboardEvent): void {
   const ownControl = event.target instanceof Element && event.target.matches('[role="radio"], [role="checkbox"]');
-  if (ownControl && props.selected.size > 0) emit('confirm');
+  if (ownControl && !event.repeat && props.selected.size > 0) emit('confirm');
 }
 
 function openLive(path: string): void {

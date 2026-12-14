@@ -161,17 +161,19 @@ export const SHELL_CHANNELS = {
   timeZone: 'damocles:shell:time-zone',
   // number: the ShellState.themeRevision the page painted, with its theme, fonts, wallpapers and characters, two frames since
   themeApplied: 'damocles:shell:theme-applied',
+  // (ShellSidebarLayout, ShellLayoutScope | null)
   sidebarLayout: 'damocles:shell:sidebar-layout',
+  // ShellViewStateSave: one key of the per-project view state, DamoclesShellApi.saveViewState
+  viewStateSave: 'damocles:shell:view-state-save',
   // { projectKey, order } → boolean: DamoclesShellApi.setWorktreeOrder
   chatsWorktreeOrder: 'damocles:shell:chats:worktree-order',
+  // (ShellGridSizes, ShellLayoutScope | null)
   gridSizes: 'damocles:shell:grid-sizes',
   focusedPart: 'damocles:shell:focused-part',
   // main → renderer
   state: 'damocles:shell:state',
   // projectKey whose chat list changed; the shell refetches when it shows that project
   chatsChanged: 'damocles:shell:chats:changed',
-  // ShownFolder of one project after it changed (D31); ShellState.shownFolders holds every project's
-  shownFolder: 'damocles:shell:shown-folder',
   // F6 landed on the sidebar; the shell focuses the sidebar's current row
   focusPart: 'damocles:shell:focus-part',
   // main → renderer, PanelTheme; the preload applies it to the page itself
@@ -449,6 +451,7 @@ export const MAX_TAG_LENGTH = 50;
 export const MAX_SHELL_COORDINATE = 100_000;
 // AD7 layout minimums, CSS px.
 export const MIN_SIDEBAR_WIDTH = 220;
+export const isSidebarWidth = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= MIN_SIDEBAR_WIDTH && value <= MAX_SHELL_COORDINATE;
 export const MIN_SECTION_SIZE = 60;
 // A dock pane's bounds (4rem, 24rem), CSS px at the default root font and density like MIN_SECTION_SIZE.
 export const MIN_PANE_SIZE = 64;
@@ -633,7 +636,7 @@ export interface WorktreeMerged {
   readonly change?: { readonly kind: 'pullRequest' | 'mergeRequest'; readonly number: number };
 }
 
-// The Project folder group's key, in ShellChatView.folded
+// The Project folder group's key, among a project's folded groups
 export const PROJECT_GROUP_KEY = 'project';
 export const PENDING_GROUP_KEY_PREFIX = 'pending:';
 
@@ -916,44 +919,32 @@ export interface ShellLayout {
   readonly sidebarWidth: number;
   readonly dock: ShellDockLayout;
   readonly grid: ShellGridLayout;
-  // by project key
-  readonly search: { readonly [projectKey: string]: SearchViewState };
   // Source control's View & Sort, global as in VS Code
   readonly scm: ScmViewOptions;
-  // the Repositories section's expanded rows by project key (D58, AD8), as the ids repositories-tree.ts gives them
-  readonly repositories: { readonly [projectKey: string]: readonly string[] };
-  // the Graph's ref choice by repository root path (AD8), as boundGraphChoices bounds it
-  readonly graph: { readonly [repositoryRoot: string]: GraphRefChoice };
-  readonly chatView: ShellChatView;
-}
-
-// The Chats list's grouping, global, and its folded groups by project key (ShellWorktreeGroup.key or PROJECT_GROUP_KEY), as
-// boundChatView bounds them.
-export interface ShellChatView {
-  readonly grouping: 'worktree' | 'date';
-  readonly folded: { readonly [projectKey: string]: readonly string[] };
+  // the Chats list's grouping, global; its folded groups are view state (ShellViewState.folded)
+  readonly chatGrouping: ShellChatGrouping;
 }
 
 export const CHAT_GROUPINGS = ['worktree', 'date'] as const;
-export const DEFAULT_CHAT_VIEW: ShellChatView = { grouping: 'worktree', folded: {} };
+export type ShellChatGrouping = (typeof CHAT_GROUPINGS)[number];
 // Projects whose folded groups the layout keeps, and folded groups per project; a key or group key is at most MAX_ID_LENGTH.
 export const MAX_CHAT_VIEW_PROJECTS = 200;
 export const MAX_FOLDED_GROUPS = 200;
 
 /**
- * The folded groups within the layout's bounds, newest last as the sidebar saves them: keys that are empty or too long and
- * projects with no folded group are left out, each project keeps its newest groups, and the newest projects are kept. The
- * shell reports only this, and main refuses a report that differs.
+ * The Chats list's folded groups by project key (ShellWorktreeGroup.key or PROJECT_GROUP_KEY) within the layout's bounds,
+ * newest last: keys that are empty or too long and projects with no folded group are left out, each project keeps its newest
+ * groups, and the newest projects are kept.
  */
-export function boundChatView(view: ShellChatView): ShellChatView {
+export function boundFoldedGroups(folded: { readonly [projectKey: string]: readonly string[] }): Record<string, string[]> {
   const fits = (key: string): boolean => key.length > 0 && key.length <= MAX_ID_LENGTH;
-  const folded = Object.entries(view.folded)
+  const kept = Object.entries(folded)
     .filter(([projectKey]) => fits(projectKey))
     .map(([projectKey, groups]): [string, string[]] => [projectKey, [...new Set(groups.filter(fits))].slice(-MAX_FOLDED_GROUPS)])
     .filter(([, groups]) => groups.length > 0)
     .slice(-MAX_CHAT_VIEW_PROJECTS);
   // fromEntries defines each key, so a "__proto__" project key stays an entry and never sets the prototype
-  return { grouping: view.grouping, folded: Object.fromEntries(folded) };
+  return Object.fromEntries(kept);
 }
 
 // A Graph ref choice: Auto, All, or 1..MAX_GRAPH_CHOICE_REFS full refnames under refs/heads/, refs/remotes/ or refs/tags/
@@ -965,10 +956,7 @@ export const MAX_GRAPH_CHOICES = 100;
 export const MAX_GRAPH_ROOT_LENGTH = 4096;
 export const MAX_GRAPH_REF_LENGTH = 1024;
 
-/**
- * The Graph's ref choices within the layout's bounds, newest last as the sidebar saves them: the newest MAX_GRAPH_CHOICES
- * repositories. The shell reports only this, and main refuses a report that differs; each entry's form is checked by main.
- */
+/** The Graph's ref choices within the layout's bounds, newest last: the newest MAX_GRAPH_CHOICES repositories. */
 export function boundGraphChoices(choices: { readonly [repositoryRoot: string]: GraphRefChoice }): Record<string, GraphRefChoice> {
   return Object.fromEntries(Object.entries(choices).slice(-MAX_GRAPH_CHOICES));
 }
@@ -981,9 +969,9 @@ export const MAX_REPOSITORY_VIEW_STATES = 100;
 export const MAX_REPOSITORY_VIEW_CHARS = 262_144;
 
 /**
- * The Repositories expanded rows within the layout's bounds, newest last as the sidebar saves them: ids that are empty or too
- * long are left out, each project keeps its newest rows, and the newest projects are kept while their keys and ids fit the
- * character budget (the newest one at least partly). The shell reports only this, and main refuses a report that differs.
+ * The Repositories expanded rows within the layout's bounds, newest last: ids that are empty or too long are left out, each
+ * project keeps its newest rows, and the newest projects are kept while their keys and ids fit the character budget (the
+ * newest one at least partly).
  */
 export function boundRepositoryViewStates(states: { readonly [projectKey: string]: readonly string[] }): Record<string, string[]> {
   const kept: Array<[string, string[]]> = [];
@@ -1000,6 +988,74 @@ export function boundRepositoryViewStates(states: { readonly [projectKey: string
   return Object.fromEntries(kept.reverse());
 }
 
+// Files' place in one root: its expanded folders, parents before children, its focused row and its scroll in rows, so a
+// text size change keeps the same rows in view.
+export interface FilesViewState {
+  readonly expanded: readonly string[];
+  readonly focused?: string;
+  readonly scrollRows: number;
+}
+
+// Roots whose Files state the layout keeps, expanded folders per root, and the characters of every root key and path together.
+export const MAX_FILES_VIEW_STATES = 100;
+export const MAX_EXPANDED_FOLDERS = 500;
+export const MAX_FILES_VIEW_CHARS = 262_144;
+
+/**
+ * The Files states within the layout's bounds, newest last: each root keeps its first (shallowest) expanded folders, and the
+ * newest roots are kept while their keys, focused rows and folders fit the character budget (the newest one at least partly).
+ */
+export function boundFilesViewStates(states: { readonly [rootKey: string]: FilesViewState }): Record<string, FilesViewState> {
+  const kept: Array<[string, FilesViewState]> = [];
+  let room = MAX_FILES_VIEW_CHARS;
+  for (const [key, state] of Object.entries(states).reverse()) {
+    const own = key.length + (state.focused?.length ?? 0);
+    if (kept.length === MAX_FILES_VIEW_STATES || own > room) break;
+    room -= own;
+    const folders = state.expanded.slice(0, MAX_EXPANDED_FOLDERS);
+    let fit = 0;
+    while (fit < folders.length && folders[fit]!.length <= room) room -= folders[fit++]!.length;
+    kept.push([key, { ...state, expanded: folders.slice(0, fit) }]);
+    if (fit < folders.length) break;
+  }
+  // fromEntries defines each key, so a "__proto__" root key stays an entry and never sets the prototype
+  return Object.fromEntries(kept.reverse());
+}
+
+/**
+ * One key of the per-project view state, which main alone keeps (docs/invariants.md "Main applies the bounds of the shell's
+ * slots"). `revision` is the one ShellViewState last gave that key, 0 for a key it never listed; main refuses a save below
+ * the key's current revision.
+ */
+export type ShellViewStateSave =
+  // key: a root key (folder-root.ts)
+  | { readonly kind: 'files'; readonly key: string; readonly revision: number; readonly state: FilesViewState }
+  // key: a project key
+  | { readonly kind: 'search'; readonly key: string; readonly revision: number; readonly state: SearchViewState }
+  | { readonly kind: 'repositories'; readonly key: string; readonly revision: number; readonly rows: readonly string[] }
+  | { readonly kind: 'folded'; readonly key: string; readonly revision: number; readonly groups: readonly string[] }
+  // key: a repository root path
+  | { readonly kind: 'graph'; readonly key: string; readonly revision: number; readonly choice: GraphRefChoice };
+
+export const VIEW_STATE_KINDS = ['files', 'search', 'repositories', 'folded', 'graph'] as const;
+export type ViewStateKind = (typeof VIEW_STATE_KINDS)[number];
+
+/**
+ * The saved view state of what the window shows, each part with its key and that key's revision; a part is null while
+ * nothing is selected for it, and its state null while nothing is saved under its key.
+ */
+export interface ShellViewState {
+  // the shown folder's root key (ShownFolder.rootKey), else the selected project's key
+  readonly files: { readonly key: string; readonly revision: number; readonly state: FilesViewState | null } | null;
+  // the selected project's
+  readonly search: { readonly key: string; readonly revision: number; readonly state: SearchViewState | null } | null;
+  readonly repositories: { readonly key: string; readonly revision: number; readonly rows: readonly string[] | null } | null;
+  readonly folded: { readonly key: string; readonly revision: number; readonly groups: readonly string[] | null } | null;
+  // repository roots in the selected project's folder or its live chat worktrees' with a saved choice or a nonzero
+  // revision; a root not listed has revision 0 and no choice
+  readonly graph: readonly { readonly key: string; readonly revision: number; readonly choice: GraphRefChoice | null }[];
+}
+
 export const SCM_VIEW_MODES = ['list', 'tree'] as const;
 export const SCM_SORT_KEYS = ['name', 'path', 'status'] as const;
 export interface ScmViewOptions {
@@ -1008,8 +1064,13 @@ export interface ScmViewOptions {
 }
 
 // The parts of the layout the shell writes, each reported by its owner alone; main owns the rest.
-export type ShellSidebarLayout = Pick<ShellLayout, 'sidebarWidth' | 'dock' | 'search' | 'scm' | 'repositories' | 'graph' | 'chatView'>;
+export type ShellSidebarLayout = Pick<ShellLayout, 'sidebarWidth' | 'dock' | 'scm' | 'chatGrouping'>;
 export type ShellGridSizes = Pick<ShellGridLayout, 'sideWidth' | 'bottomHeight'>;
+// The selection a layout report was made under (ShellState.selected), so main saves a late report as that chat's layout.
+export interface ShellLayoutScope {
+  readonly projectKey: string;
+  readonly chatId: string;
+}
 
 // keepChanges: the keep-changes banner, in the cycle only while it counts
 export type ShellFocusPart = 'sidebar' | 'editor' | 'terminal' | 'keepChanges';
@@ -2166,9 +2227,12 @@ export interface ShellState {
   readonly shownFolders: { readonly [projectKey: string]: ShownFolder };
   readonly effectiveTheme: 'dark' | 'light';
   readonly layout: ShellLayout;
-  // bumped when main replaces the layout itself (Restore default layout, a picked theme's arrangement); the shell's own
-  // reports never bump it
+  readonly viewState: ShellViewState;
+  // bumped when main replaces the layout itself (a chat switch, Restore default layout, a picked theme's arrangement); the
+  // shell's own reports never bump it
   readonly layoutRevision: number;
+  // why layoutRevision last changed, read only when it changes: 'switch' applies the new sizes at once, 'replace' glides
+  readonly layoutCause: 'switch' | 'replace';
   // rem the theme editor dock takes at the window's right edge, under the title bar; 0 while it is closed. Below 48rem of
   // window width the dock covers the window instead.
   readonly dockInset: number;
@@ -2310,9 +2374,8 @@ export interface DamoclesShellApi {
   // Chat: New Chat in This Worktree for a live chat worktree of the project; resolves once the new chat is selected
   newChatInWorktree(request: NewChatInWorktreeRequest): Promise<void>;
   chatsWorktreeOptions(projectKey: string): Promise<ChatsWorktreeOptions>;
-  // resolves once main applied it; the ShownFolder follows on shownFolder
+  // resolves after the state holding the new ShownFolder and its Files place
   showFolder(request: ShowFolderRequest): Promise<void>;
-  onShownFolder(listener: (shown: ShownFolder) => void): () => void;
   worktreeFinish(request: WorktreeFinishRequest): Promise<void>;
   renameChat(chatId: string, name: string): Promise<ChatMutationResult>;
   // null removes the tag
@@ -2425,10 +2488,12 @@ export interface DamoclesShellApi {
   onThemeRevision(listener: (revision: number) => void): () => void;
   // the page painted ShellState.themeRevision `revision`
   reportThemeApplied(revision: number): void;
-  // the sidebar's width, section sizes and Search states; main keeps the sidebar's visibility
-  reportSidebarLayout(layout: ShellSidebarLayout): void;
+  // the sidebar's width, tools dock, Source control's View & Sort and the Chats grouping; main keeps the sidebar's visibility
+  reportSidebarLayout(layout: ShellSidebarLayout, scope: ShellLayoutScope | null): void;
+  // one key of the view state, with the revision ShellViewState gave it
+  saveViewState(save: ShellViewStateSave): void;
   // the grid's sash sizes; main keeps the slots, visibility and maximized pane
-  reportGridSizes(sizes: ShellGridSizes): void;
+  reportGridSizes(sizes: ShellGridSizes, scope: ShellLayoutScope | null): void;
   // the shell part holding keyboard focus, null when focus left the shell's parts
   reportFocusedPart(part: ShellFocusPart | null): void;
   onFocusPart(listener: (part: ShellFocusPart) => void): () => void;

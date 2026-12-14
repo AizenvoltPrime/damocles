@@ -1,18 +1,22 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { ElectronApplication } from '@playwright/test';
+import type { ElectronApplication, Page } from '@playwright/test';
 import { expect, test } from './support/fixtures';
 import { writeAsar } from '../../scripts/asar-archive.ts';
 import { ARCHIVE } from './support/asar';
 import { overlayPage, popupPage, popupToasts, recordedToasts, recordToasts, selectedProjectKey, shellPage, shellState } from './support/shell';
 import { chooseMenuItem, menuItem, overlayMenu } from './support/overlay';
+import { rootKey } from '../../src/desktop/preload/folder-root';
+import type { ShellViewStateSave } from '../../src/desktop/preload/shell-channels';
+import { filesChip, liveRecords, optIn, send, withStub } from './support/worktree-chat';
+import { worktreeRepo } from './support/worktree-repo';
 import { openProjectChat } from './support/screenshots';
-import { chatInput } from './support/ui';
+import { answerDialogs, answerOpenDialog, chatInput, TRUST_PROMPT } from './support/ui';
 import { activeTab, bufferText, codeEditor, DOCUMENT_END, editorShows, editorTab, filesRow, filesTree, openInEditor, quickOpen, quickPick, saveWithKeyboard } from './support/editor';
 import { FILE_DRAG_MIME, FILES_ROW_DRAG_MIME } from '../../src/shared/file-drag';
-import { clickSectionAction } from './support/shell-ui';
+import { clickSectionAction, projectRow, readyShell } from './support/shell-ui';
 import { dockLayout, foldTools, openTool, toolPane, toolTab } from './support/dock';
-import { writeUserSettings } from './support/hermetic';
+import { writeUserSettings, type HermeticHome } from './support/hermetic';
 import { colouredPixelsPerFrame } from './support/frames';
 
 const clipboardKey = (letter: string): string => (process.platform === 'darwin' ? `⌘${letter}` : `Ctrl+${letter}`);
@@ -110,6 +114,8 @@ test('New file, New folder and Rename use inline inputs, Delete moves to the tra
   await shell.getByTestId('files-edit-input').fill('nested');
   await shell.getByTestId('files-edit-input').press('Enter');
   await expect.poll(() => fs.statSync(path.join(home.project, 'src', 'nested'), { throwIfNoEntry: false })?.isDirectory()).toBe(true);
+  // Creating a folder focuses its row once its folder is listed again; the next step starts once that has happened.
+  await expect(filesRow(shell, 'src/nested')).toBeFocused();
 
   // A name that exists is refused as it is typed: Enter does nothing, and leaving the box cancels it (VS Code's explorer).
   await filesRow(shell, 'src/old.ts').focus();
@@ -619,4 +625,262 @@ test('Reveal in Files from the editor tab menu shows a hidden sidebar, opens the
   await expect.poll(async () => (await dockLayout(app)).folded).toBe(false);
   await expect(toolPane(shell, 'files')).toBeVisible();
   await expect(row).toBeFocused();
+});
+
+// Files' place per root, as window-layout.json holds it.
+interface SavedFilesPlace {
+  readonly expanded: string[];
+  readonly focused?: string;
+  readonly scrollRows: number;
+}
+
+function savedFilesPlaces(home: HermeticHome): Record<string, SavedFilesPlace> {
+  const file = path.join(home.userData, 'window-layout.json');
+  if (!fs.existsSync(file)) return {};
+  return (JSON.parse(fs.readFileSync(file, 'utf8')) as { sidebar?: { files?: Record<string, SavedFilesPlace> } }).sidebar?.files ?? {};
+}
+
+const keyOf = async (app: ElectronApplication, fsPath: string): Promise<string> => (await shellState(app)).projects.find((project) => project.fsPath === fsPath)!.key;
+
+async function showProject(app: ElectronApplication, shell: Page, key: string): Promise<void> {
+  await projectRow(shell, key).click();
+  await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(key);
+}
+
+const treeScrollTop = (shell: Page): Promise<number> => filesTree(shell).evaluate((tree) => tree.scrollTop);
+const focusedRowPath = (shell: Page): Promise<string | null> => filesTree(shell).locator('[role="treeitem"][tabindex="0"]').getAttribute('data-tree-path');
+
+/** A file row of the folder that shows whole in the tree, past its first rows, so a reveal of it moves nothing. */
+async function fileRowInView(shell: Page, folder: string): Promise<string> {
+  return filesTree(shell).evaluate((tree, dir) => {
+    const box = tree.getBoundingClientRect();
+    const rows = [...tree.querySelectorAll<HTMLElement>('[data-testid="files-row"]')].filter((row) => {
+      const rect = row.getBoundingClientRect();
+      return row.dataset.treePath!.startsWith(`${dir}/`) && rect.top >= box.top + rect.height * 2 && rect.bottom <= box.bottom - rect.height * 2;
+    });
+    return rows[0]!.dataset.treePath!;
+  }, folder);
+}
+
+test('Files keeps each project\'s expanded folders, scroll and focused row across a switch and a restart, reveals the active file without moving a scroll that shows it, and drops saved folders that are gone or excluded', async ({ foreground: _foreground, home, launch }) => {
+  test.setTimeout(240_000);
+  const deep = path.join(home.project, 'src', 'deep');
+  fs.mkdirSync(deep, { recursive: true });
+  for (let index = 0; index < 60; index++) fs.writeFileSync(path.join(deep, `f${String(index).padStart(2, '0')}.txt`), `${index}\n`);
+  for (const folder of ['cache', 'docs']) {
+    fs.mkdirSync(path.join(home.project, folder));
+    fs.writeFileSync(path.join(home.project, folder, 'note.md'), '# note\n');
+  }
+  const beta = path.join(home.root, 'beta');
+  fs.mkdirSync(beta);
+  fs.writeFileSync(path.join(beta, 'beta.txt'), 'beta\n');
+
+  let desktop = await launch();
+  await openProjectChat(desktop.app, home.project);
+  await openProjectChat(desktop.app, beta);
+  const alpha = await keyOf(desktop.app, home.project);
+  const betaKey = await keyOf(desktop.app, beta);
+  let shell = await shellPage(desktop.app);
+  await showProject(desktop.app, shell, alpha);
+  for (const folder of ['cache', 'docs', 'src', 'src/deep']) {
+    await filesRow(shell, folder).click();
+    await expect(filesRow(shell, folder)).toHaveAttribute('aria-expanded', 'true');
+  }
+  await filesRow(shell, 'src/deep').click();
+  await filesRow(shell, 'src/deep').click();
+  await shell.keyboard.press('ArrowDown');
+  await shell.keyboard.press('ArrowDown');
+  await expect(filesRow(shell, 'src/deep/f01.txt')).toBeFocused();
+  await filesTree(shell).hover();
+  // a few rows, so the rows above stay among those the tree renders
+  await shell.mouse.wheel(0, 150);
+  await expect.poll(() => savedFilesPlaces(home)[alpha]?.scrollRows ?? 0).toBeGreaterThan(2);
+  const left = savedFilesPlaces(home)[alpha]!;
+  expect(left).toMatchObject({ expanded: ['cache', 'docs', 'src', 'src/deep'], focused: 'src/deep/f01.txt' });
+  const rowHeight = (await filesRow(shell, 'src').boundingBox())?.height ?? 0;
+  const scrolled = await treeScrollTop(shell);
+  expect(Math.abs(scrolled - left.scrollRows * rowHeight)).toBeLessThan(1);
+
+  const expectPlace = async (page: Page): Promise<void> => {
+    for (const folder of ['cache', 'docs', 'src', 'src/deep']) await expect(filesRow(page, folder)).toHaveAttribute('aria-expanded', 'true');
+    await expect.poll(() => focusedRowPath(page)).toBe('src/deep/f01.txt');
+    await expect.poll(async () => Math.abs(await treeScrollTop(page) - scrolled)).toBeLessThan(1);
+  };
+  await test.step('switching to another project and back restores the place', async () => {
+    await showProject(desktop.app, shell, betaKey);
+    await expect(filesRow(shell, 'beta.txt')).toBeVisible();
+    await expect(filesRow(shell, 'src')).toHaveCount(0);
+    await showProject(desktop.app, shell, alpha);
+    await expectPlace(shell);
+  });
+
+  await test.step('a restart restores it', async () => {
+    await desktop.close();
+    desktop = await launch();
+    shell = await shellPage(desktop.app);
+    await expect.poll(async () => (await shellState(desktop.app)).selected.projectKey, { timeout: 30_000 }).toBe(alpha);
+    await expectPlace(shell);
+  });
+
+  await test.step('an active editor file of the project is focused after the restore, and a scroll that shows its row stays', async () => {
+    const shown = await fileRowInView(shell, 'src/deep');
+    await openInEditor(desktop.app, { projectKey: alpha, relativePath: shown });
+    await expect(editorTab(shell, path.basename(shown))).toHaveAttribute('aria-selected', 'true');
+    await showProject(desktop.app, shell, betaKey);
+    await expect(filesRow(shell, 'beta.txt')).toBeVisible();
+    await showProject(desktop.app, shell, alpha);
+    for (const folder of ['cache', 'docs', 'src', 'src/deep']) await expect(filesRow(shell, folder)).toHaveAttribute('aria-expanded', 'true');
+    await expect.poll(() => focusedRowPath(shell)).toBe(shown);
+    await expect(filesRow(shell, shown)).toHaveAttribute('aria-selected', 'true');
+    expect(Math.abs(await treeScrollTop(shell) - scrolled)).toBeLessThan(1);
+  });
+
+  await test.step('a saved folder deleted on disk and one files.exclude hides are dropped from the tree and the file', async () => {
+    await showProject(desktop.app, shell, betaKey);
+    await expect(filesRow(shell, 'beta.txt')).toBeVisible();
+    fs.rmSync(path.join(home.project, 'cache'), { recursive: true });
+    writeUserSettings(home, { 'damocles.desktop.files.exclude': { '**/docs': true } });
+    await showProject(desktop.app, shell, alpha);
+    await expect(filesRow(shell, 'src/deep')).toHaveAttribute('aria-expanded', 'true');
+    await expect(filesRow(shell, 'docs')).toHaveCount(0);
+    await expect(filesRow(shell, 'cache')).toHaveCount(0);
+    await expect.poll(() => savedFilesPlaces(home)[alpha]?.expanded).toEqual(['src', 'src/deep']);
+  });
+});
+
+// The view state window-layout.json holds in its sidebar, by key.
+interface SavedViews {
+  readonly search: Record<string, { readonly pattern: string }>;
+  readonly repositories: Record<string, readonly string[]>;
+  readonly graph: Record<string, unknown>;
+  readonly chatView: { readonly folded: Record<string, readonly string[]> };
+  readonly files: Record<string, SavedFilesPlace>;
+  readonly sidebarWidth: number;
+}
+
+function savedViews(home: HermeticHome): SavedViews {
+  return (JSON.parse(fs.readFileSync(path.join(home.userData, 'window-layout.json'), 'utf8')) as { sidebar: SavedViews }).sidebar;
+}
+
+// What window-layout.json keeps of one project: its Search pattern, Repositories rows and folded groups, and the Files places
+// and Graph choices of the given roots.
+function viewsOf(home: HermeticHome, projectKey: string, roots: { readonly files: readonly string[]; readonly graph: readonly string[] }) {
+  const views = savedViews(home);
+  return {
+    search: views.search[projectKey]?.pattern,
+    repositories: views.repositories[projectKey],
+    folded: views.chatView.folded[projectKey],
+    files: roots.files.map((root) => views.files[root]?.expanded),
+    graph: roots.graph.map((root) => views.graph[root]),
+  };
+}
+
+// The Search view's state as the section saves it.
+const SEARCH_VIEW = {
+  pattern: '', isRegex: false, matchCase: false, wholeWord: false, useExcludeSettingsAndIgnoreFiles: true, replaceOpen: false, include: '', exclude: '',
+  onlyOpenEditors: false, preserveCase: false, detailsOpen: false, viewMode: 'list' as const, history: { query: [], replace: [], include: [], exclude: [] }, replaceText: '',
+};
+const ROWS = ['["group","","tags"]'];
+
+test('a chat worktree keeps its own Files place apart from its project folder\'s; a Locate keeps every saved view of the project and its worktree under the new key, and Remove project forgets them, another project\'s staying and the sidebar\'s width not reset', async ({ foreground: _foreground, home, launch }) => {
+  test.setTimeout(480_000);
+  const repo = await worktreeRepo(home, path.join(home.root, 'acme'), { files: { 'src/x/a.ts': 'export const a = 1;\n', 'lib/b.ts': 'export const b = 1;\n' } });
+  const other = path.join(home.root, 'other');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'o.txt'), 'o\n');
+  await withStub(home, { 'damocles.dangerouslySkipPermissions': true }, async (stub) => {
+    stub.replies.push({ chunks: ['Worktree ready'] });
+    let desktop = await launch();
+    await openProjectChat(desktop.app, other);
+    await openProjectChat(desktop.app, repo.project);
+    const key = await keyOf(desktop.app, repo.project);
+    const otherKey = await keyOf(desktop.app, other);
+    const tab = await optIn(desktop.app);
+    await send(tab, 'Work in a worktree');
+    await expect(tab.getByText('Worktree ready')).toBeVisible({ timeout: 60_000 });
+    const [record] = liveRecords(home);
+    const worktree = rootKey({ projectKey: key, worktreeId: record!.id });
+    const shell = await shellPage(desktop.app);
+    const show = (folder: 'project' | 'worktree') => shell.evaluate((request) => window.damoclesShell!.showFolder(request), { projectKey: key, show: folder });
+
+    await expect(filesChip(shell)).toHaveAttribute('data-shown', 'worktree');
+    for (const folder of ['src', 'src/x']) {
+      await filesRow(shell, folder).click();
+      await expect(filesRow(shell, folder)).toHaveAttribute('aria-expanded', 'true');
+    }
+    await show('project');
+    await expect(filesChip(shell)).toHaveAttribute('data-shown', 'project');
+    await expect(filesRow(shell, 'src')).toHaveAttribute('aria-expanded', 'false');
+    await filesRow(shell, 'lib').click();
+    await expect(filesRow(shell, 'lib')).toHaveAttribute('aria-expanded', 'true');
+    await show('worktree');
+    await expect(filesChip(shell)).toHaveAttribute('data-shown', 'worktree');
+    await expect(filesRow(shell, 'src/x')).toHaveAttribute('aria-expanded', 'true');
+    await expect(filesRow(shell, 'lib')).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(() => [savedFilesPlaces(home)[key]?.expanded, savedFilesPlaces(home)[worktree]?.expanded]).toEqual([['lib'], ['src', 'src/x']]);
+
+    // The other kinds, one key a save as the sections save them, for both projects and the worktree's repository.
+    const saves: ShellViewStateSave[] = [
+      ...[key, otherKey].flatMap((projectKey): ShellViewStateSave[] => [
+        { kind: 'search', key: projectKey, revision: 0, state: { ...SEARCH_VIEW, pattern: `needle ${projectKey}` } },
+        { kind: 'repositories', key: projectKey, revision: 0, rows: ROWS },
+        { kind: 'folded', key: projectKey, revision: 0, groups: ['project'] },
+      ]),
+      ...[repo.project, record!.worktreeRoot, other].map((root): ShellViewStateSave => ({ kind: 'graph', key: root, revision: 0, choice: 'all' })),
+      { kind: 'files', key: otherKey, revision: 0, state: { expanded: [], focused: 'o.txt', scrollRows: 0 } },
+    ];
+    await shell.evaluate((each) => {
+      for (const save of each) window.damoclesShell!.saveViewState(save);
+    }, saves);
+    const otherViews = { search: `needle ${otherKey}`, repositories: ROWS, folded: ['project'], files: [[]], graph: ['all'] };
+    await expect.poll(() => viewsOf(home, key, { files: [key, worktree], graph: [repo.project, record!.worktreeRoot] }))
+      .toEqual({ search: `needle ${key}`, repositories: ROWS, folded: ['project'], files: [['lib'], ['src', 'src/x']], graph: ['all', 'all'] });
+    await expect.poll(() => viewsOf(home, otherKey, { files: [otherKey], graph: [other] })).toEqual(otherViews);
+    await desktop.close();
+
+    const moved = `${repo.root}-moved`;
+    fs.renameSync(repo.root, moved);
+    desktop = await launch();
+    await answerDialogs(desktop.app, { [TRUST_PROMPT]: 'Trust Folder', '\'s chats to ': 'Move Chats' });
+    const relaunched = await readyShell(desktop.app);
+    await expect.poll(async () => (await shellState(desktop.app)).projects.find((project) => project.key === key)?.presence, { timeout: 30_000 }).toBe('missing');
+    await answerOpenDialog(desktop.app, moved);
+    await projectRow(relaunched, key).click({ button: 'right' });
+    await chooseMenuItem(desktop.app, 'locate');
+    await expect.poll(async () => {
+      const project = (await shellState(desktop.app)).projects.find((candidate) => candidate.fsPath === moved);
+      return project !== undefined && project.presence === undefined && project.relocation === undefined;
+    }, { timeout: 120_000 }).toBe(true);
+    const movedKey = await keyOf(desktop.app, moved);
+    const movedWorktree = rootKey({ projectKey: movedKey, worktreeId: record!.id });
+    const [movedRecord] = liveRecords(home);
+    const movedRoots = { files: [movedKey, movedWorktree], graph: [moved, movedRecord!.worktreeRoot] };
+    await expect.poll(() => viewsOf(home, movedKey, movedRoots), { timeout: 30_000 })
+      .toEqual({ search: `needle ${key}`, repositories: ROWS, folded: ['project'], files: [['lib'], ['src', 'src/x']], graph: ['all', 'all'] });
+    expect(viewsOf(home, key, { files: [key, worktree], graph: [repo.project] })).toEqual({ search: undefined, repositories: undefined, folded: undefined, files: [undefined, undefined], graph: [undefined] });
+    expect(viewsOf(home, otherKey, { files: [otherKey], graph: [other] })).toEqual(otherViews);
+
+    // Remove project while the sidebar's sash is being dragged: the drag goes on from where it was, and no size resets.
+    await showProject(desktop.app, relaunched, otherKey);
+    const sash = relaunched.getByTestId('sidebar-sash');
+    const box = (await sash.boundingBox())!;
+    const before = Number(await sash.getAttribute('aria-valuenow'));
+    const at = (dx: number) => relaunched.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2);
+    await at(0);
+    await relaunched.mouse.down();
+    await at(20);
+    await expect(sash).toHaveAttribute('aria-valuenow', String(before + 20));
+    expect(await relaunched.evaluate((projectKey) => window.damoclesShell!.removeProject(projectKey), movedKey)).toEqual({ ok: true, removed: true });
+    await expect.poll(async () => (await shellState(desktop.app)).projects.some((project) => project.key === movedKey)).toBe(false);
+    await expect(sash).toHaveAttribute('aria-valuenow', String(before + 20));
+    await at(40);
+    await relaunched.mouse.up();
+    await expect(sash).toHaveAttribute('aria-valuenow', String(before + 40));
+    await expect.poll(() => Math.round(savedViews(home).sidebarWidth)).toBe(before + 40);
+
+    await expect.poll(() => viewsOf(home, movedKey, movedRoots), { timeout: 30_000 })
+      .toEqual({ search: undefined, repositories: undefined, folded: undefined, files: [undefined, undefined], graph: [undefined, undefined] });
+    expect(viewsOf(home, otherKey, { files: [otherKey], graph: [other] })).toEqual(otherViews);
+    expect(Object.keys(savedFilesPlaces(home))).toEqual([otherKey]);
+  });
 });

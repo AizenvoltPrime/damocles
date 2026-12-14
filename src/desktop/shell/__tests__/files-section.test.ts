@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { nextTick } from 'vue';
 import FilesSection from '../components/FilesSection.vue';
 import { shellI18n } from '../i18n';
 import { createEditorStore, EDITOR_STORE } from '../editor/editor-store';
 import { createScmStore, SCM_STORE } from '../scm/scm-store';
-import type { FileEntry, ShownFolder } from '../../preload/shell-channels';
+import type { FileEntry, FilesListResult, FilesViewState, ShownFolder } from '../../preload/shell-channels';
 import { FILE_DRAG_MIME, FILES_ROW_DRAG_MIME } from '@shared/file-drag';
 import { EDITOR_STATE, FakeResizeObserver, fakeShellApi, type FakeShellApi } from './fakes';
 
@@ -1092,5 +1093,295 @@ describe('Files link rows', () => {
     await flushPromises();
     expect(listed().sort()).toEqual(['', 'src', 'src/src']);
     expect(row(wrapper, 'src/src/src').exists()).toBe(true);
+  });
+});
+
+// A folder per root, by its path: a name ending in '/' is a folder, and 'fail' a listing that fails.
+type Trees = Record<string, Record<string, readonly string[] | 'fail'>>;
+
+const listingOf = (trees: Trees, projectKey: string, dir: string): FilesListResult => {
+  const names = trees[projectKey]?.[dir] ?? [];
+  if (names === 'fail') return { ok: false, reason: 'failed' };
+  return { ok: true, entries: names.map((name) => (name.endsWith('/') ? { name: name.slice(0, -1), kind: 'dir' as const } : { name, kind: 'file' as const })) };
+};
+
+// Main's part: it keeps each root's saved place and its revision, refuses a save below that revision, and publishes the shown
+// root's place as ShellViewState.files.
+async function mountRoots(trees: Trees, options: { saved?: Record<string, FilesViewState>; revisions?: Record<string, number>; projectKey?: string; editor?: ReturnType<typeof createEditorStore>; api?: FakeShellApi; presence?: 'missing' | 'unavailable' } = {}) {
+  const saved: Record<string, FilesViewState> = { ...options.saved };
+  const revisions: Record<string, number> = { ...options.revisions };
+  const part = (key: string) => ({ key, revision: revisions[key] ?? 0, state: saved[key] ?? null });
+  const api = options.api ?? fakeShellApi([]);
+  vi.mocked(api.listFiles).mockImplementation(async (request) => listingOf(trees, request.projectKey, request.relativeDir));
+  vi.mocked(api.saveViewState).mockImplementation((save) => {
+    if (save.kind === 'files' && save.revision >= (revisions[save.key] ?? 0)) saved[save.key] = save.state;
+  });
+  const projectKey = options.projectKey ?? 'a';
+  const wrapper = mount(FilesSection, {
+    props: { api, projectKey, projectName: 'A', platform: 'win32', projectPlatform: 'win32', trash: true, collapsed: false, saved: part(projectKey), ...(options.presence ? { presence: options.presence } : {}) },
+    global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: options.editor ?? createEditorStore(api), [SCM_STORE]: createScmStore(api.scm) } },
+    attachTo: document.body,
+  });
+  mounted.push(wrapper);
+  const scroll = { top: 0 };
+  Object.defineProperties(tree(wrapper), {
+    clientHeight: { configurable: true, get: () => 200 },
+    scrollTop: { configurable: true, get: () => scroll.top, set: (value: number) => { scroll.top = value; } },
+  });
+  await settle();
+  const show = async (key: string): Promise<void> => {
+    await wrapper.setProps({ projectKey: key, saved: part(key) });
+    await settle();
+  };
+  // a state push: main's current part of the shown root
+  const push = async (): Promise<void> => {
+    await wrapper.setProps({ saved: part(wrapper.props('projectKey')!) });
+    await settle();
+  };
+  return { wrapper, api, saved, revisions, scroll, show, push, part };
+}
+
+async function settle(): Promise<void> {
+  await flushPromises();
+  await nextTick();
+  await flushPromises();
+}
+
+const focusedRow = (wrapper: VueWrapper): string | undefined => wrapper.find('[role="treeitem"][tabindex="0"]').attributes('data-tree-path');
+
+describe('Files keeps each root\'s place', () => {
+  const trees: Trees = {
+    a: { '': ['docs/', 'src/', 'a.txt'], src: ['lib/', 'x.ts'], 'src/lib': ['y.ts'], docs: ['guide.md'] },
+    b: { '': ['src/', 'b.txt'], src: ['lib/'] },
+  };
+
+  it('switching back to a root restores its expanded folders, focus and scroll', async () => {
+    const { wrapper, saved, scroll, show } = await mountRoots(trees);
+    await row(wrapper, 'src').trigger('click');
+    await settle();
+    await row(wrapper, 'src/lib').trigger('click');
+    await settle();
+    await row(wrapper, 'src/x.ts').trigger('click');
+    await settle();
+    scroll.top = 48;
+    tree(wrapper).dispatchEvent(new Event('scrollend'));
+    expect(saved['a']).toEqual({ expanded: ['src', 'src/lib'], focused: 'src/x.ts', scrollRows: 2 });
+
+    await show('b');
+    expect(row(wrapper, 'src/lib').exists()).toBe(false);
+    scroll.top = 0;
+    await show('a');
+    expect(row(wrapper, 'src/lib/y.ts').exists()).toBe(true);
+    expect(row(wrapper, 'docs/guide.md').exists()).toBe(false);
+    expect(focusedRow(wrapper)).toBe('src/x.ts');
+    expect(scroll.top).toBe(48);
+
+    // a restart mounts the section afresh with the saved place
+    wrapper.unmount();
+    const again = await mountRoots(trees, { saved });
+    expect(row(again.wrapper, 'src/lib/y.ts').exists()).toBe(true);
+    expect(focusedRow(again.wrapper)).toBe('src/x.ts');
+    expect(again.scroll.top).toBe(48);
+  });
+
+  it('a saved folder that is gone or excluded is dropped and the pruned state saved', async () => {
+    const saved = { a: { expanded: ['src', 'gone', 'src/lib', 'src/excluded', 'gone/deep'], focused: 'gone/x.ts', scrollRows: 1 } };
+    const { wrapper, saved: after } = await mountRoots(trees, { saved });
+    expect(row(wrapper, 'src/lib/y.ts').exists()).toBe(true);
+    expect(after['a']).toEqual({ expanded: ['src', 'src/lib'], scrollRows: 1 });
+  });
+
+  it('a saved folder or focused row under a parent that could not be listed is kept', async () => {
+    const failing: Trees = { a: { ...trees['a'], src: 'fail' } };
+    const saved = { a: { expanded: ['src', 'docs', 'src/lib'], focused: 'src/x.ts', scrollRows: 0 } };
+    const { wrapper, api, saved: after } = await mountRoots(failing, { saved });
+    expect(after['a']).toBe(saved.a);
+    expect(row(wrapper, 'docs/guide.md').exists()).toBe(true);
+    expect(row(wrapper, 'src/x.ts').exists()).toBe(false);
+    // once src lists again, the folder under it shows expanded as it was
+    vi.mocked(api.listFiles).mockImplementation(async (request) => listingOf(trees, request.projectKey, request.relativeDir));
+    await row(wrapper, 'src').trigger('click');
+    await settle();
+    expect(row(wrapper, 'src/lib/y.ts').exists()).toBe(true);
+    expect(after['a']?.expanded).toEqual(['docs', 'src', 'src/lib']);
+  });
+
+  it('a root that is not there saves no place, and restores its place once it is back', async () => {
+    const saved = { a: { expanded: ['src'], focused: 'src/x.ts', scrollRows: 1 } };
+    const { wrapper, api, saved: after, scroll, part } = await mountRoots(trees, { saved, presence: 'unavailable' });
+    await wrapper.setProps({ projectKey: 'b', saved: part('b'), presence: undefined });
+    await settle();
+    expect(vi.mocked(api.saveViewState).mock.calls.filter(([save]) => save.key === 'a')).toEqual([]);
+    await wrapper.setProps({ projectKey: 'a', saved: part('a'), presence: 'unavailable' });
+    await settle();
+    await wrapper.setProps({ presence: undefined });
+    await settle();
+    expect(focusedRow(wrapper)).toBe('src/x.ts');
+    expect(scroll.top).toBe(24);
+    expect(after['a']).toBe(saved.a);
+  });
+
+  it('a root whose listing fails saves no place, even when left, and restores its place on Retry', async () => {
+    const failing: Trees = { ...trees, a: { ...trees['a'], '': 'fail' } };
+    const saved = { a: { expanded: ['src'], focused: 'src/x.ts', scrollRows: 1 } };
+    const { wrapper, api, saved: after, scroll, show } = await mountRoots(failing, { saved });
+    await show('b');
+    await show('a');
+    expect(after['a']).toBe(saved.a);
+    vi.mocked(api.listFiles).mockImplementation(async (request) => listingOf(trees, request.projectKey, request.relativeDir));
+    await wrapper.findAll('button').find((button) => button.text() === 'Try again')!.trigger('click');
+    await settle();
+    expect(focusedRow(wrapper)).toBe('src/x.ts');
+    expect(scroll.top).toBe(24);
+    expect(after['a']).toBe(saved.a);
+  });
+
+  it('saves no path main would refuse, such as a name with a backslash from a POSIX host, and keeps the rest', async () => {
+    const posix: Trees = { a: { '': ['a\\b/', 'src/'], 'a\\b': ['c.txt'], src: ['x.ts'] } };
+    const { wrapper, api } = await mountRoots(posix);
+    await row(wrapper, 'src').trigger('click');
+    await settle();
+    await wrapper.findAll('[data-tree-path]').find((each) => each.attributes('data-tree-path') === 'a\\b')!.trigger('click');
+    await settle();
+    expect(row(wrapper, 'src/x.ts').exists()).toBe(true);
+    expect(vi.mocked(api.saveViewState).mock.lastCall![0]).toEqual({ kind: 'files', key: 'a', revision: 0, state: { expanded: ['src'], scrollRows: 0 } });
+  });
+
+  it('keeps the scroll while Files is collapsed, and applies it once Files shows again', async () => {
+    const { wrapper, saved, scroll, show } = await mountRoots(trees, { saved: { a: { expanded: ['src'], scrollRows: 0 } } });
+    scroll.top = 48;
+    tree(wrapper).dispatchEvent(new Event('scrollend'));
+    await wrapper.setProps({ collapsed: true });
+    // a hidden tree has no scroll position
+    scroll.top = 0;
+    await show('b');
+    expect(saved['a']).toEqual({ expanded: ['src'], scrollRows: 2 });
+    await show('a');
+    expect(scroll.top).toBe(0);
+    await wrapper.setProps({ collapsed: false });
+    await settle();
+    expect(scroll.top).toBe(48);
+  });
+
+  it('a switch during a restore stops it', async () => {
+    let release: (() => void) | undefined;
+    const api = fakeShellApi([]);
+    const saved = { a: { expanded: ['src', 'src/lib'], focused: 'src/x.ts', scrollRows: 3 } };
+    const { wrapper, saved: after, show } = await (async () => {
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const mountedRoots = mountRoots(trees, { saved, api });
+      vi.mocked(api.listFiles).mockImplementation(async (request) => {
+        if (request.projectKey === 'a' && request.relativeDir === 'src') await held;
+        return listingOf(trees, request.projectKey, request.relativeDir);
+      });
+      return mountedRoots;
+    })();
+    await show('b');
+    release!();
+    await settle();
+    const listed = vi.mocked(api.listFiles).mock.calls.map(([request]) => `${request.projectKey}:${request.relativeDir}`);
+    expect(listed).not.toContain('a:src/lib');
+    expect(listed).not.toContain('b:src');
+    expect(row(wrapper, 'src/lib').exists()).toBe(false);
+    // the place it left is kept as saved, never as the part restored so far
+    expect(after['a']).toBe(saved.a);
+    // and nothing of it reaches the root shown now
+    await row(wrapper, 'src').trigger('click');
+    await settle();
+    expect(row(wrapper, 'src/lib').attributes('aria-expanded')).toBe('false');
+    expect(after['b']).toEqual({ expanded: ['src'], focused: 'src', scrollRows: 0 });
+  });
+
+  it('applies main\'s place only when the root or its revision changes, never on another push, and saves no place it applied', async () => {
+    const { wrapper, api, saved, revisions, push } = await mountRoots(trees, { saved: { a: { expanded: ['src'], scrollRows: 0 } }, revisions: { a: 2 } });
+    expect(row(wrapper, 'src/x.ts').exists()).toBe(true);
+    await row(wrapper, 'docs').trigger('click');
+    await settle();
+    expect(vi.mocked(api.saveViewState).mock.lastCall![0]).toMatchObject({ kind: 'files', key: 'a', revision: 2, state: { expanded: ['src', 'docs'] } });
+
+    // a push carrying an older place under the same revision (the save still on its way) changes nothing
+    saved['a'] = { expanded: [], scrollRows: 0 };
+    const calls = vi.mocked(api.saveViewState).mock.calls.length;
+    await push();
+    expect(row(wrapper, 'src/x.ts').exists()).toBe(true);
+    expect(row(wrapper, 'docs/guide.md').exists()).toBe(true);
+
+    // main changed the place itself: it shows, nothing is saved back, and the next save carries the new revision
+    saved['a'] = { expanded: ['src', 'src/lib'], scrollRows: 0 };
+    revisions['a'] = 3;
+    await push();
+    expect(row(wrapper, 'src/lib/y.ts').exists()).toBe(true);
+    expect(row(wrapper, 'docs/guide.md').exists()).toBe(false);
+    expect(vi.mocked(api.saveViewState).mock.calls.length).toBe(calls);
+    await row(wrapper, 'docs').trigger('click');
+    await settle();
+    expect(vi.mocked(api.saveViewState).mock.lastCall![0]).toMatchObject({ kind: 'files', key: 'a', revision: 3 });
+    expect(saved['a']?.expanded).toEqual(['src', 'docs', 'src/lib']);
+  });
+
+  it('saves the place of a root it leaves with that root\'s revision, and the next root\'s with its own', async () => {
+    const { wrapper, api, show } = await mountRoots(trees, { saved: { a: { expanded: ['src'], scrollRows: 0 } }, revisions: { a: 2, b: 5 } });
+    await show('b');
+    const saves = vi.mocked(api.saveViewState).mock.calls.map(([save]) => save);
+    expect(saves.at(-1)).toMatchObject({ kind: 'files', key: 'a', revision: 2, state: { expanded: ['src'] } });
+    await row(wrapper, 'src').trigger('click');
+    await settle();
+    expect(vi.mocked(api.saveViewState).mock.lastCall![0]).toMatchObject({ kind: 'files', key: 'b', revision: 5, state: { expanded: ['src'] } });
+  });
+
+  it('auto-reveal runs after the restore and keeps a restored scroll that shows the active file', async () => {
+    // y.ts is row 11, below docs' 8 files: out of view at the top, in view at the saved scroll of 8 rows
+    const deep: Trees = { a: { '': ['docs/', 'src/', 'f.txt'], docs: Array.from({ length: 8 }, (_, index) => `g${index}.md`), src: ['lib/'], 'src/lib': ['y.ts'] } };
+    const active = { id: 't', kind: 'code' as const, documentId: 'd-t', title: 'y.ts', projectKey: 'a', relativePath: 'src/lib/y.ts', displayPath: 'C:\\a\\src\\lib\\y.ts', dirty: false, readOnly: false, conflict: false };
+    const api = fakeShellApi([], { getEditorState: vi.fn(async () => ({ ...EDITOR_STATE, tabs: [active], activeTabId: 't' })) });
+    const editor = createEditorStore(api);
+    await editor.start();
+    const saved = { a: { expanded: ['docs', 'src', 'src/lib'], focused: 'f.txt', scrollRows: 8 } };
+    const { wrapper, scroll } = await mountRoots(deep, { saved, api, editor, projectKey: 'a' });
+    expect(row(wrapper, 'docs/g0.md').exists()).toBe(true);
+    expect(focusedRow(wrapper)).toBe('src/lib/y.ts');
+    expect(scroll.top).toBe(8 * 24);
+  });
+
+  it('a switch to a root with its place lists it once, restores it, then reveals the active file over the saved focus', async () => {
+    const active = { id: 't', kind: 'code' as const, documentId: 'd-t', title: 'x.ts', projectKey: 'b', relativePath: 'src/x.ts', displayPath: 'C:\\b\\src\\x.ts', dirty: false, readOnly: false, conflict: false };
+    const api = fakeShellApi([], { getEditorState: vi.fn(async () => ({ ...EDITOR_STATE, tabs: [active], activeTabId: 't' })) });
+    const editor = createEditorStore(api);
+    await editor.start();
+    const roots: Trees = { a: { '': ['a.txt'] }, b: { '': ['docs/', 'src/', 'b.txt'], docs: ['guide.md'], src: ['x.ts'] } };
+    const { wrapper, show } = await mountRoots(roots, { saved: { b: { expanded: ['docs'], focused: 'b.txt', scrollRows: 0 } }, revisions: { b: 4 }, api, editor });
+    vi.mocked(api.listFiles).mockClear();
+    // main sends the new root and its place in one state
+    await show('b');
+    expect(vi.mocked(api.listFiles).mock.calls.filter(([request]) => request.relativeDir === '')).toHaveLength(1);
+    expect(row(wrapper, 'docs/guide.md').exists()).toBe(true);
+    expect(focusedRow(wrapper)).toBe('src/x.ts');
+  });
+
+  it('a reveal into the other folder lands after that folder\'s restore, on the revealed row', async () => {
+    const worktreeKey = 'p1\u0000a1b2c3d4';
+    const shownOf = (rootKey: string): ShownFolder => ({
+      projectKey: 'p1',
+      root: rootKey === 'p1' ? { projectKey: 'p1' } : { projectKey: 'p1', worktreeId: 'a1b2c3d4' },
+      rootKey,
+      fsPath: '/w/alpha',
+      canShowWorktree: true,
+      worktree: { worktreeId: 'a1b2c3d4', chatId: 'w1', branch: 'damocles/fix', behind: 0, targetRewritten: false, place: 'worktree', finish: { busy: false, hasRemote: false, detachedTarget: false } },
+    });
+    const roots: Trees = { [worktreeKey]: { '': ['w.txt'] }, p1: { '': ['docs/', 'src/', 'a.txt'], docs: Array.from({ length: 20 }, (_, index) => `g${index}.md`), src: ['x.ts'] } };
+    const { wrapper, api, scroll, part } = await mountRoots(roots, { projectKey: worktreeKey, saved: { p1: { expanded: ['docs'], focused: 'a.txt', scrollRows: 2 } } });
+    await wrapper.setProps({ shown: shownOf(worktreeKey) });
+    vi.mocked(api.showFolder).mockImplementation(async () => {
+      await wrapper.setProps({ projectKey: 'p1', shown: shownOf('p1'), saved: part('p1') });
+    });
+    const reveal = (wrapper.vm as unknown as { reveal: (file: { projectKey: string; relativePath: string }) => Promise<void> }).reveal;
+    await reveal({ projectKey: 'p1', relativePath: 'src/x.ts' });
+    await settle();
+    // x.ts is row 22 (from 0), out of view at the saved 2 rows: the reveal centres it in the 200px tree
+    expect(scroll.top).toBe(22 * 24 - (200 - 24) / 2);
+    tree(wrapper).dispatchEvent(new Event('scroll'));
+    await settle();
+    expect(row(wrapper, 'docs/g19.md').exists()).toBe(true);
+    expect(focusedRow(wrapper)).toBe('src/x.ts');
   });
 });

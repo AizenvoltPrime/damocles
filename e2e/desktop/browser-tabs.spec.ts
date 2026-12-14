@@ -5,7 +5,7 @@ import type { DesktopApp, LaunchOptions } from './support/app';
 import { activeChat, chatById, chatIdOf, expect, nextChat, panelIdOf, selectChatPage, test } from './support/fixtures';
 import { seedStubModel, writeUserSettings, type HermeticHome } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
-import { activePageTab, browserTabs, chromeEnv, openPage, PAGE_TIMEOUT, pageViewOf, startSite, systemChrome, typeIntoFocused, viewOf, windowViews, type Site } from './support/browser';
+import { activePageTab, browserTabs, chromeEnv, clickPageCanvas, openPage, PAGE_TIMEOUT, pageFramesShown, pageViewOf, startSite, systemChrome, typeIntoFocused, viewOf, windowViews, type Site } from './support/browser';
 import { editorTab, toggleTerminal } from './support/editor';
 import { chooseMenuItem } from './support/overlay';
 import { settled } from './support/screenshots';
@@ -24,6 +24,16 @@ test.beforeAll(async () => {
     '/ticking': (res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end('<!doctype html><title>Page ticking</title><body><h1 id="t"></h1><script>setInterval(() => { t.textContent = String(Date.now()); }, 100);</script></body>');
+    },
+    // A sign-in flow: the opener's button fills the page and opens a popup, whose button posts its result back and closes it.
+    '/opener': (res) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><title>Page opener</title><body style="margin:0"><button style="width:100vw;height:100vh" onclick="window.open('/signin', 'signin', 'width=420,height=520')">Sign in</button>
+<script>window.addEventListener('message', (e) => { document.title = 'got:' + e.data; });</script></body>`);
+    },
+    '/signin': (res) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><title>Page signin</title><body style="margin:0"><button style="width:100vw;height:100vh" onclick="window.opener.postMessage('signed-in', '*'); window.close()">Done</button></body>`);
     },
   });
 });
@@ -356,6 +366,32 @@ test('closing a page tab closes its page; deleting a chat closes its pages; a re
   await expect.poll(async () => titles(relaunched.app), { timeout: PAGE_TIMEOUT }).toEqual(['Page one']);
   await selectChatPage(relaunched.app, secondAgain);
   await expect.poll(async () => titles(relaunched.app), { timeout: PAGE_TIMEOUT }).toEqual(['Page second-chat']);
+});
+
+test('a popup opens as a tab right after its opener\'s with focus from a click in the page, posts to its opener and hands back when it closes', async ({ foreground: _foreground, home, launch }) => {
+  enableBrowser(home);
+  const { app, tab } = await launchWithBrowser(launch);
+  await openSitePage(app, tab, '/opener');
+  await openSitePage(app, tab, '/two');
+  const shell = await shellPage(app);
+  const [opener, two] = await browserTabs(app);
+  await shell.locator('[data-editor-tab]', { hasText: 'Page opener' }).click();
+  await expect.poll(async () => (await activePageTab(app))?.id).toBe(opener!.id);
+  await pageFramesShown(app);
+
+  await clickPageCanvas(app, `/panel/${opener!.id}/`, 0.5, 0.5);
+  await expect.poll(async () => (await browserTabs(app)).length, { timeout: PAGE_TIMEOUT }).toBe(3);
+  const popup = (await browserTabs(app))[1]!;
+  expect((await browserTabs(app)).map((page) => page.id)).toEqual([opener!.id, popup.id, two!.id]);
+  await expect.poll(async () => (await activePageTab(app))?.id).toBe(popup.id);
+  await expect.poll(async () => viewOf(await windowViews(app), `/panel/${popup.id}/`)?.focused).toBe(true);
+
+  await pageFramesShown(app);
+  await clickPageCanvas(app, `/panel/${popup.id}/`, 0.5, 0.5);
+  await expect.poll(async () => (await browserTabs(app)).map((page) => page.id)).toEqual([opener!.id, two!.id]);
+  await expect.poll(async () => (await browserTabs(app))[0]!.title).toBe('got:signed-in');
+  expect((await activePageTab(app))?.id).toBe(opener!.id);
+  await expect.poll(async () => viewOf(await windowViews(app), `/panel/${opener!.id}/`)?.focused).toBe(true);
 });
 
 test('no page reaches the shell bridge, and browser channels from a page or chat view are rejected', async ({ home, launch }) => {

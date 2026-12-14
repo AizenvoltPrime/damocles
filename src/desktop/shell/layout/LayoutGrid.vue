@@ -6,9 +6,10 @@ import type { DamoclesShellApi, GridPane, GridSlot, ShellGridLayout, ShellGridSi
 import type { OverlayMenuItem } from '../../preload/overlay-channels';
 import { NO_MODAL_LAYERS } from '@shared/damocles-bridge';
 import { remPx } from '@/composables/useRemPx';
-import { atRootScale, GRID_SASH_REM } from '../layout';
+import { atRootScale, GRID_SASH_REM, layoutScope } from '../layout';
 import { COLUMN_MIN_PX, GRID_SLOTS, gridAreas, gridTemplate, ROW_MIN_PX, slotOf, slotSizes } from './layout-model';
 import { GRID_CONTEXT, type GridContext } from './grid-context';
+import { useInstantLayout } from './instant-layout';
 import { prefersReducedMotion } from '@/utils/reducedMotion';
 import { LAYOUT_SETTLED_EVENT } from '../content-bounds';
 import Sash from './Sash.vue';
@@ -33,16 +34,22 @@ const chatSlot = ref<HTMLElement | null>(null);
 const chatModal = computed(() => (props.state.chatViewShown && !props.focusOverlay ? props.state.chatModal : NO_MODAL_LAYERS));
 const places = computed(() => starPlaces(props.state.projects));
 const { width: gridWidth, height: gridHeight } = useElementSize(root);
+// Ahead of every watcher below, so a chat switch's push finds instant set in their pre flush.
+const instant = useInstantLayout(() => props.state);
 
+// A pointer drag: the tracks follow the pointer; a keyboard step glides like any other size change.
+const sashDragging = ref(false);
+// The layoutRevision a pointer drag started under: once main replaces the layout the drag is over and reports nothing.
+let dragRevision: number | undefined;
+const dragEnded = (): boolean => dragRevision !== undefined && dragRevision !== props.state.layoutRevision;
 // The grid owns its sash sizes: a sash edits them here and reports them, and main's sizes replace them only when main
 // replaced the layout itself, so a state push carrying older sizes never undoes a resize.
 const gridSizes = (layout: ShellGridLayout): ShellGridSizes => ({ sideWidth: layout.sideWidth, bottomHeight: layout.bottomHeight });
 const sizes = shallowRef<ShellGridSizes>(gridSizes(props.state.layout.grid));
 watch(() => props.state.layoutRevision, () => {
   sizes.value = gridSizes(props.state.layout.grid);
+  sashDragging.value = false;
 });
-// A pointer drag: the tracks follow the pointer; a keyboard step glides like any other size change.
-const sashDragging = ref(false);
 const grid = computed<ShellGridLayout>(() => ({ ...props.state.layout.grid, ...sizes.value }));
 const areas = computed(() => gridAreas(grid.value));
 const area = (pane: GridPane): GridSlot => slotOf(grid.value, pane);
@@ -57,10 +64,11 @@ const bottomHeight = computed(() => slots.value.bottomHeight);
 const sideMax = computed(() => slots.value.sideMax);
 const bottomMax = computed(() => slots.value.bottomMax);
 
-// Reference motion (gridTrans): the tracks glide when a pane shows, hides or swaps, and follow the pointer while a sash drags.
+// Reference motion (gridTrans): the tracks glide when a pane shows, hides or swaps, and follow the pointer while a sash drags;
+// a chat switch's layout shows at once.
 const gridStyle = computed(() => ({
   ...gridTemplate(areas.value, GRID_SASH_REM, sideWidth.value, bottomHeight.value),
-  transition: sashDragging.value ? 'none' : 'grid-template-columns .3s var(--ease-out), grid-template-rows .3s var(--ease-out)',
+  transition: sashDragging.value || instant.value ? 'none' : 'grid-template-columns .3s var(--ease-out), grid-template-rows .3s var(--ease-out)',
 }));
 
 // The grid-template transitions running on the grid itself; a transition a pane's own content runs bubbles here too.
@@ -76,15 +84,18 @@ const gliding = computed(() => tracksGliding.value || props.sidebarSliding);
 
 function onSashStart(): void {
   sashDragging.value = true;
+  dragRevision = props.state.layoutRevision;
 }
 
 function onSashResize(key: keyof ShellGridSizes, size: number): void {
-  sizes.value = { ...sizes.value, [key]: size };
+  if (!dragEnded()) sizes.value = { ...sizes.value, [key]: size };
 }
 
 function onSashCommit(): void {
+  const ended = dragEnded();
+  dragRevision = undefined;
   sashDragging.value = false;
-  props.api.reportGridSizes(sizes.value);
+  if (!ended) props.api.reportGridSizes(sizes.value, layoutScope(props.state.selected));
 }
 
 // A pane that changes slot glides from where it was (FLIP, transform only); the chat is a native view main places, so it jumps.
@@ -103,7 +114,7 @@ function settleAfter(animations: readonly Animation[]): void {
 
 watch(() => grid.value.slots, (placed, previous) => {
   if (GRID_SLOTS.every((slot) => placed[slot] === previous[slot])) return;
-  const glide = !prefersReducedMotion();
+  const glide = !prefersReducedMotion() && !instant.value;
   const before = new Map([...paneElements].map(([pane, element]) => [pane, element.getBoundingClientRect()]));
   void nextTick(() => {
     const easing = getComputedStyle(document.documentElement).getPropertyValue('--ease-out').trim() || 'ease-out';
@@ -124,7 +135,7 @@ watch(() => grid.value.slots, (placed, previous) => {
 watch(() => grid.value.maximized, (maximized, previous) => {
   const pane = maximized ?? previous;
   const element = pane === null || pane === 'chat' ? undefined : paneElements.get(pane);
-  if (!element || prefersReducedMotion()) return;
+  if (!element || prefersReducedMotion() || instant.value) return;
   const from = element.getBoundingClientRect();
   void nextTick(() => {
     const to = element.getBoundingClientRect();

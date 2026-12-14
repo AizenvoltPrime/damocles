@@ -95,6 +95,12 @@ export class CiUi {
   githubAttemptsListed = true;
   /** GitLab: an open merge request of the chip's branch from a fork, whose pipeline ran in the fork. */
   forkMergeRequest = false;
+  /** GitLab: the title the project's merge request and issue answer instead of the fixtures'. */
+  title: string | undefined;
+  /** GitLab: the pipeline durations GraphQL read answers errors and no data. */
+  failPipelineDurations = false;
+  /** GitLab: the tool fixture's e2e log instead of E2E_LOG_LINES. */
+  e2eLog: string | undefined;
   private nextId = 9300;
   private nextGithubId = 0;
   private logStart = Date.now();
@@ -129,6 +135,9 @@ export class CiUi {
     this.nextGithubId = 9410;
     this.githubAttemptsListed = true;
     this.forkMergeRequest = false;
+    this.title = undefined;
+    this.failPipelineDurations = false;
+    this.e2eLog = undefined;
     this.logStart = this.now();
     this.frozenAt = undefined;
   }
@@ -366,8 +375,8 @@ function gitlab(ctx: CiContext): boolean {
   }
   const { pipeline, jobs, mergeRequest, issue } = CI_FIXTURES;
   const job = (id: number) => gitlabJob(webUrl, repoPath, id, JOB_NAMES[id]!, JOB_STATUS[id]!);
-  const mr = (number: number, title: string, source: string) => ({ id: 700 + number, iid: number, project_id: 42, title, state: 'opened', draft: false, author: { username: 'alexios-s' }, source_branch: source, target_branch: mergeRequest.targetBranch, description: 'Refresh now runs once per account and persists the rotated token before first use.', web_url: `${webUrl}/${repoPath}/-/merge_requests/${number}`, created_at: CREATED });
-  const issueBody = { id: 812, iid: issue.number, title: issue.title, state: 'opened', author: { username: 'work-alexios' }, labels: ['bug', 'auth'], description: 'Two windows refresh the same token at once and one of them loses.', web_url: `${webUrl}/${repoPath}/-/issues/${issue.number}`, created_at: CREATED };
+  const mr = (number: number, title: string, source: string) => ({ id: 700 + number, iid: number, project_id: 42, title: ui.title ?? title, state: 'opened', draft: false, author: { username: 'alexios-s' }, source_branch: source, target_branch: mergeRequest.targetBranch, description: 'Refresh now runs once per account and persists the rotated token before first use.', web_url: `${webUrl}/${repoPath}/-/merge_requests/${number}`, created_at: CREATED });
+  const issueBody = { id: 812, iid: issue.number, title: ui.title ?? issue.title, state: 'opened', author: { username: 'work-alexios' }, labels: ['bug', 'auth'], description: 'Two windows refresh the same token at once and one of them loses.', web_url: `${webUrl}/${repoPath}/-/issues/${issue.number}`, created_at: CREATED };
   const notes = [
     { id: 1, body: 'added 1 commit', system: true, author: { username: 'alexios-s' }, created_at: CREATED },
     { id: 2, body: 'Looks good once the e2e job passes.', system: false, author: { username: 'work-alexios' }, created_at: CREATED },
@@ -432,7 +441,7 @@ function gitlab(ctx: CiContext): boolean {
       return true;
     }
     if (trace && JOB_NAMES[Number(trace[1])] !== undefined) {
-      reply(ctx, JOB_NAMES[Number(trace[1])] === 'e2e' ? E2E_LOG_LINES.join('\n') : 'unit ok\n', 'text/plain');
+      reply(ctx, JOB_NAMES[Number(trace[1])] === 'e2e' ? ui.e2eLog ?? E2E_LOG_LINES.join('\n') : 'unit ok\n', 'text/plain');
       return true;
     }
     if (rest === `/merge_requests/${mergeRequest.number}`) {
@@ -631,8 +640,8 @@ function github(ctx: CiContext): boolean {
   const issueBody = { id: 8120, number: issue.number, title: issue.title, state: 'open', user: { login: 'astef-admin' }, labels: [{ name: 'bug' }, { name: 'auth' }], body: 'Two windows refresh the same token at once and one of them loses.', html_url: `${webUrl}/${repoPath}/issues/${issue.number}`, created_at: CREATED };
   const comments = [{ id: 2, body: 'Looks good once the e2e job passes.', user: { login: 'astef-admin' }, created_at: CREATED }];
   const toolRuns: Record<string, unknown>[] = [
-    { id: pipeline.id, run_number: 312, run_attempt: 1, name: 'CI', display_title: 'Refresh tokens one at a time', status: 'completed', conclusion: 'failure', head_branch: CI_FIXTURES.branch, head_sha: SHA, created_at: CREATED, html_url: `${webUrl}/${repoPath}/actions/runs/${pipeline.id}`, ...githubRunFields(repoPath, WORKFLOWS.ci, 'push', 7312) },
-    { id: pipeline.previous, run_number: 311, run_attempt: 1, name: 'CI', status: 'completed', conclusion: 'success', head_branch: CI_FIXTURES.branch, head_sha: SHA, created_at: CREATED, html_url: `${webUrl}/${repoPath}/actions/runs/${pipeline.previous}`, ...githubRunFields(repoPath, WORKFLOWS.ci, 'push', 7311) },
+    { id: pipeline.id, run_number: 312, run_attempt: 1, name: 'CI', display_title: 'Refresh tokens one at a time', status: 'completed', conclusion: 'failure', head_branch: CI_FIXTURES.branch, head_sha: SHA, created_at: CREATED, run_started_at: '2026-05-04T09:12:05Z', updated_at: '2026-05-04T09:24:39Z', html_url: `${webUrl}/${repoPath}/actions/runs/${pipeline.id}`, ...githubRunFields(repoPath, WORKFLOWS.ci, 'push', 7312) },
+    { id: pipeline.previous, run_number: 311, run_attempt: 1, name: 'CI', status: 'completed', conclusion: 'success', head_branch: CI_FIXTURES.branch, head_sha: SHA, created_at: CREATED, run_started_at: '2026-05-04T09:12:05Z', updated_at: '2026-05-04T09:17:06Z', html_url: `${webUrl}/${repoPath}/actions/runs/${pipeline.previous}`, ...githubRunFields(repoPath, WORKFLOWS.ci, 'push', 7311) },
   ];
   const allRuns = (): Record<string, unknown>[] => [uiGithubRun(ctx, repoPath), ...otherGithubRuns(ctx, repoPath), ...toolRuns];
   const listJobs = (items: readonly Record<string, unknown>[]): void => {
@@ -767,6 +776,21 @@ function github(ctx: CiContext): boolean {
     return true;
   }
   return false;
+}
+
+/** GitLab: the tool pipelines' durations by iid, as GraphQL project.pipelines(ref, first) lists them; the chip's pipeline runs and has none. */
+export const GITLAB_PIPELINE_DURATIONS: Readonly<Record<number, number>> = { 312: 754, 311: 301 };
+
+/** GitLab GraphQL's pipeline durations the agent tools read, of the pipelines the REST list holds, newest first. */
+export function answerGitlabPipelineDurations(variables: Record<string, unknown>, ui: CiUi): unknown {
+  if (ui.failPipelineDurations) return { data: null, errors: [{ message: 'Field \'pipelines\' is not available' }] };
+  const ref = typeof variables['ref'] === 'string' ? variables['ref'] : undefined;
+  const all = [
+    { iid: String(CI_UI_FIXTURES.pipeline.number), duration: null, ref: ui.branch },
+    ...Object.entries(GITLAB_PIPELINE_DURATIONS).reverse().map(([iid, duration]) => ({ iid, duration, ref: CI_FIXTURES.branch })),
+  ];
+  const nodes = all.filter((node) => ref === undefined || node.ref === ref).slice(0, Number(variables['first'] ?? 0)).map(({ iid, duration }) => ({ iid, duration }));
+  return { data: { project: { pipelines: { nodes } } } };
 }
 
 /**

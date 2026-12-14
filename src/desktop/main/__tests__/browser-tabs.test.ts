@@ -33,6 +33,8 @@ let served: (chatPanelId: string) => ServedMapping[];
 // each restore main asked core for, which the test settles with the indexes core could not try
 let pageRestores: Array<{ readonly chat: DesktopPanel; readonly pages: PersistedPages; settle(deferred?: readonly number[]): Promise<void>; fail(err: Error): Promise<void> }>;
 let restoreFailures: unknown[];
+// whether the selected chat's saved layout decided the editor pane, as index.ts's chatSelected tells the swap
+let layoutDecided: boolean;
 
 // The editor pane as far as the browser tabs see it: one active tab, a file tab to fall back to, and the shell's focus requests.
 function fakeEditor(): BrowserTabsEditor & { active: string | null; focused: string[]; shown: number; republished: number; tabs: BrowserTabs | undefined; activateFile(): void; set(tabId: string | null): void } {
@@ -43,8 +45,8 @@ function fakeEditor(): BrowserTabsEditor & { active: string | null; focused: str
     republished: 0,
     tabs: undefined as BrowserTabs | undefined,
     activeTabId: () => editor.active,
-    activateBrowserTab: (tabId: string) => {
-      editor.shown++;
+    activateBrowserTab: (tabId: string, { showPane }: { readonly showPane: boolean }) => {
+      if (showPane) editor.shown++;
       editor.set(tabId);
     },
     leaveBrowserTab: () => editor.set(FILE_TAB),
@@ -69,7 +71,10 @@ function setup(width = 1200) {
   const editor = fakeEditor();
   // The browser tabs and the views each need the other, as index.ts wires them.
   const owner: { views?: PanelViews } = {};
+  // every chat and page created, for the view holding keyboard focus
+  const created: DesktopPanel[] = [];
   const tabs = new BrowserTabs({
+    focusedContents: () => created.find((panel) => contentsOf(panel).focused)?.webContents,
     editor,
     window: window as never,
     setPages: (chatPanelId, pages) => states.setPages(chatPanelId, pages),
@@ -132,6 +137,7 @@ function setup(width = 1200) {
     onHostAction: () => undefined,
     connectHost: async () => ({ ok: true }),
     onAllowYolo: async () => false,
+    openForgePage: async () => 'opened',
     connection: () => undefined,
     onQueueAction: () => undefined,
     onArtifactImport: () => undefined,
@@ -142,7 +148,17 @@ function setup(width = 1200) {
     takeCoreMessage: (_panel, _type, json) => json,
     openRemoteLink: () => undefined,
     states,
-    pages: tabs,
+    pages: {
+      pageAdded: (added) => {
+        created.push(added);
+        tabs.pageAdded(added);
+      },
+      pageRemoved: (removed) => tabs.pageRemoved(removed),
+      pageChanged: (changed) => tabs.pageChanged(changed),
+      pageRevealed: (revealed) => tabs.pageRevealed(revealed),
+      chatSelected: (selected) => tabs.chatSelected(selected, { layoutDecided }),
+      chatClosed: (closed) => tabs.chatClosed(closed),
+    },
     log: () => undefined,
     onChange: () => undefined,
     onRestack: () => undefined,
@@ -158,9 +174,10 @@ function setup(width = 1200) {
   }, (p) => p);
   owner.views = views;
   const chat = (): DesktopPanel => {
-    const created = views.create({ options: CHAT });
-    views.show(created.panelId, { focus: true });
-    return created;
+    const opened = views.create({ options: CHAT });
+    created.push(opened);
+    views.show(opened.panelId, { focus: true });
+    return opened;
   };
   // restoreId: the saved id core echoes on a page its restore reopened
   const page = (owner: DesktopPanel, url?: string, restoreId?: string): DesktopPanel => {
@@ -168,7 +185,7 @@ function setup(width = 1200) {
     if (url !== undefined) created.postJson('urlChanged', JSON.stringify({ type: 'urlChanged', url }));
     return created;
   };
-  return { tabs, views, editor, chat, page, select: (target: DesktopPanel) => views.show(target.panelId, { focus: false }) };
+  return { tabs, views, editor, window, chat, page, select: (target: DesktopPanel) => views.show(target.panelId, { focus: false }) };
 }
 
 const ids = (tabs: BrowserTabs): string[] => tabs.tabs().map((tab) => tab.id);
@@ -188,6 +205,7 @@ beforeEach(() => {
   served = () => [];
   pageRestores = [];
   restoreFailures = [];
+  layoutDecided = false;
 });
 
 // A launch's restore of a chat's saved pages, as index.ts runs it: the last restore asked is the one to settle.
@@ -575,6 +593,26 @@ describe('the swap on selection (D14)', () => {
     expect(aPage.visible).toBe(false);
   });
 
+  it('a switch whose layout decided activates the chat\'s page without showing the pane', () => {
+    const { tabs, editor, chat, page, select } = setup();
+    tabs.setBounds(AREA);
+    const a = chat();
+    const aPage = page(a, 'https://a.example/');
+    const b = chat();
+    expect(editor.active).toBe(FILE_TAB);
+    const shown = editor.shown;
+    layoutDecided = true;
+    select(a);
+    expect(editor.active).toBe(aPage.panelId);
+    expect(editor.shown).toBe(shown);
+    // with no saved layout, the page shows the pane as before
+    layoutDecided = false;
+    select(b);
+    select(a);
+    expect(editor.active).toBe(aPage.panelId);
+    expect(editor.shown).toBe(shown + 1);
+  });
+
   it('leaves a chat that was left on a file tab on its file tab, and reveals a background chat\'s page for its next selection', () => {
     const { tabs, editor, chat, page, select } = setup();
     tabs.setBounds(AREA);
@@ -753,6 +791,127 @@ describe('focus', () => {
     browserEnabled = false;
     await tabs.newPage();
     expect(newPages).toEqual([a]);
+  });
+});
+
+describe('popups', () => {
+  const popup = (views: PanelViews, owner: DesktopPanel, opener: DesktopPanel): DesktopPanel =>
+    views.create({ options: { kind: 'browser', title: 'popup', localResourceRoots: [], owner, opener } });
+
+  it('a popup\'s tab opens right after its opener\'s and the popups that opener opened before it', () => {
+    const { tabs, views, chat, page } = setup();
+    const a = chat();
+    const first = page(a, 'https://1.example/');
+    const second = page(a, 'https://2.example/');
+    const opened = popup(views, a, first);
+    expect(ids(tabs)).toEqual([first.panelId, opened.panelId, second.panelId]);
+    expect(opened.opener).toBe(first);
+    const next = popup(views, a, first);
+    expect(ids(tabs)).toEqual([first.panelId, opened.panelId, next.panelId, second.panelId]);
+  });
+
+  it('a popup takes focus only when its opener\'s view had it', () => {
+    const { tabs, views, editor, chat, page } = setup();
+    tabs.setBounds(AREA);
+    const a = chat();
+    const opener = page(a, 'https://1.example/');
+    const byAgent = popup(views, a, opener);
+    contentsOf(byAgent).emit('dom-ready');
+    expect(editor.active).toBe(byAgent.panelId);
+    expect(contentsOf(byAgent).focus).not.toHaveBeenCalled();
+    // the user clicks in the opener's page, which shows again
+    editor.set(opener.panelId);
+    contentsOf(opener).focused = true;
+    const byUser = popup(views, a, opener);
+    expect(editor.active).toBe(byUser.panelId);
+    // a view's focus holds only once its page is up
+    expect(contentsOf(byUser).focus).not.toHaveBeenCalled();
+    contentsOf(byUser).emit('dom-ready');
+    expect(contentsOf(byUser).focus).toHaveBeenCalledOnce();
+    // hiding the focused opener moves no focus away, which would land after the popup's
+    expect(focusAway).toBe(0);
+
+    // Electron's hidden opener can lose focus to no view at all, which still leaves it to the popup
+    editor.set(opener.panelId);
+    contentsOf(byUser).focused = false;
+    contentsOf(opener).focused = true;
+    const unfocused = popup(views, a, opener);
+    contentsOf(opener).focused = false;
+    contentsOf(unfocused).emit('dom-ready');
+    expect(contentsOf(unfocused).focus).toHaveBeenCalledOnce();
+  });
+
+  it('a popup whose page comes up after another view took focus, the window left or it stopped showing, takes no focus', () => {
+    const { tabs, views, editor, window, chat, page } = setup();
+    tabs.setBounds(AREA);
+    const a = chat();
+    const opener = page(a, 'https://1.example/');
+    const other = page(a, 'https://2.example/');
+    editor.set(opener.panelId);
+    contentsOf(opener).focused = true;
+    // the user moves to the chat's composer before the popup's page is up
+    const left = popup(views, a, opener);
+    contentsOf(opener).focused = false;
+    contentsOf(a).focused = true;
+    contentsOf(left).emit('dom-ready');
+    expect(contentsOf(left).focus).not.toHaveBeenCalled();
+    expect(focusAway).toBe(0);
+    contentsOf(a).focused = false;
+
+    // the user leaves the window before the popup's page is up
+    editor.set(opener.panelId);
+    contentsOf(opener).focused = true;
+    const away = popup(views, a, opener);
+    window.isFocused = () => false;
+    contentsOf(away).emit('dom-ready');
+    window.isFocused = () => true;
+    expect(contentsOf(away).focus).not.toHaveBeenCalled();
+    expect(focusAway).toBe(0);
+
+    // another tab shows before the popup's page is up: the hidden opener keeps focus, so it moves away
+    editor.set(opener.panelId);
+    contentsOf(opener).focused = true;
+    const hidden = popup(views, a, opener);
+    editor.set(other.panelId);
+    contentsOf(hidden).emit('dom-ready');
+    expect(contentsOf(hidden).focus).not.toHaveBeenCalled();
+    expect(focusAway).toBe(1);
+
+    // the opener's own tab shows again: it keeps the focus it holds
+    editor.set(opener.panelId);
+    contentsOf(opener).focused = true;
+    const back = popup(views, a, opener);
+    editor.set(opener.panelId);
+    contentsOf(back).emit('dom-ready');
+    expect(contentsOf(back).focus).not.toHaveBeenCalled();
+    expect(focusAway).toBe(1);
+  });
+
+  it('closing a popup that did not have focus makes its opener active without focusing it', () => {
+    const { tabs, views, editor, chat, page } = setup();
+    tabs.setBounds(AREA);
+    const a = chat();
+    const opener = page(a, 'https://1.example/');
+    page(a, 'https://2.example/');
+    const opened = popup(views, a, opener);
+    opened.close();
+    expect(editor.active).toBe(opener.panelId);
+    expect(contentsOf(opener).focus).not.toHaveBeenCalled();
+    expect(focusAway).toBe(0);
+  });
+
+  it('closing a popup returns to its opener, with focus when the popup had it', () => {
+    const { tabs, views, editor, chat, page } = setup();
+    tabs.setBounds(AREA);
+    const a = chat();
+    const opener = page(a, 'https://1.example/');
+    page(a, 'https://2.example/');
+    const opened = popup(views, a, opener);
+    contentsOf(opened).focused = true;
+    opened.close();
+    expect(editor.active).toBe(opener.panelId);
+    expect(contentsOf(opener).focus).toHaveBeenCalledOnce();
+    expect(focusAway).toBe(0);
   });
 });
 

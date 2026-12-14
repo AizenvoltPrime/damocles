@@ -383,6 +383,7 @@ function fakePage(url = 'http://fixture.test/'): { obj: Record<string, unknown>;
     on: (event: string, handler: Handler) => { handlers.set(event, handler); },
     url: () => url,
     opener: async () => null,
+    isClosed: () => false,
     close: async () => {},
   };
   return { obj, handlers };
@@ -656,6 +657,141 @@ describe('the page bridge is bounded and validated HOST-side', () => {
     // POSITIVE CONTROL: the binding is live and a well-formed payload still lands.
     send({ kind: 'title', value: 'good' });
     expect(titles).toEqual(['good']);
+  });
+});
+
+describe('every tracked page gets the isolated bridge in each main-frame document', () => {
+  type Listener = (arg: unknown) => void;
+  interface ObservedPage {
+    evaluations: Array<{ fn: unknown; isolatedContext: unknown }>;
+    emit(event: string, arg: unknown): void;
+    on(event: string, fn: Listener): void;
+    evaluate(fn: unknown, arg?: unknown, isolatedContext?: unknown): Promise<void>;
+    isClosed(): boolean;
+    mainFrame(): object;
+    childFrame: object;
+  }
+
+  function observedPage(): ObservedPage {
+    const listeners = new Map<string, Listener[]>();
+    const main = {};
+    const evaluations: ObservedPage['evaluations'] = [];
+    return {
+      evaluations,
+      childFrame: {},
+      mainFrame: () => main,
+      emit: (event, arg) => { for (const fn of listeners.get(event) ?? []) fn(arg); },
+      on: (event, fn) => { listeners.set(event, [...(listeners.get(event) ?? []), fn]); },
+      // Patchright's third parameter: true (its default) is the isolated world, false the main world.
+      evaluate: async (fn, _arg, isolatedContext = true) => { evaluations.push({ fn, isolatedContext }); },
+      isClosed: () => false,
+    };
+  }
+
+  async function observe(): Promise<{ openPage: (page: ObservedPage) => void }> {
+    let onPage: Listener = () => {};
+    const context = {
+      exposeBinding: async () => {},
+      addInitScript: async () => {},
+      pages: () => [],
+      on: (event: string, fn: Listener) => { if (event === 'page') onPage = fn; },
+    };
+    const { installContextObservers } = await import('../index');
+    await installContextObservers(context as never, { onCursor: () => {}, onTitle: () => {}, onConsole: () => {} });
+    return { openPage: (page) => onPage(page) };
+  }
+
+  it('installs the bridge in the isolated world only, again on a main-frame navigation and not on a subframe one', async () => {
+    const { openPage } = await observe();
+    const page = observedPage();
+    openPage(page);
+    expect(page.evaluations).toHaveLength(1);
+
+    page.emit('framenavigated', page.childFrame);
+    expect(page.evaluations).toHaveLength(1);
+    page.emit('framenavigated', page.mainFrame());
+    expect(page.evaluations.map((e) => e.isolatedContext)).toEqual([true, true]);
+  });
+
+  it('tracks a popup that surfaces only through its opener\'s popup event, and a popup that arrives through both events once', async () => {
+    const { openPage } = await observe();
+    const opener = observedPage();
+    openPage(opener);
+
+    const onlyPopup = observedPage();
+    opener.emit('popup', onlyPopup);
+    expect(onlyPopup.evaluations).toHaveLength(1);
+
+    const both = observedPage();
+    openPage(both);
+    opener.emit('popup', both);
+    expect(both.evaluations).toHaveLength(1);
+    // One framenavigated listener, so one navigation installs once.
+    both.emit('framenavigated', both.mainFrame());
+    expect(both.evaluations).toHaveLength(2);
+  });
+});
+
+describe('bridge reports from a page that is still registering', () => {
+  function bindingHandler(service: BrowserService, name: 'onTitleBinding' | 'onCursorBinding'): (page: unknown, value: string) => void {
+    return ((service as unknown as Record<string, (p: unknown, v: string) => void>)[name]!).bind(service);
+  }
+
+  it('applies the title and cursor a page reported before its registration ended, the latest of each', async () => {
+    const { service } = await makeServiceWithPage();
+    const { obj: popup } = fakePage('http://popup.test/');
+    const onTitle = bindingHandler(service, 'onTitleBinding');
+    const onCursor = bindingHandler(service, 'onCursorBinding');
+
+    onTitle(popup, 'first');
+    onTitle(popup, 'signin popup');
+    onCursor(popup, 'pointer');
+    await priv(service).registerPage(popup, SCOPE);
+
+    const entry = priv(service).pages.get(popup) as unknown as { lastTitle: string | null; lastCursor: string | null };
+    expect(entry.lastTitle).toBe('signin popup');
+    expect(entry.lastCursor).toBe('pointer');
+  });
+
+  it('records the newest console batches a page sent before its registration ended, in order', async () => {
+    const { service } = await makeServiceWithPage();
+    const { obj: popup } = fakePage('http://popup.test/');
+    const onConsole = consoleBindingHandler(service);
+
+    for (let i = 0; i < 10; i++) onConsole(popup, JSON.stringify([{ level: 'log', text: `early-${i}` }]));
+    await priv(service).registerPage(popup, SCOPE);
+    onConsole(popup, JSON.stringify([{ level: 'log', text: 'after' }]));
+
+    const texts = priv(service).pages.get(popup)!.consoleCollector.getMessages().map((m) => m.text);
+    expect(texts).toEqual(['early-2', 'early-3', 'early-4', 'early-5', 'early-6', 'early-7', 'early-8', 'early-9', 'after']);
+  });
+
+  it('drops what a page held when its registration ends without an entry or rejects, and holds nothing for a closed page', async () => {
+    const { service } = await makeServiceWithPage();
+    const early = (service as unknown as { earlyBridgeReports: WeakMap<object, unknown> }).earlyBridgeReports;
+    const onTitle = bindingHandler(service, 'onTitleBinding');
+
+    const unowned = fakePage('http://popup.test/').obj;
+    onTitle(unowned, 'held');
+    expect(await priv(service).registerPage(unowned)).toBeNull();
+    expect(early.has(unowned)).toBe(false);
+
+    const failing = fakePage('http://popup.test/').obj;
+    onTitle(failing, 'held');
+    (service as unknown as { userAgentCheck: Promise<string> }).userAgentCheck = Promise.reject(new Error('probe failed'));
+    await expect(priv(service).registerPage(failing, SCOPE)).rejects.toThrow('probe failed');
+    expect(early.has(failing)).toBe(false);
+
+    const closed = { ...fakePage('http://popup.test/').obj, isClosed: () => true };
+    onTitle(closed, 'late');
+    consoleBindingHandler(service)(closed, JSON.stringify([{ level: 'log', text: 'late' }]));
+    expect(early.has(closed)).toBe(false);
+  });
+
+  it('a registered page\'s reports land at once', async () => {
+    const { service, page } = await makeServiceWithPage();
+    bindingHandler(service, 'onTitleBinding')(page, 'live');
+    expect((priv(service).pages.get(page) as unknown as { lastTitle: string | null }).lastTitle).toBe('live');
   });
 });
 

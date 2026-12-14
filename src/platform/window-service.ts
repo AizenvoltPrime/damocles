@@ -65,6 +65,8 @@ export interface PanelOptions {
   readonly owner?: PanelHost;
   // A browser page a restore reopened: the saved id the restore named for it, which the host keys the page's tab by.
   readonly restoreId?: string;
+  // The browser page that opened this one; a host that orders page tabs places this one after its opener's.
+  readonly opener?: PanelHost;
   // A design chat's parent chat, which a host listing chats nests it under; a host without a chat list ignores it.
   readonly parent?: PanelHost;
 }

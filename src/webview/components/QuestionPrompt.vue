@@ -198,18 +198,25 @@ function handleCustomInputClick() {
 }
 
 function handleCustomInputKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
-    handleCustomInputSave();
+    if (!event.repeat) handleCustomInputSave();
   } else if (event.key === 'Escape') {
     handleCustomInputBack();
   }
 }
 
+// The list advances on Enter, so a held key would answer the next question's list as it takes focus.
+function ignoreRepeatedEnter(event: KeyboardEvent) {
+  if (!event.repeat) return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 function handleCustomInputSave() {
   if (!currentQuestion.value) return;
-  store.setCustomInput(currentQuestion.value.question, customInputValue.value, isMultiSelect.value);
-  store.exitCustomInputMode();
+  store.saveCustomReply(currentQuestion.value.question, customInputValue.value, isMultiSelect.value);
 }
 
 function handleCustomInputBack() {
@@ -408,6 +415,7 @@ watch(() => store.currentTabIndex, () => {
             @pointerleave="setPointerOption(null)"
             @focusin="handleOptionFocus"
             @focusout="handleOptionBlur"
+            @keydown.enter.capture="ignoreRepeatedEnter"
           >
             <!-- Keyed by question, so each question's options mount and take focus as dock prompt options do. -->
             <ListboxRoot

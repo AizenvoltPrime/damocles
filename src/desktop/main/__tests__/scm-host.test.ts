@@ -8,6 +8,7 @@ import type { Change, Repository, RepositoryStatus } from '../../../core/scm/rep
 import { SCM_SETTING_KEYS } from '../../../core/scm/settings-keys';
 import { GitError } from '../../../core/scm/errors';
 import type { Artifacts, CommitPairDiff } from '../../../core/scm/artifacts';
+import type { StashApplyOutcome } from '../../../core/scm/stash';
 import { HISTORY_PAGE, MAX_DETAIL_FILES, MAX_HISTORY_TIPS } from '../../../core/scm/history';
 import { MAX_OVERLAY_LABEL_LENGTH, MAX_QUICK_PICK_ITEMS } from '../../preload/overlay-channels';
 import { MAX_SCM_COMMIT_FILES, MAX_SCM_HISTORY_TIPS, MAX_SCM_ID_LENGTH, SCM_HISTORY_PAGE, type ScmArtifactsChanged, type ScmChangesTab, type ScmSetInput, type ScmShellCommand, type ScmView } from '../../preload/scm-channels';
@@ -184,7 +185,7 @@ function setup(overrides: SetupOptions = {}) {
     remoteTags: vi.fn(async () => [{ name: 'v1', commit: HASH_A }]),
     integrate: vi.fn(async () => 'ok'),
     stash: vi.fn(async () => 'ok'),
-    stashApply: vi.fn(async () => 'ok'),
+    stashApply: vi.fn(async (): Promise<StashApplyOutcome> => ({ kind: 'ok' })),
     stashDrop: vi.fn(async () => 'ok'),
     stashClear: vi.fn(async () => undefined),
     diffStash: vi.fn(async () => PAIR),
@@ -1515,17 +1516,79 @@ describe('source control host: branches, stash, tags and worktrees', () => {
   it('applies the latest stash, pops a picked one by its commit, and drops a row\'s stash after the question, closing its tab', async () => {
     const { host, service, pickRequests, questions, editorPane } = setup({ artifacts, picks: ['1'], answers: [0] });
     await host.run({ op: 'stashApply', repoId: 'repo-1', pop: false, target: 'latest' });
-    expect(service.stashApply).toHaveBeenLastCalledWith('repo-1', { index: 0, hash: HASH_B }, false);
+    expect(service.stashApply).toHaveBeenLastCalledWith('repo-1', { index: 0, hash: HASH_B }, false, 'index');
     await host.run({ op: 'stashApply', repoId: 'repo-1', pop: true, target: 'pick' });
     expect(pickRequests[0]).toMatchObject({ placeholder: 'Pick a stash to pop' });
     expect(pickRequests[0]!.items.map((item) => item.label)).toEqual(['#0: newest', '#1: oldest']);
-    expect(service.stashApply).toHaveBeenLastCalledWith('repo-1', { index: 1, hash: HASH_A }, true);
+    expect(service.stashApply).toHaveBeenLastCalledWith('repo-1', { index: 1, hash: HASH_A }, true, 'index');
     // the row says index 0, but the stash's commit now sits at 1
     await host.run({ op: 'stashDrop', repoId: 'repo-1', target: { index: 0, hash: HASH_A } });
     expect(questions[0]).toMatchObject({ severity: 'danger', message: 'Are you sure you want to drop the stash: oldest?', actions: ['Yes'], cancelLabel: 'Cancel' });
     expect(questions[0]!.defaultAction).toBeUndefined();
     expect(service.stashDrop).toHaveBeenCalledWith('repo-1', { index: 1, hash: HASH_A });
     expect(editorPane.closeChangesTabs).toHaveBeenCalled();
+  });
+
+  it('a stash whose index conflicts asks; Apply as Unstaged applies without popping and keeps its tabs; Cancel runs nothing more', async () => {
+    const indexConflict = (service: ScmServiceClient) => vi.mocked(service.stashApply).mockResolvedValueOnce({ kind: 'indexConflict' });
+    const applied = setup({ artifacts, answers: [0] });
+    indexConflict(applied.service);
+    expect(await applied.host.run({ op: 'stashApply', repoId: 'repo-1', pop: true, target: 'latest' })).toEqual({ ok: true });
+    expect(applied.questions[0]).toMatchObject({
+      severity: 'warning',
+      message: "Git cannot restore the stash's staged changes as staged: they do not apply to the files as they are now.",
+      detail: 'Apply as Unstaged applies the stash without restoring what was staged and keeps the stash.',
+      actions: ['Apply as Unstaged'],
+      cancelLabel: 'Cancel',
+    });
+    expect(applied.questions[0]!.defaultAction).toBeUndefined();
+    expect(vi.mocked(applied.service.stashApply).mock.calls).toEqual([
+      ['repo-1', { index: 0, hash: HASH_B }, true, 'index'],
+      ['repo-1', { index: 0, hash: HASH_B }, false, 'unstaged'],
+    ]);
+    expect(applied.editorPane.closeChangesTabs).not.toHaveBeenCalled();
+
+    const cancelled = setup({ artifacts, answers: [undefined] });
+    indexConflict(cancelled.service);
+    expect(await cancelled.host.run({ op: 'stashApply', repoId: 'repo-1', pop: false, target: 'latest' })).toEqual({ ok: false, reason: 'cancelled' });
+    expect(cancelled.questions[0]!.detail).toBe('Apply as Unstaged applies the stash without restoring what was staged.');
+    expect(cancelled.service.stashApply).toHaveBeenCalledTimes(1);
+  });
+
+  it('a stash with staged changes while other changes are staged asks the same question in its own words and applies unstaged by commit', async () => {
+    const { host, service, questions, editorPane } = setup({ artifacts, answers: [0] });
+    vi.mocked(service.stashApply).mockResolvedValueOnce({ kind: 'indexBusy' });
+    expect(await host.run({ op: 'stashApply', repoId: 'repo-1', pop: true, target: 'latest' })).toEqual({ ok: true });
+    expect(questions[0]).toMatchObject({
+      severity: 'warning',
+      message: "Git cannot restore the stash's staged changes as staged while other changes are staged.",
+      detail: 'Apply as Unstaged applies the stash without restoring what was staged and keeps the stash.',
+      actions: ['Apply as Unstaged'],
+      cancelLabel: 'Cancel',
+    });
+    expect(vi.mocked(service.stashApply).mock.calls).toEqual([
+      ['repo-1', { index: 0, hash: HASH_B }, true, 'index'],
+      ['repo-1', { index: 0, hash: HASH_B }, false, 'unstaged'],
+    ]);
+    expect(editorPane.closeChangesTabs).not.toHaveBeenCalled();
+  });
+
+  it('warns of a conflict, says when git staged everything that applied cleanly, and warns of the unstaged apply\'s own conflict', async () => {
+    const conflict = 'There are merge conflicts while applying the stash. Please resolve them before committing your changes.';
+    const lost = setup({ artifacts });
+    vi.mocked(lost.service.stashApply).mockResolvedValueOnce({ kind: 'conflict', indexLost: true });
+    expect(await lost.host.run({ op: 'stashApply', repoId: 'repo-1', pop: true, target: 'latest' })).toEqual({ ok: true });
+    expect(lost.notices).toEqual([{
+      severity: 'warn',
+      message: "There are merge conflicts while applying the stash. Git could not keep the stash's staged and unstaged changes apart: the changes that applied cleanly are all staged. Check what is staged before you commit.",
+      actions: [],
+    }]);
+    expect(lost.editorPane.closeChangesTabs).not.toHaveBeenCalled();
+
+    const fallback = setup({ artifacts, answers: [0] });
+    vi.mocked(fallback.service.stashApply).mockResolvedValueOnce({ kind: 'indexConflict' }).mockResolvedValueOnce({ kind: 'conflict', indexLost: false });
+    expect(await fallback.host.run({ op: 'stashApply', repoId: 'repo-1', pop: true, target: 'latest' })).toEqual({ ok: true });
+    expect(fallback.notices).toEqual([{ severity: 'warn', message: conflict, actions: [] }]);
   });
 
   it('drops all stashes only after the danger question, and says so when there are none', async () => {
@@ -1898,7 +1961,7 @@ describe('source control host: flows after a write, refusals and kept stashes', 
     expect(late.host.deps.worktrees.markRemoved).not.toHaveBeenCalled();
   });
 
-  it('stashes with untracked files before a checkout, and Migrate Changes pops the latest stash after it', async () => {
+  it('stashes with untracked files before a checkout, and Migrate Changes pops the latest stash after it without --index, asking nothing more', async () => {
     const changed: RepositoryStatus = { ...status, groups: { ...status.groups, untracked: [{ path: 'new.ts', status: 'UNTRACKED', letter: 'U', tone: 'untracked', strike: false }] } };
     const stashAndCheckout = setup({ artifacts: { branches, stashes }, checkouts: ['dirty', 'ok'], answers: [0], inputs: [''], current: changed });
     expect(await stashAndCheckout.host.run({ op: 'checkout', repoId: 'repo-1', detached: false, ref: 'refs/heads/feat' })).toEqual({ ok: true });
@@ -1907,7 +1970,8 @@ describe('source control host: flows after a write, refusals and kept stashes', 
     expect(stashAndCheckout.service.stashApply).not.toHaveBeenCalled();
     const migrate = setup({ artifacts: { branches, stashes }, checkouts: ['dirty', 'ok'], answers: [1], inputs: [''], current: changed });
     expect(await migrate.host.run({ op: 'checkout', repoId: 'repo-1', detached: false, ref: 'refs/heads/feat' })).toEqual({ ok: true });
-    expect(migrate.service.stashApply).toHaveBeenCalledWith('repo-1', { index: 0, hash: HASH_B }, true);
+    expect(migrate.service.stashApply).toHaveBeenCalledWith('repo-1', { index: 0, hash: HASH_B }, true, 'unstaged');
+    expect(migrate.questions).toHaveLength(1);
     // a dismissed stash message checks nothing out
     const dismissed = setup({ artifacts: { branches, stashes }, checkouts: ['dirty'], answers: [0], inputs: [undefined], current: changed });
     expect(await dismissed.host.run({ op: 'checkout', repoId: 'repo-1', detached: false, ref: 'refs/heads/feat' })).toEqual({ ok: false, reason: 'cancelled' });

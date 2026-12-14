@@ -24,6 +24,7 @@ function fakePage(url = 'about:blank'): { obj: Record<string, unknown>; handlers
     on: (event: string, handler: Handler) => { handlers.set(event, handler); },
     url: () => url,
     opener: async () => null,
+    isClosed: () => false,
     close: async () => {},
   };
   return { obj, handlers };

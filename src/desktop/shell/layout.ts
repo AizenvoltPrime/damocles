@@ -1,5 +1,5 @@
 import { spacedRemPx } from '@/composables/useRemPx';
-import { MAX_PANE_SIZE, MIN_PANE_SIZE } from '../preload/shell-channels';
+import { MAX_PANE_SIZE, MIN_PANE_SIZE, type ShellLayoutScope, type ShellState } from '../preload/shell-channels';
 
 // rem of a grid sash track; the reference's 5px at the default font.
 export const GRID_SASH_REM = 0.3125;
@@ -35,4 +35,9 @@ export function storedMinimum(px: number): number {
 export function paneBounds(): { readonly min: number; readonly max: number } {
   const min = storedMinimum(MIN_PANE_SIZE);
   return { min, max: Math.max(min, Math.min(MAX_PANE_SIZE, atRootScale(MAX_PANE_SIZE))) };
+}
+
+/** The chat a layout report is made under; null while no chat is selected. Read when the report is made, never later. */
+export function layoutScope(selected: ShellState['selected']): ShellLayoutScope | null {
+  return selected.projectKey && selected.chatId ? { projectKey: selected.projectKey, chatId: selected.chatId } : null;
 }

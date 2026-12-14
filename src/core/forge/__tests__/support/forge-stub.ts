@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { gunzipSync } from 'node:zlib';
 import picomatch from 'picomatch';
-import { answerCi, answerGithubLog, answerGithubToolsGraphql, CiUi, type StubWrite } from './forge-stub-ci';
+import { answerCi, answerGithubLog, answerGithubToolsGraphql, answerGitlabPipelineDurations, CiUi, type StubWrite } from './forge-stub-ci';
 import { answerGithubHistoryGraphql, answerHistory, answerSpecialPicture, HistoryUi, startPictures, STUB_PNG, type StubPictures } from './forge-stub-history';
 
 // A GitHub and GitLab stand-in for the forge tests and the desktop e2e specs (re-exported by e2e/desktop/support/forge-stub.ts):
@@ -821,6 +821,10 @@ async function startServer(spec: StubServerSpec, options: ForgeStubOptions, logS
     const info = liveTokenInfo(bearerOf(request));
     if (!info) return json(response, 401, { message: '401 Unauthorized' });
     const parsed = JSON.parse(body || '{}') as { query?: string; variables?: { search?: string | null; first?: number; membership?: boolean; searchNamespaces?: boolean; fullPath?: string } };
+    if (parsed.query?.includes('DamoclesPipelineDurations')) {
+      server.graphqlVariables.push({ ...parsed.variables });
+      return json(response, 200, answerGitlabPipelineDurations(parsed.variables ?? {}, server.ci));
+    }
     if (parsed.query?.includes('project(fullPath:')) {
       server.accessChecks.push(parsed.variables?.fullPath ?? '');
       if (server.accessDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, server.accessDelayMs));

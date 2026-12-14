@@ -688,6 +688,32 @@ describe('panels', () => {
     expect(main.window.panels[3]!.options.owner).toBe(mainChat);
   });
 
+  it('PanelCreate carries a page\'s opener by view id', () => {
+    const { main, core } = connect();
+    const chat = core.window.createPanel(CHAT);
+    const opener = core.window.createPanel({ kind: 'browser', title: 'page', localResourceRoots: [], owner: chat });
+    core.window.createPanel({ kind: 'browser', title: 'popup', localResourceRoots: [], owner: chat, opener });
+    core.window.createPanel({ kind: 'browser', title: 'page', localResourceRoots: [], owner: chat });
+    expect(main.window.panels.slice(1).map((panel) => panel.options.opener)).toEqual([undefined, main.window.panels[1], undefined]);
+  });
+
+  it('an opener that closed meanwhile, or that is no panel of this core, is dropped and its popup still opens', () => {
+    const { main, core, coreTransport } = connect();
+    const posted = vi.spyOn(coreTransport, 'post');
+    const chat = core.window.createPanel(CHAT);
+    const closed = core.window.createPanel({ kind: 'browser', title: 'page', localResourceRoots: [], owner: chat });
+    closed.close();
+    core.window.createPanel({ kind: 'browser', title: 'popup', localResourceRoots: [], owner: chat, opener: closed });
+    const foreign = createFakePlatform().window.createPanel({ kind: 'browser', title: 'page', localResourceRoots: [] });
+    core.window.createPanel({ kind: 'browser', title: 'popup', localResourceRoots: [], owner: chat, opener: foreign });
+
+    const creates = posted.mock.calls.map(([message]) => message as { op?: string; payload?: { title?: string } }).filter((message) => message.op === 'create' && message.payload?.title === 'popup');
+    expect(creates.map((message) => 'opener' in message.payload!)).toEqual([true, false]);
+    const popups = main.window.panels.filter((panel) => panel.options.title === 'popup');
+    expect(popups).toHaveLength(2);
+    for (const panel of popups) expect(panel.options).not.toHaveProperty('opener');
+  });
+
   it('a restored browser page carries the saved id its restore named, and any other page none', () => {
     const { main, core } = connect();
     const chat = core.window.createPanel(CHAT);

@@ -170,7 +170,7 @@ describe('artifact views', () => {
     const opened: string[] = [];
     for (let index = 0; index <= MAX_LIVE_PAGE_VIEWS; index++) opened.push((await shown(h, `${CHAT_ID}.page-${index}`)).tabId);
     expect(views(h)).toHaveLength(MAX_LIVE_PAGE_VIEWS);
-    h.deps.editor.activateBrowserTab(opened[0]!);
+    h.deps.editor.activateBrowserTab(opened[0]!, { showPane: true });
     expect(views(h)).toHaveLength(MAX_LIVE_PAGE_VIEWS);
   });
 
@@ -214,6 +214,31 @@ describe('artifact views', () => {
     expect(h.tabs.holdsTabKey(chatTabKey('page', local.panelId, ARTIFACT))).toBeUndefined();
     h.tabs.restore(local, [{ artifactId: ARTIFACT }]);
     expect(h.tabs.orderKey(h.tabs.tabs()[0]!.id)).toBe(key);
+  });
+});
+
+// index.ts's chatSelected tells the swap whether the chat's saved layout decided the editor pane.
+describe('a chat\'s saved layout', () => {
+  it('activates the tab a chat comes back to without showing the pane when its layout decided the pane', async () => {
+    const activate = vi.spyOn(h.deps.editor, 'activateBrowserTab');
+    await shown(h);
+    activate.mockClear();
+    h.tabs.chatSelected(remote);
+    h.tabs.chatSelected(local, undefined, { layoutDecided: true });
+    h.tabs.chatSelected(remote);
+    h.tabs.chatSelected(local, undefined, { layoutDecided: false });
+    expect(activate.mock.calls.map(([, options]) => options)).toEqual([{ showPane: false }, { showPane: true }]);
+  });
+
+  it('activates a reopened chat\'s tab without showing the pane when the layout of its selection decided the pane', async () => {
+    h.tabs.chatSelected(remote);
+    await shown(h, ARTIFACT, remote);
+    h.tabs.chatClosed(remote, 'ssh:box\ntoken-1');
+    const reopened: ArtifactChat = { panelId: 'chat-3', authority: 'ssh:box' };
+    h.tabs.chatSelected(reopened, undefined, { layoutDecided: true });
+    const activate = vi.spyOn(h.deps.editor, 'activateBrowserTab');
+    h.tabs.reopened(reopened, 'ssh:box\ntoken-1');
+    expect(activate.mock.calls).toEqual([[h.tabs.tabs()[0]!.id, { showPane: false }]]);
   });
 });
 
@@ -354,7 +379,7 @@ describe('page states', () => {
     expect(artifactOf(h).status).toBe('stopped');
     expect(views(h)).toHaveLength(0);
     h.deps.editor.leaveBrowserTab();
-    h.deps.editor.activateBrowserTab(tabId);
+    h.deps.editor.activateBrowserTab(tabId, { showPane: true });
     await flush();
     expect(views(h)).toHaveLength(1);
   });

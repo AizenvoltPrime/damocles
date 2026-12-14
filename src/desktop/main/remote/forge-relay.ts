@@ -1,4 +1,5 @@
 // Only bounded, masked text crosses back to a host: docs/invariants.md "Remote daemon and wire", user.forge.
+import { parseForgeToolDetails } from '../../../shared/forge/tool-details';
 import { FORGE_TOOLS_OFF_HERE, MAX_FORGE_TOOL_TEXT_CHARS, type ForgeDescribeAnswer, type ForgeToolAnswer, type ForgeToolRequest, type RelayedForgeRequest } from '../../../shared/forge/tools';
 import { isInsideFolder } from '../../../shared/project-location';
 import { FORGE_READ_TOOLS, FORGE_WRITE_TOOLS } from '../../../shared/tool-names';
@@ -72,9 +73,10 @@ function boundedText(text: string): string {
   return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
 }
 
-/** The answer as it leaves for the host, rebuilt field by field and bounded. */
-function boundedAnswer(answer: ForgeToolAnswer): ForgeToolAnswer {
+/** The answer as it leaves for the host, rebuilt field by field and bounded; details only of the call's own tool. */
+function boundedAnswer(answer: ForgeToolAnswer, tool: string): ForgeToolAnswer {
   const { refusal } = answer;
+  const details = parseForgeToolDetails(answer.details);
   return {
     text: boundedText(answer.text),
     ...(answer.isError === true ? { isError: true as const } : {}),
@@ -88,6 +90,7 @@ function boundedAnswer(answer: ForgeToolAnswer): ForgeToolAnswer {
         ...(refusal.org ? { org: { name: refusal.org.name, kind: refusal.org.kind } } : {}),
       },
     } : {}),
+    ...(details?.tool === tool ? { details } : {}),
   };
 }
 
@@ -95,7 +98,7 @@ export async function relayForgeTool(deps: ForgeRelayDeps, call: RelayedCall, si
   const prepared = await prepare(deps, call);
   if ('answer' in prepared) return prepared.answer;
   deps.log(`[remote] user.forge.tool for ${deps.authority}: ${call.tool}`);
-  return boundedAnswer(await deps.tool({ ...prepared, toolCallId: call.toolCallId }, signal));
+  return boundedAnswer(await deps.tool({ ...prepared, toolCallId: call.toolCallId }, signal), call.tool);
 }
 
 export async function relayForgeDescribe(deps: ForgeRelayDeps, call: RelayedCall & { readonly approval: boolean }, signal: AbortSignal): Promise<ForgeDescribeAnswer> {
@@ -103,7 +106,7 @@ export async function relayForgeDescribe(deps: ForgeRelayDeps, call: RelayedCall
   if ('answer' in prepared) return { ok: false, answer: prepared.answer };
   deps.log(`[remote] user.forge.describe for ${deps.authority}: ${call.tool}`);
   const answer = await deps.describe({ ...prepared, toolCallId: call.toolCallId, approval: call.approval }, signal);
-  if (!answer.ok) return { ok: false, answer: boundedAnswer(answer.answer) };
+  if (!answer.ok) return { ok: false, answer: boundedAnswer(answer.answer, call.tool) };
   const { target } = answer;
   return {
     ok: true,

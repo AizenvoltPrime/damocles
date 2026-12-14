@@ -38,6 +38,7 @@ function fakePage(url = 'about:blank') {
     url: () => url,
     close: vi.fn(async () => {}),
     opener: async () => null,
+    isClosed: () => false,
   };
 }
 

@@ -6,7 +6,7 @@ import { nextTick } from 'vue';
 import QuestionPrompt from '../QuestionPrompt.vue';
 import SlidingIndicator from '../SlidingIndicator.vue';
 import { useQuestionStore } from '@/stores/useQuestionStore';
-import type { QuestionOption } from '@shared/types/permissions';
+import type { Question, QuestionOption } from '@shared/types/permissions';
 import { i18n } from '@/i18n';
 import { CHAT_VIEW_PROVIDE } from '@/__tests__/code-highlighter';
 
@@ -27,10 +27,10 @@ vi.mock('@/utils/perf', () => ({ perfSpan: () => ({ end: () => undefined }), res
 
 const mounted: VueWrapper[] = [];
 
-function questionCard(options: QuestionOption[], multiSelect = false): VueWrapper {
+function questionCard(options: QuestionOption[], multiSelect = false, more: Question[] = []): VueWrapper {
   useQuestionStore().setQuestion({
     toolUseId: 'q-1',
-    questions: [{ question: 'Which layout?', header: 'Layout', multiSelect, options }],
+    questions: [{ question: 'Which layout?', header: 'Layout', multiSelect, options }, ...more],
   });
   const wrapper = mount(QuestionPrompt, { props: { visible: true }, global: { provide: CHAT_VIEW_PROVIDE, plugins: [i18n] }, attachTo: document.body });
   mounted.push(wrapper);
@@ -38,8 +38,8 @@ function questionCard(options: QuestionOption[], multiSelect = false): VueWrappe
 }
 
 // The options list focuses its first option a tick after it mounts.
-async function settledQuestionCard(options: QuestionOption[], multiSelect = false): Promise<VueWrapper> {
-  const wrapper = questionCard(options, multiSelect);
+async function settledQuestionCard(options: QuestionOption[], multiSelect = false, more: Question[] = []): Promise<VueWrapper> {
+  const wrapper = questionCard(options, multiSelect, more);
   await flushPromises();
   return wrapper;
 }
@@ -52,6 +52,13 @@ const rest = async () => {
 const markdown = (content: string) => ({ kind: 'markdown' as const, content });
 const pane = (wrapper: VueWrapper) => wrapper.get('[data-testid="question-option-preview-body"]');
 const optionRows = (wrapper: VueWrapper) => wrapper.findAll('[role="option"]');
+
+function keydown(el: Element, init: KeyboardEventInit & { keyCode?: number }): void {
+  const { keyCode, ...rest } = init;
+  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...rest });
+  if (keyCode !== undefined) Object.defineProperty(event, 'keyCode', { value: keyCode });
+  el.dispatchEvent(event);
+}
 
 beforeEach(() => setActivePinia(createPinia()));
 
@@ -298,6 +305,69 @@ describe('the question card', () => {
       'Which layout?': { previews: { Grid: markdown('grid preview'), List: markdown('list preview') } },
     });
   });
+
+  it('Enter and Save on a custom reply move to the next question in the list', async () => {
+    const size: Question = { question: 'Which size?', header: 'Size', multiSelect: false, options: [{ label: 'S', description: '' }, { label: 'L', description: '' }] };
+    const wrapper = await settledQuestionCard([{ label: 'Grid', description: '' }], false, [size]);
+    const store = useQuestionStore();
+
+    store.enterCustomInputMode();
+    await nextTick();
+    const textarea = wrapper.get('textarea');
+    await textarea.setValue('masonry');
+    await textarea.trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(store.currentTabIndex).toBe(1);
+    expect(store.compiledAnswers['Which layout?']).toBe('masonry');
+    expect(wrapper.text()).toContain('Which size?');
+    expect(wrapper.get('[role="listbox"]').element.contains(document.activeElement)).toBe(true);
+
+    store.enterCustomInputMode();
+    await nextTick();
+    await wrapper.get('textarea').setValue('huge');
+    await wrapper.findAll('button').find((button) => button.text() === i18n.global.t('common.save'))!.trigger('click');
+    expect(store.isOnSubmitTab).toBe(true);
+  });
+
+  // An IME commits its candidate with Enter, as isComposing or, on Windows, only keyCode 229; a held Enter repeats.
+  it.each([
+    ['commits an IME candidate', { isComposing: true }],
+    ['arrives as keyCode 229 with no isComposing', { keyCode: 229 }],
+    ['repeats from a held key', { repeat: true }],
+  ])('keeps a custom reply on its question when Enter %s', async (_case, init: KeyboardEventInit & { keyCode?: number }) => {
+    const size: Question = { question: 'Which size?', header: 'Size', multiSelect: false, options: [{ label: 'S', description: '' }] };
+    const wrapper = await settledQuestionCard([{ label: 'Grid', description: '' }], false, [size]);
+    const store = useQuestionStore();
+    store.enterCustomInputMode();
+    await nextTick();
+    const textarea = wrapper.get('textarea');
+    await textarea.setValue('masonry');
+    keydown(textarea.element, { key: 'Enter', ...init });
+    await flushPromises();
+    expect(store.currentTabIndex).toBe(0);
+    expect(store.isCustomInputMode).toBe(true);
+    expect(store.customInputs.get('Which layout?')).toBeUndefined();
+  });
+
+  it('ignores a repeated Enter in the option list, so a held key does not answer the next question too', async () => {
+    const size: Question = { question: 'Which size?', header: 'Size', multiSelect: false, options: [{ label: 'S', description: '' }] };
+    const wrapper = await settledQuestionCard([{ label: 'Grid', description: '' }], false, [size]);
+    const store = useQuestionStore();
+    const listbox = () => wrapper.get('[role="listbox"]').element as HTMLElement;
+
+    keydown(listbox(), { key: 'Enter', repeat: true });
+    await flushPromises();
+    expect(store.currentTabIndex).toBe(0);
+
+    keydown(listbox(), { key: 'Enter' });
+    await flushPromises();
+    expect(store.currentTabIndex).toBe(1);
+    expect(store.compiledAnswers['Which layout?']).toBe('Grid');
+    keydown(listbox(), { key: 'Enter', repeat: true });
+    await flushPromises();
+    expect(store.currentTabIndex).toBe(1);
+    expect(store.currentSelections.size).toBe(0);
+  });
 });
 
 describe('the question card with design previews', () => {
@@ -337,6 +407,24 @@ describe('the question card with design previews', () => {
 
     await wrapper.get('[data-testid="question-design-other"]').trigger('click');
     expect(useQuestionStore().isCustomInputMode).toBe(true);
+  });
+
+  it('Save on a custom reply from the design grid moves to the next question, while a radio still stays', async () => {
+    const theme: Question = { question: 'Which theme?', header: 'Theme', multiSelect: false, options: OPTIONS };
+    const wrapper = await settledQuestionCard(OPTIONS, false, [theme]);
+    const store = useQuestionStore();
+
+    await wrapper.findAll('[role="radio"]')[1]!.trigger('click');
+    expect(store.currentTabIndex).toBe(0);
+
+    await wrapper.get('[data-testid="question-design-other"]').trigger('click');
+    await wrapper.get('textarea').setValue('a timeline');
+    await wrapper.findAll('button').find((button) => button.text() === i18n.global.t('common.save'))!.trigger('click');
+    await flushPromises();
+
+    expect(store.currentTabIndex).toBe(1);
+    expect(store.compiledAnswers['Which layout?']).toBe('a timeline');
+    expect(wrapper.get('[data-testid="question-design-grid"]').element.contains(document.activeElement)).toBe(true);
   });
 
   it('takes the focus a notification asks for on the tab stop of the radio group', async () => {

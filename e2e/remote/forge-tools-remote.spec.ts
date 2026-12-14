@@ -9,6 +9,7 @@ import { CI_FIXTURES, PLANTED_LOG_TOKEN, secretsIn, startForgeStub, type ForgeSt
 import { writeUserSettings } from '../desktop/support/hermetic';
 import { call, chatRequests, type OpenAIStub } from '../desktop/support/openai-stub';
 import { closeSettingsModal, openSettingsModal } from '../desktop/support/settings';
+import { openedExternally, recordOpenExternal } from '../desktop/support/updates';
 import type { ToolsSnapshot } from '../../src/shared/types/tools';
 import { awaitTurnEnd, chatInput, hostMessages, postFromWebview, promptReady, recordHostMessages } from '../desktop/support/ui';
 import { trustCa } from './support/credentials';
@@ -153,6 +154,21 @@ test('forge tools in a remote chat run through the relay on this computer\'s acc
     expect(log).toContain('[redacted]');
     expect(log).not.toContain(PLANTED_LOG_TOKEN);
     expect(log).not.toContain('Full output:');
+
+    // the merge request card a remote chat shows, from details relayed from this computer's core, and its row opens the page
+    // this computer's core builds
+    await recordOpenExternal(first.app);
+    await turn(tab, openai, 'Which merge requests are open?', call('ForgeMergeRequests', {}));
+    const commented = tab.locator('[data-testid="forge-tool-card"][data-tool="ForgeComment"]');
+    await expect(commented.getByTestId('forge-tool-posted')).toContainText('from prod-1');
+    const card = tab.locator('[data-testid="forge-tool-card"][data-tool="ForgeMergeRequests"]');
+    await expect(card).toBeVisible(CHECKED);
+    await expect(card.locator('[data-part="summary"]')).toHaveText(`open · ${REPO} on ${GITLAB}`);
+    const row = card.getByRole('listitem').getByRole('button', { name: `Open merge request !${MR.number} on ${GITLAB}`, exact: true });
+    await expect(row).toContainText(MR.title);
+    await expect(row).toContainText('by alexios-s');
+    await row.click();
+    await expect.poll(() => openedExternally(first.app)).toEqual([`${stub.gitlab.webUrl}/${REPO}/-/merge_requests/${MR.number}`]);
 
     // no token in the agent's environment on the target
     await agentBash(tab, openai, 'env', 'Show the environment.');

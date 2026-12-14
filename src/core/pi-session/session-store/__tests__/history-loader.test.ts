@@ -6,6 +6,7 @@ import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
 import type { HistoryToolCall } from '@shared/types/content';
 import { HOOK_INPUT_DETAIL_KEY } from '@shared/types/session';
+import { parseForgeToolDetails } from '@shared/forge/tool-details';
 
 // Hermetic fixtures for driving loadPiSessionHistory without the real pi runtime. Agent files are real
 // JSONL under a temp session dir, parsed by pi's own `parseSessionEntries`.
@@ -530,6 +531,23 @@ describe('reconstructMessages — failed model calls', () => {
       const tool = toolOf([userMsg('u1', 'go'), call('rm -rf build'), result, stop]);
       expect(tool).toEqual({ id: 'slow', name: 'Bash', input: { command: 'rm -rf build' }, abandoned: 'stopped' });
     });
+  });
+});
+
+describe('reconstructMessages — forge cards', () => {
+  it("a forge result's details come back as its metadata", () => {
+    const details = {
+      v: 1,
+      target: { serverId: 'gitlab.com', kind: 'gitlab', repoPath: 'grp/app' },
+      tool: 'ForgeMergeRequests',
+      state: 'open',
+      changes: [{ number: 45, title: 'Refresh once', state: 'open', draft: false, author: 'ann' }],
+    };
+    const call = { id: 'a1', type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'mrs', name: 'ForgeMergeRequests', arguments: {} }] } } as unknown as SessionEntry;
+    const result = { id: 'r1', type: 'message', message: { role: 'toolResult', toolCallId: 'mrs', content: [{ type: 'text', text: 'framed' }], details, isError: false, durationMs: 12 } } as unknown as SessionEntry;
+    const tool = reconstructMessages([userMsg('u1', 'list them'), call, result]).messages.flatMap((m) => (m.kind === 'assistant' ? m.tools : []))[0];
+    expect(tool).toMatchObject({ id: 'mrs', name: 'ForgeMergeRequests', result: 'framed', metadata: details });
+    expect(parseForgeToolDetails(tool?.metadata)).toEqual(details);
   });
 });
 

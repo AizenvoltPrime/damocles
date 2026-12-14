@@ -68,6 +68,8 @@ export const ARTIFACT_TOOLS: ReadonlySet<string> = new Set([TOOL_ARTIFACT_SCREEN
 export const FORGE_READ_TOOLS: ReadonlySet<string> = new Set([TOOL_FORGE_PIPELINES, TOOL_FORGE_JOBS, TOOL_FORGE_JOB_LOG, TOOL_FORGE_MERGE_REQUEST, TOOL_FORGE_MERGE_REQUESTS, TOOL_FORGE_ISSUE, TOOL_FORGE_ISSUES]);
 /** The GitHub and GitLab tools that write to the server as the user; the gate classifies them as writes. */
 export const FORGE_WRITE_TOOLS: ReadonlySet<string> = new Set([TOOL_FORGE_JOB_ACTION, TOOL_FORGE_OPEN_MERGE_REQUEST, TOOL_FORGE_COMMENT]);
+/** Every GitHub and GitLab tool. */
+export const FORGE_TOOLS: ReadonlySet<string> = new Set([...FORGE_READ_TOOLS, ...FORGE_WRITE_TOOLS]);
 
 /** The design chat's tools that `DesignToolCard` renders; StartDesign, FinishDesign, PreviewJourney and DesignParity have their own cards. */
 export const DESIGN_CHAT_TOOLS: ReadonlySet<string> = new Set([

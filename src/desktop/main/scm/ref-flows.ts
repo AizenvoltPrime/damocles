@@ -9,7 +9,7 @@ import { gitErrorText, redactUrls, RemoteCancelledError } from '../../../core/sc
 import { isRemoteName, type Remote } from '../../../core/scm/remotes';
 import type { ScmRepository } from './scm-client';
 import { SCM_SETTING_KEYS, type PromptToSaveFilesBeforeStash } from '../../../core/scm/settings-keys';
-import { canStashStaged, type StashScope } from '../../../core/scm/stash';
+import { canStashStaged, type StashApplyMode, type StashScope } from '../../../core/scm/stash';
 import { defaultWorktreePath, worktreeName } from '../../../core/scm/worktrees';
 import { folderKey } from '../../../core/workspace-folders/folder-key';
 import { inputProblem } from '../../../shared/input-validation';
@@ -302,7 +302,8 @@ export class RefFlows {
       return TOLD;
     }
     if (second !== OK) return second;
-    return choice === 1 ? this.stashApply(repoId, true, 'latest') : OK;
+    // without --index, as VS Code pops here: a Cancel of the index question would leave the changes in a stash the user never named
+    return choice === 1 ? this.stashApply(repoId, true, 'latest', 'unstaged') : OK;
   }
 
   // A checkout git refused while another worktree holds the branch offers that worktree, read from the worktree list after
@@ -629,20 +630,46 @@ export class RefFlows {
     );
   }
 
-  // Apply Latest Stash, Apply Stash..., Pop Latest Stash, Pop Stash... and a row's or tab's Apply and Pop.
-  async stashApply(repoId: string, pop: boolean, choice: ScmStashChoice): Promise<ScmRunResult> {
+  // Apply Latest Stash, Apply Stash..., Pop Latest Stash, Pop Stash..., a row's or tab's Apply and Pop, and Migrate Changes' pop.
+  async stashApply(repoId: string, pop: boolean, choice: ScmStashChoice, mode: StashApplyMode): Promise<ScmRunResult> {
     const t = this.t.bind(this);
     const stash = await this.chooseStash(repoId, choice, pop ? t('Pick a stash to pop') : t('Pick a stash to apply'));
     if (stash === undefined) return CANCELLED;
     if (stash === 'told') return TOLD;
-    const outcome = await this.deps.service.stashApply(repoId, { index: stash.index, hash: stash.hash }, pop);
-    if (outcome === 'moved') {
+    const target = { index: stash.index, hash: stash.hash };
+    const outcome = await this.deps.service.stashApply(repoId, target, pop, mode);
+    if (outcome.kind === 'moved') {
       void this.deps.notify.warn(t('The stash is no longer in this repository.'));
       return TOLD;
     }
-    if (outcome === 'conflict') void this.deps.notify.warn(t('There are merge conflicts while applying the stash. Please resolve them before committing your changes.'));
-    if (pop && outcome === 'ok') await this.host.closeStashTabs(repoId, stash.hash);
+    if (outcome.kind === 'indexConflict' || outcome.kind === 'indexBusy') {
+      const answer = await this.deps.ask({
+        severity: 'warning',
+        message: outcome.kind === 'indexBusy'
+          ? t("Git cannot restore the stash's staged changes as staged while other changes are staged.")
+          : t("Git cannot restore the stash's staged changes as staged: they do not apply to the files as they are now."),
+        detail: pop
+          ? t('Apply as Unstaged applies the stash without restoring what was staged and keeps the stash.')
+          : t('Apply as Unstaged applies the stash without restoring what was staged.'),
+        actions: [t('Apply as Unstaged')],
+        cancelLabel: t('Cancel'),
+      });
+      if (answer !== 0) return CANCELLED;
+      // an apply by commit, never a pop, so the stash stays and its tabs stay open
+      const fallback = await this.deps.service.stashApply(repoId, target, false, 'unstaged');
+      if (fallback.kind === 'conflict') this.warnStashConflict(false);
+      return OK;
+    }
+    if (outcome.kind === 'conflict') this.warnStashConflict(outcome.indexLost);
+    if (pop && outcome.kind === 'ok') await this.host.closeStashTabs(repoId, stash.hash);
     return OK;
+  }
+
+  private warnStashConflict(indexLost: boolean): void {
+    const t = this.t.bind(this);
+    void this.deps.notify.warn(indexLost
+      ? t("There are merge conflicts while applying the stash. Git could not keep the stash's staged and unstaged changes apart: the changes that applied cleanly are all staged. Check what is staged before you commit.")
+      : t('There are merge conflicts while applying the stash. Please resolve them before committing your changes.'));
   }
 
   // VS Code's _stashDrop: always confirmed, as a danger question whose Cancel takes focus, since a dropped stash is as hard to

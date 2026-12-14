@@ -1407,6 +1407,14 @@ export class CoreClient implements Disposable {
     return this.request('forge.ci.webUrl', params);
   }
 
+  forgeCiMatchRepository(params: Params<'forge.ci.matchRepository'>): Promise<Result<'forge.ci.matchRepository'>> {
+    return this.request('forge.ci.matchRepository', params);
+  }
+
+  forgeToolPageUrl(params: Params<'forge.tools.pageUrl'>): Promise<Result<'forge.tools.pageUrl'>> {
+    return this.request('forge.tools.pageUrl', params);
+  }
+
   forgeLink(params: Params<'forge.link'>): Promise<Result<'forge.link'>> {
     return this.request('forge.link', params);
   }

@@ -354,10 +354,35 @@ export const BROWSER_WEBVIEW_SCRIPT: string = `
 
     // Modifier keys currently held, keyed by code so ShiftLeft and ShiftRight track independently.
     // Windows auto-repeats a held modifier's keydown; re-posting 'down' for one already in the set
-    // would emit a stream of duplicate rawKeyDowns, exactly the unnatural input signature this
+    // would emit a stream of duplicate key-downs, exactly the unnatural input signature this
     // codebase avoids.
     const MODIFIER_KEYS = ['Shift', 'Control', 'Alt', 'Meta'];
     const heldModifiers = new Set();
+
+    // The platform's own clipboard keys: Cmd+C, X and V on macOS; Ctrl+C, X, V, Ctrl+Shift+V (plain text), Ctrl+Insert,
+    // Shift+Insert and Shift+Delete elsewhere. By keyCode, as VS Code's webview matches them, so Caps Lock and non-Latin
+    // layouts still match; Alt held is AltGr's text.
+    const MAC = /^Mac/.test(navigator.platform);
+    // VS Code's desktop workbench binds Ctrl+Insert and Shift+Delete on Windows to its webview.copy() and cut().
+    const WORKBENCH_INSERT_DELETE = !bridge && /^Win/.test(navigator.platform) && navigator.userAgent.indexOf('Electron/') !== -1;
+    function clipboardChord(e) {
+      if (e.altKey) return undefined;
+      const primary = MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (primary && e.keyCode === 86 && !(MAC && e.shiftKey)) return 'paste';
+      if (primary && !e.shiftKey && e.keyCode === 67) return 'copy';
+      if (primary && !e.shiftKey && e.keyCode === 88) return 'cut';
+      if (MAC || e.metaKey) return undefined;
+      if (e.shiftKey && !e.ctrlKey && e.keyCode === 45) return 'paste';
+      if (e.ctrlKey && !e.shiftKey && e.keyCode === 45) return WORKBENCH_INSERT_DELETE ? 'workbench' : 'copy';
+      if (e.shiftKey && !e.ctrlKey && e.keyCode === 46) return WORKBENCH_INSERT_DELETE ? 'workbench' : 'cut';
+      return undefined;
+    }
+
+    // Chrome's reserved tab and window chords, which a page never sees, are the host's own shortcuts. By keyCode and exact modifiers.
+    const HOST_CHORDS = (MAC
+      ? [[4, 87], [12, 87], [4, 84], [4, 78], [12, 78], [12, 84], [2, 9], [10, 9], [5, 37], [5, 39], [12, 219], [12, 221], [4, 81]]
+      : [[2, 87], [2, 115], [10, 87], [1, 115], [2, 84], [2, 78], [10, 78], [10, 84], [2, 9], [10, 9], [2, 33], [2, 34]]
+    ).map((chord) => chord.join(':'));
 
     canvas.addEventListener('keydown', (e) => {
       // 'Process' is what Chromium reports for a keystroke the IME swallowed, and 'Dead' is a dead key
@@ -366,22 +391,17 @@ export const BROWSER_WEBVIEW_SCRIPT: string = `
       // signal available on the keystroke that STARTS a composition: it fires before compositionstart,
       // so isComposing is still false and e.key is still the raw letter.
       if (isComposing || e.isComposing || e.keyCode === 229 || e.key === 'Process' || e.key === 'Dead') return;
-      if ((e.ctrlKey || e.metaKey) && e.key === 'v') {
+      // A cancelled clipboard keydown stops both Blink's command and the menu accelerator, so the document's copy, cut and paste listeners never run.
+      const chord = clipboardChord(e);
+      // The workbench still runs its own command, and Blink's would be a second copy or cut.
+      if (chord === 'workbench') {
         e.preventDefault();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
-        e.preventDefault();
-        vscode.postMessage({ type: 'copy' });
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'x') {
-        e.preventDefault();
-        vscode.postMessage({ type: 'cut' });
-        return;
-      }
-      e.preventDefault();
+      if (chord) return;
       const modifiers = (e.altKey?1:0) | (e.ctrlKey?2:0) | (e.metaKey?4:0) | (e.shiftKey?8:0);
+      if (HOST_CHORDS.indexOf(modifiers + ':' + e.keyCode) !== -1) return;
+      e.preventDefault();
       if (MODIFIER_KEYS.indexOf(e.key) !== -1) {
         if (heldModifiers.has(e.code)) return;
         heldModifiers.add(e.code);

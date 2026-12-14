@@ -132,6 +132,11 @@ export function startCoreForge(platform: CorePlatform, scm: CoreScm, log: (line:
   endpoint.serve('forge.ci.jobAction', ({ repo, target, action }) => forge.ci.jobAction(repo, target, action));
   endpoint.serve('forge.ci.commitStatus', ({ repo, sha, retry }) => forge.ci.commitStatus(repo, sha, retry));
   endpoint.serve('forge.ci.webUrl', ({ repo, target }) => forge.ci.webUrl(repo, target));
+  endpoint.serve('forge.ci.matchRepository', ({ repos, serverId, repoPath }) => forge.ci.matchRepository(repos, serverId, repoPath));
+  endpoint.serve('forge.tools.pageUrl', async ({ target }) => {
+    const page = await forge.toolPage(target);
+    return page === 'unknownServer' ? null : page;
+  });
   endpoint.serve('forge.link', ({ repo, target }) => forge.link(repo, target));
   endpoint.serve('forge.history.context', ({ repo }) => forge.historyContext(repo));
   endpoint.serve('forge.history.avatars', ({ repo, authors }, signal) => forge.authorAvatars(repo, authors, signal));

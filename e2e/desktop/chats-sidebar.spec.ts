@@ -249,7 +249,7 @@ test('chat grouping: by worktree by default, chats outside a worktree under Proj
       await expect(chatList(shell).getByTestId('chat-group')).toHaveCount(0);
       await expect(chatList(shell)).toContainText('Today');
       await expect(chatRow(shell, id)).toBeVisible();
-      await expect.poll(async () => (await shellState(app)).layout.chatView.grouping).toBe('date');
+      await expect.poll(async () => (await shellState(app)).layout.chatGrouping).toBe('date');
       await close();
     }
     const { app, close } = await launch();

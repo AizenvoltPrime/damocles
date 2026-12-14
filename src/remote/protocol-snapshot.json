@@ -6689,6 +6689,915 @@
              "optional": false,
              "type": {
               "object": {
+               "details": {
+                "optional": true,
+                "type": {
+                 "variants": "tool",
+                 "of": {
+                  "\"ForgeComment\"": {
+                   "object": {
+                    "body": {
+                     "optional": true,
+                     "type": "string"
+                    },
+                    "number": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "on": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"issue\"",
+                       "\"mergeRequest\""
+                      ]
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeComment\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeIssue\"": {
+                   "object": {
+                    "issue": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "author": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "labels": {
+                        "optional": true,
+                        "type": {
+                         "array": "string"
+                        }
+                       },
+                       "number": {
+                        "optional": false,
+                        "type": "number"
+                       },
+                       "state": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"closed\"",
+                          "\"open\"",
+                          "\"other\""
+                         ]
+                        }
+                       },
+                       "title": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeIssue\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeIssues\"": {
+                   "object": {
+                    "issues": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "object": {
+                        "author": {
+                         "optional": false,
+                         "type": "string"
+                        },
+                        "labels": {
+                         "optional": true,
+                         "type": {
+                          "array": "string"
+                         }
+                        },
+                        "number": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "state": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"closed\"",
+                           "\"open\"",
+                           "\"other\""
+                          ]
+                         }
+                        },
+                        "title": {
+                         "optional": false,
+                         "type": "string"
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "state": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"all\"",
+                       "\"closed\"",
+                       "\"open\""
+                      ]
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeIssues\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeJobAction\"": {
+                   "object": {
+                    "action": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"cancel\"",
+                       "\"retry\""
+                      ]
+                     }
+                    },
+                    "job": {
+                     "optional": true,
+                     "type": {
+                      "object": {
+                       "durationSeconds": {
+                        "optional": true,
+                        "type": "number"
+                       },
+                       "id": {
+                        "optional": false,
+                        "type": "number"
+                       },
+                       "name": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "pipelineId": {
+                        "optional": true,
+                        "type": "number"
+                       },
+                       "stage": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "state": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"canceled\"",
+                          "\"created\"",
+                          "\"failed\"",
+                          "\"manual\"",
+                          "\"passed\"",
+                          "\"pending\"",
+                          "\"running\"",
+                          "\"scheduled\"",
+                          "\"skipped\""
+                         ]
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "jobId": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "rerunPending": {
+                     "optional": true,
+                     "type": "true"
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeJobAction\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeJobLog\"": {
+                   "object": {
+                    "job": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "durationSeconds": {
+                        "optional": true,
+                        "type": "number"
+                       },
+                       "id": {
+                        "optional": false,
+                        "type": "number"
+                       },
+                       "name": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "pipelineId": {
+                        "optional": true,
+                        "type": "number"
+                       },
+                       "stage": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "state": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"canceled\"",
+                          "\"created\"",
+                          "\"failed\"",
+                          "\"manual\"",
+                          "\"passed\"",
+                          "\"pending\"",
+                          "\"running\"",
+                          "\"scheduled\"",
+                          "\"skipped\""
+                         ]
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "partial": {
+                     "optional": true,
+                     "type": "true"
+                    },
+                    "rows": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "object": {
+                        "level": {
+                         "optional": true,
+                         "type": {
+                          "union": [
+                           "\"error\"",
+                           "\"notice\"",
+                           "\"warning\""
+                          ]
+                         }
+                        },
+                        "spans": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "bg": {
+                             "optional": true,
+                             "type": {
+                              "ref": "{ readonly palette: number; } | { readonly rgb: readonly [number, number, number]; }"
+                             }
+                            },
+                            "bold": {
+                             "optional": true,
+                             "type": "true"
+                            },
+                            "dim": {
+                             "optional": true,
+                             "type": "true"
+                            },
+                            "fg": {
+                             "optional": true,
+                             "type": {
+                              "ref": "{ readonly palette: number; } | { readonly rgb: readonly [number, number, number]; }"
+                             }
+                            },
+                            "inverse": {
+                             "optional": true,
+                             "type": "true"
+                            },
+                            "italic": {
+                             "optional": true,
+                             "type": "true"
+                            },
+                            "text": {
+                             "optional": false,
+                             "type": "string"
+                            },
+                            "underline": {
+                             "optional": true,
+                             "type": "true"
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "section": {
+                     "optional": true,
+                     "type": "string"
+                    },
+                    "sections": {
+                     "optional": false,
+                     "type": {
+                      "array": "string"
+                     }
+                    },
+                    "shown": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeJobLog\""
+                    },
+                    "total": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "unpublished": {
+                     "optional": true,
+                     "type": "true"
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeJobs\"": {
+                   "object": {
+                    "jobs": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "object": {
+                        "durationSeconds": {
+                         "optional": true,
+                         "type": "number"
+                        },
+                        "id": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "name": {
+                         "optional": false,
+                         "type": "string"
+                        },
+                        "pipelineId": {
+                         "optional": true,
+                         "type": "number"
+                        },
+                        "stage": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "state": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"canceled\"",
+                           "\"created\"",
+                           "\"failed\"",
+                           "\"manual\"",
+                           "\"passed\"",
+                           "\"pending\"",
+                           "\"running\"",
+                           "\"scheduled\"",
+                           "\"skipped\""
+                          ]
+                         }
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "pipelineId": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeJobs\""
+                    },
+                    "truncated": {
+                     "optional": false,
+                     "type": "boolean"
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeMergeRequest\"": {
+                   "object": {
+                    "change": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "author": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "draft": {
+                        "optional": false,
+                        "type": "boolean"
+                       },
+                       "number": {
+                        "optional": false,
+                        "type": "number"
+                       },
+                       "sourceBranch": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "state": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"closed\"",
+                          "\"merged\"",
+                          "\"open\"",
+                          "\"other\""
+                         ]
+                        }
+                       },
+                       "targetBranch": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "title": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeMergeRequest\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeMergeRequests\"": {
+                   "object": {
+                    "changes": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "object": {
+                        "author": {
+                         "optional": false,
+                         "type": "string"
+                        },
+                        "draft": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "number": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "sourceBranch": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "state": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"closed\"",
+                           "\"merged\"",
+                           "\"open\"",
+                           "\"other\""
+                          ]
+                         }
+                        },
+                        "targetBranch": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "title": {
+                         "optional": false,
+                         "type": "string"
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "state": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"all\"",
+                       "\"closed\"",
+                       "\"merged\"",
+                       "\"open\""
+                      ]
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeMergeRequests\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeOpenMergeRequest\"": {
+                   "object": {
+                    "body": {
+                     "optional": true,
+                     "type": "string"
+                    },
+                    "change": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "author": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "draft": {
+                        "optional": false,
+                        "type": "boolean"
+                       },
+                       "number": {
+                        "optional": false,
+                        "type": "number"
+                       },
+                       "sourceBranch": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "state": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"closed\"",
+                          "\"merged\"",
+                          "\"open\"",
+                          "\"other\""
+                         ]
+                        }
+                       },
+                       "targetBranch": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "title": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeOpenMergeRequest\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgePipelines\"": {
+                   "object": {
+                    "pipelines": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "object": {
+                        "durationSeconds": {
+                         "optional": true,
+                         "type": "number"
+                        },
+                        "id": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "name": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "number": {
+                         "optional": true,
+                         "type": "number"
+                        },
+                        "ref": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "sha": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "state": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"canceled\"",
+                           "\"created\"",
+                           "\"failed\"",
+                           "\"manual\"",
+                           "\"passed\"",
+                           "\"pending\"",
+                           "\"running\"",
+                           "\"scheduled\"",
+                           "\"skipped\""
+                          ]
+                         }
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "ref": {
+                     "optional": true,
+                     "type": "string"
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgePipelines\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  }
+                 }
+                }
+               },
                "isError": {
                 "optional": true,
                 "type": "true"
@@ -7379,6 +8288,953 @@
         "optional": false,
         "type": {
          "object": {
+          "details": {
+           "optional": true,
+           "type": {
+            "variants": "tool",
+            "of": {
+             "\"ForgeComment\"": {
+              "object": {
+               "body": {
+                "optional": true,
+                "type": "string"
+               },
+               "number": {
+                "optional": false,
+                "type": "number"
+               },
+               "on": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"issue\"",
+                  "\"mergeRequest\""
+                 ]
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeComment\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeIssue\"": {
+              "object": {
+               "issue": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "author": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "labels": {
+                   "optional": true,
+                   "type": {
+                    "array": "string"
+                   }
+                  },
+                  "number": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "state": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"closed\"",
+                     "\"open\"",
+                     "\"other\""
+                    ]
+                   }
+                  },
+                  "title": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeIssue\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeIssues\"": {
+              "object": {
+               "issues": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "object": {
+                   "author": {
+                    "optional": false,
+                    "type": "string"
+                   },
+                   "labels": {
+                    "optional": true,
+                    "type": {
+                     "array": "string"
+                    }
+                   },
+                   "number": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "state": {
+                    "optional": false,
+                    "type": {
+                     "union": [
+                      "\"closed\"",
+                      "\"open\"",
+                      "\"other\""
+                     ]
+                    }
+                   },
+                   "title": {
+                    "optional": false,
+                    "type": "string"
+                   }
+                  }
+                 }
+                }
+               },
+               "state": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"all\"",
+                  "\"closed\"",
+                  "\"open\""
+                 ]
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeIssues\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeJobAction\"": {
+              "object": {
+               "action": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"cancel\"",
+                  "\"retry\""
+                 ]
+                }
+               },
+               "job": {
+                "optional": true,
+                "type": {
+                 "object": {
+                  "durationSeconds": {
+                   "optional": true,
+                   "type": "number"
+                  },
+                  "id": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "name": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "pipelineId": {
+                   "optional": true,
+                   "type": "number"
+                  },
+                  "stage": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "state": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"canceled\"",
+                     "\"created\"",
+                     "\"failed\"",
+                     "\"manual\"",
+                     "\"passed\"",
+                     "\"pending\"",
+                     "\"running\"",
+                     "\"scheduled\"",
+                     "\"skipped\""
+                    ]
+                   }
+                  }
+                 }
+                }
+               },
+               "jobId": {
+                "optional": false,
+                "type": "number"
+               },
+               "rerunPending": {
+                "optional": true,
+                "type": "true"
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeJobAction\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeJobLog\"": {
+              "object": {
+               "job": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "durationSeconds": {
+                   "optional": true,
+                   "type": "number"
+                  },
+                  "id": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "name": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "pipelineId": {
+                   "optional": true,
+                   "type": "number"
+                  },
+                  "stage": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "state": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"canceled\"",
+                     "\"created\"",
+                     "\"failed\"",
+                     "\"manual\"",
+                     "\"passed\"",
+                     "\"pending\"",
+                     "\"running\"",
+                     "\"scheduled\"",
+                     "\"skipped\""
+                    ]
+                   }
+                  }
+                 }
+                }
+               },
+               "partial": {
+                "optional": true,
+                "type": "true"
+               },
+               "rows": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "object": {
+                   "level": {
+                    "optional": true,
+                    "type": {
+                     "union": [
+                      "\"error\"",
+                      "\"notice\"",
+                      "\"warning\""
+                     ]
+                    }
+                   },
+                   "spans": {
+                    "optional": false,
+                    "type": {
+                     "array": {
+                      "object": {
+                       "bg": {
+                        "optional": true,
+                        "type": {
+                         "union": [
+                          {
+                           "object": {
+                            "palette": {
+                             "optional": false,
+                             "type": "number"
+                            }
+                           }
+                          },
+                          {
+                           "object": {
+                            "rgb": {
+                             "optional": false,
+                             "type": {
+                              "ref": "readonly [number, number, number]"
+                             }
+                            }
+                           }
+                          }
+                         ]
+                        }
+                       },
+                       "bold": {
+                        "optional": true,
+                        "type": "true"
+                       },
+                       "dim": {
+                        "optional": true,
+                        "type": "true"
+                       },
+                       "fg": {
+                        "optional": true,
+                        "type": {
+                         "union": [
+                          {
+                           "object": {
+                            "palette": {
+                             "optional": false,
+                             "type": "number"
+                            }
+                           }
+                          },
+                          {
+                           "object": {
+                            "rgb": {
+                             "optional": false,
+                             "type": {
+                              "ref": "readonly [number, number, number]"
+                             }
+                            }
+                           }
+                          }
+                         ]
+                        }
+                       },
+                       "inverse": {
+                        "optional": true,
+                        "type": "true"
+                       },
+                       "italic": {
+                        "optional": true,
+                        "type": "true"
+                       },
+                       "text": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "underline": {
+                        "optional": true,
+                        "type": "true"
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               },
+               "section": {
+                "optional": true,
+                "type": "string"
+               },
+               "sections": {
+                "optional": false,
+                "type": {
+                 "array": "string"
+                }
+               },
+               "shown": {
+                "optional": false,
+                "type": "number"
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeJobLog\""
+               },
+               "total": {
+                "optional": false,
+                "type": "number"
+               },
+               "unpublished": {
+                "optional": true,
+                "type": "true"
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeJobs\"": {
+              "object": {
+               "jobs": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "object": {
+                   "durationSeconds": {
+                    "optional": true,
+                    "type": "number"
+                   },
+                   "id": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "name": {
+                    "optional": false,
+                    "type": "string"
+                   },
+                   "pipelineId": {
+                    "optional": true,
+                    "type": "number"
+                   },
+                   "stage": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "state": {
+                    "optional": false,
+                    "type": {
+                     "union": [
+                      "\"canceled\"",
+                      "\"created\"",
+                      "\"failed\"",
+                      "\"manual\"",
+                      "\"passed\"",
+                      "\"pending\"",
+                      "\"running\"",
+                      "\"scheduled\"",
+                      "\"skipped\""
+                     ]
+                    }
+                   }
+                  }
+                 }
+                }
+               },
+               "pipelineId": {
+                "optional": false,
+                "type": "number"
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeJobs\""
+               },
+               "truncated": {
+                "optional": false,
+                "type": "boolean"
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeMergeRequest\"": {
+              "object": {
+               "change": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "author": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "draft": {
+                   "optional": false,
+                   "type": "boolean"
+                  },
+                  "number": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "sourceBranch": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "state": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"closed\"",
+                     "\"merged\"",
+                     "\"open\"",
+                     "\"other\""
+                    ]
+                   }
+                  },
+                  "targetBranch": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "title": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeMergeRequest\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeMergeRequests\"": {
+              "object": {
+               "changes": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "object": {
+                   "author": {
+                    "optional": false,
+                    "type": "string"
+                   },
+                   "draft": {
+                    "optional": false,
+                    "type": "boolean"
+                   },
+                   "number": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "sourceBranch": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "state": {
+                    "optional": false,
+                    "type": {
+                     "union": [
+                      "\"closed\"",
+                      "\"merged\"",
+                      "\"open\"",
+                      "\"other\""
+                     ]
+                    }
+                   },
+                   "targetBranch": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "title": {
+                    "optional": false,
+                    "type": "string"
+                   }
+                  }
+                 }
+                }
+               },
+               "state": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"all\"",
+                  "\"closed\"",
+                  "\"merged\"",
+                  "\"open\""
+                 ]
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeMergeRequests\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeOpenMergeRequest\"": {
+              "object": {
+               "body": {
+                "optional": true,
+                "type": "string"
+               },
+               "change": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "author": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "draft": {
+                   "optional": false,
+                   "type": "boolean"
+                  },
+                  "number": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "sourceBranch": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "state": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"closed\"",
+                     "\"merged\"",
+                     "\"open\"",
+                     "\"other\""
+                    ]
+                   }
+                  },
+                  "targetBranch": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "title": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeOpenMergeRequest\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgePipelines\"": {
+              "object": {
+               "pipelines": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "object": {
+                   "durationSeconds": {
+                    "optional": true,
+                    "type": "number"
+                   },
+                   "id": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "name": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "number": {
+                    "optional": true,
+                    "type": "number"
+                   },
+                   "ref": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "sha": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "state": {
+                    "optional": false,
+                    "type": {
+                     "union": [
+                      "\"canceled\"",
+                      "\"created\"",
+                      "\"failed\"",
+                      "\"manual\"",
+                      "\"passed\"",
+                      "\"pending\"",
+                      "\"running\"",
+                      "\"scheduled\"",
+                      "\"skipped\""
+                     ]
+                    }
+                   }
+                  }
+                 }
+                }
+               },
+               "ref": {
+                "optional": true,
+                "type": "string"
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgePipelines\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             }
+            }
+           }
+          },
           "isError": {
            "optional": true,
            "type": "true"
@@ -30470,6 +32326,166 @@
       }
      }
     },
+    "forge.ci.matchRepository": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "repoPath": {
+           "optional": false,
+           "type": "string"
+          },
+          "repos": {
+           "optional": false,
+           "type": {
+            "array": {
+             "object": {
+              "authorityKey": {
+               "optional": false,
+               "type": "string"
+              },
+              "branch": {
+               "optional": true,
+               "type": "string"
+              },
+              "endpoints": {
+               "optional": false,
+               "type": {
+                "array": {
+                 "object": {
+                  "fetch": {
+                   "optional": true,
+                   "type": {
+                    "object": {
+                     "aliasResolved": {
+                      "optional": false,
+                      "type": "boolean"
+                     },
+                     "host": {
+                      "optional": false,
+                      "type": "string"
+                     },
+                     "path": {
+                      "optional": false,
+                      "type": "string"
+                     },
+                     "port": {
+                      "optional": true,
+                      "type": "number"
+                     },
+                     "protocol": {
+                      "optional": false,
+                      "type": {
+                       "union": [
+                        "\"https\"",
+                        "\"ssh\""
+                       ]
+                      }
+                     },
+                     "usernameHint": {
+                      "optional": true,
+                      "type": "string"
+                     }
+                    }
+                   }
+                  },
+                  "push": {
+                   "optional": true,
+                   "type": {
+                    "object": {
+                     "aliasResolved": {
+                      "optional": false,
+                      "type": "boolean"
+                     },
+                     "host": {
+                      "optional": false,
+                      "type": "string"
+                     },
+                     "path": {
+                      "optional": false,
+                      "type": "string"
+                     },
+                     "port": {
+                      "optional": true,
+                      "type": "number"
+                     },
+                     "protocol": {
+                      "optional": false,
+                      "type": {
+                       "union": [
+                        "\"https\"",
+                        "\"ssh\""
+                       ]
+                      }
+                     },
+                     "usernameHint": {
+                      "optional": true,
+                      "type": "string"
+                     }
+                    }
+                   }
+                  },
+                  "remote": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               }
+              },
+              "project": {
+               "optional": false,
+               "type": "string"
+              },
+              "projectKey": {
+               "optional": true,
+               "type": "string"
+              },
+              "pushRemote": {
+               "optional": true,
+               "type": "string"
+              },
+              "sha": {
+               "optional": true,
+               "type": "string"
+              }
+             }
+            }
+           }
+          },
+          "serverId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "null",
+          {
+           "object": {
+            "index": {
+             "optional": false,
+             "type": "number"
+            },
+            "serverName": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
     "forge.ci.unwatch": {
      "optional": false,
      "type": {
@@ -34477,6 +36493,70 @@
        "result": {
         "optional": false,
         "type": "boolean"
+       }
+      }
+     }
+    },
+    "forge.tools.pageUrl": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "target": {
+           "optional": false,
+           "type": {
+            "object": {
+             "id": {
+              "optional": false,
+              "type": "number"
+             },
+             "page": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"issue\"",
+                "\"job\"",
+                "\"mergeRequest\"",
+                "\"pipeline\""
+               ]
+              }
+             },
+             "pipelineId": {
+              "optional": true,
+              "type": "number"
+             },
+             "repoPath": {
+              "optional": false,
+              "type": "string"
+             },
+             "serverId": {
+              "optional": false,
+              "type": "string"
+             }
+            }
+           }
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "null",
+          {
+           "object": {
+            "url": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          }
+         ]
+        }
        }
       }
      }
@@ -59943,6 +62023,915 @@
              "optional": false,
              "type": {
               "object": {
+               "details": {
+                "optional": true,
+                "type": {
+                 "variants": "tool",
+                 "of": {
+                  "\"ForgeComment\"": {
+                   "object": {
+                    "body": {
+                     "optional": true,
+                     "type": "string"
+                    },
+                    "number": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "on": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"issue\"",
+                       "\"mergeRequest\""
+                      ]
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeComment\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeIssue\"": {
+                   "object": {
+                    "issue": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "author": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "labels": {
+                        "optional": true,
+                        "type": {
+                         "array": "string"
+                        }
+                       },
+                       "number": {
+                        "optional": false,
+                        "type": "number"
+                       },
+                       "state": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"closed\"",
+                          "\"open\"",
+                          "\"other\""
+                         ]
+                        }
+                       },
+                       "title": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeIssue\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeIssues\"": {
+                   "object": {
+                    "issues": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "object": {
+                        "author": {
+                         "optional": false,
+                         "type": "string"
+                        },
+                        "labels": {
+                         "optional": true,
+                         "type": {
+                          "array": "string"
+                         }
+                        },
+                        "number": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "state": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"closed\"",
+                           "\"open\"",
+                           "\"other\""
+                          ]
+                         }
+                        },
+                        "title": {
+                         "optional": false,
+                         "type": "string"
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "state": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"all\"",
+                       "\"closed\"",
+                       "\"open\""
+                      ]
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeIssues\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeJobAction\"": {
+                   "object": {
+                    "action": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"cancel\"",
+                       "\"retry\""
+                      ]
+                     }
+                    },
+                    "job": {
+                     "optional": true,
+                     "type": {
+                      "object": {
+                       "durationSeconds": {
+                        "optional": true,
+                        "type": "number"
+                       },
+                       "id": {
+                        "optional": false,
+                        "type": "number"
+                       },
+                       "name": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "pipelineId": {
+                        "optional": true,
+                        "type": "number"
+                       },
+                       "stage": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "state": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"canceled\"",
+                          "\"created\"",
+                          "\"failed\"",
+                          "\"manual\"",
+                          "\"passed\"",
+                          "\"pending\"",
+                          "\"running\"",
+                          "\"scheduled\"",
+                          "\"skipped\""
+                         ]
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "jobId": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "rerunPending": {
+                     "optional": true,
+                     "type": "true"
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeJobAction\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeJobLog\"": {
+                   "object": {
+                    "job": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "durationSeconds": {
+                        "optional": true,
+                        "type": "number"
+                       },
+                       "id": {
+                        "optional": false,
+                        "type": "number"
+                       },
+                       "name": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "pipelineId": {
+                        "optional": true,
+                        "type": "number"
+                       },
+                       "stage": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "state": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"canceled\"",
+                          "\"created\"",
+                          "\"failed\"",
+                          "\"manual\"",
+                          "\"passed\"",
+                          "\"pending\"",
+                          "\"running\"",
+                          "\"scheduled\"",
+                          "\"skipped\""
+                         ]
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "partial": {
+                     "optional": true,
+                     "type": "true"
+                    },
+                    "rows": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "object": {
+                        "level": {
+                         "optional": true,
+                         "type": {
+                          "union": [
+                           "\"error\"",
+                           "\"notice\"",
+                           "\"warning\""
+                          ]
+                         }
+                        },
+                        "spans": {
+                         "optional": false,
+                         "type": {
+                          "array": {
+                           "object": {
+                            "bg": {
+                             "optional": true,
+                             "type": {
+                              "ref": "{ readonly palette: number; } | { readonly rgb: readonly [number, number, number]; }"
+                             }
+                            },
+                            "bold": {
+                             "optional": true,
+                             "type": "true"
+                            },
+                            "dim": {
+                             "optional": true,
+                             "type": "true"
+                            },
+                            "fg": {
+                             "optional": true,
+                             "type": {
+                              "ref": "{ readonly palette: number; } | { readonly rgb: readonly [number, number, number]; }"
+                             }
+                            },
+                            "inverse": {
+                             "optional": true,
+                             "type": "true"
+                            },
+                            "italic": {
+                             "optional": true,
+                             "type": "true"
+                            },
+                            "text": {
+                             "optional": false,
+                             "type": "string"
+                            },
+                            "underline": {
+                             "optional": true,
+                             "type": "true"
+                            }
+                           }
+                          }
+                         }
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "section": {
+                     "optional": true,
+                     "type": "string"
+                    },
+                    "sections": {
+                     "optional": false,
+                     "type": {
+                      "array": "string"
+                     }
+                    },
+                    "shown": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeJobLog\""
+                    },
+                    "total": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "unpublished": {
+                     "optional": true,
+                     "type": "true"
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeJobs\"": {
+                   "object": {
+                    "jobs": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "object": {
+                        "durationSeconds": {
+                         "optional": true,
+                         "type": "number"
+                        },
+                        "id": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "name": {
+                         "optional": false,
+                         "type": "string"
+                        },
+                        "pipelineId": {
+                         "optional": true,
+                         "type": "number"
+                        },
+                        "stage": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "state": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"canceled\"",
+                           "\"created\"",
+                           "\"failed\"",
+                           "\"manual\"",
+                           "\"passed\"",
+                           "\"pending\"",
+                           "\"running\"",
+                           "\"scheduled\"",
+                           "\"skipped\""
+                          ]
+                         }
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "pipelineId": {
+                     "optional": false,
+                     "type": "number"
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeJobs\""
+                    },
+                    "truncated": {
+                     "optional": false,
+                     "type": "boolean"
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeMergeRequest\"": {
+                   "object": {
+                    "change": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "author": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "draft": {
+                        "optional": false,
+                        "type": "boolean"
+                       },
+                       "number": {
+                        "optional": false,
+                        "type": "number"
+                       },
+                       "sourceBranch": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "state": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"closed\"",
+                          "\"merged\"",
+                          "\"open\"",
+                          "\"other\""
+                         ]
+                        }
+                       },
+                       "targetBranch": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "title": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeMergeRequest\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeMergeRequests\"": {
+                   "object": {
+                    "changes": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "object": {
+                        "author": {
+                         "optional": false,
+                         "type": "string"
+                        },
+                        "draft": {
+                         "optional": false,
+                         "type": "boolean"
+                        },
+                        "number": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "sourceBranch": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "state": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"closed\"",
+                           "\"merged\"",
+                           "\"open\"",
+                           "\"other\""
+                          ]
+                         }
+                        },
+                        "targetBranch": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "title": {
+                         "optional": false,
+                         "type": "string"
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "state": {
+                     "optional": false,
+                     "type": {
+                      "union": [
+                       "\"all\"",
+                       "\"closed\"",
+                       "\"merged\"",
+                       "\"open\""
+                      ]
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeMergeRequests\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgeOpenMergeRequest\"": {
+                   "object": {
+                    "body": {
+                     "optional": true,
+                     "type": "string"
+                    },
+                    "change": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "author": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "draft": {
+                        "optional": false,
+                        "type": "boolean"
+                       },
+                       "number": {
+                        "optional": false,
+                        "type": "number"
+                       },
+                       "sourceBranch": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "state": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"closed\"",
+                          "\"merged\"",
+                          "\"open\"",
+                          "\"other\""
+                         ]
+                        }
+                       },
+                       "targetBranch": {
+                        "optional": true,
+                        "type": "string"
+                       },
+                       "title": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgeOpenMergeRequest\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  },
+                  "\"ForgePipelines\"": {
+                   "object": {
+                    "pipelines": {
+                     "optional": false,
+                     "type": {
+                      "array": {
+                       "object": {
+                        "durationSeconds": {
+                         "optional": true,
+                         "type": "number"
+                        },
+                        "id": {
+                         "optional": false,
+                         "type": "number"
+                        },
+                        "name": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "number": {
+                         "optional": true,
+                         "type": "number"
+                        },
+                        "ref": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "sha": {
+                         "optional": true,
+                         "type": "string"
+                        },
+                        "state": {
+                         "optional": false,
+                         "type": {
+                          "union": [
+                           "\"canceled\"",
+                           "\"created\"",
+                           "\"failed\"",
+                           "\"manual\"",
+                           "\"passed\"",
+                           "\"pending\"",
+                           "\"running\"",
+                           "\"scheduled\"",
+                           "\"skipped\""
+                          ]
+                         }
+                        }
+                       }
+                      }
+                     }
+                    },
+                    "ref": {
+                     "optional": true,
+                     "type": "string"
+                    },
+                    "target": {
+                     "optional": false,
+                     "type": {
+                      "object": {
+                       "kind": {
+                        "optional": false,
+                        "type": {
+                         "union": [
+                          "\"github\"",
+                          "\"gitlab\""
+                         ]
+                        }
+                       },
+                       "repoPath": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "serverId": {
+                        "optional": false,
+                        "type": "string"
+                       }
+                      }
+                     }
+                    },
+                    "tool": {
+                     "optional": false,
+                     "type": "\"ForgePipelines\""
+                    },
+                    "v": {
+                     "optional": false,
+                     "type": "1"
+                    }
+                   }
+                  }
+                 }
+                }
+               },
                "isError": {
                 "optional": true,
                 "type": "true"
@@ -60644,6 +63633,953 @@
         "optional": false,
         "type": {
          "object": {
+          "details": {
+           "optional": true,
+           "type": {
+            "variants": "tool",
+            "of": {
+             "\"ForgeComment\"": {
+              "object": {
+               "body": {
+                "optional": true,
+                "type": "string"
+               },
+               "number": {
+                "optional": false,
+                "type": "number"
+               },
+               "on": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"issue\"",
+                  "\"mergeRequest\""
+                 ]
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeComment\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeIssue\"": {
+              "object": {
+               "issue": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "author": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "labels": {
+                   "optional": true,
+                   "type": {
+                    "array": "string"
+                   }
+                  },
+                  "number": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "state": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"closed\"",
+                     "\"open\"",
+                     "\"other\""
+                    ]
+                   }
+                  },
+                  "title": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeIssue\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeIssues\"": {
+              "object": {
+               "issues": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "object": {
+                   "author": {
+                    "optional": false,
+                    "type": "string"
+                   },
+                   "labels": {
+                    "optional": true,
+                    "type": {
+                     "array": "string"
+                    }
+                   },
+                   "number": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "state": {
+                    "optional": false,
+                    "type": {
+                     "union": [
+                      "\"closed\"",
+                      "\"open\"",
+                      "\"other\""
+                     ]
+                    }
+                   },
+                   "title": {
+                    "optional": false,
+                    "type": "string"
+                   }
+                  }
+                 }
+                }
+               },
+               "state": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"all\"",
+                  "\"closed\"",
+                  "\"open\""
+                 ]
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeIssues\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeJobAction\"": {
+              "object": {
+               "action": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"cancel\"",
+                  "\"retry\""
+                 ]
+                }
+               },
+               "job": {
+                "optional": true,
+                "type": {
+                 "object": {
+                  "durationSeconds": {
+                   "optional": true,
+                   "type": "number"
+                  },
+                  "id": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "name": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "pipelineId": {
+                   "optional": true,
+                   "type": "number"
+                  },
+                  "stage": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "state": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"canceled\"",
+                     "\"created\"",
+                     "\"failed\"",
+                     "\"manual\"",
+                     "\"passed\"",
+                     "\"pending\"",
+                     "\"running\"",
+                     "\"scheduled\"",
+                     "\"skipped\""
+                    ]
+                   }
+                  }
+                 }
+                }
+               },
+               "jobId": {
+                "optional": false,
+                "type": "number"
+               },
+               "rerunPending": {
+                "optional": true,
+                "type": "true"
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeJobAction\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeJobLog\"": {
+              "object": {
+               "job": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "durationSeconds": {
+                   "optional": true,
+                   "type": "number"
+                  },
+                  "id": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "name": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "pipelineId": {
+                   "optional": true,
+                   "type": "number"
+                  },
+                  "stage": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "state": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"canceled\"",
+                     "\"created\"",
+                     "\"failed\"",
+                     "\"manual\"",
+                     "\"passed\"",
+                     "\"pending\"",
+                     "\"running\"",
+                     "\"scheduled\"",
+                     "\"skipped\""
+                    ]
+                   }
+                  }
+                 }
+                }
+               },
+               "partial": {
+                "optional": true,
+                "type": "true"
+               },
+               "rows": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "object": {
+                   "level": {
+                    "optional": true,
+                    "type": {
+                     "union": [
+                      "\"error\"",
+                      "\"notice\"",
+                      "\"warning\""
+                     ]
+                    }
+                   },
+                   "spans": {
+                    "optional": false,
+                    "type": {
+                     "array": {
+                      "object": {
+                       "bg": {
+                        "optional": true,
+                        "type": {
+                         "union": [
+                          {
+                           "object": {
+                            "palette": {
+                             "optional": false,
+                             "type": "number"
+                            }
+                           }
+                          },
+                          {
+                           "object": {
+                            "rgb": {
+                             "optional": false,
+                             "type": {
+                              "ref": "readonly [number, number, number]"
+                             }
+                            }
+                           }
+                          }
+                         ]
+                        }
+                       },
+                       "bold": {
+                        "optional": true,
+                        "type": "true"
+                       },
+                       "dim": {
+                        "optional": true,
+                        "type": "true"
+                       },
+                       "fg": {
+                        "optional": true,
+                        "type": {
+                         "union": [
+                          {
+                           "object": {
+                            "palette": {
+                             "optional": false,
+                             "type": "number"
+                            }
+                           }
+                          },
+                          {
+                           "object": {
+                            "rgb": {
+                             "optional": false,
+                             "type": {
+                              "ref": "readonly [number, number, number]"
+                             }
+                            }
+                           }
+                          }
+                         ]
+                        }
+                       },
+                       "inverse": {
+                        "optional": true,
+                        "type": "true"
+                       },
+                       "italic": {
+                        "optional": true,
+                        "type": "true"
+                       },
+                       "text": {
+                        "optional": false,
+                        "type": "string"
+                       },
+                       "underline": {
+                        "optional": true,
+                        "type": "true"
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               },
+               "section": {
+                "optional": true,
+                "type": "string"
+               },
+               "sections": {
+                "optional": false,
+                "type": {
+                 "array": "string"
+                }
+               },
+               "shown": {
+                "optional": false,
+                "type": "number"
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeJobLog\""
+               },
+               "total": {
+                "optional": false,
+                "type": "number"
+               },
+               "unpublished": {
+                "optional": true,
+                "type": "true"
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeJobs\"": {
+              "object": {
+               "jobs": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "object": {
+                   "durationSeconds": {
+                    "optional": true,
+                    "type": "number"
+                   },
+                   "id": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "name": {
+                    "optional": false,
+                    "type": "string"
+                   },
+                   "pipelineId": {
+                    "optional": true,
+                    "type": "number"
+                   },
+                   "stage": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "state": {
+                    "optional": false,
+                    "type": {
+                     "union": [
+                      "\"canceled\"",
+                      "\"created\"",
+                      "\"failed\"",
+                      "\"manual\"",
+                      "\"passed\"",
+                      "\"pending\"",
+                      "\"running\"",
+                      "\"scheduled\"",
+                      "\"skipped\""
+                     ]
+                    }
+                   }
+                  }
+                 }
+                }
+               },
+               "pipelineId": {
+                "optional": false,
+                "type": "number"
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeJobs\""
+               },
+               "truncated": {
+                "optional": false,
+                "type": "boolean"
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeMergeRequest\"": {
+              "object": {
+               "change": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "author": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "draft": {
+                   "optional": false,
+                   "type": "boolean"
+                  },
+                  "number": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "sourceBranch": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "state": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"closed\"",
+                     "\"merged\"",
+                     "\"open\"",
+                     "\"other\""
+                    ]
+                   }
+                  },
+                  "targetBranch": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "title": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeMergeRequest\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeMergeRequests\"": {
+              "object": {
+               "changes": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "object": {
+                   "author": {
+                    "optional": false,
+                    "type": "string"
+                   },
+                   "draft": {
+                    "optional": false,
+                    "type": "boolean"
+                   },
+                   "number": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "sourceBranch": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "state": {
+                    "optional": false,
+                    "type": {
+                     "union": [
+                      "\"closed\"",
+                      "\"merged\"",
+                      "\"open\"",
+                      "\"other\""
+                     ]
+                    }
+                   },
+                   "targetBranch": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "title": {
+                    "optional": false,
+                    "type": "string"
+                   }
+                  }
+                 }
+                }
+               },
+               "state": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"all\"",
+                  "\"closed\"",
+                  "\"merged\"",
+                  "\"open\""
+                 ]
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeMergeRequests\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgeOpenMergeRequest\"": {
+              "object": {
+               "body": {
+                "optional": true,
+                "type": "string"
+               },
+               "change": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "author": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "draft": {
+                   "optional": false,
+                   "type": "boolean"
+                  },
+                  "number": {
+                   "optional": false,
+                   "type": "number"
+                  },
+                  "sourceBranch": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "state": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"closed\"",
+                     "\"merged\"",
+                     "\"open\"",
+                     "\"other\""
+                    ]
+                   }
+                  },
+                  "targetBranch": {
+                   "optional": true,
+                   "type": "string"
+                  },
+                  "title": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgeOpenMergeRequest\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             },
+             "\"ForgePipelines\"": {
+              "object": {
+               "pipelines": {
+                "optional": false,
+                "type": {
+                 "array": {
+                  "object": {
+                   "durationSeconds": {
+                    "optional": true,
+                    "type": "number"
+                   },
+                   "id": {
+                    "optional": false,
+                    "type": "number"
+                   },
+                   "name": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "number": {
+                    "optional": true,
+                    "type": "number"
+                   },
+                   "ref": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "sha": {
+                    "optional": true,
+                    "type": "string"
+                   },
+                   "state": {
+                    "optional": false,
+                    "type": {
+                     "union": [
+                      "\"canceled\"",
+                      "\"created\"",
+                      "\"failed\"",
+                      "\"manual\"",
+                      "\"passed\"",
+                      "\"pending\"",
+                      "\"running\"",
+                      "\"scheduled\"",
+                      "\"skipped\""
+                     ]
+                    }
+                   }
+                  }
+                 }
+                }
+               },
+               "ref": {
+                "optional": true,
+                "type": "string"
+               },
+               "target": {
+                "optional": false,
+                "type": {
+                 "object": {
+                  "kind": {
+                   "optional": false,
+                   "type": {
+                    "union": [
+                     "\"github\"",
+                     "\"gitlab\""
+                    ]
+                   }
+                  },
+                  "repoPath": {
+                   "optional": false,
+                   "type": "string"
+                  },
+                  "serverId": {
+                   "optional": false,
+                   "type": "string"
+                  }
+                 }
+                }
+               },
+               "tool": {
+                "optional": false,
+                "type": "\"ForgePipelines\""
+               },
+               "v": {
+                "optional": false,
+                "type": "1"
+               }
+              }
+             }
+            }
+           }
+          },
           "isError": {
            "optional": true,
            "type": "true"
@@ -71412,6 +75348,10 @@
         "type": {
          "array": "string"
         }
+       },
+       "opener": {
+        "optional": true,
+        "type": "string"
        },
        "owner": {
         "optional": true,

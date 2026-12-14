@@ -82,7 +82,7 @@ export class BrowserPanel {
   onTabNew(handler: () => void): void { this.onTabNewHandler = handler; }
   onFrameRendered(handler: (frameId: number) => void): void { this.onFrameRenderedHandler = handler; }
 
-  show(url: string, column?: number, owner?: PanelHost, restoreId?: string): void {
+  show(url: string, column?: number, owner?: PanelHost, restoreId?: string, opener?: PanelHost): void {
     if (this.panel) {
       this.panel.reveal(column);
       this.setTabTitle(null, url);
@@ -96,6 +96,7 @@ export class BrowserPanel {
       ...(column !== undefined ? { column } : {}),
       ...(owner !== undefined ? { owner } : {}),
       ...(restoreId !== undefined ? { restoreId } : {}),
+      ...(opener !== undefined ? { opener } : {}),
     });
     this.initPanel();
   }

@@ -401,10 +401,10 @@ describe.skipIf(!HAS_GIT)('the trust of the nearest registered project', { timeo
     expect(await h.service.stash(repoId, 'includeUntracked', 'two')).toBe('ok');
     check('push -u');
     const [two, one] = await stashed();
-    expect(await h.service.stashApply(repoId, { index: 1, hash: one!.hash }, false)).toBe('ok');
+    expect(await h.service.stashApply(repoId, { index: 1, hash: one!.hash }, false, 'index')).toEqual({ kind: 'ok' });
     check('apply');
     git(['checkout', '--quiet', '--', 'a.txt'], outer);
-    expect(await h.service.stashApply(repoId, { index: 0, hash: two!.hash }, true)).toBe('ok');
+    expect(await h.service.stashApply(repoId, { index: 0, hash: two!.hash }, true, 'index')).toEqual({ kind: 'ok' });
     check('pop');
     expect((await h.service.diffStash(repoId, one!.hash)).entries.map((entry) => entry.change.path)).toEqual(['a.txt']);
     expect(await h.service.stashDrop(repoId, { index: 0, hash: one!.hash })).toBe('ok');
@@ -505,7 +505,7 @@ describe.skipIf(!HAS_GIT)('the trust of the nearest registered project', { timeo
       check('stash push');
       const artifacts = await h.service.artifacts(repoId, 'stashes');
       const [one] = artifacts.group === 'stashes' ? artifacts.rows : [];
-      expect(await h.service.stashApply(repoId, { index: 0, hash: one!.hash }, true)).toBe('ok');
+      expect(await h.service.stashApply(repoId, { index: 0, hash: one!.hash }, true, 'index')).toEqual({ kind: 'ok' });
       check('stash pop');
       expect(await h.service.integrate(repoId, 'merge', 'side')).toBe('ok');
       check('merge after the fenced stash');

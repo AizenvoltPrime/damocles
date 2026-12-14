@@ -1941,6 +1941,101 @@
     "missing": "Δεν υπάρχει αποθηκευμένο διαπιστευτήριο για το {provider}. Προσθέστε ένα στις ρυθμίσεις για να συνεχίσετε.",
     "noApiAccess": "Ο λογαριασμός {provider} χρειάζεται πρόσβαση API. Δώστε στον λογαριασμό πρόσβαση API ή αποθηκεύστε ένα κλειδί API και ενεργοποιήστε την Προτίμηση κλειδιού API έναντι σύνδεσης."
   },
+  "forge": {
+    "card": {
+      "target": "{repo} στο {server}",
+      "item": "{number} · {target}",
+      "list": "{state} · {target}",
+      "filter": {
+        "open": "ανοιχτά",
+        "closed": "κλειστά",
+        "merged": "συγχωνευμένα",
+        "all": "όλα"
+      },
+      "state": {
+        "open": "Ανοιχτό",
+        "closed": "Κλειστό",
+        "merged": "Συγχωνευμένο",
+        "other": "Άλλο"
+      },
+      "draft": "Πρόχειρο",
+      "by": "από {author}",
+      "branches": "{source} προς {target}",
+      "openMergeRequest": "Άνοιγμα του merge request {number} στο {server}",
+      "openPullRequest": "Άνοιγμα του pull request {number} στο {server}",
+      "openIssue": "Άνοιγμα του ζητήματος {number} στο {server}",
+      "noMergeRequests": "Κανένα merge request.",
+      "noPullRequests": "Κανένα pull request.",
+      "noIssues": "Κανένα ζήτημα.",
+      "commentPosted": "Το σχόλιο δημοσιεύτηκε",
+      "postedComment": "Δημοσιευμένο σχόλιο",
+      "postedDescription": "Δημοσιευμένη περιγραφή",
+      "unknownServer": "Αυτός ο υπολογιστής δεν έχει λογαριασμό στο {server}, οπότε δεν άνοιξε τίποτα.",
+      "openFailed": "Δεν ήταν δυνατό να ανοίξει η σελίδα στο {server}.",
+      "summary": {
+        "mergeRequests": "merge requests · {state}",
+        "issues": "ζητήματα · {state}",
+        "pipelines": "διοχετεύσεις",
+        "pipelinesOn": "διοχετεύσεις · {branch}",
+        "pipeline": "διοχέτευση {id}",
+        "job": "εργασία {id}",
+        "jobSection": "εργασία {id} · {section}",
+        "retryJob": "επανάληψη εργασίας {id}",
+        "cancelJob": "ακύρωση εργασίας {id}",
+        "cancelRun": "ακύρωση της εκτέλεσης ροής εργασιών της εργασίας {id}"
+      },
+      "openPipeline": "Άνοιγμα της διοχέτευσης {number} στο {server}",
+      "openWorkflowRun": "Άνοιγμα της εκτέλεσης ροής εργασιών {number} στο {server}",
+      "openJob": "Άνοιγμα της εργασίας {name}",
+      "jobId": "Εργασία {id}",
+      "noPipelines": "Καμία διοχέτευση.",
+      "noWorkflowRuns": "Καμία εκτέλεση ροής εργασιών.",
+      "noJobs": "Καμία εργασία.",
+      "jobsTruncated": "Το {server} έχει περισσότερες εργασίες από όσες δείχνει αυτή η κάρτα.",
+      "log": {
+        "lines": "Τελευταίες {shown} από {total} γραμμές",
+        "allLines": "{total} γραμμή | {total} γραμμές",
+        "noLines": "Καμία γραμμή",
+        "linesInSection": "{lines} · ενότητα {names}",
+        "linesInSections": "{lines} · ενότητες {names}",
+        "rowsShown": "Η κάρτα κρατά τις τελευταίες {rows} από αυτές.",
+        "show": "Εμφάνιση γραμμών",
+        "hide": "Απόκρυψη γραμμών",
+        "rowsLabel": "Τελευταίες γραμμές της εργασίας {job}",
+        "unpublished": "Το {server} δημοσιεύει το αρχείο καταγραφής αυτής της εργασίας μόλις τελειώσει η εργασία.",
+        "partial": "Το αρχείο καταγραφής είναι μεγαλύτερο από όσο διαβάζει το Damocles, οπότε η μέτρηση ξεκινά από τη μέση του.",
+        "level": {
+          "error": "Σφάλμα:",
+          "warning": "Προειδοποίηση:",
+          "notice": "Σημείωση:"
+        }
+      },
+      "action": {
+        "retry": "Έγινε επανάληψη της εργασίας {id}.",
+        "cancel": "Η εργασία {id} ακυρώθηκε.",
+        "cancelRun": "Η εκτέλεση ροής εργασιών της εργασίας {id} ακυρώθηκε.",
+        "rerunPending": "Το {server} δεν δείχνει ακόμη τη νέα απόπειρα."
+      }
+    },
+    "ci": {
+      "state": {
+        "running": "σε εκτέλεση",
+        "passed": "πέτυχε",
+        "failed": "απέτυχε",
+        "canceled": "ακυρώθηκε",
+        "skipped": "παραλείφθηκε",
+        "created": "δημιουργήθηκε",
+        "pending": "σε αναμονή",
+        "scheduled": "προγραμματισμένη",
+        "manual": "χειροκίνητη"
+      },
+      "duration": {
+        "seconds": "{s}s",
+        "minutes": "{m}m {s}s",
+        "hours": "{h}h {m}m"
+      }
+    }
+  },
   "forgeRefused": {
     "title": "Το git του agent απορρίφθηκε",
     "agentShellsOff": "Ο λογαριασμός που χρησιμοποιεί αυτό το έργο στο {server}, {login}, δεν επιτρέπει τα κελύφη του agent. Το Damocles κράτησε το διακριτικό του έξω από το κέλυφος.",

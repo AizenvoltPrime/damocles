@@ -1,6 +1,7 @@
 import type { PermissionDetail, PermissionUpdate } from '../types/permissions';
 import type { ForgeKind } from './accounts';
 import type { RemoteEndpoint } from './bindings';
+import type { ForgeToolDetails } from './tool-details';
 
 // The agent's GitHub and GitLab tools as they cross processes (docs/invariants.md "GitHub and GitLab accounts", agent
 // tools): a call names a working folder's repository by its remote endpoints, never a host; an answer is bounded, redacted and
@@ -110,11 +111,12 @@ export interface ForgeToolRefusal {
   readonly org?: { readonly name: string; readonly kind: 'sso' | 'approval' };
 }
 
-/** A tool's result: the text the model reads, and the refused notice when no account could answer. */
+/** A tool's result: the text the model reads, the refused notice when no account could answer, and its card's details. */
 export interface ForgeToolAnswer {
   readonly text: string;
   readonly isError?: true;
   readonly refusal?: ForgeToolRefusal;
+  readonly details?: ForgeToolDetails;
 }
 
 /** A write's approval card, resolved before the prompt shows: its words and facts, and option 2's rule for this project. */

@@ -90,14 +90,15 @@ export class JobLogTabs implements Disposable {
   }
 
   /**
-   * Opens or focuses the job's log tab. The layout saves it by its repository, its server and its job, which a job the chip
-   * does not list names no server for.
+   * Opens or focuses the job's log tab. The layout saves it by its repository, its server and its job: the server the chip
+   * lists the job under, else serverName (the server core matched a card's job to), else none, and the tab is not saved.
    */
-  async open(repoId: string, jobId: number, opts: { readonly focus: boolean }): Promise<void> {
+  async open(repoId: string, jobId: number, opts: { readonly focus: boolean; readonly serverName?: string }): Promise<void> {
     const known = this.deps.forge.ciJob(repoId, jobId);
     const repo = this.deps.repos.saved(repoId);
-    const saved: SavedJobLog | undefined = repo && known?.serverName !== undefined ? { kind: 'jobLog', repo, host: known.serverName, jobId } : undefined;
-    const shown = await this.show(repoId, jobId, known, { ...opts, ...(saved ? { saved } : {}) });
+    const host = known?.serverName ?? opts.serverName;
+    const saved: SavedJobLog | undefined = repo && host !== undefined ? { kind: 'jobLog', repo, host, jobId } : undefined;
+    const shown = await this.show(repoId, jobId, known, { focus: opts.focus, ...(saved ? { saved } : {}) });
     const state = shown && this.tabs.get(shown.tabId);
     // a restored tab the user opened again is theirs
     if (state) state.unjudged = undefined;

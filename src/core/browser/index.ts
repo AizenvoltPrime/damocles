@@ -25,6 +25,7 @@ import { fetchIconPinned, fetchIconThroughContext, resolveFavicon } from './favi
 import { agentNavigationRefusal, isNavigableUrl } from './net-guard';
 import { grantRefusalMessage, installPageNetworkGuard, redirectRefusalMessage, type PageNetworkGuard } from './page-network-guard';
 import { httpFallbackUrl } from './https-fallback';
+import { keyDownType } from './key-dispatch';
 import { typedAddress } from '../../shared/typed-address';
 import { isFileUrl, isServedGrantHost } from '../../shared/served-file-url';
 import { loadedFileUrl } from './loaded-file-url';
@@ -136,6 +137,8 @@ interface PageEntry {
   /** The chat panel that owns this page, fixed at registration. Separate from `ownerScopeId` because a
    *  subagent scope dies while the tabs it kept stay open in its chat. */
   readonly chat: PanelHost;
+  /** The page that opened this popup, when it was registered in the same chat. */
+  readonly openerPage: Page | undefined;
   /** Back/forward availability and whether the main frame is loading, for a host that draws the chrome. */
   navigation: NavigationState;
   /** HTTP status of the main frame's last navigation response. Chromium sends that response before it answers Page.navigate. */
@@ -167,6 +170,7 @@ interface ScopeState {
 interface PageOwner {
   readonly scopeId: string;
   readonly chat: PanelHost | undefined;
+  readonly openerPage?: Page;
 }
 
 interface CdpPageJson {
@@ -239,6 +243,15 @@ const BRIDGE_TITLE_MAX_CHARS = 300;
 const BRIDGE_CONSOLE_BATCH_MAX = 64;
 /** A level is one of six known words; the cap only stops a forged one from being unbounded. */
 const BRIDGE_CONSOLE_LEVEL_MAX_CHARS = 16;
+/** Console batches a page sends before it is registered that are kept for it, the newest ones. */
+const BRIDGE_EARLY_CONSOLE_BATCHES = 8;
+
+// A page's bridge reports from before its registration ended: its latest title and cursor and its newest console batches.
+interface EarlyBridgeReports {
+  title?: string;
+  cursor?: string;
+  readonly console: string[];
+}
 
 // Origin only: a URL's path and query can carry tokens, and a served grant's host is one.
 function navigationOrigin(url: string): string {
@@ -381,13 +394,18 @@ export async function installContextObservers(
       log(`[Browser] Isolated bridge install failed — ${err instanceof Error ? err.message : String(err)}`);
     });
   };
+  const tracked = new WeakSet<Page>();
   const track = (page: Page): void => {
+    if (tracked.has(page)) return;
+    tracked.add(page);
     install(page);
     // A new document is a new isolated world, so the listener must be reinstalled. `addInitScript`
     // cannot do this: init scripts run in the MAIN world, which never holds the binding.
     page.on('framenavigated', (frame) => {
       if (frame === page.mainFrame()) install(page);
     });
+    // Patchright can surface a popup only through its opener's 'popup' event.
+    page.on('popup', track);
   };
   for (const page of context.pages()) track(page);
   context.on('page', track);
@@ -463,6 +481,9 @@ export class BrowserService {
   // and page.on('popup'), and an explicit openNewTab races context.on('page') for its own page; sharing
   // one registration promise per page keeps registerPage idempotent (one CDPSession, one listener set).
   private pendingRegistrations = new Map<Page, Promise<PageEntry | null>>();
+  // A popup's first title can arrive while it still registers (it waits for its opener), and the title observer reports
+  // only changes, so reports from a page with no entry yet are held until its registration replays or drops them.
+  private earlyBridgeReports = new WeakMap<Page, EarlyBridgeReports>();
   private userDataDir: string | null = null;
   // The editor column the browser tabs live in. Captured from the first tab and reused for the rest, so
   // every browser tab groups together (the "group with active editor" placement).
@@ -1422,7 +1443,16 @@ export class BrowserService {
         ? inflight.then((e) => { if (e) e.ownerScopeId = ownerScopeId; return e; })
         : inflight;
     }
-    const registration = this.doRegisterPage(page, ownerScopeId, opener).finally(() => this.pendingRegistrations.delete(page));
+    const registration = this.doRegisterPage(page, ownerScopeId, opener)
+      .then((entry) => {
+        if (entry) this.replayEarlyBridgeReports(entry);
+        return entry;
+      })
+      .finally(() => {
+        this.pendingRegistrations.delete(page);
+        // nothing is held past a registration: replayed into its entry, or dropped when it produced none or rejected
+        this.earlyBridgeReports.delete(page);
+      });
     this.pendingRegistrations.set(page, registration);
     return registration;
   }
@@ -1439,19 +1469,26 @@ export class BrowserService {
     // Inherit only a LIVE scope. A tab kept open for inspection after its agent failed can still
     // spawn popups; attributing those to the dead id would create a tab nothing can list, drive, or
     // close, so they fall through to the human instead.
-    if (this.scopes.has(opener.ownerScopeId)) return { scopeId: opener.ownerScopeId, chat: opener.chat };
-    return this.releasedChats.has(opener.chat) ? undefined : { scopeId: this.humanScopeId(opener.chat), chat: opener.chat };
+    if (this.scopes.has(opener.ownerScopeId)) return { scopeId: opener.ownerScopeId, chat: opener.chat, openerPage: opener.page };
+    return this.releasedChats.has(opener.chat) ? undefined : { scopeId: this.humanScopeId(opener.chat), chat: opener.chat, openerPage: opener.page };
   }
 
+  // A popup can open while its opener still registers, so it waits for that registration; undefined when the page has no registered opener.
   private async openerEntry(page: Page): Promise<PageEntry | undefined> {
+    let opener: Page | null;
     try {
-      const opener = await page.opener();
-      return opener ? this.pages.get(opener) : undefined;
+      opener = await page.opener();
     } catch (err) {
       // opener() rejects on an already-closed opener, which leaves the popup without one.
       log(`[Browser] Popup opener lookup failed — ${err instanceof Error ? err.message : String(err)}`);
       return undefined;
     }
+    if (!opener) return undefined;
+    const registered = this.pages.get(opener);
+    if (registered) return registered;
+    const pending = this.pendingRegistrations.get(opener);
+    if (!pending) return undefined;
+    return (await pending.catch(() => null)) ?? undefined;
   }
 
   private async doRegisterPage(page: Page, ownerScopeId: string | undefined, openerHint: PageEntry | undefined): Promise<PageEntry | null> {
@@ -1500,6 +1537,11 @@ export class BrowserService {
       await session.detach().catch(() => {});
       return null;
     }
+    // A page that closed during the awaits already emitted its only 'close', before the listener below exists.
+    if (page.isClosed()) {
+      await session.detach().catch(() => {});
+      return null;
+    }
     // A page whose redirects are not checked is never shown.
     if (!guard) {
       await session.detach().catch(() => {});
@@ -1544,6 +1586,7 @@ export class BrowserService {
       faviconToken: 0,
       ownerScopeId: owner.scopeId,
       chat,
+      openerPage: owner.openerPage,
       navigation: { loading: false, canGoBack: false, canGoForward: false },
       documentStatus: undefined,
       closing: false,
@@ -1702,10 +1745,11 @@ export class BrowserService {
 
     if (this.activePage !== page) return;
     this.activePage = null;
-    // Right neighbor (else the new last tab). Bookkeeping only — VS Code focuses an adjacent editor
-    // tab on close, and if that is a browser tab its visibility handler re-binds the screencast.
+    // A popup hands back to its opener, else the right neighbor (else the new last tab). Bookkeeping only — VS Code
+    // focuses an adjacent editor tab on close, and if that is a browser tab its visibility handler re-binds the screencast.
     const remaining = [...this.pages.keys()];
-    const next = remaining[closedIndex] ?? remaining[remaining.length - 1];
+    const opener = entry.openerPage && this.pages.has(entry.openerPage) ? entry.openerPage : undefined;
+    const next = opener ?? remaining[closedIndex] ?? remaining[remaining.length - 1];
     if (next) this.setActivePage(next);
   }
 
@@ -1791,8 +1835,33 @@ export class BrowserService {
     }
   }
 
+  // Held while the page has no entry, or has one but its held reports are not replayed yet, so they never land out of order.
+  private earlyReportsOf(page: Page): EarlyBridgeReports | undefined {
+    const held = this.earlyBridgeReports.get(page);
+    if (held || this.pages.has(page)) return held;
+    // a closed page's late flush would be held where no registration replays or deletes it
+    if (page.isClosed()) return undefined;
+    const early: EarlyBridgeReports = { console: [] };
+    this.earlyBridgeReports.set(page, early);
+    return early;
+  }
+
+  private replayEarlyBridgeReports(entry: PageEntry): void {
+    const early = this.earlyBridgeReports.get(entry.page);
+    if (!early) return;
+    this.earlyBridgeReports.delete(entry.page);
+    for (const batch of early.console) this.onConsoleBinding(entry.page, batch);
+    if (early.cursor !== undefined) this.onCursorBinding(entry.page, early.cursor);
+    if (early.title !== undefined) this.onTitleBinding(entry.page, early.title);
+  }
+
   private onCursorBinding(page: Page | undefined, cursor: string): void {
     if (!page) return;
+    const early = this.earlyReportsOf(page);
+    if (early) {
+      early.cursor = cursor;
+      return;
+    }
     const entry = this.pages.get(page);
     if (!entry) return;
     entry.lastCursor = cursor;
@@ -1801,6 +1870,11 @@ export class BrowserService {
 
   private onTitleBinding(page: Page | undefined, title: string): void {
     if (!page) return;
+    const early = this.earlyReportsOf(page);
+    if (early) {
+      early.title = title;
+      return;
+    }
     const entry = this.pages.get(page);
     if (!entry) return;
     entry.lastTitle = title || null;
@@ -1814,11 +1888,14 @@ export class BrowserService {
       log('[Browser] Console bridge payload from an unknown page — ignored.');
       return;
     }
-    const entry = this.pages.get(page);
-    if (!entry) {
-      log('[Browser] Console bridge payload for an unregistered page — ignored.');
+    const early = this.earlyReportsOf(page);
+    if (early) {
+      early.console.push(payloadJson);
+      if (early.console.length > BRIDGE_EARLY_CONSOLE_BATCHES) early.console.shift();
       return;
     }
+    const entry = this.pages.get(page);
+    if (!entry) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(payloadJson);
@@ -1924,7 +2001,7 @@ export class BrowserService {
       // Modifier keys arrive as separate down/up halves so a held Shift stays held for the keys typed
       // under it; synthesising an immediate pair would release it before the next keystroke.
       if (phase === 'down') {
-        controller.dispatchKeyEvent('rawKeyDown', { key, code, modifiers, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk })
+        controller.dispatchKeyEvent('keyDown', { key, code, modifiers, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk })
           .catch(err => log(`[Browser] Key down failed — ${err instanceof Error ? err.message : String(err)}`));
       } else if (phase === 'up') {
         controller.dispatchKeyEvent('keyUp', { key, code, modifiers, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk })
@@ -1939,7 +2016,7 @@ export class BrowserService {
           controller.dispatchKeyEvent('keyUp', { key, code, modifiers, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk }),
         ).catch(() => {});
       } else {
-        controller.dispatchKeyEvent('rawKeyDown', { key, code, modifiers, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk }).then(() =>
+        controller.dispatchKeyEvent(keyDownType(vk, modifiers, process.platform), { key, code, modifiers, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk }).then(() =>
           controller.dispatchKeyEvent('keyUp', { key, code, modifiers, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk }),
         ).catch(() => {});
       }
@@ -2108,7 +2185,8 @@ export class BrowserService {
   private presentPanel(entry: PageEntry): void {
     const panel = entry.panel;
     const url = entry.lastUrl ?? this.currentUrl ?? 'about:blank';
-    panel.show(url, this.browserColumn, entry.chat, this.restoreIds.get(entry.page));
+    const opener = entry.openerPage ? this.pages.get(entry.openerPage)?.panel.host ?? undefined : undefined;
+    panel.show(url, this.browserColumn, entry.chat, this.restoreIds.get(entry.page), opener);
     this.browserColumn = panel.viewColumn ?? this.browserColumn;
     this.applyTabIdentity(entry);
     if (panel.visible) {

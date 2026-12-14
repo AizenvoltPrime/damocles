@@ -42,6 +42,8 @@ let withheld: Set<DesktopPanel>;
 let hostActions: string[];
 let connectedHosts: string[];
 let allowYoloAsks: Array<{ authority: string; anchor: unknown; window: object }>;
+// the forge pages this computer's core built and main opened; its core holds gitlab.com alone
+let forgeOpens: unknown[];
 let queueActions: string[];
 let bundleCalls: string[];
 let remoteLinks: string[];
@@ -75,6 +77,11 @@ function views(width = 1200): PanelViews {
     onAllowYolo: async (panel, anchor) => {
       allowYoloAsks.push({ authority: panel.authority, anchor, window: panel.windowRect(anchor as { x: number; y: number; width: number; height: number }) });
       return true;
+    },
+    openForgePage: async (_panel, target) => {
+      if (target.serverId !== 'gitlab.com') return 'unknownServer';
+      forgeOpens.push(target);
+      return 'opened';
     },
     connection: (panel) => (panel.authority === 'local' ? undefined : { state: { phase: 'offline' }, queued: [] }),
     onQueueAction: (panel, action) => queueActions.push(`${panel.authority}:${action.action}:${action.id}`),
@@ -116,6 +123,7 @@ beforeEach(() => {
   hostActions = [];
   connectedHosts = [];
   allowYoloAsks = [];
+  forgeOpens = [];
   queueActions = [];
   bundleCalls = [];
   remoteLinks = [];
@@ -983,6 +991,77 @@ describe('panel IPC', () => {
     });
   });
 
+  describe('a forge card row', () => {
+    const target = { serverId: 'gitlab.com', repoPath: 'grp/app', page: 'mergeRequest', id: 45 };
+    const ask = (panel: DesktopPanel, payload: unknown): Promise<unknown> => {
+      const handler = contentsOf(panel).ipc.handlers.get(PANEL_CHANNELS.openForgePage)!;
+      return Promise.resolve().then(() => handler({ sender: contentsOf(panel), senderFrame: { url: panel.pageUrl, parent: null } }, payload));
+    };
+    const click = (panel: DesktopPanel): void => {
+      contentsOf(panel).emit('before-mouse-event', {}, { type: 'mouseUp', button: 'left', modifiers: [] });
+    };
+    const key = (panel: DesktopPanel): void => {
+      contentsOf(panel).emit('before-input-event', {}, { type: 'keyDown', code: 'Enter', shift: false, control: false, alt: false, meta: false, isComposing: false });
+    };
+
+    it('openForgePage opens only after a click or key main observed in the shown chat', async () => {
+      const tabs = views();
+      const local = tabs.create({ options: CHAT });
+      const remote = tabs.create({ options: CHAT, authority: 'ssh+h1' });
+      const page = tabs.create({ options: pageOptions(local) });
+      tabs.show(local.panelId, { focus: true });
+      await expect(ask(local, target)).rejects.toThrow('Only a click or key in the shown chat');
+      click(local);
+      await expect(ask(local, target)).resolves.toBe('opened');
+      await expect(ask(local, target)).rejects.toThrow('Only a click or key in the shown chat');
+      key(local);
+      await expect(ask(local, { ...target, page: 'issue', id: 12 })).resolves.toBe('opened');
+      click(local);
+      contentsOf(local).emit('blur');
+      await expect(ask(local, target)).rejects.toThrow('Only a click or key in the shown chat');
+      // a hidden chat, and a popup over the shown one
+      click(remote);
+      await expect(ask(remote, target)).rejects.toThrow('Only a click or key in the shown chat');
+      popupOpen = true;
+      click(local);
+      await expect(ask(local, target)).rejects.toThrow('Only a click or key in the shown chat');
+      popupOpen = false;
+      click(page);
+      await expect(ask(page, target)).rejects.toThrow('may not open that forge page');
+      // a remote chat's card opens on this computer as a local one's does
+      tabs.show(remote.panelId, { focus: true });
+      click(remote);
+      await expect(ask(remote, target)).resolves.toBe('opened');
+      expect(forgeOpens).toEqual([target, { ...target, page: 'issue', id: 12 }, target]);
+    });
+
+    it('a malformed target is refused', async () => {
+      const tabs = views();
+      const local = open(tabs);
+      for (const payload of [{ ...target, id: 0 }, { ...target, id: '45' }, { ...target, id: 2 ** 53 }, { ...target, repoPath: 'grp/../etc' }, { ...target, repoPath: 'grp' }, { ...target, page: 'commit' }, { ...target, pipelineId: 4312 }, { ...target, page: 'job', pipelineId: 0 }, { ...target, serverId: 'https://evil.example' }, 'https://gitlab.com/grp/app/-/merge_requests/45', null]) {
+        click(local);
+        await expect(ask(local, payload)).rejects.toThrow('may not open that forge page');
+      }
+      // the refused ask took its gesture
+      await expect(ask(local, target)).rejects.toThrow('Only a click or key in the shown chat');
+      click(local);
+      await expect(ask(local, { ...target, url: 'https://evil.example' })).resolves.toBe('opened');
+      const job = { ...target, page: 'job', id: 9102, pipelineId: 4312 };
+      click(local);
+      await expect(ask(local, job)).resolves.toBe('opened');
+      expect(forgeOpens).toEqual([target, job]);
+    });
+
+    it('a target whose server this computer lacks answers unknownServer and opens nothing', async () => {
+      const tabs = views();
+      const remote = tabs.create({ options: CHAT, authority: 'ssh+h1' });
+      tabs.show(remote.panelId, { focus: true });
+      click(remote);
+      await expect(ask(remote, { ...target, serverId: 'gitlab.other.example' })).resolves.toBe('unknownServer');
+      expect(forgeOpens).toEqual([]);
+    });
+  });
+
   describe('Allow YOLO', () => {
     const anchor = { x: 100, y: 500, width: 40, height: 20 };
     const ask = (panel: DesktopPanel, payload: unknown, sender: unknown = contentsOf(panel)): Promise<unknown> => {
@@ -1120,6 +1199,17 @@ describe('renderer crashes', () => {
 });
 
 describe('browser pages of a chat', () => {
+  it('createPage keeps an opener only among the same chat\'s pages', () => {
+    const tabs = views();
+    const a = open(tabs);
+    const b = open(tabs);
+    const pageA = tabs.create({ options: pageOptions(a) });
+    const pageB = tabs.create({ options: pageOptions(b) });
+    expect(tabs.create({ options: { ...pageOptions(a), opener: pageA } }).opener).toBe(pageA);
+    expect(tabs.create({ options: { ...pageOptions(a), opener: pageB } }).opener).toBeUndefined();
+    expect(tabs.create({ options: { ...pageOptions(a), opener: a } }).opener).toBeUndefined();
+  });
+
   it('opens a page only in a loaded chat', () => {
     const tabs = views();
     const chat = open(tabs);

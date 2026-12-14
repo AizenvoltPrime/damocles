@@ -118,7 +118,7 @@ describe('git branch names show their hidden characters', () => {
       chat({ id: 'w3', title: 'Moved', worktree: { worktreeId: 'b1b2c3d4', branch: `ax/${BIDI}`, status: 'inProjectFolder' } }),
     ]);
     const wrapper = track(mount(ChatsSection, {
-      props: { api, store: createChatListStore(api), grouping: 'date', folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'w1', newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {}, collapsed: false },
+      props: { api, store: createChatListStore(api), grouping: 'date', folded: null, worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'w1', newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {}, collapsed: false },
       global: { plugins: [shellI18n] },
       attachTo: document.body,
     }));

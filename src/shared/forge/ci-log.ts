@@ -15,7 +15,7 @@ export interface CiLogLine {
  */
 export function ciLogLines(kind: CiLogKind, onLine: (line: CiLogLine) => void): CiLogParser {
   const parser: CiLogParser = new CiLogParser(kind, (row) => {
-    const text = row.level === undefined ? rowText(row) : `##[${row.level}]${rowText(row)}`;
+    const text = rowLineText(row);
     const section = row.section === undefined ? undefined : parser.sections[row.section]!.name;
     onLine(section === undefined ? { text } : { text, section });
   });
@@ -59,6 +59,9 @@ export interface CiLogRow {
 
 /** A row's text, its spans joined: what Find searches. Joined on each call, so a kept row holds its text once. */
 export const rowText = (row: Pick<CiLogRow, 'spans'>): string => (row.spans.length === 1 ? row.spans[0]!.text : row.spans.map((span) => span.text).join(''));
+
+/** A row as ciLogLines' plain text: its text, after the GitHub workflow command it started with. */
+export const rowLineText = (row: Pick<CiLogRow, 'spans' | 'level'>): string => (row.level === undefined ? rowText(row) : `##[${row.level}]${rowText(row)}`);
 
 export interface CiLogSection {
   readonly id: number;

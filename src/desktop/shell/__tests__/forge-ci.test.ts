@@ -6,11 +6,16 @@ import PipelineChip from '../forge/PipelineChip.vue';
 import PipelinePopover from '../overlay/components/PipelinePopover.vue';
 import { useRepoCi } from '../forge/repo-ci';
 import { Hand } from 'lucide-vue-next';
-import { ciDuration, ciLook, jobsByStage } from '../forge/ci-view';
+import { ciDuration, ciLook } from '@/components/forge/ci-look';
+import { jobsByStage } from '../forge/ci-view';
 import { applyShellLocale, shellI18n } from '../i18n';
 import { CI_STATES, type CiJobView, type CiPipelineView, type CiStatusView } from '../../../shared/forge/ci';
 import type { OverlayAnswer, OverlayRequest } from '../../preload/overlay-channels';
 import { fakeForgeShellApi, fakeOverlayApi, fakeShellApi, type FakeOverlayApi } from './fakes';
+import shellEn from '../locales/en.json' with { type: 'json' };
+import shellEl from '../locales/el.json' with { type: 'json' };
+import chatEn from '@/i18n/locales/en.json' with { type: 'json' };
+import chatEl from '@/i18n/locales/el.json' with { type: 'json' };
 
 const mounted: VueWrapper[] = [];
 
@@ -73,6 +78,13 @@ describe('the CI view helpers', () => {
       ['test', ['unit', 'e2e']],
       ['deploy', ['review-app']],
     ]);
+  });
+
+  // ci-look.ts renders in the shell and in the chat, each reading its own catalog
+  it.each([['en', shellEn, chatEn], ['el', shellEl, chatEl]] as const)('words CI states, durations and log levels in %s as the chat does', (_locale, shell, chat) => {
+    expect(chat.forge.ci.state).toEqual(shell.forge.ci.state);
+    expect(chat.forge.ci.duration).toEqual(shell.forge.ci.duration);
+    expect(chat.forge.card.log.level).toEqual(shell.forge.log.level);
   });
 });
 

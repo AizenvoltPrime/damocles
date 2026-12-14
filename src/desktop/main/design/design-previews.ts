@@ -588,7 +588,7 @@ export class DesignPreviews {
     this.persist(chat);
     if (chat === this.selected) {
       this.deps.editor.browserTabsChanged();
-      this.deps.editor.activateBrowserTab(tab.id);
+      this.deps.editor.activateBrowserTab(tab.id, { showPane: true });
     }
     this.layout();
   }
@@ -1029,7 +1029,7 @@ export class DesignPreviews {
     this.dropTab(tab);
     this.persist(tab.chat);
     this.deps.editor.browserTabsChanged();
-    if (wasActive && entry.active) this.deps.editor.activateBrowserTab(entry.active.id);
+    if (wasActive && entry.active) this.deps.editor.activateBrowserTab(entry.active.id, { showPane: true });
     else if (wasActive) this.deps.editor.leaveBrowserTab();
     this.layout();
   }
@@ -1053,8 +1053,9 @@ export class DesignPreviews {
   /**
    * The swap, as browser tabs do it: the chat left keeps whether a design tab was active, the one selected shows its tab again.
    * `swapPages` runs the browser tabs' own swap once this selection moved, so neither falls back onto the other's old tabs.
+   * layoutDecided: the chat's saved layout decided whether the editor pane shows, so activating its tab leaves the pane as it is.
    */
-  chatSelected(chat: DesignChat | undefined, swapPages: () => void = () => undefined): void {
+  chatSelected(chat: DesignChat | undefined, swapPages: () => void = () => undefined, { layoutDecided }: { readonly layoutDecided: boolean } = { layoutDecided: false }): void {
     const previous = this.selected;
     if (previous === chat) {
       swapPages();
@@ -1068,7 +1069,7 @@ export class DesignPreviews {
     swapPages();
     const entry = chat ? this.chats.get(chat) : undefined;
     this.deps.editor.browserTabsChanged();
-    if (entry?.shown && entry.active) this.deps.editor.activateBrowserTab(entry.active.id);
+    if (entry?.shown && entry.active) this.deps.editor.activateBrowserTab(entry.active.id, { showPane: !layoutDecided });
     else if (leftShowing && this.deps.editor.activeTabId() === active) this.deps.editor.leaveBrowserTab();
     this.layout();
   }

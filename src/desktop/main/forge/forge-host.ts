@@ -5,7 +5,7 @@
 import type { Disposable } from '../../../platform/disposable';
 import { endpointsFromRemotes, locateServer, type MatchableServer } from '../../../core/forge/remote-url';
 import type { ChooseAccountAnswer, ChooseAccountRequest, ForgeGitOperation, HostDefaultsView, RemoteEndpoint, RepoAccountsView } from '../../../shared/forge/bindings';
-import type { CiAction, CiState, CiStatusView, CiTarget, CommitStatusView, JobLogView } from '../../../shared/forge/ci';
+import { MAX_CI_MATCH_REPOS, type CiAction, type CiState, type CiStatusView, type CiTarget, type CommitStatusView, type JobLogView } from '../../../shared/forge/ci';
 import type { LocalizedText } from '../../../shared/localized-text';
 import { l } from '../../../core/l10n';
 import { FORGE_LINK_ACTIONS, FULL_SHA, type CommitOnRemote, type ForgeLinkRequest, type ForgeLinkResult, type ForgeLinkTarget } from '../../../shared/forge/links';
@@ -33,6 +33,7 @@ import type { BranchChangeAnswer } from '../worktrees/merged-state';
 import type { BranchNameCheck, ProtectedPushState } from '../../../shared/forge/protected-push';
 import { SCM_COMMIT_PROTECTED_BRANCHES_FEATURE, type RemoteBranchProtection } from '../../../shared/forge/branch-protection';
 import type { CiAttachmentInput } from '../../../shared/types/chat-attachment';
+import type { ForgePageOpen, ForgePageTarget } from '../../../shared/forge/tool-details';
 import { jobLogAttachment, pipelineAttachment, plainJobLog, type HeldJobLog } from './ci-attachment';
 
 /** The daemon feature that serves scm.call remoteEndpoints; an older daemon is read through remotes, aliases unresolved. */
@@ -47,7 +48,7 @@ const PROTECTION_WAIT_MS = 2_000;
 export interface ForgeHostDeps {
   /** This computer's core, waited for through a restart. */
   readonly core: <T>(label: string, work: (client: CoreClient) => Promise<T>) => Promise<T>;
-  readonly scm: Pick<ScmServiceClient, 'repository' | 'remoteEndpoints' | 'remotes' | 'commitOnRemote' | 'resolveTypedCommit' | 'onDidChange' | 'addRemote' | 'removeRemote' | 'renameRemote' | 'push' | 'artifacts' | 'remoteBranches' | 'createBranch' | 'currentStatus'>;
+  readonly scm: Pick<ScmServiceClient, 'repository' | 'projectKeys' | 'view' | 'remoteEndpoints' | 'remotes' | 'commitOnRemote' | 'resolveTypedCommit' | 'onDidChange' | 'addRemote' | 'removeRemote' | 'renameRemote' | 'push' | 'artifacts' | 'remoteBranches' | 'createBranch' | 'currentStatus'>;
   /** What the authority's daemon listed in its welcome; undefined for 'local' or a host not connected. */
   readonly features: (authorityKey: string) => readonly string[] | undefined;
   /** The project's name as the project list shows it; undefined once it left the list, which happens before its repository closes. */
@@ -76,8 +77,11 @@ export interface ForgeHostDeps {
   readonly startClone: (clone: { readonly url: string; readonly recursive: boolean; readonly status: string; readonly account?: { readonly serverId: string; readonly accountId: string } }) => void;
   /** The job list popover of repoId, end-aligned to anchor; settles once it closes. */
   readonly showPipelinePopover: (repoId: string, anchor: OverlayRect) => Promise<void>;
-  /** Opens or focuses the job's log tab (main/forge/job-log-tabs.ts), focused: a user's click. */
-  readonly openJobLog: (repoId: string, jobId: number) => Promise<void>;
+  /**
+   * Opens or focuses the job's log tab (main/forge/job-log-tabs.ts), focused: a user's click. serverName: the server core
+   * matched the job's repository to, which the layout saves a job the chip does not list under.
+   */
+  readonly openJobLog: (repoId: string, jobId: number, serverName?: string) => Promise<void>;
   /** Add to Chat: CI as a pending attachment of the chat Add to Chat reaches for the project; nothing is sent. */
   readonly addToChat: (projectKey: string, attachment: CiAttachmentInput) => Promise<void>;
   /** Why that chat cannot take CI (its host runs a Damocles without attachments.ci); undefined when it can. */
@@ -589,6 +593,42 @@ export class ForgeHost implements ForgeOverlayActions, Disposable {
     const page = await this.core('forge ci webUrl', (client) => client.forgeCiWebUrl({ repo, target }));
     if (!page) return null;
     return (await this.openOnManagedOrigin(page.url)) ? page.serverName : null;
+  }
+
+  /**
+   * A forge card row's page, from an address this computer's core built, opened as the user's click; unknownServer: core holds
+   * no server with an account by that id. A job of a repository open here whose CI is on the row's server and path opens its
+   * log tab instead, chatProjectKey's repositories asked about first.
+   */
+  async openToolPage(target: ForgePageTarget, chatProjectKey?: string): Promise<ForgePageOpen> {
+    if (target.page === 'job' && (await this.openToolJob(target, chatProjectKey))) return 'opened';
+    const page = await this.core('forge tools pageUrl', (client) => client.forgeToolPageUrl({ target }));
+    if (!page) return 'unknownServer';
+    if (!(await this.openOnManagedOrigin(page.url))) throw new Error(`The ${target.page} page is not on a managed server's web origin`);
+    return 'opened';
+  }
+
+  /** Opens the job's log tab in the open repository core matches to the row's server and path; false when none matches. */
+  private async openToolJob(target: ForgePageTarget, chatProjectKey: string | undefined): Promise<boolean> {
+    // a chat worktree's root key names its project
+    const ofChat = (key: string): number => Number((parseRootKey(key)?.projectKey ?? key) === chatProjectKey);
+    const ordered = [...this.deps.scm.projectKeys()].sort((a, b) => ofChat(b) - ofChat(a));
+    const repoIds = ordered.flatMap((projectKey) => (this.deps.scm.view(projectKey)?.repos ?? []).map((repo) => repo.repoId)).slice(0, MAX_CI_MATCH_REPOS);
+    const listed = (await Promise.all(repoIds.map(async (repoId) => {
+      try {
+        const repo = await this.ciRepo(repoId);
+        return repo ? { repoId, repo } : undefined;
+      } catch (err) {
+        this.logCi(repoId, err);
+        return undefined;
+      }
+    }))).filter((item) => item !== undefined);
+    if (listed.length === 0) return false;
+    const match = await this.core('forge ci matchRepository', (client) => client.forgeCiMatchRepository({ repos: listed.map((item) => item.repo), serverId: target.serverId, repoPath: target.repoPath }));
+    const hit = match ? listed[match.index] : undefined;
+    if (!match || !hit) return false;
+    await this.deps.openJobLog(hit.repoId, target.id, match.serverName);
+    return true;
   }
 
   /** Copy link of the job list: the page's address goes to the clipboard from main, never through a renderer; the server's name, or null. */

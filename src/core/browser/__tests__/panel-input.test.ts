@@ -357,7 +357,7 @@ describe('C2 — modifier keys send a real down/up pair, not a synthetic one', (
     const h = mountWebview();
 
     h.canvas.dispatchEvent(keyEvent('keydown', { key: 'Shift', code: 'ShiftLeft', keyCode: 16 }));
-    // Windows auto-repeats a held modifier's keydown; a stream of duplicate rawKeyDowns is exactly the
+    // Windows auto-repeats a held modifier's keydown; a stream of duplicate key-downs is exactly the
     // unnatural input signature this codebase avoids.
     for (let i = 0; i < 5; i++) {
       h.canvas.dispatchEvent(keyEvent('keydown', { key: 'Shift', code: 'ShiftLeft', keyCode: 16, repeat: true }));
@@ -712,7 +712,7 @@ describe('a mousedown right after a re-show lands on the correct page coordinate
       close: async () => {},
     };
     priv.state = 'connected';
-    const page = { on: () => {}, url: () => 'http://a', close: async () => {}, opener: async () => null };
+    const page = { on: () => {}, url: () => 'http://a', close: async () => {}, opener: async () => null, isClosed: () => false };
     await priv.registerPage(page, service.chatScope(platform.window.createPanel({ kind: 'chat', title: 'chat', localResourceRoots: [] })).id);
     const entry = priv.pages.get(page)!;
     vi.spyOn(entry.controller, 'startScreencast').mockImplementation(async () => {});
@@ -818,29 +818,37 @@ describe('Slice 1 behaviour is untouched', () => {
 
 // ── Copy and cut: the selection reaches the clipboard before the page changes, and a failure is logged ──
 
+type WiredEntry = {
+  panel: BrowserPanel;
+  controller: {
+    getPage: () => unknown;
+    evaluate: (expr: string, awaitPromise: boolean) => Promise<unknown>;
+    dispatchKeyEvent: (type: string, options: Record<string, unknown>) => Promise<void>;
+  };
+};
+type Priv = { context: unknown; state: string; pages: Map<unknown, WiredEntry>; registerPage: (p: unknown, s?: string) => Promise<WiredEntry | null> };
+
+async function wiredPage(writeText: (text: string) => Promise<void>) {
+  const platform = createFakePlatform();
+  platform.clipboard.writeText = vi.fn(writeText);
+  const logged: string[] = [];
+  installLogSink({ appendLine: (line) => void logged.push(line), show: () => undefined, dispose: () => undefined });
+  const service = new BrowserService(platform);
+  const priv = service as unknown as Priv;
+  priv.context = { newCDPSession: async () => ({ on: () => {}, send: vi.fn(async () => ({})), detach: async () => {} }), close: async () => {} };
+  priv.state = 'connected';
+  const page = { on: () => {}, url: () => 'http://a', close: async () => {}, opener: async () => null, isClosed: () => false };
+  await priv.registerPage(page, service.chatScope(platform.window.createPanel({ kind: 'chat', title: 'chat', localResourceRoots: [] })).id);
+  const entry = priv.pages.get(page)!;
+  vi.spyOn(entry.controller, 'getPage').mockReturnValue({ evaluate: async () => 'selected text' });
+  const deleteSelection = vi.spyOn(entry.controller, 'evaluate').mockResolvedValue(undefined);
+  const dispatchKeyEvent = vi.spyOn(entry.controller, 'dispatchKeyEvent').mockResolvedValue(undefined);
+  const panel = (entry.panel as unknown as { panel: FakePanelHost }).panel;
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  return { service, platform, logged, panel, deleteSelection, dispatchKeyEvent, settle };
+}
+
 describe('copy and cut', () => {
-  type CutEntry = { panel: BrowserPanel; controller: { getPage: () => unknown; evaluate: (expr: string, awaitPromise: boolean) => Promise<unknown> } };
-  type Priv = { context: unknown; state: string; pages: Map<unknown, CutEntry>; registerPage: (p: unknown, s?: string) => Promise<CutEntry | null> };
-
-  async function wiredPage(writeText: (text: string) => Promise<void>) {
-    const platform = createFakePlatform();
-    platform.clipboard.writeText = vi.fn(writeText);
-    const logged: string[] = [];
-    installLogSink({ appendLine: (line) => void logged.push(line), show: () => undefined, dispose: () => undefined });
-    const service = new BrowserService(platform);
-    const priv = service as unknown as Priv;
-    priv.context = { newCDPSession: async () => ({ on: () => {}, send: vi.fn(async () => ({})), detach: async () => {} }), close: async () => {} };
-    priv.state = 'connected';
-    const page = { on: () => {}, url: () => 'http://a', close: async () => {}, opener: async () => null };
-    await priv.registerPage(page, service.chatScope(platform.window.createPanel({ kind: 'chat', title: 'chat', localResourceRoots: [] })).id);
-    const entry = priv.pages.get(page)!;
-    vi.spyOn(entry.controller, 'getPage').mockReturnValue({ evaluate: async () => 'selected text' });
-    const deleteSelection = vi.spyOn(entry.controller, 'evaluate').mockResolvedValue(undefined);
-    const panel = (entry.panel as unknown as { panel: FakePanelHost }).panel;
-    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-    return { service, platform, logged, panel, deleteSelection, settle };
-  }
-
   it('cut deletes the selection only after it is on the clipboard', async () => {
     const h = await wiredPage(async () => {});
     h.panel.fireMessage({ type: 'cut' });
@@ -864,6 +872,196 @@ describe('copy and cut', () => {
     h.panel.fireMessage({ type: 'copy' });
     await h.settle();
     expect(h.logged.join('\n')).toContain('Copy failed — clipboard denied');
+    h.service.dispose();
+  });
+});
+
+// ── Clipboard chords: the keydown is left to the platform, whose copy, cut and paste events are the only senders ──
+
+// The page script reads the platform when it loads, so a test mounts inside this.
+const onNavigator = (platform: string, userAgent: string | undefined, run: () => void): void => {
+  const spies = [vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform)];
+  if (userAgent !== undefined) spies.push(vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent));
+  try {
+    run();
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+};
+
+describe('clipboard chords', () => {
+  const chord = (h: Harness, init: KeyboardEventInit & { keyCode: number }): KeyboardEvent => {
+    const event = keyEvent('keydown', init);
+    h.canvas.dispatchEvent(event);
+    return event;
+  };
+  const clipboardEvent = (type: 'copy' | 'cut' | 'paste', text?: string): Event => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: text === undefined ? null : { getData: (kind: string) => (kind === 'text/plain' ? text : '') }, configurable: true });
+    return event;
+  };
+
+  const letters = [['c', 67], ['x', 88], ['v', 86]] as const;
+
+  it('on Windows and Linux Ctrl+C, X and V leave the keydown to the platform and post nothing, and Cmd+C, X and V reach the page', () => {
+    const h = mountWebview();
+    h.clear();
+    for (const [key, keyCode] of letters) expect(chord(h, { key, code: `Key${key.toUpperCase()}`, keyCode, ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(h.posted).toEqual([]);
+    for (const [key, keyCode] of letters) expect(chord(h, { key, code: `Key${key.toUpperCase()}`, keyCode, metaKey: true }).defaultPrevented).toBe(true);
+    expect(h.keys().map((k) => k['key'])).toEqual(['c', 'x', 'v']);
+  });
+
+  it('on macOS Cmd+C, X and V leave the keydown to the platform, and Ctrl+C, X, V and Cmd+Shift+V reach the page', () => {
+    onNavigator('MacIntel', undefined, () => {
+      const h = mountWebview();
+      h.clear();
+      for (const [key, keyCode] of letters) expect(chord(h, { key, code: `Key${key.toUpperCase()}`, keyCode, metaKey: true }).defaultPrevented).toBe(false);
+      expect(h.posted).toEqual([]);
+      for (const [key, keyCode] of letters) expect(chord(h, { key, code: `Key${key.toUpperCase()}`, keyCode, ctrlKey: true }).defaultPrevented).toBe(true);
+      expect(chord(h, { key: 'v', code: 'KeyV', keyCode: 86, metaKey: true, shiftKey: true }).defaultPrevented).toBe(true);
+      expect(h.keys().map((k) => k['key'])).toEqual(['c', 'x', 'v', 'v']);
+    });
+  });
+
+  it('a Greek layout (ψ, χ, ω), Caps Lock, Ctrl+Shift+V, Shift+Insert, Ctrl+Insert and Shift+Delete are clipboard chords', () => {
+    const h = mountWebview();
+    h.clear();
+    const chords: Array<KeyboardEventInit & { keyCode: number }> = [
+      { key: 'ψ', code: 'KeyC', keyCode: 67, ctrlKey: true },
+      { key: 'χ', code: 'KeyX', keyCode: 88, ctrlKey: true },
+      { key: 'ω', code: 'KeyV', keyCode: 86, ctrlKey: true },
+      { key: 'V', code: 'KeyV', keyCode: 86, ctrlKey: true },
+      { key: 'V', code: 'KeyV', keyCode: 86, ctrlKey: true, shiftKey: true },
+      { key: 'Insert', code: 'Insert', keyCode: 45, shiftKey: true },
+      { key: 'Insert', code: 'Insert', keyCode: 45, ctrlKey: true },
+      { key: 'Delete', code: 'Delete', keyCode: 46, shiftKey: true },
+    ];
+    for (const init of chords) expect(chord(h, init).defaultPrevented).toBe(false);
+    expect(h.posted).toEqual([]);
+    // AltGr (Ctrl+Alt) with C types its character on layouts such as Polish
+    chord(h, { key: 'ć', code: 'KeyC', keyCode: 67, ctrlKey: true, altKey: true });
+    expect(h.keys()).toEqual([expect.objectContaining({ key: 'ć', text: 'ć' })]);
+  });
+
+  it('Ctrl+Shift+C and Ctrl+Shift+X reach the page, as no platform command copies or cuts on them', () => {
+    const h = mountWebview();
+    h.clear();
+    expect(chord(h, { key: 'C', code: 'KeyC', keyCode: 67, ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(true);
+    expect(chord(h, { key: 'X', code: 'KeyX', keyCode: 88, ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(true);
+    expect(h.keys().map((k) => [k['key'], k['modifiers']])).toEqual([['C', 10], ['X', 10]]);
+  });
+
+  it("in VS Code's desktop workbench on Windows, Ctrl+Insert and Shift+Delete are left to the workbench's copy and cut alone", () => {
+    onNavigator('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Code/1.99.0 Chrome/134.0.0.0 Electron/35.1.5 Safari/537.36', () => {
+      const h = mountWebview();
+      h.clear();
+      expect(chord(h, { key: 'Insert', code: 'Insert', keyCode: 45, ctrlKey: true }).defaultPrevented).toBe(true);
+      expect(chord(h, { key: 'Delete', code: 'Delete', keyCode: 46, shiftKey: true }).defaultPrevented).toBe(true);
+      expect(chord(h, { key: 'Insert', code: 'Insert', keyCode: 45, shiftKey: true }).defaultPrevented).toBe(false);
+      expect(h.posted).toEqual([]);
+    });
+  });
+
+  it('copy, cut and paste events post once each, paste with its plain text', () => {
+    const h = mountWebview();
+    h.clear();
+    h.canvas.focus();
+    const events = [clipboardEvent('copy'), clipboardEvent('cut'), clipboardEvent('paste', 'pasted Ω 123')];
+    const keys = [{ key: 'c', keyCode: 67 }, { key: 'x', keyCode: 88 }, { key: 'v', keyCode: 86 }];
+    events.forEach((event, index) => {
+      chord(h, { ...keys[index]!, ctrlKey: true });
+      h.canvas.dispatchEvent(event);
+    });
+    expect(events.map((event) => event.defaultPrevented)).toEqual([true, true, true]);
+    expect(h.posted).toEqual([{ type: 'copy' }, { type: 'cut' }, { type: 'paste', text: 'pasted Ω 123' }]);
+  });
+
+  it("the address field's clipboard is its own", () => {
+    const h = mountWebview();
+    h.clear();
+    h.urlInput.focus();
+    const events = [clipboardEvent('copy'), clipboardEvent('cut'), clipboardEvent('paste', 'https://example.com')];
+    for (const event of events) h.urlInput.dispatchEvent(event);
+    expect(events.map((event) => event.defaultPrevented)).toEqual([false, false, false]);
+    expect(h.posted).toEqual([]);
+  });
+});
+
+// ── Chrome's reserved tab and window chords run the host's shortcut; Chrome's window commands never run ──
+
+describe('host chords', () => {
+  const press = (h: Harness, init: KeyboardEventInit & { keyCode: number }): boolean => {
+    const event = keyEvent('keydown', init);
+    h.canvas.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  it("on Windows and Linux Chrome's reserved tab and window chords are left to the host and post nothing", () => {
+    const h = mountWebview();
+    h.clear();
+    const chords: Array<KeyboardEventInit & { keyCode: number }> = [
+      { key: 'w', keyCode: 87, ctrlKey: true }, { key: 'F4', keyCode: 115, ctrlKey: true }, { key: 'W', keyCode: 87, ctrlKey: true, shiftKey: true },
+      { key: 'F4', keyCode: 115, altKey: true }, { key: 't', keyCode: 84, ctrlKey: true }, { key: 'n', keyCode: 78, ctrlKey: true },
+      { key: 'N', keyCode: 78, ctrlKey: true, shiftKey: true }, { key: 'T', keyCode: 84, ctrlKey: true, shiftKey: true },
+      { key: 'Tab', keyCode: 9, ctrlKey: true }, { key: 'Tab', keyCode: 9, ctrlKey: true, shiftKey: true },
+      { key: 'PageUp', keyCode: 33, ctrlKey: true }, { key: 'PageDown', keyCode: 34, ctrlKey: true },
+      { key: 'ς', keyCode: 87, ctrlKey: true },
+    ];
+    expect(chords.map((init) => press(h, init))).toEqual(chords.map(() => false));
+    expect(h.posted).toEqual([]);
+  });
+
+  it('on Windows and Linux DevTools, reload and other chords still reach the page', () => {
+    const h = mountWebview();
+    h.clear();
+    const keys: Array<KeyboardEventInit & { keyCode: number }> = [
+      { key: 'I', keyCode: 73, ctrlKey: true, shiftKey: true }, { key: 'C', keyCode: 67, ctrlKey: true, shiftKey: true },
+      { key: 'F12', keyCode: 123 }, { key: 'r', keyCode: 82, ctrlKey: true }, { key: 'w', keyCode: 87, altKey: true },
+      { key: 'w', keyCode: 87, metaKey: true }, { key: 'Tab', keyCode: 9, ctrlKey: true, altKey: true }, { key: 'PageDown', keyCode: 34 },
+    ];
+    expect(keys.map((init) => press(h, init))).toEqual(keys.map(() => true));
+    expect(h.keys().map((k) => k['key'])).toEqual(['I', 'C', 'F12', 'r', 'w', 'w', 'Tab', 'PageDown']);
+  });
+
+  it("on macOS Chrome's reserved chords are left to the host, and their Ctrl forms reach the page", () => {
+    onNavigator('MacIntel', undefined, () => {
+      const h = mountWebview();
+      h.clear();
+      const chords: Array<KeyboardEventInit & { keyCode: number }> = [
+        { key: 'w', keyCode: 87, metaKey: true }, { key: 'W', keyCode: 87, metaKey: true, shiftKey: true }, { key: 't', keyCode: 84, metaKey: true },
+        { key: 'n', keyCode: 78, metaKey: true }, { key: 'N', keyCode: 78, metaKey: true, shiftKey: true }, { key: 'T', keyCode: 84, metaKey: true, shiftKey: true },
+        { key: 'Tab', keyCode: 9, ctrlKey: true }, { key: 'Tab', keyCode: 9, ctrlKey: true, shiftKey: true },
+        { key: 'ArrowLeft', keyCode: 37, metaKey: true, altKey: true }, { key: 'ArrowRight', keyCode: 39, metaKey: true, altKey: true },
+        { key: '{', keyCode: 219, metaKey: true, shiftKey: true }, { key: '}', keyCode: 221, metaKey: true, shiftKey: true }, { key: 'q', keyCode: 81, metaKey: true },
+      ];
+      expect(chords.map((init) => press(h, init))).toEqual(chords.map(() => false));
+      expect(h.posted).toEqual([]);
+      const keys: Array<KeyboardEventInit & { keyCode: number }> = [
+        { key: 'w', keyCode: 87, ctrlKey: true }, { key: 't', keyCode: 84, ctrlKey: true }, { key: 'F4', keyCode: 115, altKey: true },
+        { key: 'ArrowLeft', keyCode: 37, metaKey: true }, { key: 'i', keyCode: 73, metaKey: true, altKey: true },
+      ];
+      expect(keys.map((init) => press(h, init))).toEqual(keys.map(() => true));
+      expect(h.keys().map((k) => k['key'])).toEqual(['w', 't', 'F4', 'ArrowLeft', 'i']);
+    });
+  });
+});
+
+describe('key forwarding', () => {
+  it("dispatches a modifier's down half and every key but Chrome's page commands as keyDown, so Chrome runs no window command", async () => {
+    const h = await wiredPage(async () => {});
+    const key = (key: string, code: string, keyCode: number, modifiers: number, phase: 'down' | 'up' | 'press') =>
+      h.panel.fireMessage({ type: 'key', key, code, text: '', keyCode, modifiers, phase });
+    key('Control', 'ControlLeft', 17, 2, 'down');
+    key('I', 'KeyI', 73, 10, 'press');
+    key('F12', 'F12', 123, 0, 'press');
+    key('w', 'KeyW', 87, 2, 'press');
+    key('Escape', 'Escape', 27, 0, 'press');
+    key('Control', 'ControlLeft', 17, 0, 'up');
+    await h.settle();
+    const calls = h.dispatchKeyEvent.mock.calls.map(([type, options]) => `${String(options['key'])} ${type}`);
+    expect(calls.filter((call) => !call.endsWith(' keyUp'))).toEqual(['Control keyDown', 'I keyDown', 'F12 keyDown', 'w keyDown', 'Escape rawKeyDown']);
+    expect(calls.filter((call) => call.endsWith(' keyUp')).sort()).toEqual(['Control keyUp', 'Escape keyUp', 'F12 keyUp', 'I keyUp', 'w keyUp']);
     h.service.dispose();
   });
 });

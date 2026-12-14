@@ -5,12 +5,15 @@ import { forgeEnv, inAccounts, launchReady, startStubOnTestCa, tokenSignIn } fro
 import { CI_UI_FIXTURES, LOG_TICK_MS, type ForgeStub } from './support/forge-stub';
 import { activeChat, expect, test } from './support/fixtures';
 import type { LaunchOptions, DesktopApp } from './support/app';
-import type { HermeticHome } from './support/hermetic';
+import { seedStubModel, type HermeticHome } from './support/hermetic';
 import { git, initRepo } from './support/git';
 import { menuItem, overlayMenu, overlayViewState, readyOverlay } from './support/overlay';
 import { cssToken, glyphButtons, menuItemHeight, useCompactTheme } from './support/themes';
 import { openScmProject, scmSection } from './support/scm';
 import { openTool } from './support/dock';
+import { editorState } from './support/editor';
+import { call, startOpenAIStub } from './support/openai-stub';
+import { awaitTurnEnd, chatInput } from './support/ui';
 import { setReducedMotion } from './support/screenshots';
 import { setContentSize } from './support/settings';
 import { onMainWindow } from './support/shell';
@@ -280,4 +283,37 @@ test('the job list copies the pipeline\'s link and adds it to the chat; a job lo
   await menuItem(overlay, 'addLogToChat').click();
   await expect(chips).toHaveCount(2, { timeout: 30_000 });
   await expect(tab.getByTestId('composer').locator('[data-testid="ci-attachment-chip"]').filter({ hasText: 'unit' })).toHaveCount(1);
+});
+
+test('a ForgeJobs card in the chat shows each job\'s state, and its row opens the job in its log tab', async ({ home, launch }) => {
+  test.setTimeout(240_000);
+  const openai = await startOpenAIStub();
+  try {
+    seedStubModel(home, openai.baseUrl);
+    const run = await launchCi(launch, home, 1280);
+    const { app, shell } = run;
+    const tab = await activeChat(app);
+
+    openai.replies.push(call('ToolSearch', { tools: ['forge'] }), call('ForgeJobs', { pipeline: CI_UI_FIXTURES.pipeline.id }), { chunks: ['Listed the jobs.'] });
+    await chatInput(tab).fill('Which jobs ran?');
+    await chatInput(tab).press('Enter');
+    await expect(tab.getByText('Listed the jobs.', { exact: true })).toBeVisible({ timeout: 30_000 });
+    await awaitTurnEnd(tab);
+
+    const card = tab.getByTestId('forge-tool-card');
+    await expect(card.locator('[data-part="summary"]')).toHaveText(`pipeline ${CI_UI_FIXTURES.pipeline.id} · alexios-s/damocles on ${GITLAB}`);
+    // a job row says its state in words, and opens the job's log tab when its repository is open here
+    const row = card.getByRole('listitem').getByRole('button', { name: 'Open job unit', exact: true });
+    await expect(row).toContainText('running');
+    await expect(row).toContainText('test');
+
+    await row.click();
+    await expect(jobLog(shell)).toBeVisible({ timeout: 30_000 });
+    const opened = (await editorState(app)).tabs.filter((each) => each.kind === 'jobLog');
+    expect(opened.map((each) => ({ jobId: each.jobLog?.jobId, jobName: each.jobLog?.jobName }))).toEqual([{ jobId: CI_UI_FIXTURES.gitlabJobs.unit, jobName: 'unit' }]);
+    // a repository open in Damocles shows the job here, never on the server
+    expect(await openedExternally(app)).toEqual([]);
+  } finally {
+    await openai.close();
+  }
 });

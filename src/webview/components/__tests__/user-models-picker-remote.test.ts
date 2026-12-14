@@ -53,6 +53,7 @@ window.damoclesBridge = {
     return () => bridge.connection.delete(listener);
   },
   allowYolo: async () => false,
+  openForgePage: async () => 'opened' as const,
   queueAction: () => undefined,
   setModalLayers: () => undefined,
   pathsForFiles: () => [],

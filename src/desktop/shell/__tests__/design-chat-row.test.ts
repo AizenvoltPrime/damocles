@@ -25,7 +25,7 @@ afterEach(() => {
 
 function mountChats(api: DamoclesShellApi): VueWrapper {
   const wrapper = mount(ChatsSection, {
-    props: { api, store: createChatListStore(api), grouping: 'date', folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'parent', newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {}, collapsed: false },
+    props: { api, store: createChatListStore(api), grouping: 'date', folded: null, worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'parent', newChatShortcut: 'Ctrl+N', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {}, collapsed: false },
     global: { plugins: [shellI18n] },
     attachTo: document.body,
   });

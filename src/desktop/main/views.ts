@@ -8,6 +8,7 @@ import { restoredWorkspaceFolderKey } from '../../shared/restored-folder-key';
 import { browserPageHtml, type BrowserPageStrings } from '../../shared/browser-page-html';
 import { chatPageHtml, errorPageHtml, type ErrorPageStrings, type PageSpec } from '../../shared/panel-html';
 import type { HostActionResult } from '../../shared/connect-failure';
+import { parseForgePageTarget, type ForgePageOpen, type ForgePageTarget } from '../../shared/forge/tool-details';
 import { MAX_MODAL_SCRIMS, NO_MODAL_LAYERS, type ModalLayers } from '../../shared/damocles-bridge';
 import { CHAT_WORKER_SRC } from '../app-urls';
 import { PAGE_STATE_TYPES } from '../core-protocol';
@@ -226,6 +227,9 @@ interface PanelViewsDeps {
   readonly connectHost: (hostId: string) => Promise<HostActionResult>;
   // a remote chat page's locked YOLO asked to allow YOLO on its own host, anchor as the page sent it; resolves whether it is allowed
   readonly onAllowYolo: (panel: DesktopPanel, anchor: unknown) => Promise<boolean>;
+  // a forge card row's page, opened by this computer's core and main whatever core the chat is on; a job row of a repository
+  // open here opens its log tab, the chat's project's repositories first
+  readonly openForgePage: (panel: DesktopPanel, target: ForgePageTarget) => Promise<ForgePageOpen>;
   // a remote chat's connection and held messages, which its page reads at init; undefined for a local chat
   readonly connection: (panel: DesktopPanel) => PanelConnection | undefined;
   // a chip's Cancel or Discard on one of the page's held messages
@@ -318,6 +322,8 @@ export class DesktopPanel implements PanelHost {
   readonly page: ObservedPage | undefined;
   // a browser page a restore reopened: the saved id core says it reopened it for (PanelOptions.restoreId)
   readonly restoreId: string | undefined;
+  // a popup: the page of the same chat that opened it (PanelOptions.opener)
+  readonly opener: DesktopPanel | undefined;
   iconDataUrl: string | undefined;
   private iconRequest = 0;
   private state: unknown;
@@ -331,12 +337,13 @@ export class DesktopPanel implements PanelHost {
   // a click or activation key main observed in a remote chat's page, which its Allow YOLO ask takes
   private readonly yoloGesture = new GestureGrant<true>();
   private readonly connectGesture = new GestureGrant<true>();
+  private readonly forgeGesture = new GestureGrant<true>();
   // the chat's page's modal layers (PANEL_CHANNELS.modal); none again once its page navigates or goes away
   private modal: ModalLayers = NO_MODAL_LAYERS;
   private readonly owner: PanelViews;
   private readonly deps: PanelViewsDeps;
 
-  constructor(owner: PanelViews, deps: PanelViewsDeps, request: CreatePanelRequest, chat: DesktopPanel | undefined) {
+  constructor(owner: PanelViews, deps: PanelViewsDeps, request: CreatePanelRequest, chat: DesktopPanel | undefined, opener?: DesktopPanel) {
     this.owner = owner;
     this.deps = deps;
     this.panelId = request.restore?.panelId ?? request.panelId ?? randomUUID();
@@ -349,6 +356,7 @@ export class DesktopPanel implements PanelHost {
     this.chat = chat;
     this.page = this.kind === 'browser' ? { url: '', loading: false, canGoBack: false, canGoForward: false, picking: false } : undefined;
     this.restoreId = this.kind === 'browser' ? request.options.restoreId : undefined;
+    this.opener = opener;
     this.pageUrl = panelPageUrl(this.panelId);
     if (this.kind === 'chat') this.workerSrc = CHAT_WORKER_SRC;
     this.view = new WebContentsView({
@@ -411,6 +419,13 @@ export class DesktopPanel implements PanelHost {
       if (this.kind !== 'chat' || this.authority === 'local' || anchor === undefined) throw new Error('This page may not ask to allow YOLO');
       if (!gesture || !this.visible || deps.popupOpen()) throw new Error('Only a click or key in the shown chat asks to allow YOLO');
       return deps.onAllowYolo(this, anchor);
+    });
+    this.handleIpc(PANEL_CHANNELS.openForgePage, async (payload) => {
+      const gesture = this.forgeGesture.take() === true;
+      const target = parseForgePageTarget(payload);
+      if (this.kind !== 'chat' || target === undefined) throw new Error('This page may not open that forge page');
+      if (!gesture || !this.visible || deps.popupOpen()) throw new Error('Only a click or key in the shown chat opens a forge page');
+      return deps.openForgePage(this, target);
     });
     this.onIpc(PANEL_CHANNELS.queueAction, (_event, payload) => {
       const { action, id } = (typeof payload === 'object' && payload !== null ? payload : {}) as { action?: unknown; id?: unknown };
@@ -488,15 +503,18 @@ export class DesktopPanel implements PanelHost {
       contents.on('before-input-event', (_event, input) => {
         if (!isActivationKey(input)) return;
         this.connectGesture.grant(true);
+        this.forgeGesture.grant(true);
         if (remote) this.yoloGesture.grant(true);
       });
       contents.on('before-mouse-event', (_event, mouse) => {
         if (!isPrimaryClick(mouse, process.platform)) return;
         this.connectGesture.grant(true);
+        this.forgeGesture.grant(true);
         if (remote) this.yoloGesture.grant(true);
       });
       contents.on('blur', () => {
         this.connectGesture.clear();
+        this.forgeGesture.clear();
         this.yoloGesture.clear();
       });
     }
@@ -758,6 +776,7 @@ export class DesktopPanel implements PanelHost {
     if (this.disposed) return;
     this.disposed = true;
     this.connectGesture.clear();
+    this.forgeGesture.clear();
     this.yoloGesture.clear();
     if (!this.webContents.isDestroyed()) {
       for (const [channel, handler] of this.ipcHandlers) this.webContents.ipc.removeListener(channel, handler);
@@ -1164,12 +1183,14 @@ export class PanelViews {
 
   removed(panel: DesktopPanel): void {
     this.panels.delete(panel.panelId);
-    if (!this.deps.window.isDestroyed()) this.deps.window.contentView.removeChildView(panel.view);
     if (panel.chat) {
+      // before its view leaves the window, which takes the view's keyboard focus with it
       this.deps.pages.pageRemoved(panel);
+      if (!this.deps.window.isDestroyed()) this.deps.window.contentView.removeChildView(panel.view);
       this.deps.onChange();
       return;
     }
+    if (!this.deps.window.isDestroyed()) this.deps.window.contentView.removeChildView(panel.view);
     const index = this.order.indexOf(panel.panelId);
     if (index >= 0) this.order.splice(index, 1);
     if (!this.retaining(panel) && panel.authority === 'local') this.deps.states.delete(panel.panelId);
@@ -1194,7 +1215,8 @@ export class PanelViews {
     const owner = request.options.owner;
     const chat = [...this.panels.values()].find((panel) => panel === owner && panel.kind === 'chat');
     if (!chat) throw new Error('A browser page opens only in a loaded chat');
-    const page = new DesktopPanel(this, this.deps, request, chat);
+    const opener = [...this.panels.values()].find((panel) => panel === request.options.opener && panel.kind === 'browser' && panel.chat === chat);
+    const page = new DesktopPanel(this, this.deps, request, chat, opener);
     this.panels.set(page.panelId, page);
     this.deps.window.contentView.addChildView(page.view);
     this.deps.onRestack();

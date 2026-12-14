@@ -398,13 +398,13 @@ describe.skipIf(!HAS_GIT)('stash', { timeout: 120_000 }, () => {
     const listed = await rows(h, repoId, 'stashes');
     const second = listed[0];
     let first = listed[1];
-    expect(await h.service.stashApply(repoId, { index: 1, hash: first!.hash }, false)).toBe('ok');
+    expect(await h.service.stashApply(repoId, { index: 1, hash: first!.hash }, false, 'index')).toEqual({ kind: 'ok' });
     expect(fs.readFileSync(path.join(work, 'a.txt'), 'utf8')).toBe('first\n');
     expect(await rows(h, repoId, 'stashes')).toHaveLength(2);
     git(['checkout', '-q', '--', 'a.txt'], work);
     // index 0 holds "second", so a pop of "first" by index 0 is refused
-    expect(await h.service.stashApply(repoId, { index: 0, hash: first!.hash }, true)).toBe('moved');
-    expect(await h.service.stashApply(repoId, { index: 0, hash: second!.hash }, true)).toBe('ok');
+    expect(await h.service.stashApply(repoId, { index: 0, hash: first!.hash }, true, 'index')).toEqual({ kind: 'moved' });
+    expect(await h.service.stashApply(repoId, { index: 0, hash: second!.hash }, true, 'index')).toEqual({ kind: 'ok' });
     expect(fs.readFileSync(path.join(work, 'a.txt'), 'utf8')).toBe('second\n');
     [first] = await rows(h, repoId, 'stashes');
     expect(first!.description).toBe('first');
@@ -428,10 +428,138 @@ describe.skipIf(!HAS_GIT)('stash', { timeout: 120_000 }, () => {
     await h.service.stash(repoId, 'default', 'clash');
     commit(work, 'a.txt', 'committed\n', 'meanwhile');
     const [stash] = await rows(h, repoId, 'stashes');
-    expect(await h.service.stashApply(repoId, { index: 0, hash: stash!.hash }, true)).toBe('conflict');
+    expect(await h.service.stashApply(repoId, { index: 0, hash: stash!.hash }, true, 'index')).toEqual({ kind: 'conflict', indexLost: false });
     expect(await rows(h, repoId, 'stashes')).toHaveLength(1);
     h.service.dispose();
   });
+
+  it('answers a lost index when an --index apply of a stash with staged changes conflicts, where git leaves every cleanly applied change staged', async () => {
+    const work = makeRepo(folder('stash-index-lost'));
+    commit(work, 's.txt', 's\n', 's');
+    commit(work, 'u.txt', 'u\n', 'u');
+    commit(work, 'w.txt', 'w\n', 'w');
+    write(path.join(work, 's.txt'), 's staged\n');
+    git(['add', 's.txt'], work);
+    write(path.join(work, 'u.txt'), 'u stashed\n');
+    write(path.join(work, 'w.txt'), 'w unstaged\n');
+    const { h, repoId } = await open(work);
+    expect(await h.service.stash(repoId, 'default', 'split')).toBe('ok');
+    commit(work, 'u.txt', 'u committed\n', 'meanwhile');
+    const [stash] = await rows(h, repoId, 'stashes');
+    expect(await h.service.stashApply(repoId, { index: 0, hash: stash!.hash }, true, 'index')).toEqual({ kind: 'conflict', indexLost: true });
+    expect(git(['diff', '--cached', '--name-only', '--diff-filter=M'], work)).toBe('s.txt\nw.txt\n');
+    expect(git(['ls-files', '--unmerged', '--', 'u.txt'], work)).not.toBe('');
+    expect(await rows(h, repoId, 'stashes')).toHaveLength(1);
+    h.service.dispose();
+  }, 60_000);
+
+  it('pops and applies a stash with staged changes staged and unstaged changes unstaged, a partly staged file included', async () => {
+    const work = makeRepo(folder('stash-index'));
+    const lines = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`);
+    commit(work, 'long.txt', `${lines.join('\n')}\n`, 'long');
+    commit(work, 'b.txt', 'b\n', 'b');
+    commit(work, 'c.txt', 'c\n', 'c');
+    write(path.join(work, 'long.txt'), `${['staged 1', ...lines.slice(1)].join('\n')}\n`);
+    git(['add', 'long.txt'], work);
+    write(path.join(work, 'long.txt'), `${['staged 1', ...lines.slice(1, 19), 'unstaged 20'].join('\n')}\n`);
+    write(path.join(work, 'b.txt'), 'b staged\n');
+    git(['add', 'b.txt'], work);
+    write(path.join(work, 'c.txt'), 'c unstaged\n');
+    const cached = git(['diff', '--cached'], work);
+    const unstaged = git(['diff'], work);
+    const { h, repoId } = await open(work);
+    for (const pop of [false, true]) {
+      expect(await h.service.stash(repoId, 'default', 'split')).toBe('ok');
+      expect(git(['diff', '--cached'], work)).toBe('');
+      const [stash] = await rows(h, repoId, 'stashes');
+      expect(await h.service.stashApply(repoId, { index: 0, hash: stash!.hash }, pop, 'index')).toEqual({ kind: 'ok' });
+      expect(git(['diff', '--cached'], work)).toBe(cached);
+      expect(git(['diff'], work)).toBe(unstaged);
+      if (!pop) git(['stash', 'drop', '--quiet'], work);
+    }
+    expect(await rows(h, repoId, 'stashes')).toEqual([]);
+    h.service.dispose();
+  }, 60_000);
+
+  it('a Stash Staged stash pops back staged', async () => {
+    if (!gitAtLeast(version()!, 2, 35)) return;
+    const work = makeRepo(folder('stash-staged-pop'));
+    write(path.join(work, 'a.txt'), 'staged\n');
+    git(['add', 'a.txt'], work);
+    const cached = git(['diff', '--cached'], work);
+    const { h, repoId } = await open(work);
+    expect(await h.service.stash(repoId, 'staged', 'staged only')).toBe('ok');
+    const [stash] = await rows(h, repoId, 'stashes');
+    expect(await h.service.stashApply(repoId, { index: 0, hash: stash!.hash }, true, 'index')).toEqual({ kind: 'ok' });
+    expect(git(['diff', '--cached'], work)).toBe(cached);
+    expect(git(['diff'], work)).toBe('');
+    h.service.dispose();
+  }, 60_000);
+
+  it('answers indexConflict and changes nothing when git cannot restore the index, then applies unstaged and keeps the stash', async () => {
+    const work = makeRepo(folder('stash-index-conflict'));
+    commit(work, 'a.txt', '1\n', 'one');
+    commit(work, 'b.txt', 'b\n', 'b');
+    write(path.join(work, 'a.txt'), 'X\n');
+    git(['add', 'a.txt'], work);
+    write(path.join(work, 'a.txt'), 'Z\n');
+    write(path.join(work, 'b.txt'), 'b edited\n');
+    const { h, repoId } = await open(work);
+    expect(await h.service.stash(repoId, 'default', 'clash')).toBe('ok');
+    commit(work, 'a.txt', 'Z\n', 'meanwhile');
+    const [stash] = await rows(h, repoId, 'stashes');
+    const target = { index: 0, hash: stash!.hash };
+
+    expect(await h.service.stashApply(repoId, target, true, 'index')).toEqual({ kind: 'indexConflict' });
+    expect(git(['status', '--porcelain'], work)).toBe('');
+    expect(await rows(h, repoId, 'stashes')).toHaveLength(1);
+
+    expect(await h.service.stashApply(repoId, target, false, 'unstaged')).toEqual({ kind: 'ok' });
+    expect(git(['status', '--porcelain'], work)).toBe(' M b.txt\n');
+    expect(await rows(h, repoId, 'stashes')).toHaveLength(1);
+    h.service.dispose();
+  }, 60_000);
+
+  // git resets the index to HEAD before an --index apply merges, so it would unstage o.txt and then refuse
+  it('answers indexBusy without running git stash when the stash has staged changes and other changes are staged, then applies unstaged and keeps o.txt staged', async () => {
+    const work = makeRepo(folder('stash-index-busy'));
+    commit(work, 's.txt', 's\n', 's');
+    commit(work, 'o.txt', 'o\n', 'o');
+    write(path.join(work, 's.txt'), 's staged\n');
+    git(['add', 's.txt'], work);
+    const { h, repoId } = await open(work);
+    expect(await h.service.stash(repoId, 'default', 'staged')).toBe('ok');
+    write(path.join(work, 'o.txt'), 'o staged\n');
+    git(['add', 'o.txt'], work);
+    const [stash] = await rows(h, repoId, 'stashes');
+    const target = { index: 0, hash: stash!.hash };
+
+    expect(await h.service.stashApply(repoId, target, true, 'index')).toEqual({ kind: 'indexBusy' });
+    expect(git(['diff', '--cached', '--name-only'], work)).toBe('o.txt\n');
+    expect(git(['status', '--porcelain'], work)).toBe('M  o.txt\n');
+    expect(await rows(h, repoId, 'stashes')).toHaveLength(1);
+
+    expect(await h.service.stashApply(repoId, target, false, 'unstaged')).toEqual({ kind: 'ok' });
+    expect(git(['status', '--porcelain'], work)).toBe('M  o.txt\n M s.txt\n');
+    expect(await rows(h, repoId, 'stashes')).toHaveLength(1);
+    h.service.dispose();
+  }, 60_000);
+
+  it('applies with --index a stash with nothing staged while other changes are staged', async () => {
+    const work = makeRepo(folder('stash-index-unstaged-only'));
+    commit(work, 'a.txt', 'a\n', 'a');
+    commit(work, 'o.txt', 'o\n', 'o');
+    write(path.join(work, 'a.txt'), 'a stashed\n');
+    const { h, repoId } = await open(work);
+    expect(await h.service.stash(repoId, 'default', 'unstaged')).toBe('ok');
+    write(path.join(work, 'o.txt'), 'o staged\n');
+    git(['add', 'o.txt'], work);
+    const [stash] = await rows(h, repoId, 'stashes');
+    expect(await h.service.stashApply(repoId, { index: 0, hash: stash!.hash }, true, 'index')).toEqual({ kind: 'ok' });
+    expect(git(['status', '--porcelain'], work)).toBe(' M a.txt\nM  o.txt\n');
+    expect(await rows(h, repoId, 'stashes')).toEqual([]);
+    h.service.dispose();
+  }, 60_000);
 
   it('refuses to apply or pop a stash while files have merge conflicts, before git runs, and leaves the stash and the merge as they were', async () => {
     const work = makeRepo(folder('stash-during-merge'));
@@ -446,7 +574,7 @@ describe.skipIf(!HAS_GIT)('stash', { timeout: 120_000 }, () => {
     const [stash] = await rows(h, repoId, 'stashes');
     const conflicted = fs.readFileSync(path.join(work, 'a.txt'), 'utf8');
     for (const pop of [false, true]) {
-      await expect(h.service.stashApply(repoId, { index: 0, hash: stash!.hash }, pop)).rejects.toThrow('Resolve the merge conflicts before applying a stash.');
+      await expect(h.service.stashApply(repoId, { index: 0, hash: stash!.hash }, pop, 'index')).rejects.toThrow('Resolve the merge conflicts before applying a stash.');
     }
     expect(h.log.some((line) => line.startsWith('> git stash apply') || line.startsWith('> git stash pop'))).toBe(false);
     expect(await rows(h, repoId, 'stashes')).toHaveLength(1);

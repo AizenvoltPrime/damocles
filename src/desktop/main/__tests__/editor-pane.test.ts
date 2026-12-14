@@ -1272,7 +1272,7 @@ describe('page tabs (D14)', () => {
     if (!opened.ok) throw new Error('not opened');
     expect(pane.activeProjectKey()).toBe(project.key);
     events.length = 0;
-    pane.activateBrowserTab('p2');
+    pane.activateBrowserTab('p2', { showPane: true });
     await new Promise((resolve) => setImmediate(resolve));
     expect(pane.state().tabs.map((tab) => tab.id)).toEqual([opened.tabId, 'p1', 'p2']);
     expect(pane.activeTabId()).toBe('p2');
@@ -1305,7 +1305,7 @@ describe('page tabs (D14)', () => {
         mentioned.push(id);
       },
     };
-    pane.activateBrowserTab('design-1');
+    pane.activateBrowserTab('design-1', { showPane: true });
     expect(pane.activeKind()).toBe('designPreview');
     await pane.tabAction('copyPath', 'design-1');
     await pane.mention('design-1');
@@ -1358,7 +1358,7 @@ describe('page tabs (D14)', () => {
     const b = await pane.openFromUser(project.key, 'b.ts');
     if (!a.ok || !b.ok) throw new Error('not opened');
     await pane.tabAction('activate', a.tabId);
-    pane.activateBrowserTab('p1');
+    pane.activateBrowserTab('p1', { showPane: true });
     pane.leaveBrowserTab();
     expect(pane.activeTabId()).toBe(a.tabId);
     await pane.tabAction('close', a.tabId);
@@ -1794,7 +1794,7 @@ describe('HTML preview tabs', () => {
     await pane.tabAction('activate', opened.tabId);
     pane.state();
     expect(pane.focusPage(opened.tabId)).toBe(true);
-    pane.activateBrowserTab('p1');
+    pane.activateBrowserTab('p1', { showPane: true });
     expect(pane.focusPage('p1')).toBe(true);
     expect(events.filter((event) => event.startsWith('focusPage:'))).toEqual([`focusPage:${opened.tabId}`]);
     expect(source.focused).toEqual(['p1']);
@@ -2264,6 +2264,33 @@ describe('hiding the pane with its last tab', () => {
     pane.browserTabsChanged();
     await settled();
     expect(events.filter((event) => event === 'hidePane')).toHaveLength(1);
+  });
+
+  it('a switch whose layout decided never auto-hides the pane, and closing the last tab inside a chat still does', async () => {
+    const source = pages(['p1']);
+    browser = source;
+    const hides = (): number => events.filter((event) => event === 'hidePane').length;
+    pane.chatSelected('a', { layoutDecided: false });
+    await settled();
+    source.ids = [];
+    pane.chatSelected('b', { layoutDecided: true });
+    await settled();
+    expect(hides()).toBe(0);
+    source.ids = ['p2'];
+    pane.browserTabsChanged();
+    await settled();
+    source.ids = [];
+    pane.browserTabsChanged();
+    await settled();
+    expect(hides()).toBe(1);
+    // a switch with no saved layout hides the pane its tabs leave, as before
+    source.ids = ['p3'];
+    pane.browserTabsChanged();
+    await settled();
+    source.ids = [];
+    pane.chatSelected('c', { layoutDecided: false });
+    await settled();
+    expect(hides()).toBe(2);
   });
 
   it('leaves a pane the user showed with no tabs alone', async () => {
@@ -2952,9 +2979,9 @@ describe("the active tab's document", () => {
     none('timeline');
     const source = pages(['p1']);
     browser = { ...source, tabs: () => [...source.tabs(), { id: 'design-1', kind: 'designPreview', title: 'S1', displayPath: '/d/S1.html', dirty: false, readOnly: true, conflict: false }] };
-    pane.activateBrowserTab('p1');
+    pane.activateBrowserTab('p1', { showPane: true });
     none('browser');
-    pane.activateBrowserTab('design-1');
+    pane.activateBrowserTab('design-1', { showPane: true });
     none('designPreview');
     terminalTabs = terminalSource(['term-1']);
     await pane.tabAction('activate', 'terminal:term-1');

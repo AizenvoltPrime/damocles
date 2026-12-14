@@ -138,6 +138,20 @@ export async function pageFramesShown(app: ElectronApplication): Promise<void> {
   }, SHELL_URL), { timeout: PAGE_TIMEOUT }).toBe(true);
 }
 
+/** A left click through Electron's native input path at a fraction of a page view's screencast canvas, which focuses that view. */
+export async function clickPageCanvas(app: ElectronApplication, urlPart: string, fx: number, fy: number): Promise<void> {
+  await app.evaluate(async ({ webContents }, [part, x, y]) => {
+    const target = webContents.getAllWebContents().find((contents) => contents.getURL().includes(part));
+    if (!target) throw new Error(`no page matching ${part}`);
+    const rect = (await target.executeJavaScript(`(() => { const r = document.getElementById('screen').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()`)) as { left: number; top: number; width: number; height: number };
+    const at = { x: Math.round(rect.left + rect.width * x), y: Math.round(rect.top + rect.height * y) };
+    target.focus();
+    target.sendInputEvent({ type: 'mouseMove', ...at });
+    target.sendInputEvent({ type: 'mouseDown', ...at, button: 'left', clickCount: 1 });
+    target.sendInputEvent({ type: 'mouseUp', ...at, button: 'left', clickCount: 1 });
+  }, [urlPart, fx, fy] as const);
+}
+
 /** Resizes the window's content area, as the user dragging its frame would. */
 export async function setWindowContentSize(app: ElectronApplication, width: number, height: number): Promise<void> {
   await setContentSize(app, width, height);

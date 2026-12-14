@@ -1,4 +1,4 @@
-import type { CiColor, CiLogRow, CiLogSection, CiLogSpan } from '@shared/forge/ci-log';
+import type { CiLogRow, CiLogSection, CiLogSpan } from '@shared/forge/ci-log';
 
 /**
  * The rows a job log shows with its folded sections collapsed: indexes into rows, ascending. A folded section's header stays
@@ -41,23 +41,6 @@ export function sectionsAround(row: CiLogRow, sections: ReadonlyMap<number, CiLo
     if (id !== row.header) around.push(id);
   }
   return around;
-}
-
-/** A colour as CSS: the 16 terminal colours from the theme's --d-ansi-* tokens; the parser sends 16-255 and truecolor as rgb. */
-export function ciColor(color: CiColor): string {
-  return 'rgb' in color ? `rgb(${color.rgb[0]} ${color.rgb[1]} ${color.rgb[2]})` : `var(--d-ansi-${color.palette})`;
-}
-
-export function spanStyle(span: CiLogSpan): Record<string, string> | undefined {
-  const fg = span.fg && ciColor(span.fg);
-  const bg = span.bg && ciColor(span.bg);
-  if (span.inverse) return { color: bg ?? 'var(--d-bg)', backgroundColor: fg ?? 'var(--d-text)' };
-  if (!fg && !bg) return undefined;
-  return { ...(fg ? { color: fg } : {}), ...(bg ? { backgroundColor: bg } : {}) };
-}
-
-export function spanClass(span: CiLogSpan): string {
-  return [span.bold ? 'font-semibold' : '', span.dim ? 'opacity-60' : '', span.italic ? 'italic' : '', span.underline ? 'underline' : ''].filter(Boolean).join(' ');
 }
 
 /** A piece of a row as it renders: a span's text, cut where a Find match starts or ends and around each direction control. */

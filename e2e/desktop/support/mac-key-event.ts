@@ -10,6 +10,7 @@ const KEYS: Record<string, { code: number; functionKey?: boolean }> = {
   C: { code: 0x08 },
   F: { code: 0x03 },
   H: { code: 0x04 },
+  I: { code: 0x22 },
   K: { code: 0x28 },
   N: { code: 0x2d },
   P: { code: 0x23 },
@@ -34,6 +35,9 @@ const KEYS: Record<string, { code: number; functionKey?: boolean }> = {
   F12: { code: 0x6f, functionKey: true },
   PageUp: { code: 0x74, functionKey: true },
   PageDown: { code: 0x79, functionKey: true },
+  // kVK_Help, where a PC keyboard's Insert sits, and kVK_ForwardDelete
+  Insert: { code: 0x72, functionKey: true },
+  Delete: { code: 0x75, functionKey: true },
 };
 
 // Pressed in this order and released in reverse, as Chromium's ui_controls_mac.mm sequences them. The flags are

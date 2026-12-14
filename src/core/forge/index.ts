@@ -46,6 +46,7 @@ import { providerFor, type OrgAccessFinding } from './providers/provider';
 import { createServerRegistry, type ServerEdit, type ServerFormOutcome, type ServerInput, type ServerRegistry } from './servers';
 import { createForgeTools, type ForgeTools } from './tools/run';
 import { checkedRepoPath } from './tools/api';
+import { toolPageUrl } from './tools/pages';
 import { buildLink } from './links';
 import { createClonePicker, type ClonePicker } from './clone-picker';
 import { createPublisher, type Publisher } from './publish';
@@ -60,6 +61,7 @@ import { githubCi } from './ci-github';
 import { gitlabCi } from './ci-gitlab';
 import { repoOnServer, type RemoteOrder } from './remote-url';
 import type { ForgeApprovalAnswer, ForgeTarget, ForgeToolAnswer, ForgeToolRequest } from '../../shared/forge/tools';
+import type { ForgePageTarget } from '../../shared/forge/tool-details';
 import {
   FORGE_AGENT_READ_ANY_REPOSITORY_SETTING,
   FORGE_BRANCH_PROTECTION_SETTING,
@@ -234,6 +236,8 @@ export interface ForgeService {
   readonly ci: CiWatcher;
   /** A file or commit address of a repository on the managed server a remote points at, and that remote (links.ts); unavailable says why not. */
   link(repo: CiRepo, target: ForgeLinkTarget): { readonly url: string; readonly serverName: string; readonly remote: string } | { readonly unavailable: LocalizedText };
+  /** A forge card row's page on a server with an account by its id (tools/pages.ts). */
+  toolPage(target: ForgePageTarget): Promise<{ readonly url: string } | 'unknownServer'>;
   /** The clone picker's listings, row keys and clone addresses (clone-picker.ts). */
   readonly clone: ClonePicker;
   /** Publish and fork on a denied push (publish.ts); each waits for the forge files, as the clone picker's accounts do. */
@@ -367,6 +371,10 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
   const ciListeners = new Set<(event: CiChangedEvent) => void>();
   const ci: CiWatcher = createCiWatcher({
     resolve: (repo, signal) => ciResolve(repo, signal, 'tracking'),
+    locate: (repo) => {
+      const located = ciLocate(repo, 'tracking');
+      return located && { serverId: located.server.id, repoPath: located.repoPath };
+    },
     enabled: () => deps.settings.get<boolean>(FORGE_CI_STATUS_SETTING, true) !== false,
     emit: (event) => {
       for (const listener of ciListeners) listener(event);
@@ -465,21 +473,37 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
     return (await accessPickWithPush(candidates, server, repoPath, signal))?.account;
   }
 
+  async function toolPage(target: ForgePageTarget): Promise<{ readonly url: string } | 'unknownServer'> {
+    if (!(await loadSettled)) throw new Error('The Git hosting accounts could not be read');
+    const server = serversWithAccounts().find((candidate) => candidate.id === target.serverId);
+    if (!server) return 'unknownServer';
+    const url = toolPageUrl(server, target.repoPath, target.page, target.id, target.pipelineId);
+    if (url === undefined) throw new Error('A forge page target with a repository path or id the tools refuse');
+    return { url };
+  }
+
   /** The servers an account exists on: the one set links, CI and history map a repository's remotes against. */
   function serversWithAccounts(): ForgeServer[] {
     const withAccounts = new Set(accounts.list().map((account) => account.serverId));
     return servers.list().filter((server) => withAccounts.has(server.id));
   }
 
-  /** A repository's server by order's remote (remote-url.ts RemoteOrder) among serversWithAccounts, and the account resolved there. */
-  async function ciResolve(repo: CiRepo, signal: AbortSignal, order: RemoteOrder): Promise<CiResolution> {
-    if (!loaded) return { kind: 'none' };
+  /** A repository's server by order's remote (remote-url.ts RemoteOrder) among serversWithAccounts and its checked path, with no request. */
+  function ciLocate(repo: CiRepo, order: RemoteOrder): { readonly server: ForgeServer; readonly repoPath: string; readonly usernameHint?: string } | undefined {
+    if (!loaded) return undefined;
     const chosen = repoOnServer(repo, serversWithAccounts(), order);
+    const repoPath = chosen ? checkedRepoPath(chosen.server.kind, chosen.repoPath) : undefined;
+    if (!chosen || repoPath === undefined) return undefined;
+    return { server: chosen.server, repoPath, ...(chosen.usernameHint !== undefined ? { usernameHint: chosen.usernameHint } : {}) };
+  }
+
+  /** ciLocate's server and path, and the account resolved there. */
+  async function ciResolve(repo: CiRepo, signal: AbortSignal, order: RemoteOrder): Promise<CiResolution> {
+    const chosen = ciLocate(repo, order);
     if (!chosen) return { kind: 'none' };
-    const { server } = chosen;
-    const repoPath = checkedRepoPath(server.kind, chosen.repoPath);
+    const { server, repoPath } = chosen;
     const candidates = accounts.list().filter((account) => account.serverId === server.id);
-    if (repoPath === undefined || candidates.length === 0) return { kind: 'none' };
+    if (candidates.length === 0) return { kind: 'none' };
     const resolved = resolveWithoutAccess({ ...(repo.projectKey !== undefined ? { projectKey: repo.projectKey } : {}), authorityKey: repo.authorityKey, server, ...(chosen.usernameHint !== undefined ? { usernameHint: chosen.usernameHint } : {}) }, candidates, bindings);
     if (resolved?.account === null) return { kind: 'none' };
     if (signal.aborted) throw signal.reason;
@@ -1178,6 +1202,8 @@ export function createForgeService(deps: ForgeServiceDeps): ForgeService {
       log(`[forge] no link for ${repo.project}: ${outcome.reason}`);
       return { unavailable: l('Damocles cannot build a link for this repository.') };
     },
+
+    toolPage,
 
     clone,
 

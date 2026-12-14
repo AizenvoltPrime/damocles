@@ -31,7 +31,7 @@ import { FULL_SHA, type CommitOnRemote } from '../../shared/forge/links';
 import { diffRefs, diffStash, entryPatch, readArtifacts, type ArtifactGroup, type Artifacts, type CommitPairDiff, type CommitPairEntry } from './artifacts';
 import { checkout, createBranchArgs, deleteBranch, deleteRemoteRefArgs, failed, fastForwardArgs, integrate, renameBranchArgs, type CheckoutTarget } from './branches';
 import { commitMessage, emptyTreeOf, isCommit, loadHistory, mergeBase, readCommitDetails, readHeadRefs, readHistoryPage, resolveTypedCommit, type CommitDetails, type HeadRefs, type HistoryChoice, type HistoryCommit, type HistoryLoad } from './history';
-import { stashApply, stashClear, stashDrop, stashPush, type StashScope, type StashTarget } from './stash';
+import { stashApply, stashClear, stashDrop, stashPush, type StashApplyMode, type StashApplyOutcome, type StashScope, type StashTarget } from './stash';
 import { readCommitAttachment } from './commit-attachment';
 import type { CommitAttachmentInput } from '../../shared/types/chat-attachment';
 import { visibleText } from '../../shared/visible-text';
@@ -924,10 +924,10 @@ export class ScmService implements Disposable {
     }
   }
 
-  async stashApply(repoId: string, target: StashTarget, pop: boolean): Promise<'ok' | 'conflict' | 'moved'> {
+  async stashApply(repoId: string, target: StashTarget, pop: boolean, mode: StashApplyMode): Promise<StashApplyOutcome> {
     const entry = this.requireRepo(repoId);
     try {
-      return await stashApply(entry.repo, target, pop, l('Resolve the merge conflicts before applying a stash.'));
+      return await stashApply(entry.repo, target, pop, mode, l('Resolve the merge conflicts before applying a stash.'));
     } finally {
       await this.wrote(entry, pop ? ['stashes'] : []);
     }

@@ -1941,6 +1941,101 @@
     "missing": "No {provider} credential is saved. Add one in settings to continue.",
     "noApiAccess": "The {provider} account needs API access. Give the account API access, or save an API key and turn on Prefer API key over sign-in."
   },
+  "forge": {
+    "card": {
+      "target": "{repo} on {server}",
+      "item": "{number} · {target}",
+      "list": "{state} · {target}",
+      "filter": {
+        "open": "open",
+        "closed": "closed",
+        "merged": "merged",
+        "all": "all"
+      },
+      "state": {
+        "open": "Open",
+        "closed": "Closed",
+        "merged": "Merged",
+        "other": "Other"
+      },
+      "draft": "Draft",
+      "by": "by {author}",
+      "branches": "{source} into {target}",
+      "openMergeRequest": "Open merge request {number} on {server}",
+      "openPullRequest": "Open pull request {number} on {server}",
+      "openIssue": "Open issue {number} on {server}",
+      "noMergeRequests": "No merge requests.",
+      "noPullRequests": "No pull requests.",
+      "noIssues": "No issues.",
+      "commentPosted": "Comment posted",
+      "postedComment": "Posted comment",
+      "postedDescription": "Posted description",
+      "unknownServer": "This computer has no account on {server}, so nothing opened.",
+      "openFailed": "Could not open the page on {server}.",
+      "summary": {
+        "mergeRequests": "merge requests · {state}",
+        "issues": "issues · {state}",
+        "pipelines": "pipelines",
+        "pipelinesOn": "pipelines · {branch}",
+        "pipeline": "pipeline {id}",
+        "job": "job {id}",
+        "jobSection": "job {id} · {section}",
+        "retryJob": "retry job {id}",
+        "cancelJob": "cancel job {id}",
+        "cancelRun": "cancel the workflow run of job {id}"
+      },
+      "openPipeline": "Open pipeline {number} on {server}",
+      "openWorkflowRun": "Open workflow run {number} on {server}",
+      "openJob": "Open job {name}",
+      "jobId": "Job {id}",
+      "noPipelines": "No pipelines.",
+      "noWorkflowRuns": "No workflow runs.",
+      "noJobs": "No jobs.",
+      "jobsTruncated": "{server} lists more jobs than this card shows.",
+      "log": {
+        "lines": "Last {shown} of {total} lines",
+        "allLines": "{total} line | {total} lines",
+        "noLines": "No lines",
+        "linesInSection": "{lines} · section {names}",
+        "linesInSections": "{lines} · sections {names}",
+        "rowsShown": "The card keeps the last {rows} of them.",
+        "show": "Show lines",
+        "hide": "Hide lines",
+        "rowsLabel": "Last lines of {job}",
+        "unpublished": "{server} publishes this job's log once the job finishes.",
+        "partial": "The log is longer than Damocles reads, so the count starts partway through it.",
+        "level": {
+          "error": "Error:",
+          "warning": "Warning:",
+          "notice": "Notice:"
+        }
+      },
+      "action": {
+        "retry": "Retried job {id}.",
+        "cancel": "Cancelled job {id}.",
+        "cancelRun": "Cancelled the workflow run of job {id}.",
+        "rerunPending": "{server} does not list the new attempt yet."
+      }
+    },
+    "ci": {
+      "state": {
+        "running": "running",
+        "passed": "passed",
+        "failed": "failed",
+        "canceled": "canceled",
+        "skipped": "skipped",
+        "created": "created",
+        "pending": "pending",
+        "scheduled": "scheduled",
+        "manual": "manual"
+      },
+      "duration": {
+        "seconds": "{s}s",
+        "minutes": "{m}m {s}s",
+        "hours": "{h}h {m}m"
+      }
+    }
+  },
   "forgeRefused": {
     "title": "The agent's git was refused",
     "agentShellsOff": "The account this project uses on {server}, {login}, does not allow agent shells. Damocles kept its token out of the shell.",

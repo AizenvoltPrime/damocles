@@ -19,6 +19,7 @@ afterEach(() => {
   wrapper?.unmount();
   vi.restoreAllMocks();
   document.documentElement.removeAttribute('data-reduced-motion');
+  Reflect.deleteProperty(document.documentElement, 'offsetWidth');
 });
 
 function mountGrid(state: ShellState = WITH_TERMINAL) {
@@ -44,7 +45,7 @@ describe('layout grid sashes', () => {
     sash.vm.$emit('commit');
     await wrapper!.vm.$nextTick();
     expect(style().gridTemplateRows).toContain('400px');
-    expect(api.reportGridSizes).toHaveBeenCalledWith({ sideWidth: DEFAULT_GRID_LAYOUT.sideWidth, bottomHeight: 400 });
+    expect(api.reportGridSizes).toHaveBeenCalledWith({ sideWidth: DEFAULT_GRID_LAYOUT.sideWidth, bottomHeight: 400 }, { projectKey: 'p1', chatId: 'c1' });
     expect(api.reportSidebarLayout).not.toHaveBeenCalled();
   });
 
@@ -55,7 +56,7 @@ describe('layout grid sashes', () => {
     await wrapper!.vm.$nextTick();
     expect(style().gridTemplateRows).toContain('300px');
     expect(style().transition).toContain('grid-template-rows');
-    expect(api.reportGridSizes).toHaveBeenLastCalledWith({ sideWidth: DEFAULT_GRID_LAYOUT.sideWidth, bottomHeight: 300 });
+    expect(api.reportGridSizes).toHaveBeenLastCalledWith({ sideWidth: DEFAULT_GRID_LAYOUT.sideWidth, bottomHeight: 300 }, { projectKey: 'p1', chatId: 'c1' });
   });
 
   // A push main made for another reason carries the sizes it stored earlier; only a layout main replaced itself resets them.
@@ -72,6 +73,41 @@ describe('layout grid sashes', () => {
     const reset = { ...WITH_TERMINAL.layout.grid, bottomHeight: 250 };
     await wrapper!.setProps({ state: { ...WITH_TERMINAL, layout: { ...WITH_TERMINAL.layout, grid: reset }, layoutRevision: 1 } });
     expect(style().gridTemplateRows).toContain('250px');
+  });
+
+  // The browser starts a transition only from the style it last computed, so the new sizes must reach a forced style flush
+  // (the document's offsetWidth read) while the grid still says transition: none.
+  it('a chat switch applies new sizes with no transition; a reset still glides', async () => {
+    stubSlotRects();
+    const animate = vi.fn(() => ({ finished: Promise.resolve() }) as unknown as Animation);
+    Object.defineProperty(HTMLElement.prototype, 'animate', { value: animate, configurable: true, writable: true });
+    const { style } = mountGrid();
+    const element = wrapper!.get('[data-testid="layout-grid"]').element as HTMLElement;
+    const flushed: Array<{ transition: string; rows: string }> = [];
+    Object.defineProperty(document.documentElement, 'offsetWidth', { configurable: true, get: () => { flushed.push({ transition: element.style.transition, rows: element.style.gridTemplateRows }); return 1000; } });
+
+    const switchTo = (chatId: string, grid: ShellGridLayout, layoutRevision: number): ShellState =>
+      ({ ...WITH_TERMINAL, selected: { projectKey: 'p1', chatId }, layout: { ...WITH_TERMINAL.layout, grid }, layoutRevision, layoutCause: 'switch' });
+
+    await wrapper!.setProps({ state: switchTo('c2', { ...WITH_TERMINAL.layout.grid, bottomHeight: 300 }, 1) });
+    await flushPromises();
+    expect(flushed).toEqual([{ transition: 'none', rows: expect.stringContaining('300px') }]);
+    // once the new sizes are the computed style, the transition is back for the next change
+    expect(style().transition).toContain('grid-template-rows');
+
+    // a chat with its editor maximized: the pane takes the grid at once, with no glide
+    await wrapper!.setProps({ state: switchTo('c3', { ...WITH_TERMINAL.layout.grid, maximized: 'editor' }, 2) });
+    await flushPromises();
+    expect(flushed).toHaveLength(2);
+    expect(flushed[1]!.transition).toBe('none');
+    expect(animate).not.toHaveBeenCalled();
+
+    await wrapper!.setProps({ state: { ...WITH_TERMINAL, selected: { projectKey: 'p1', chatId: 'c3' }, layoutRevision: 3, layoutCause: 'replace' } });
+    await flushPromises();
+    expect(flushed).toHaveLength(2);
+    expect(style().gridTemplateRows).toContain('230px');
+    expect(style().transition).toContain('grid-template-rows');
+    expect(animate).toHaveBeenCalledOnce();
   });
 });
 

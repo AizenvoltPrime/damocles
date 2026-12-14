@@ -117,6 +117,9 @@ export const PANEL_CHANNELS = {
   // renderer → main, invoke { anchor }: the composer's locked YOLO asks to allow YOLO on the page's own host, anchor in page
   // CSS pixels, from a click or key main observed in the shown chat; answers whether the host allows YOLO now, rejects a refusal
   allowYolo: 'damocles:panel:allow-yolo',
+  // renderer → main, invoke ForgePageTarget: a forge card row's page, from a click or key main observed in the shown chat;
+  // answers ForgePageOpen, rejects a refusal
+  openForgePage: 'damocles:panel:open-forge-page',
   // main → renderer, PanelConnection after the host's phase or the held messages changed
   connection: 'damocles:panel:connection',
   // renderer → main, a PanelQueueAction on one of the page's held messages

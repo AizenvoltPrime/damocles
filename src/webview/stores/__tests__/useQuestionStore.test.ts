@@ -51,7 +51,7 @@ describe('useQuestionStore.compiledAnswers', () => {
     const q = multiSelectQuestion();
     store.setQuestion(pending([q]));
     store.toggleOption(q.question, 'Y', true);
-    store.setCustomInput(q.question, 'something else', true);
+    store.saveCustomReply(q.question, 'something else', true);
     expect(store.compiledAnswers[q.question]).toBe('Y, something else');
   });
 
@@ -142,6 +142,73 @@ describe('useQuestionStore.compiledAnnotations', () => {
   });
 });
 
+describe('useQuestionStore.saveCustomReply', () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  const second = singleSelectQuestion({ question: 'Which size?', header: 'Q2' });
+
+  it('a non-empty single-select reply moves to the next question and leaves custom mode', () => {
+    const store = useQuestionStore();
+    const q = singleSelectQuestion();
+    store.setQuestion(pending([q, second]));
+    store.toggleOption(q.question, 'A', false);
+    store.prevTab();
+    store.enterCustomInputMode();
+
+    store.saveCustomReply(q.question, 'my own', false);
+
+    expect(store.currentTabIndex).toBe(1);
+    expect(store.isCustomInputMode).toBe(false);
+    expect(store.compiledAnswers[q.question]).toBe('my own');
+  });
+
+  it('on the last question it moves to review only once every question is answered', () => {
+    const store = useQuestionStore();
+    const q = singleSelectQuestion();
+    store.setQuestion(pending([q, second]));
+    store.goToTab(1);
+    store.enterCustomInputMode();
+
+    store.saveCustomReply(second.question, 'large', false);
+    expect(store.currentTabIndex).toBe(1);
+    expect(store.isCustomInputMode).toBe(false);
+    expect(store.compiledAnswers[second.question]).toBe('large');
+
+    store.goToTab(0);
+    store.toggleOption(q.question, 'B', false);
+    store.enterCustomInputMode();
+    store.saveCustomReply(second.question, 'medium', false);
+    expect(store.isOnSubmitTab).toBe(true);
+  });
+
+  it('a multi-select reply never moves on', () => {
+    const store = useQuestionStore();
+    const q = multiSelectQuestion();
+    store.setQuestion(pending([q, second]));
+    store.enterCustomInputMode();
+
+    store.saveCustomReply(q.question, 'mine', true);
+
+    expect(store.currentTabIndex).toBe(0);
+    expect(store.isCustomInputMode).toBe(false);
+  });
+
+  it('an empty reply clears the earlier one and keeps the tab', () => {
+    const store = useQuestionStore();
+    const q = singleSelectQuestion();
+    store.setQuestion(pending([q, second]));
+    store.saveCustomReply(q.question, 'first', false);
+    store.goToTab(0);
+    store.enterCustomInputMode();
+
+    store.saveCustomReply(q.question, '  ', false);
+
+    expect(store.currentTabIndex).toBe(0);
+    expect(store.isCustomInputMode).toBe(false);
+    expect(store.compiledAnswers[q.question]).toBe('');
+  });
+});
+
 describe('useQuestionStore against a re-posted question', () => {
   beforeEach(() => setActivePinia(createPinia()));
 
@@ -153,7 +220,7 @@ describe('useQuestionStore against a re-posted question', () => {
     const q = multiSelectQuestion();
     store.setQuestion(withId('t1', [q]));
     store.toggleOption(q.question, 'X', true);
-    store.setCustomInput(q.question, 'my own answer', true);
+    store.saveCustomReply(q.question, 'my own answer', true);
     store.setAnnotationNotes(q.question, 'a note');
     store.nextTab();
 

@@ -2,6 +2,7 @@ import type { RemoteHost } from '../../../platform/remote-host';
 import type { PanelHost } from '../../../platform/window-service';
 import { CLIENT_FEATURE_MISSING, CREDENTIAL_CLIENT_ABSENT } from '../../../shared/remote-user';
 import { USER_FORGE_PAGE_FEATURE, type ChatRepository, type ForgeDescribeAnswer, type ForgeToolAnswer, type RelayedForgeRequest } from '../../../shared/forge/tools';
+import { parseForgeToolDetails } from '../../../shared/forge/tool-details';
 import { englishText } from '../../../shared/localized-text';
 import { currentPin } from '../../client-snapshots';
 import { forgeClosedReason } from '../../user-scope';
@@ -21,6 +22,13 @@ export interface ForgeRelayDeps {
 const failed = (text: string): ForgeToolAnswer => ({ text, isError: true });
 
 const PAGE_READ_OUTDATED = 'The Damocles on the computer that shows this chat is too old to run a page\'s GitHub and GitLab reads for a remote host. Update Damocles there.';
+
+/** answer with its card's details rebuilt as every hop rebuilds them; details the parser refuses or of another tool are dropped. */
+function checkedDetails(tool: string, answer: ForgeToolAnswer): ForgeToolAnswer {
+  const { details, ...rest } = answer;
+  const checked = parseForgeToolDetails(details);
+  return checked?.tool === tool ? { ...rest, details: checked } : rest;
+}
 
 function relayFailure(err: unknown): ForgeToolAnswer {
   if (err instanceof Error && err.message === CREDENTIAL_CLIENT_ABSENT) return failed(englishText(forgeClosedReason()));
@@ -83,7 +91,7 @@ export function relayedForgeTools(deps: ForgeRelayDeps): ForgeToolsPort {
         return relayFailure(err);
       }
       if (!call.page) deps.refused(call, answer);
-      return answer;
+      return checkedDetails(call.tool, answer);
     },
 
     async target(call, signal) {

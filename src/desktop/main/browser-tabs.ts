@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Rectangle } from 'electron';
+import type { Rectangle, WebContents } from 'electron';
 import { isNavigableUrl } from '../../core/browser/net-guard';
 import { servedToFile, type ServedMapping } from '../../shared/served-file-url';
 import { MAX_BROWSER_URL_LENGTH, typedAddress } from '../../shared/typed-address';
@@ -48,8 +48,8 @@ export function chatTabGone(key: string, owners: readonly ChatTabKeyOwner[], cha
 // The editor pane as the browser tabs drive it; every call leaves keyboard focus where it is, except focusTab.
 export interface BrowserTabsEditor {
   activeTabId(): string | null;
-  // activates a page tab and shows the editor pane when it is hidden
-  activateBrowserTab(tabId: string): void;
+  // activates a page tab, and with showPane shows the editor pane when it is hidden
+  activateBrowserTab(tabId: string, options: { readonly showPane: boolean }): void;
   // the active tab was a page tab that is gone or hidden now: a file tab takes its place
   leaveBrowserTab(): void;
   // the tab list changed; republished to the shell
@@ -60,7 +60,9 @@ export interface BrowserTabsEditor {
 
 export interface BrowserTabsDeps {
   readonly editor: BrowserTabsEditor;
-  readonly window: { isDestroyed(): boolean; getContentBounds(): Rectangle };
+  readonly window: { isDestroyed(): boolean; isFocused(): boolean; isMinimized(): boolean; getContentBounds(): Rectangle };
+  // the view holding keyboard focus (webContents.getFocusedWebContents)
+  readonly focusedContents: () => WebContents | undefined;
   readonly setPages: (chatPanelId: string, pages: PersistedPages) => void;
   // a host teardown closes every page and leaves the saved pages as they were
   readonly retainingStates: () => boolean;
@@ -121,13 +123,15 @@ interface ChatPages {
 
 /**
  * The selected chat's browser pages as editor tabs (D14): main's page views, placed on the page area the shell reports while
- * a page tab is the active editor tab. Switching chats swaps the pages, and each chat returns to the page it showed. No page
- * view takes keyboard focus from here.
+ * a page tab is the active editor tab. Switching chats swaps the pages, and each chat returns to the page it showed. A page
+ * view takes keyboard focus from here only as a popup's focus follows its opener's (pageAdded, pageRemoved).
  */
 export class BrowserTabs implements PagesHost {
   private readonly deps: BrowserTabsDeps;
   private readonly chats = new Map<DesktopPanel, ChatPages>();
   private selected: DesktopPanel | undefined;
+  // a popup about to take keyboard focus: hiding its focused opener moves no focus away, which would land after it
+  private focusTaker: DesktopPanel | undefined;
   // DIP rectangle of the active browser tab's page area; undefined while the shell shows none
   private bounds: Rectangle | undefined;
   // DIP corner radius of the card the page area sits in
@@ -388,7 +392,11 @@ export class BrowserTabs implements PagesHost {
     leavePageOnPartKeys(page.webContents, this.deps.focusPart);
     const chat = page.chat!;
     const entry = this.entryOf(chat);
-    entry.pages.push(page);
+    let after = page.opener ? entry.pages.indexOf(page.opener) : -1;
+    // as Chrome places a tab after the tabs its opener opened before it
+    while (after >= 0 && entry.pages[after + 1]?.opener === page.opener) after++;
+    if (after >= 0) entry.pages.splice(after + 1, 0, page);
+    else entry.pages.push(page);
     const restoreId = page.restoreId;
     const restored = restoreId !== undefined && entry.restoreIds.delete(restoreId);
     const taken = restored || (restoreId !== undefined && entry.restartIds.delete(restoreId));
@@ -400,13 +408,35 @@ export class BrowserTabs implements PagesHost {
     if (!entry.restoring || entry.activePage === undefined) entry.activePage = page;
     if (!entry.restoring) entry.shown = true;
     this.persist(chat);
-    if (chat === this.selected) {
-      this.deps.editor.browserTabsChanged();
-      if (!entry.restoring && this.deps.browserEnabled()) this.deps.editor.activateBrowserTab(page.panelId);
+    // As a browser focuses a popup opened from its focused window; an agent's click while the user works elsewhere takes none.
+    const takesFocus = chat === this.selected && page.opener?.webContents.isFocused() === true;
+    if (takesFocus) this.focusTaker = page;
+    try {
+      if (chat === this.selected) {
+        this.deps.editor.browserTabsChanged();
+        if (!entry.restoring && this.deps.browserEnabled()) this.deps.editor.activateBrowserTab(page.panelId, { showPane: true });
+      }
+      this.layout();
+    } finally {
+      this.focusTaker = undefined;
     }
-    this.layout();
+    if (takesFocus) this.focusWhenReady(page);
     // this computer's browser is up, so saved pages a launch that failed could not reopen come back now
     if (chat.authority === 'local') this.reconcile();
+  }
+
+  // A view's focus holds only once its page is up (pageAdded runs before showPage loads it). Hiding the focused opener can leave
+  // no view focused, so the popup takes focus then unless another view took it meanwhile or the window left.
+  private focusWhenReady(page: DesktopPanel): void {
+    page.webContents.once('dom-ready', () => {
+      const opener = page.opener!;
+      const focused = this.deps.focusedContents();
+      if (focused !== undefined && focused !== opener.webContents) return;
+      const window = this.deps.window;
+      if (window.isDestroyed() || !window.isFocused() || window.isMinimized()) return;
+      // a hidden view keeps focus, so a popup that no longer shows moves it out of its hidden opener
+      if (!this.focusPage(page.panelId) && focused !== undefined && !opener.view.getVisible()) this.deps.focusAway();
+    });
   }
 
   pageRemoved(page: DesktopPanel): void {
@@ -415,20 +445,23 @@ export class BrowserTabs implements PagesHost {
     const entry = this.chats.get(chat);
     const index = entry ? entry.pages.indexOf(page) : -1;
     if (!entry || index < 0) return;
-    const hadFocus = page.webContents.isFocused();
+    const hadFocus = !page.webContents.isDestroyed() && page.webContents.isFocused();
     const wasActive = chat === this.selected && this.deps.editor.activeTabId() === page.panelId;
     entry.pages.splice(index, 1);
     entry.ids.delete(page);
-    if (entry.activePage === page) entry.activePage = entry.pages[Math.min(index, entry.pages.length - 1)];
+    // a popup hands back to its opener
+    const back = page.opener && entry.pages.includes(page.opener) ? page.opener : undefined;
+    if (entry.activePage === page) entry.activePage = back ?? entry.pages[Math.min(index, entry.pages.length - 1)];
     if (entry.pages.length === 0) entry.shown = false;
     this.persist(chat);
     if (chat === this.selected) {
       this.deps.editor.browserTabsChanged();
-      if (wasActive && entry.activePage) this.deps.editor.activateBrowserTab(entry.activePage.panelId);
+      if (wasActive && entry.activePage) this.deps.editor.activateBrowserTab(entry.activePage.panelId, { showPane: true });
       else if (wasActive) this.deps.editor.leaveBrowserTab();
     }
     this.layout();
-    if (hadFocus) this.deps.focusAway();
+    if (!hadFocus) return;
+    if (!back || !this.focusPage(back.panelId)) this.deps.focusAway();
   }
 
   pageChanged(page: DesktopPanel): void {
@@ -447,11 +480,12 @@ export class BrowserTabs implements PagesHost {
     this.persist(chat);
     if (entry.restoring) return;
     entry.shown = true;
-    if (chat === this.selected && this.deps.browserEnabled()) this.deps.editor.activateBrowserTab(page.panelId);
+    if (chat === this.selected && this.deps.browserEnabled()) this.deps.editor.activateBrowserTab(page.panelId, { showPane: true });
   }
 
-  // The swap (D14): the chat left keeps whether a page tab was active, and the chat selected shows its page again.
-  chatSelected(chat: DesktopPanel | undefined): void {
+  // The swap (D14): the chat left keeps whether a page tab was active, and the chat selected shows its page again; layoutDecided:
+  // the chat's saved layout decided whether the editor pane shows, so activating its page leaves the pane as it is.
+  chatSelected(chat: DesktopPanel | undefined, { layoutDecided }: { readonly layoutDecided: boolean } = { layoutDecided: false }): void {
     const previous = this.selected;
     if (previous === chat) return;
     const active = this.deps.editor.activeTabId();
@@ -461,7 +495,7 @@ export class BrowserTabs implements PagesHost {
     this.selected = chat;
     const entry = chat ? this.chats.get(chat) : undefined;
     this.deps.editor.browserTabsChanged();
-    if (entry?.shown && entry.activePage && this.deps.browserEnabled()) this.deps.editor.activateBrowserTab(entry.activePage.panelId);
+    if (entry?.shown && entry.activePage && this.deps.browserEnabled()) this.deps.editor.activateBrowserTab(entry.activePage.panelId, { showPane: !layoutDecided });
     else if (leftShowing) this.deps.editor.leaveBrowserTab();
     this.layout();
   }
@@ -472,7 +506,7 @@ export class BrowserTabs implements PagesHost {
     const entry = this.chats.get(chat);
     this.chats.delete(chat);
     if (!entry) return;
-    const hadFocus = entry.pages.some((page) => page.webContents.isFocused());
+    const hadFocus = entry.pages.some((page) => !page.webContents.isDestroyed() && page.webContents.isFocused());
     for (const page of [...entry.pages]) page.close();
     if (hadFocus) this.deps.focusAway();
   }
@@ -555,11 +589,11 @@ export class BrowserTabs implements PagesHost {
           page.view.setBorderRadius(this.radius);
         }
         if (page.view.getVisible() === visible) continue;
-        lostFocus ||= !visible && page.webContents.isFocused();
+        lostFocus ||= !visible && !page.webContents.isDestroyed() && page.webContents.isFocused();
         page.view.setVisible(visible);
         page.fireViewState();
       }
     }
-    if (lostFocus) this.deps.focusAway();
+    if (lostFocus && this.focusTaker === undefined) this.deps.focusAway();
   }
 }

@@ -512,6 +512,34 @@ describe('core routes', () => {
     expect(MAIN_REQUEST_ROUTES['forge.branchChange']).toBe('refused');
   });
 
+  it("refuse a forge card row's page address, which only this computer's core builds", async () => {
+    const h = setUp();
+    const served: string[] = [];
+    h.core.serve('forge.tools.pageUrl', () => {
+      served.push('forge.tools.pageUrl');
+      return null;
+    });
+    const client = h.client('c1');
+    const target = { serverId: 'gitlab.com', repoPath: 'grp/app', page: 'mergeRequest' as const, id: 45 };
+    await expect(client.main.request('forge.tools.pageUrl', { target })).rejects.toThrow('forge.tools.pageUrl is not available on this host');
+    expect(served).toEqual([]);
+    expect(MAIN_REQUEST_ROUTES['forge.tools.pageUrl']).toBe('refused');
+  });
+
+  it("refuse forge.ci.matchRepository, which only this computer's core answers", async () => {
+    const h = setUp();
+    const served: string[] = [];
+    h.core.serve('forge.ci.matchRepository', () => {
+      served.push('forge.ci.matchRepository');
+      return { index: 0, serverName: 'gitlab.com' };
+    });
+    const client = h.client('c1');
+    const repos = [{ authorityKey: 'ssh+h1', project: 'app', endpoints: [] }];
+    await expect(client.main.request('forge.ci.matchRepository', { repos, serverId: 'gitlab.com', repoPath: 'grp/app' })).rejects.toThrow('forge.ci.matchRepository is not available on this host');
+    expect(served).toEqual([]);
+    expect(MAIN_REQUEST_ROUTES['forge.ci.matchRepository']).toBe('refused');
+  });
+
   it('pass design.markup from a client to its core, which writes the markup into its own design folder', async () => {
     const h = setUp();
     const client = h.client('c1');

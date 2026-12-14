@@ -64,6 +64,8 @@ export type CiChangedEvent = { readonly id: string; readonly status: CiStatus | 
 
 export interface CiWatchDeps {
   readonly resolve: (repo: CiRepo, signal: AbortSignal) => Promise<CiResolution>;
+  /** The server id and checked path resolve would pick for repo, found without a request; undefined when it picks none. */
+  readonly locate: (repo: CiRepo) => { readonly serverId: string; readonly repoPath: string } | undefined;
   /** damocles.desktop.forge.ciStatus: off means no chip, no log and no polling. */
   readonly enabled: () => boolean;
   readonly emit: (event: CiChangedEvent) => void;
@@ -86,6 +88,8 @@ export interface CiWatcher {
   commitStatus(repo: CiRepo, sha: string, retry: boolean): Promise<CiCommitStatus | null>;
   /** The server's page for the target; null when the repository has no target or CI status is off. */
   webUrl(repo: CiRepo, target: CiTarget): Promise<{ readonly url: string; readonly serverName: string } | null>;
+  /** The first of repos whose CI resolves to serverId at repoPath, and its server's name; null when none does or CI status is off. */
+  matchRepository(repos: readonly CiRepo[], serverId: string, repoPath: string): Promise<{ readonly index: number; readonly serverName: string } | null>;
   /** Accounts, bindings or the setting changed: every watch resolves and reads again. */
   refresh(): void;
   dispose(): void;
@@ -646,6 +650,22 @@ export function createCiWatcher(deps: CiWatchDeps): CiWatcher {
         pipelineIdOfJob = (await resolved.run((ctx) => adapter.job({ ...ctx, etags: new EtagCache() }, target.jobId), abort.signal)).pipeline.id;
       }
       return { url: adapter.webUrl(server, repoPath, { ...target, ...(pipelineIdOfJob !== undefined ? { pipelineIdOfJob } : {}) }), serverName };
+    },
+
+    async matchRepository(repos, serverId, repoPath) {
+      if (!deps.enabled()) return null;
+      const abort = new AbortController();
+      // only a repository located at the row's server and path is resolved, which may check access on the server
+      for (const [index, repo] of repos.entries()) {
+        const located = deps.locate(repo);
+        if (located?.serverId !== serverId || located.repoPath !== repoPath) continue;
+        const resolution = await deps.resolve(repo, abort.signal).catch((err: unknown): CiResolution => {
+          deps.log(`[forge] resolving a repository's CI for a job failed: ${err instanceof ForgeHttpError ? err.kind : err instanceof Error ? err.name : typeof err}`);
+          return { kind: 'none' };
+        });
+        if (resolution.kind === 'target' && resolution.target.server.id === serverId && resolution.target.repoPath === repoPath) return { index, serverName: resolution.target.serverName };
+      }
+      return null;
     },
 
     refresh() {

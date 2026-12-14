@@ -31,6 +31,7 @@ beforeEach(() => {
       return () => undefined;
     },
     allowYolo: async () => false,
+    openForgePage: async () => 'opened' as const,
     setModalLayers: () => undefined,
     pathsForFiles: () => [],
     importBundle: () => undefined,

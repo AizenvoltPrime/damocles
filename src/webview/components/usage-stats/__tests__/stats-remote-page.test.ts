@@ -26,6 +26,7 @@ window.damoclesBridge = {
   getConnection: () => undefined,
   onConnection: () => () => undefined,
   allowYolo: async () => false,
+  openForgePage: async () => 'opened' as const,
   queueAction: () => undefined,
   setModalLayers: () => undefined,
   pathsForFiles: () => [],

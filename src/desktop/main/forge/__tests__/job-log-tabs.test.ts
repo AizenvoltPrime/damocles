@@ -289,6 +289,18 @@ describe('job log tabs', () => {
     expect(w.pane.showJobLog).toHaveBeenLastCalledWith({ repoId: 'repo-1', jobId: 9999, jobName: '#9999', state: 'pending' }, { focus: true });
   });
 
+  it('open saves a job the chip does not list under the given server', async () => {
+    const w = world();
+    await w.host.open('repo-1', 9102, { focus: true, serverName: 'gitlab.com' });
+    expect(w.pane.showJobLog).toHaveBeenLastCalledWith(
+      { repoId: 'repo-1', jobId: 9102, jobName: '#9102', state: 'pending' },
+      { focus: true, saved: { kind: 'jobLog', repo: SAVED_REPO, host: 'gitlab.com', jobId: 9102 } },
+    );
+    // the server the chip lists the job under wins
+    await w.host.open('repo-1', 9205, { focus: true, serverName: 'gitlab.other.example' });
+    expect(w.pane.showJobLog).toHaveBeenLastCalledWith(expect.objectContaining({ jobId: 9205 }), { focus: true, saved: { kind: 'jobLog', repo: SAVED_REPO, host: 'gitlab.com', jobId: 9205 } });
+  });
+
   it('reopens a saved job log hidden, in the place restore names, once source control names its repository', async () => {
     const w = world();
     const saved = { kind: 'jobLog', repo: SAVED_REPO, host: 'gitlab.com', jobId: 9203 } as const;

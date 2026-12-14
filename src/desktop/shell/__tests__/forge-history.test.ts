@@ -62,7 +62,7 @@ async function mountGraph(scm: FakeScmApi, shell: FakeShellApi): Promise<VueWrap
   document.body.append(sidebar);
   hosts.push(sidebar);
   const wrapper = mount(GraphSection, {
-    props: { api: shell, projectKey: 'p1', platform: 'linux', choices: {}, collapsed: false, sidebarShown: true },
+    props: { api: shell, projectKey: 'p1', platform: 'linux', saved: [], collapsed: false, sidebarShown: true },
     global: { plugins: [shellI18n], provide: { [SCM_STORE]: store } },
     attachTo: dock,
   });

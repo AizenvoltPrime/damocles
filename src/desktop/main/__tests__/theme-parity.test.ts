@@ -8,7 +8,7 @@ import { DESKTOP_FONT_FILES, DESKTOP_FONT_LICENSES } from '../desktop-fonts';
 import { DARK_THEME, LIGHT_THEME } from '../../theme-palettes';
 import { themeCss } from '../theme';
 import { FONT_FACE_CSS } from '../themes/shown-appearance';
-import { FOLLOWING_TOKENS, SAFETY_HUES, TONES, type TokenName } from '../../../shared/themes/tokens';
+import { ANSI_TOKENS, FOLLOWING_TOKENS, SAFETY_HUES, TONES, type TokenName } from '../../../shared/themes/tokens';
 import { TONE_HUES } from '../../../shared/tone-hues';
 
 const SRC = path.resolve(__dirname, '..', '..', '..');
@@ -49,7 +49,7 @@ function referencedTokens(): Map<string, string[]> {
   return found;
 }
 
-const isDesktopOnlyToken = (name: string): boolean => name.startsWith('--s-') || name.startsWith('--d-ansi-');
+const isDesktopOnlyToken = (name: string): boolean => name.startsWith('--s-');
 const relative = (file: string): string => path.relative(SRC, file);
 
 describe('design token parity', () => {
@@ -76,6 +76,11 @@ describe('design token parity', () => {
   it('tokens.css maps every --d-* the renderers read, and no desktop-only token', () => {
     expect(designTokens.filter((name) => !new RegExp(`(?<![\\w-])${name}:`).test(tokensCss))).toEqual([]);
     expect([...tokensCss.matchAll(TOKEN)].map((m) => m[0]).filter(isDesktopOnlyToken)).toEqual([]);
+  });
+
+  // ciColor builds these names at runtime, so the reference scan cannot see them.
+  it('tokens.css maps every --d-ansi-* a job log reads', () => {
+    expect(ANSI_TOKENS.filter((name) => !new RegExp(`(?<![\\w-])${name}:`).test(tokensCss))).toEqual([]);
   });
 
   it('dark and light define the same tokens', () => {
@@ -149,7 +154,7 @@ describe('design token parity', () => {
     expect(referenced.has('--d-surface-alpha')).toBe(true);
   });
 
-  it('only desktop-only modules read --s-* and --d-ansi-*', () => {
+  it('only desktop-only modules read --s-*', () => {
     const outside = [...referenced]
       .filter(([name]) => isDesktopOnlyToken(name))
       .flatMap(([name, files]) => files.filter((file) => !DESKTOP_ONLY.some((allowed) => file === allowed || file.startsWith(allowed))).map((file) => `${name} (${relative(file)})`));

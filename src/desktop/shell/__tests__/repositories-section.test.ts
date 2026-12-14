@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import type { OverlayAnswer, OverlayMenuItem } from '../../preload/overlay-channels';
+import { MAX_REPOSITORY_ROW_ID_LENGTH } from '../../preload/shell-channels';
 import type { ScmArtifacts, ScmArtifactsRequest, ScmArtifactsResult, ScmBranchArtifact, ScmRepoSnapshot, ScmStashArtifact, ScmTagArtifact, ScmView } from '../../preload/scm-channels';
 import { shellI18n } from '../i18n';
 import { createScmStore, SCM_STORE } from '../scm/scm-store';
@@ -70,22 +71,21 @@ function scmFor(views: ScmView, snapshots: readonly ScmRepoSnapshot[] = views.re
   return scm;
 }
 
-async function mountSection(scm: FakeScmApi, expanded: string[] = [], shell: FakeShellApi = fakeShellApi()): Promise<{ wrapper: VueWrapper; shell: FakeShellApi; expansions: string[][] }> {
+async function mountSection(scm: FakeScmApi, expanded: string[] = [], shell: FakeShellApi = fakeShellApi(), revision = 0): Promise<{ wrapper: VueWrapper; shell: FakeShellApi; expansions: string[][] }> {
   const store = createScmStore(scm);
   await store.start();
+  // the rows of each save the section sends main
   const expansions: string[][] = [];
+  vi.mocked(shell.saveViewState).mockImplementation((save) => {
+    if (save.kind === 'repositories') expansions.push([...save.rows]);
+  });
   const wrapper: VueWrapper = mount(RepositoriesSection, {
     props: {
       api: shell,
       projectKey: 'p1',
       platform: 'win32',
-      expanded,
+      saved: { key: 'p1', revision, rows: expanded },
       collapsed: false,
-      // the sidebar keeps the expanded rows the section reports, and hands them back
-      onExpanded: (rows: string[]) => {
-        expansions.push(rows);
-        void wrapper.setProps({ expanded: rows });
-      },
     },
     global: { plugins: [shellI18n], provide: { [SCM_STORE]: store } },
     attachTo: document.body,
@@ -326,6 +326,19 @@ describe('the Repositories section', () => {
     expect(expansions).toEqual([[groupRowId(ROOT, 'branches'), folderRowId(ROOT, 'branches', 'feat'), groupRowId(ROOT, 'tags')]]);
   });
 
+  // main refuses a save whole for one id past MAX_REPOSITORY_ROW_ID_LENGTH
+  it('leaves out of its saves a row expanded with an id main would refuse, which still shows expanded', async () => {
+    const long = 'x'.repeat(MAX_REPOSITORY_ROW_ID_LENGTH);
+    const scm = scmFor(view([ROOT], 'r1'));
+    vi.mocked(scm.artifacts).mockImplementation(async (request): Promise<ScmArtifactsResult> => ({ ok: true, artifacts: request.group === 'branches' ? { group: 'branches', rows: [branch(`${long}/b`, HASH_B), branch('main', HASH_A, true)] } : LISTS[request.group] ?? ({ group: request.group, rows: [] } as ScmArtifacts) }));
+    const { wrapper, expansions } = await mountSection(scm, [groupRowId(ROOT, 'branches')]);
+    await row(wrapper, 'folder', long).get('[data-testid="repositories-twistie"]').trigger('click');
+    await flushPromises();
+    expect(row(wrapper, 'branch', `${long}/b`).exists()).toBe(true);
+    await twistie(wrapper, 'tags');
+    expect(expansions).toEqual([[groupRowId(ROOT, 'branches')], [groupRowId(ROOT, 'branches'), groupRowId(ROOT, 'tags')]]);
+  });
+
   it('builds its rows again only when a repository or its HEAD changes, and then reuses an unchanged group\'s rows', async () => {
     const many: ScmArtifacts = { group: 'tags', rows: Array.from({ length: 2000 }, (_, index) => ({ ...tag(`v${index}`), commit: { ...commit(HASH_A, 'release'), date: NOW - index * 60_000 } })) };
     const scm = scmFor(view([NESTED, ROOT], 'r1'));
@@ -342,6 +355,26 @@ describe('the Repositories section', () => {
     await flushPromises();
     expect(row(wrapper, 'repo', 'lib').get('[data-testid="repositories-description"]').text()).toBe('feat');
     expect(format).not.toHaveBeenCalled();
+  });
+
+  it('applies main\'s rows only when the project or their revision changes, never on another push, and saves with the revision it got', async () => {
+    const scm = scmFor(view([ROOT], 'r1'));
+    const { wrapper, shell, expansions } = await mountSection(scm, [groupRowId(ROOT, 'branches')], fakeShellApi(), 4);
+    await twistie(wrapper, 'tags');
+    expect(vi.mocked(shell.saveViewState).mock.lastCall![0]).toEqual({ kind: 'repositories', key: 'p1', revision: 4, rows: [groupRowId(ROOT, 'branches'), groupRowId(ROOT, 'tags')] });
+    // a push from before the save, under the same revision, leaves the rows as the user left them
+    await wrapper.setProps({ saved: { key: 'p1', revision: 4, rows: [groupRowId(ROOT, 'branches')] } });
+    expect(row(wrapper, 'tag', 'v1.0').exists()).toBe(true);
+    // main changed them: they show, and nothing is saved back
+    await wrapper.setProps({ saved: { key: 'p1', revision: 5, rows: [] } });
+    await flushPromises();
+    expect(rowNames(wrapper)).not.toContain('tag:v1.0');
+    expect(expansions).toHaveLength(1);
+    // another project's rows
+    await wrapper.setProps({ saved: { key: 'p2', revision: 0, rows: [groupRowId(ROOT, 'tags')] } });
+    await flushPromises();
+    expect(row(wrapper, 'tag', 'v1.0').exists()).toBe(true);
+    expect(expansions).toHaveLength(1);
   });
 
   it('moves with the arrow keys, expands with ArrowRight and jumps by type-ahead', async () => {

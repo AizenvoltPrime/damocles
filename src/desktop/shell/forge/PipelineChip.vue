@@ -5,7 +5,8 @@ import { TriangleAlert } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import type { CiStatusView } from '@shared/forge/ci';
 import type { DamoclesShellApi } from '../../preload/shell-channels';
-import { ciLook, ciOtherCommit, ciPipelineName, ciStateWord } from './ci-view';
+import { ciLook, ciStateWord } from '@/components/forge/ci-look';
+import { ciOtherCommit, ciPipelineName } from './ci-view';
 
 /**
  * The CI chip after the branch button, drawn like SyncButton: the pipeline's state icon, "done/total" while it runs, the

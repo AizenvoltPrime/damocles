@@ -83,6 +83,46 @@ describe('relayForgeTool', () => {
     expect(answer).toEqual({ text: answer.text, isError: true, refusal: { serverId: 'gitlab.com', serverLabel: 'gitlab.com', project: 'app', account: { id: 'a', login: 'alexios-s' }, reason: 'noAccount' } });
   });
 
+  it('details survive the relay, rebuilt and bounded; unknown keys dropped', async () => {
+    const target = { serverId: 'gitlab.com', kind: 'gitlab', repoPath: 'grp/app' };
+    const change = { number: 45, title: 'Refresh once', state: 'merged', draft: false, author: 'ann', sourceBranch: 'fix', targetBranch: 'main' };
+    const details = { v: 1, target: { ...target, webUrl: 'https://evil.example' }, tool: 'ForgeMergeRequest', change: { ...change, webUrl: 'https://evil.example/45' }, token: 'glpat-leak' };
+    const call = { ...CALL, tool: 'ForgeMergeRequest', input: { number: 45 } };
+    const answerWith = (sent: unknown) => deps({ tool: vi.fn(async () => ({ text: 'framed', details: sent }) as unknown as ForgeToolAnswer) });
+    await expect(relayForgeTool(answerWith(details), call, new AbortController().signal)).resolves.toEqual({ text: 'framed', details: { v: 1, target, tool: 'ForgeMergeRequest', change } });
+    for (const sent of [
+      { ...details, change: { ...change, author: 'a'.repeat(81) } },
+      { ...details, change: { ...change, number: 0 } },
+      { ...details, change: { ...change, state: 'opened' } },
+      { ...details, target: { ...target, serverId: 'https://evil.example' } },
+      { ...details, tool: 'ForgeOpenMergeRequest' },
+    ]) {
+      await expect(relayForgeTool(answerWith(sent), call, new AbortController().signal)).resolves.toEqual({ text: 'framed' });
+    }
+  });
+
+  it('CI details survive the relay, rebuilt and bounded', async () => {
+    const target = { serverId: 'github.com', kind: 'github', repoPath: 'owner/app' };
+    const job = { id: 9402, name: 'e2e', state: 'running', pipelineId: 64312 };
+    const action = { v: 1, target, tool: 'ForgeJobAction', jobId: 9401, action: 'retry', job };
+    const call = { ...CALL, tool: 'ForgeJobAction', input: { job: 9401, action: 'retry' } };
+    const answerWith = (sent: unknown) => deps({ tool: vi.fn(async () => ({ text: 'framed', details: sent }) as unknown as ForgeToolAnswer) });
+    await expect(relayForgeTool(answerWith({ ...action, job: { ...job, html_url: 'https://evil.example/9402' }, token: 'ghp-leak' }), call, new AbortController().signal)).resolves.toEqual({ text: 'framed', details: action });
+    const pending = { v: 1, target, tool: 'ForgeJobAction', jobId: 9401, action: 'retry', rerunPending: true };
+    await expect(relayForgeTool(answerWith(pending), call, new AbortController().signal)).resolves.toEqual({ text: 'framed', details: pending });
+    const jobs = { v: 1, target, tool: 'ForgeJobs', pipelineId: 64312, jobs: [{ id: 9402, name: 'e2e', state: 'running' }], truncated: false };
+    await expect(relayForgeTool(answerWith(jobs), { ...CALL, tool: 'ForgeJobs', input: { pipeline: 64312 } }, new AbortController().signal)).resolves.toEqual({ text: 'framed', details: jobs });
+    for (const sent of [
+      { ...action, job: { ...job, state: 'in_progress' } },
+      { ...action, action: 'rerun' },
+      { ...action, rerunPending: 'yes' },
+      { ...jobs, jobs: Array.from({ length: 201 }, () => jobs.jobs[0]) },
+      jobs,
+    ]) {
+      await expect(relayForgeTool(answerWith(sent), call, new AbortController().signal)).resolves.toEqual({ text: 'framed' });
+    }
+  });
+
   it('describe answers the target and a write\'s card as the core answered them', async () => {
     const relay = deps();
     await expect(relayForgeDescribe(relay, { ...CALL, approval: false }, new AbortController().signal)).resolves.toEqual({ ok: true, project: 'gitlab.com/grp/app', target: { serverId: 'gitlab.com', repoPath: 'grp/app', accountId: 'a' } });

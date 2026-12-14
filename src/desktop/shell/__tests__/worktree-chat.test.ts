@@ -486,7 +486,7 @@ describe('finish actions (D33)', () => {
 describe('chats section with worktree chats', () => {
   function mountChats(api: DamoclesShellApi) {
     return track(mount(ChatsSection, {
-      props: { api, store: createChatListStore(api), grouping: 'date', folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'w1', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {} },
+      props: { api, store: createChatListStore(api), grouping: 'date', folded: null, worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: 'w1', newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {} },
       global: { plugins: [shellI18n] },
       attachTo: document.body,
     }));
@@ -739,7 +739,7 @@ describe('Files branch chip (D31)', () => {
 describe('worktree rows, the New menu and the worktree dialogs keep what the user reads and types', () => {
   function mountChats(api: DamoclesShellApi, selectedChatId = 'w1') {
     return track(mount(ChatsSection, {
-      props: { api, store: createChatListStore(api), grouping: 'date', folded: [], worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId, newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {} },
+      props: { api, store: createChatListStore(api), grouping: 'date', folded: null, worktreeOrder: [], projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId, newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {} },
       global: { plugins: [shellI18n] },
       attachTo: document.body,
     }));

@@ -3,7 +3,7 @@ export type LookKind = 'dark' | 'light';
 export const LOOK_KINDS: readonly LookKind[] = ['dark', 'light'];
 
 export type TokenName = `--d-${string}` | `--s-${string}`;
-// Every --d-* the renderers read plus the desktop-only --s-* and --d-ansi-* (theme-parity.test.ts).
+// Every --d-* the renderers read plus the desktop-only --s-* (theme-parity.test.ts).
 export type ThemePalette = Readonly<Record<TokenName, string>>;
 
 // The seeds a look names besides its surfaces and text; HOST_TONES (src/shared/host-colors.ts) is the same list.

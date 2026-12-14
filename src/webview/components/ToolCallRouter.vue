@@ -24,7 +24,9 @@ import { modelInputOf } from '@/utils/hook-input';
 import { useTeamStore } from '@/stores/useTeamStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { computed, defineAsyncComponent } from 'vue';
-import { ARTIFACT_TOOLS, THEME_TOOLS, TOOL_EDIT, TOOL_WRITE } from '@shared/tool-names';
+import { ARTIFACT_TOOLS, FORGE_TOOLS, THEME_TOOLS, TOOL_EDIT, TOOL_WRITE } from '@shared/tool-names';
+import { parseForgeToolDetails } from '@shared/forge/tool-details';
+import ForgeToolCard from './forge/ForgeToolCard.vue';
 
 // Loaded only when a theme tool call is shown. VS Code never builds the theme tools, but it can replay a conversation the
 // desktop app recorded, so the card draws no miniature without HostCapabilities.damoclesTheme.
@@ -66,6 +68,14 @@ const settingsStore = useSettingsStore();
 const artifactMeta = computed(() => (settingsStore.hostCapabilities.artifacts === true && (props.toolName === TOOL_WRITE || props.toolName === TOOL_EDIT)
   ? artifactMetaOf(props.toolCall.metadata)
   : undefined));
+
+// Details are stored with the result and cross the wire for a remote chat, so only a parsed, finished call of the same tool
+// gets the card; any other forge call keeps ToolCallCard.
+const forgeDetails = computed(() => {
+  if (!FORGE_TOOLS.has(props.toolName) || props.toolCall.status !== 'completed' || props.toolCall.isError === true) return undefined;
+  const details = parseForgeToolDetails(props.toolCall.metadata);
+  return details?.tool === props.toolName ? details : undefined;
+});
 
 const agentSubagent = computed(() =>
   props.toolName === TOOL_AGENT ? props.subagents?.[props.toolUseId] ?? null : null
@@ -159,6 +169,11 @@ const agentSubagent = computed(() =>
     v-else-if="ARTIFACT_TOOLS.has(toolName)"
     :tool-call="toolCall"
     @open-lightbox="emit('openLightbox', $event)"
+  />
+  <ForgeToolCard
+    v-else-if="forgeDetails"
+    :tool-call="toolCall"
+    :details="forgeDetails"
   />
   <ToolCallCard
     v-else-if="toolName !== TEAM_CREATE_TOOL"

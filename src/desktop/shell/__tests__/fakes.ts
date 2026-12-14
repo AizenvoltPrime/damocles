@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { DEFAULT_CHAT_VIEW, DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, type DamoclesShellApi, type DesignReplayProgress, type DropZonesPointer, type EditorCommand, type EditorDocumentChange, type EditorFlushRequest, type EditorReveal, type FileRef, type FilesChanged, type FilesClipboardChanged, type FilesTransferProgress, type SearchCommandMessage, type SearchDone, type SearchEditorHighlights, type SearchFileUpdate, type SearchFocus, type SearchResultsBatch, type ShellSearchSettings, type ChatsContinueWorktree, type ChatsWorktreeOptions, type ShellChat, type ShellChatList, type ShownFolder, type ShellEditorState, type ShellFocusPart, type ShellState } from '../../preload/shell-channels';
+import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, type DamoclesShellApi, type DesignReplayProgress, type DropZonesPointer, type EditorCommand, type EditorDocumentChange, type EditorFlushRequest, type EditorReveal, type FileRef, type FilesChanged, type FilesClipboardChanged, type FilesTransferProgress, type SearchCommandMessage, type SearchDone, type SearchEditorHighlights, type SearchFileUpdate, type SearchFocus, type SearchResultsBatch, type ShellSearchSettings, type ChatsContinueWorktree, type ChatsWorktreeOptions, type ShellChat, type ShellChatList, type ShellEditorState, type ShellFocusPart, type ShellState } from '../../preload/shell-channels';
 import type { CloseRemoteRow, ConnectStepEvent, LingerResult, DamoclesOverlayApi, HeldMemoryResult, HostOperations, RemoteHostEntry, HostCardInfo, InputBrowseResult, OverlayAnswer, PaletteCommand, OverlayPrefs, OverlayRasterRequest, OverlayRequest, OverlaySettingsAttached, OverlaySettingsAway, OverlaySettingsAwayState, OverlaySettingsHostNames, OverlaySettingsPage, OverlaySettingsScope, OverlaySettingsScopes, OverlayState, OverlayToast, PopupAnswer, QuickOpenQuery, QuickOpenResponse, RemoveServerResult, WslDistroInfo } from '../../preload/overlay-channels';
 import type { ChimeTone, NotificationCenterState } from '../../preload/notifications';
 import type { DamoclesPortsApi, PortsView } from '../../preload/ports-channels';
@@ -61,13 +61,18 @@ export const STATE: ShellState = {
     sidebarWidth: 300,
     dock: DEFAULT_DOCK_LAYOUT,
     grid: DEFAULT_GRID_LAYOUT,
-    search: {},
     scm: { viewMode: 'list', sortKey: 'path' },
-    repositories: {},
-    graph: {},
-    chatView: DEFAULT_CHAT_VIEW,
+    chatGrouping: 'worktree',
+  },
+  viewState: {
+    files: { key: 'p1', revision: 0, state: null },
+    search: { key: 'p1', revision: 0, state: null },
+    repositories: { key: 'p1', revision: 0, rows: null },
+    folded: { key: 'p1', revision: 0, groups: null },
+    graph: [],
   },
   layoutRevision: 0,
+  layoutCause: 'replace',
   themeRevision: 0,
   dockInset: 0,
   dockPeek: false,
@@ -269,8 +274,6 @@ export type FakeShellApi = DamoclesShellApi & {
   // the preload applied main's theme of this revision to the page
   pushThemeRevision: (revision: number) => void;
   chatsChanged: (projectKey: string) => void;
-  // main's ShownFolder push for one project
-  pushShownFolder: (shown: ShownFolder) => void;
   focusPart: (part: ShellFocusPart) => void;
   // answers the next requestOverlay call; unanswered requests resolve dismissed
   answerNext: (answer: OverlayAnswer) => void;
@@ -395,7 +398,6 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
   const stateListeners = new Set<(s: ShellState) => void>();
   const changedListeners = new Set<(key: string) => void>();
   const focusListeners = new Set<(part: ShellFocusPart) => void>();
-  const shownFolder = emitter<ShownFolder>();
   const answers: OverlayAnswer[] = [];
   const overlayRequests: OverlayRequest[] = [];
   const commitFlyouts: CommitFlyoutRequest[] = [];
@@ -453,7 +455,6 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     newChatInWorktree: vi.fn(async () => {}),
     chatsWorktreeOptions: vi.fn(async (): Promise<ChatsWorktreeOptions> => ({ available: false, reason: 'notGit' })),
     showFolder: vi.fn(async () => {}),
-    onShownFolder: vi.fn(shownFolder.listen),
     worktreeFinish: vi.fn(async () => {}),
     renameChat: vi.fn(async () => ({ ok: true as const })),
     tagChat: vi.fn(async () => ({ ok: true as const })),
@@ -519,6 +520,7 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     onThemeRevision: vi.fn(themeRevisions.listen),
     reportThemeApplied: vi.fn(),
     reportSidebarLayout: vi.fn(),
+    saveViewState: vi.fn(),
     reportGridSizes: vi.fn(),
     reportFocusedPart: vi.fn(),
     onFocusPart: vi.fn((listener) => { focusListeners.add(listener); return () => focusListeners.delete(listener); }),
@@ -646,7 +648,6 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
       themeRevisions.emit(revision);
     },
     chatsChanged: (key) => { for (const l of changedListeners) l(key); },
-    pushShownFolder: shownFolder.emit,
     focusPart: (part) => { for (const l of focusListeners) l(part); },
     answerNext: (answer) => { answers.push(answer); },
     overlayRequests,

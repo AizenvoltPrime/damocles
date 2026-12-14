@@ -25,7 +25,7 @@ describe('Search notices', () => {
     const wrapper = mount(SearchSection, {
       props: {
         api, projectKey: 'home', projectName: 'Home', platform: 'win32', collapsed: false, settings: SEARCH_SETTINGS, shortcuts: STATE.shortcuts,
-        saved: { ...DEFAULT_SEARCH_VIEW, replaceOpen: true, replaceText: 'bill' },
+        saved: { key: 'home', revision: 0, state: { ...DEFAULT_SEARCH_VIEW, replaceOpen: true, replaceText: 'bill' } },
       },
       global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: createEditorStore(api) } },
       attachTo: document.body,
@@ -46,7 +46,7 @@ describe('Search notices', () => {
   it('says links were not searched when the search\'s host walks without them', async () => {
     const api = fakeShellApi([]);
     const wrapper = mount(SearchSection, {
-      props: { api, projectKey: 'home', projectName: 'Home', platform: 'win32', collapsed: false, settings: SEARCH_SETTINGS, shortcuts: STATE.shortcuts, saved: DEFAULT_SEARCH_VIEW },
+      props: { api, projectKey: 'home', projectName: 'Home', platform: 'win32', collapsed: false, settings: SEARCH_SETTINGS, shortcuts: STATE.shortcuts, saved: { key: 'home', revision: 0, state: DEFAULT_SEARCH_VIEW } },
       global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: createEditorStore(api) } },
       attachTo: document.body,
     });
@@ -63,7 +63,7 @@ describe('Search notices', () => {
   it('says files were left out whose names Windows programs open as other files, in English and Greek', async () => {
     const api = fakeShellApi([]);
     const wrapper = mount(SearchSection, {
-      props: { api, projectKey: 'home', projectName: 'Home', platform: 'win32', collapsed: false, settings: SEARCH_SETTINGS, shortcuts: STATE.shortcuts, saved: DEFAULT_SEARCH_VIEW },
+      props: { api, projectKey: 'home', projectName: 'Home', platform: 'win32', collapsed: false, settings: SEARCH_SETTINGS, shortcuts: STATE.shortcuts, saved: { key: 'home', revision: 0, state: DEFAULT_SEARCH_VIEW } },
       global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: createEditorStore(api) } },
       attachTo: document.body,
     });

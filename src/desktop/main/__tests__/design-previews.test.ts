@@ -193,7 +193,7 @@ describe('design preview views (PD-7)', () => {
     for (let index = 1; index <= MAX_LIVE_PAGE_VIEWS + 1; index++) tabs.push((await shown(h, `screens/S${index}.html`)).tabId);
     expect(views(h)).toHaveLength(MAX_LIVE_PAGE_VIEWS);
     expect(views(h).some((view) => view.webContents.getURL().endsWith('S1.html'))).toBe(false);
-    h.deps.editor.activateBrowserTab(tabs[0]!);
+    h.deps.editor.activateBrowserTab(tabs[0]!, { showPane: true });
     h.previews.setBounds(frame(tabs[0]!));
     await flush();
     expect(views(h)).toHaveLength(MAX_LIVE_PAGE_VIEWS);
@@ -1095,6 +1095,17 @@ describe('markup on a frozen capture (PD-12, PD-41)', () => {
     await expect(h.previews.freeze(variant.tabId)).rejects.toThrow(/screens\/ only/);
     h.previews.open(chat, 'contacts-1a2b3c4d', 'screens/S2.html');
     await expect(h.previews.freeze(h.active!)).rejects.toThrow(/not showing/);
+  });
+
+  // index.ts's chatSelected tells the swap whether the chat's saved layout decided the editor pane.
+  it('activates the tab a chat comes back to without showing the pane when its layout decided the pane', async () => {
+    await shown(h, 'screens/S1.html');
+    const activate = vi.spyOn(h.deps.editor, 'activateBrowserTab');
+    h.previews.chatSelected(undefined);
+    h.previews.chatSelected(chat, undefined, { layoutDecided: true });
+    h.previews.chatSelected(undefined);
+    h.previews.chatSelected(chat, undefined, { layoutDecided: false });
+    expect(activate.mock.calls.map(([, options]) => options)).toEqual([{ showPane: false }, { showPane: true }]);
   });
 
   it('tells the shell a tab closed for good on its close and its chat\'s close, never on a chat switch', async () => {

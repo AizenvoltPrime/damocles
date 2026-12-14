@@ -568,6 +568,8 @@ export const MAIN_REQUEST_ROUTES: Readonly<Record<keyof MainRequests, MainReques
   'forge.ci.jobAction': 'refused',
   'forge.ci.commitStatus': 'refused',
   'forge.ci.webUrl': 'refused',
+  'forge.ci.matchRepository': 'refused',
+  'forge.tools.pageUrl': 'refused',
   'forge.link': 'refused',
   'forge.history.context': 'refused',
   'forge.history.avatars': 'refused',

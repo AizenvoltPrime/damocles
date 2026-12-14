@@ -224,10 +224,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountGraph(scm: FakeScmApi, choices: Record<string, GraphRefChoice> = {}, shell: FakeShellApi = fakeShellApi()): Promise<{ wrapper: VueWrapper; shell: FakeShellApi; emitted: Array<[string, GraphRefChoice]> }> {
+// ShellViewState.graph: each root's saved choice at a revision
+const savedChoices = (choices: Record<string, GraphRefChoice>, revision = 0) => Object.entries(choices).map(([key, choice]) => ({ key, revision, choice }));
+
+async function mountGraph(scm: FakeScmApi, choices: Record<string, GraphRefChoice> = {}, shell: FakeShellApi = fakeShellApi(), revision = 0): Promise<{ wrapper: VueWrapper; shell: FakeShellApi; emitted: Array<[string, GraphRefChoice]> }> {
   const store = createScmStore(scm);
   await store.start();
+  // the root and choice of each save the section sends main
   const emitted: Array<[string, GraphRefChoice]> = [];
+  vi.mocked(shell.saveViewState).mockImplementation((save) => {
+    if (save.kind === 'graph') emitted.push([save.key, save.choice]);
+  });
   // the sidebar and the tools dock the card's anchor measures, as the shell nests the Graph
   const sidebar = document.createElement('div');
   sidebar.dataset['shellRegion'] = 'sidebar';
@@ -237,7 +244,7 @@ async function mountGraph(scm: FakeScmApi, choices: Record<string, GraphRefChoic
   document.body.append(sidebar);
   hosts.push(sidebar);
   const wrapper = mount(GraphSection, {
-    props: { api: shell, projectKey: 'p1', platform: 'win32', choices, collapsed: false, sidebarShown: true, onChoice: (root: string, choice: GraphRefChoice) => emitted.push([root, choice]) },
+    props: { api: shell, projectKey: 'p1', platform: 'win32', saved: savedChoices(choices, revision), collapsed: false, sidebarShown: true },
     global: { plugins: [shellI18n], provide: { [SCM_STORE]: store } },
     attachTo: dock,
   });
@@ -509,15 +516,15 @@ describe('the Graph section', () => {
     const shell = fakeShellApi();
     shell.answerNext({ kind: 'refPicker', choice: ['refs/heads/main', 'refs/tags/v1'] });
     const { wrapper, emitted } = await mountGraph(scm, { '/w/acme': ['refs/heads/main', 'refs/heads/gone'] }, shell);
-    expect(wrapper.get('[data-testid="graph-ref-chip-text"]').text()).toBe('2 refs');
     // the load resolved main alone: the gone ref drops out of the kept choice
     expect(emitted).toEqual([['/w/acme', ['refs/heads/main']]]);
+    expect(wrapper.get('[data-testid="graph-ref-chip-text"]').text()).toBe('main');
     await wrapper.get('[data-testid="graph-ref-chip"]').trigger('click');
     await flushPromises();
     const request = shell.overlayRequests.find((each): each is Extract<OverlayRequest, { kind: 'refPicker' }> => each.kind === 'refPicker')!;
     expect(request.refs).toEqual([{ id: 'refs/heads/main', name: 'main' }, { id: 'refs/tags/v1', name: 'v1' }]);
     expect(request.selected).toEqual(['refs/heads/main']);
-    expect(emitted.at(-1)).toEqual(['/w/acme', ['refs/heads/main', 'refs/tags/v1']]);
+    expect(emitted[1]).toEqual(['/w/acme', ['refs/heads/main', 'refs/tags/v1']]);
   });
 
   it('tells the picker when a group of refs could not be read, rather than offering an empty list', async () => {
@@ -565,7 +572,7 @@ describe('the Graph section', () => {
       }))
       .mockResolvedValueOnce(page(MERGED, { ...LOAD, resolvedRefs: ['refs/heads/side'] }));
     const { wrapper, emitted } = await mountGraph(scm, { '/w/acme': ['refs/heads/main', 'refs/heads/gone'] });
-    await wrapper.setProps({ choices: { '/w/acme': ['refs/heads/side'] } });
+    await wrapper.setProps({ saved: savedChoices({ '/w/acme': ['refs/heads/side'] }, 1) });
     answerOld(page(MERGED, { ...LOAD, resolvedRefs: ['refs/heads/main'] }));
     await flushPromises();
     expect(emitted).toEqual([]);
@@ -589,9 +596,35 @@ describe('the Graph section', () => {
     const scm = scmWith(page(MERGED));
     const { wrapper, emitted } = await mountGraph(scm, { '/w/acme': ['refs/heads/main', 'refs/heads/gone'] });
     expect(emitted).toEqual([['/w/acme', ['refs/heads/main']]]);
-    await wrapper.setProps({ choices: { '/w/acme': ['refs/heads/main'] } });
+    await wrapper.setProps({ saved: savedChoices({ '/w/acme': ['refs/heads/main'] }) });
     await flushPromises();
     expect(scm.history).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies a root\'s saved choice only when its revision or the shown folder changes, never on another push, and saves with the root\'s revision', async () => {
+    const scm = scmWith(page(MERGED));
+    const shell = fakeShellApi();
+    shell.answerNext({ kind: 'refPicker', choice: 'all' });
+    const { wrapper, emitted } = await mountGraph(scm, { '/w/acme': ['refs/heads/main'] }, shell, 3);
+    expect(scm.history).toHaveBeenLastCalledWith({ repoId: 'r1', refs: ['refs/heads/main'] });
+    await wrapper.get('[data-testid="graph-ref-chip"]').trigger('click');
+    await flushPromises();
+    expect(vi.mocked(shell.saveViewState).mock.lastCall![0]).toEqual({ kind: 'graph', key: '/w/acme', revision: 3, choice: 'all' });
+    expect(scm.history).toHaveBeenLastCalledWith({ repoId: 'r1', refs: 'all' });
+    // a push from before the save, under the same revision, keeps the choice the user made
+    await wrapper.setProps({ saved: savedChoices({ '/w/acme': ['refs/heads/main'] }, 3) });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="graph-ref-chip-text"]').text()).toBe('All');
+    // main changed it: it shows and loads, and is not saved back
+    await wrapper.setProps({ saved: savedChoices({ '/w/acme': 'auto' }, 4) });
+    await flushPromises();
+    expect(scm.history).toHaveBeenLastCalledWith({ repoId: 'r1', refs: 'auto' });
+    expect(emitted).toHaveLength(1);
+    // another folder takes main's choices as they are
+    await wrapper.setProps({ saved: savedChoices({ '/w/acme': ['refs/heads/main'] }, 4), projectKey: 'p2' });
+    await wrapper.setProps({ projectKey: 'p1' });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="graph-ref-chip-text"]').text()).toBe('main');
   });
 
   it('places each commit row among the rows of the list, its size unknown while more commits follow', async () => {

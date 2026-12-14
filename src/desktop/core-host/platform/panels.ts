@@ -268,6 +268,7 @@ export function createCorePanels(deps: CorePanelsDeps): CorePanels {
         ...(options.owner !== undefined ? { owner: ownerOf(options.owner) } : {}),
         ...(options.restoreId !== undefined ? { restoreId: options.restoreId } : {}),
         ...(options.parent !== undefined ? { parent: parentOf(options.parent) } : {}),
+        ...(options.opener !== undefined && ids.has(options.opener) ? { opener: ids.get(options.opener)! } : {}),
       };
       const panel = proxy(randomUUID(), options.kind);
       const panelId = ids.get(panel.host)!;

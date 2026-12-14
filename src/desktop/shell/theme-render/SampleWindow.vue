@@ -129,6 +129,7 @@ defineExpose({
         :width="arrangement.sidebarWidth"
         :visible="true"
         :resizing="false"
+        :instant="false"
       >
         <!-- ProjectRail.vue's rail and list, grouped by host as the view is by default. -->
         <div

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import type { ShellChatList, ShellChatView, ShellWorktreeGroup } from '../../preload/shell-channels';
+import { MAX_FOLDED_GROUPS, type ShellChatGrouping, type ShellChatList, type ShellWorktreeGroup } from '../../preload/shell-channels';
 import type { OverlayAnswer } from '../../preload/overlay-channels';
 import ChatsSection from '../components/ChatsSection.vue';
 import { createChatListStore } from '../chat-list-store';
@@ -52,7 +52,7 @@ function listApi(worktrees: readonly ShellWorktreeGroup[] = WORKTREES): FakeShel
   });
 }
 
-function mountChats(api: FakeShellApi, view: { grouping?: ShellChatView['grouping']; folded?: string[]; worktreeOrder?: string[] } = {}): VueWrapper {
+function mountChats(api: FakeShellApi, view: { grouping?: ShellChatGrouping; folded?: string[]; revision?: number; worktreeOrder?: string[] } = {}): VueWrapper {
   const wrapper = mount(ChatsSection, {
     props: {
       api,
@@ -64,7 +64,7 @@ function mountChats(api: FakeShellApi, view: { grouping?: ShellChatView['groupin
       newChatInWorktreeShortcut: 'Shift+Alt+N',
       tagColors: {},
       grouping: view.grouping ?? 'worktree',
-      folded: view.folded ?? [],
+      folded: { key: 'p1', revision: view.revision ?? 0, groups: view.folded ?? [] },
       worktreeOrder: view.worktreeOrder ?? [],
     },
     global: { plugins: [shellI18n] },
@@ -118,20 +118,53 @@ describe('chats grouped by worktree', () => {
     expect(header(wrapper, 'w1').attributes('data-folded')).toBe('true');
   });
 
-  it('folds and unfolds a header by click, Enter and Right/Left, emitting the folded keys', async () => {
-    const wrapper = mountChats(listApi(), { folded: ['w2'] });
+  it('folds and unfolds a header by click, Enter and Right/Left, saving the project\'s folded keys with their revision', async () => {
+    const api = listApi();
+    const wrapper = mountChats(api, { folded: ['w2'], revision: 3 });
+    await flushPromises();
+    const saves = (): unknown[] => vi.mocked(api.saveViewState).mock.calls.map(([save]) => save);
+    const folds = (groups: string[]) => ({ kind: 'folded', key: 'p1', revision: 3, groups });
+    await header(wrapper, 'w1').trigger('click');
+    expect(saves()).toEqual([folds(['w2', 'w1'])]);
+    expect(header(wrapper, 'w1').attributes('data-folded')).toBe('true');
+    await press(wrapper, 'Enter');
+    expect(saves().at(-1)).toEqual(folds(['w2']));
+    await press(wrapper, 'ArrowRight');
+    expect(saves()).toHaveLength(2);
+    await press(wrapper, 'ArrowLeft');
+    expect(saves().at(-1)).toEqual(folds(['w2', 'w1']));
+    await press(wrapper, 'ArrowRight');
+    expect(saves().at(-1)).toEqual(folds(['w2']));
+  });
+
+  it('keeps the newest MAX_FOLDED_GROUPS folds, as main does, so the list shows what is saved', async () => {
+    const api = listApi();
+    const older = Array.from({ length: MAX_FOLDED_GROUPS - 1 }, (_, index) => `gone${index}`);
+    const wrapper = mountChats(api, { folded: ['w2', ...older] });
     await flushPromises();
     await header(wrapper, 'w1').trigger('click');
-    expect(wrapper.emitted('folded')?.at(-1)).toEqual(['p1', ['w2', 'w1']]);
-    await press(wrapper, 'Enter');
-    expect(wrapper.emitted('folded')?.at(-1)).toEqual(['p1', ['w2', 'w1']]);
-    await press(wrapper, 'ArrowRight');
-    expect(wrapper.emitted('folded')).toHaveLength(2);
-    await press(wrapper, 'ArrowLeft');
-    expect(wrapper.emitted('folded')?.at(-1)).toEqual(['p1', ['w2', 'w1']]);
-    await wrapper.setProps({ folded: ['w2', 'w1'] });
-    await press(wrapper, 'ArrowRight');
-    expect(wrapper.emitted('folded')?.at(-1)).toEqual(['p1', ['w2']]);
+    expect(vi.mocked(api.saveViewState).mock.lastCall![0]).toEqual({ kind: 'folded', key: 'p1', revision: 0, groups: [...older, 'w1'] });
+    expect(header(wrapper, 'w1').attributes('data-folded')).toBe('true');
+    expect(header(wrapper, 'w2').attributes('data-folded')).not.toBe('true');
+  });
+
+  it('applies main\'s folded groups only when the project or their revision changes, never on another push', async () => {
+    const api = listApi();
+    const wrapper = mountChats(api, { folded: ['w2'] });
+    await flushPromises();
+    await header(wrapper, 'w1').trigger('click');
+    // a push from before the save, under the same revision, keeps the fold
+    await wrapper.setProps({ folded: { key: 'p1', revision: 0, groups: ['w2'] } });
+    expect(header(wrapper, 'w1').attributes('data-folded')).toBe('true');
+    // main changed them: they show, and are not saved back
+    await wrapper.setProps({ folded: { key: 'p1', revision: 1, groups: [] } });
+    expect(header(wrapper, 'w1').attributes('data-folded')).not.toBe('true');
+    expect(header(wrapper, 'w2').attributes('data-folded')).not.toBe('true');
+    expect(api.saveViewState).toHaveBeenCalledTimes(1);
+    // another project's
+    await wrapper.setProps({ folded: { key: 'p2', revision: 0, groups: ['w3'] } });
+    expect(header(wrapper, 'w3').attributes('data-folded')).toBe('true');
+    expect(api.saveViewState).toHaveBeenCalledTimes(1);
   });
 
   it('moves a group with Alt+Up/Down among the movable ones and saves the whole order through main', async () => {
@@ -295,7 +328,7 @@ describe('chats grouped by worktree', () => {
     expect(header(wrapper, 'w3').find('[data-testid="chat-group-merged"]').exists()).toBe(false);
     await line.get('[data-testid="chat-group-clean-up"]').trigger('click');
     expect(api.worktreeFinish).toHaveBeenLastCalledWith({ projectKey: 'p1', worktreeId: 'w1', action: 'delete' });
-    expect(wrapper.emitted('folded')).toBeUndefined();
+    expect(api.saveViewState).not.toHaveBeenCalled();
   });
 
   it('starts a chat from a header\'s hover actions: in the worktree, or in the project folder', async () => {
@@ -309,7 +342,7 @@ describe('chats grouped by worktree', () => {
     await header(wrapper, 'project').get('[data-testid="chat-group-new"]').trigger('click');
     expect(api.newChat).toHaveBeenLastCalledWith('p1');
     // the hover actions never fold the group
-    expect(wrapper.emitted('folded')).toBeUndefined();
+    expect(api.saveViewState).not.toHaveBeenCalled();
   });
 
   // VS Code's action bar with overflow, ranked New chat here, Merge, Delete: what the header's measured width cannot hold beside
@@ -387,7 +420,7 @@ describe('chats grouped by worktree', () => {
     const api = listApi();
     const store = createChatListStore(api);
     const wrapper = mount(ChatsSection, {
-      props: { api, store, projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: undefined, newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {}, grouping: 'worktree', folded: [], worktreeOrder: [] },
+      props: { api, store, projectKey: 'p1', stateRevision: 1, projectName: 'alpha', selectedChatId: undefined, newChatInWorktreeShortcut: 'Shift+Alt+N', tagColors: {}, grouping: 'worktree', folded: null, worktreeOrder: [] },
       global: { plugins: [shellI18n] },
       attachTo: document.body,
     });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CHAT_VIEW, DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, GRID_PANES, GRID_SLOTS, MAX_PANE_SIZE, MAX_SHELL_COORDINATE, MIN_PANE_SIZE, MIN_SECTION_SIZE, SIDEBAR_SECTIONS, TOOL_IDS, type ShellDockLayout, type ShellLayout } from '../../../desktop/preload/shell-channels';
+import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, GRID_PANES, GRID_SLOTS, MAX_PANE_SIZE, MAX_SHELL_COORDINATE, MIN_PANE_SIZE, MIN_SECTION_SIZE, SIDEBAR_SECTIONS, TOOL_IDS, type ShellDockLayout, type ShellLayout } from '../../../desktop/preload/shell-channels';
 import { arrangementOf, minimumScale, withArrangement } from '../../../desktop/main/themes/arrangement';
 import { ARRANGEMENT_PANES, ARRANGEMENT_SECTIONS, ARRANGEMENT_TOOLS } from '../schema';
 import { ARRANGEMENT_SLOTS, arrangementApplies, copiedLayoutOptIn, MAX_ARRANGEMENT_COORDINATE, MAX_ARRANGEMENT_PANE, MIN_ARRANGEMENT_PANE, MIN_ARRANGEMENT_SECTION, parseArrangement, parseGridLayout, parseGridSizes, parseSectionOrder } from '../arrangement';
@@ -10,11 +10,8 @@ const DEFAULT_SHELL_LAYOUT: ShellLayout = {
   sidebarWidth: 264,
   dock: DEFAULT_DOCK_LAYOUT,
   grid: DEFAULT_GRID_LAYOUT,
-  search: {},
   scm: { viewMode: 'list', sortKey: 'path' },
-  repositories: {},
-  graph: {},
-  chatView: DEFAULT_CHAT_VIEW,
+  chatGrouping: 'worktree',
 };
 
 describe('window arrangement', () => {
@@ -78,7 +75,7 @@ describe('window arrangement', () => {
     expect(applied.grid.sideWidth).toBe(300);
     expect(applied.grid.bottomHeight).toBe(120);
     expect(applied.grid.maximized).toBeNull();
-    expect(applied.search).toBe(current.search);
+    expect(applied.scm).toBe(current.scm);
   });
 
   it.each([

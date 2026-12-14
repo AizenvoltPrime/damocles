@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createServer, type Server } from 'http';
 import type { AddressInfo } from 'net';
 import { promises as fsp } from 'fs';
@@ -620,10 +620,10 @@ describe('Slice 6 — BrowserIntercept tool (validation + body-size cap, no body
 
 describe('intercept rules belong to the chat that added them', () => {
   const session = { on: () => {}, send: async () => ({}), detach: async () => {} };
-  const fakePage = (): object => ({ on: () => {}, url: () => 'about:blank', opener: async () => null, close: async () => {} });
+  const fakePage = (): object => ({ on: () => {}, url: () => 'about:blank', opener: async () => null, isClosed: () => false, close: async () => {} });
 
   /** Two chats over one fake context whose pages register for real (registerPage with a fake CDP session). */
-  function twoChats(newCDPSession: () => Promise<unknown> = async () => session) {
+  function twoChats(newCDPSession: (page?: unknown) => Promise<unknown> = async () => session) {
     const { context, routeCalls, unrouteCalls } = fakeContext();
     const platform = createFakePlatform();
     const service = new BrowserService(platform);
@@ -702,6 +702,42 @@ describe('intercept rules belong to the chat that added them', () => {
     const later = fakeRoute({}, popup);
     await routeCalls[0]!.handler(later.route);
     expect(later.calls.fulfill).toEqual([{ status: 204 }]);
+  });
+
+  it('a popup opened while its opener still registers takes the opener\'s chat', async () => {
+    let attachOpener!: () => void;
+    const openerAttached = new Promise<void>((resolve) => { attachOpener = resolve; });
+    const opener = fakePage();
+    const popupClosed = vi.fn(async () => {});
+    const popup = { ...fakePage(), opener: async () => opener, close: popupClosed };
+    const { a, register } = twoChats((page) => (page === opener ? openerAttached.then(() => session) : Promise.resolve(session)));
+    const openerRegistered = register(opener, a.id);
+    const popupRegistered = register(popup);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    attachOpener();
+    const [, entry] = (await Promise.all([openerRegistered, popupRegistered])) as [unknown, { ownerScopeId: string; openerPage?: unknown } | null];
+    expect(popupClosed).not.toHaveBeenCalled();
+    expect(entry?.ownerScopeId).toBe(a.id);
+    expect(entry?.openerPage).toBe(opener);
+  });
+
+  it('a popup that closes while it waits for its opener is never registered', async () => {
+    let attachOpener!: () => void;
+    const openerAttached = new Promise<void>((resolve) => { attachOpener = resolve; });
+    const opener = fakePage();
+    let closed = false;
+    const popup = { ...fakePage(), opener: async () => opener, isClosed: () => closed };
+    const { service, a, register } = twoChats((page) => (page === opener ? openerAttached.then(() => session) : Promise.resolve(session)));
+    const openerRegistered = register(opener, a.id);
+    const popupRegistered = register(popup);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    closed = true;
+    attachOpener();
+    const [, entry] = await Promise.all([openerRegistered, popupRegistered]);
+    expect(entry).toBeNull();
+    expect((service as unknown as { pages: Map<unknown, unknown> }).pages.has(popup)).toBe(false);
   });
 
   it('lists and clears only the calling chat\'s rules', () => {

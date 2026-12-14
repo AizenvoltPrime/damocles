@@ -5,7 +5,7 @@ import { expect, test } from './support/fixtures';
 import { overlayPage, pressKeys, PRIMARY, recordedToasts, recordToasts, shellPage } from './support/shell';
 import { menuItem, overlayMenu } from './support/overlay';
 import { openProjectChat, settled } from './support/screenshots';
-import { addProject } from './support/ui';
+import { addProject, clickMenu } from './support/ui';
 import { codeEditor, diffEditor, DOCUMENT_END, editorShows, editorState, editorTab, filesRow, openInEditor } from './support/editor';
 import { writeUserSettings } from './support/hermetic';
 import { selectedProjectKey } from './support/shell';
@@ -494,6 +494,40 @@ test('Enter adds a query to its history; Up and Down walk it inside the input wi
 
   const layoutFile = path.join(home.userData, 'window-layout.json');
   await expect.poll(() => (fs.existsSync(layoutFile) ? fs.readFileSync(layoutFile, 'utf8').replace(/\s/g, '') : '')).toContain('"query":["alpha","beta"]');
+});
+
+test('Clear Search History empties the shown project\'s history at once, and it stays empty after the next Search save and a relaunch', async ({ foreground: _foreground, home, launch }) => {
+  write(home.project, 'a.ts', 'alpha beta\n');
+  const first = await launch();
+  await openProjectChat(first.app, home.project);
+  const projectKey = await selectedProjectKey(first.app);
+  const layoutFile = path.join(home.userData, 'window-layout.json');
+  const saved = (): { history?: { query: string[] }; detailsOpen?: boolean } | undefined =>
+    (fs.existsSync(layoutFile) ? (JSON.parse(fs.readFileSync(layoutFile, 'utf8')) as { sidebar: { search: Record<string, { history: { query: string[] }; detailsOpen: boolean }> } }).sidebar.search[projectKey] : undefined);
+  const shell = await openSearch(first.app);
+  await search(shell, 'alpha');
+  await search(shell, 'beta');
+  await expect.poll(() => saved()?.history?.query).toEqual(['alpha', 'beta']);
+
+  await clickMenu(first.app, 'damocles.search.clearHistory');
+  await expect(searchQuery(shell)).toHaveAttribute('placeholder', 'Search');
+  await expect.poll(() => saved()?.history?.query).toEqual([]);
+
+  // the next save of the view, which runs no search, keeps the history empty
+  await shell.getByTestId('search-toggle-details').click();
+  await expect.poll(() => saved()?.detailsOpen).toBe(true);
+  // past the 2 s after a run at which Search adds the run's query to its history (QUERY_HISTORY_DELAY_MS)
+  await shell.waitForTimeout(2_500);
+  await shell.getByTestId('search-toggle-details').click();
+  await expect.poll(() => saved()?.detailsOpen).toBe(false);
+  expect(saved()?.history?.query).toEqual([]);
+  await first.close();
+
+  const second = await launch();
+  const again = await shellPage(second.app);
+  await expect(searchQuery(again)).toHaveValue('beta');
+  await expect(searchQuery(again)).toHaveAttribute('placeholder', 'Search');
+  expect(saved()?.history?.query).toEqual([]);
 });
 
 test('Ctrl+Enter adds a line to the query, which grows in place with its toggles pinned, and a multi-line regex matches across lines', async ({ foreground: _foreground, home, launch }) => {

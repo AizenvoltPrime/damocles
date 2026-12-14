@@ -1098,7 +1098,7 @@
       },
       "restoreDefaultLayout": {
         "label": "Restore default layout",
-        "description": "Puts every pane, section and size back to how Damocles first opened."
+        "description": "Resets the window's size and position, where the panes sit, the tools dock's tabs and splits, View & Sort, and the chat grouping and folded groups. Pane sizes and which panes show reset only for the chat you are in and new chats in its project; other chats keep theirs."
       },
       "language": {
         "label": "Language",

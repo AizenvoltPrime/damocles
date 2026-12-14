@@ -19,13 +19,14 @@ vi.mock('../launcher', () => ({ launchBrowserContext: vi.fn() }));
 
 type Handler = (...args: unknown[]) => unknown;
 
-function fakePage(url = 'about:blank'): { on: (e: string, h: Handler) => void; url: () => string; close: ReturnType<typeof vi.fn>; opener: () => Promise<null> } {
+function fakePage(url = 'about:blank'): { on: (e: string, h: Handler) => void; url: () => string; close: ReturnType<typeof vi.fn>; opener: () => Promise<null>; isClosed: () => boolean } {
   const handlers = new Map<string, Handler>();
   return {
     on: (e: string, h: Handler) => { handlers.set(e, h); },
     url: () => url,
     close: vi.fn(async () => {}),
     opener: async () => null,
+    isClosed: () => false,
   };
 }
 
@@ -382,6 +383,7 @@ describe('first open adopts the launcher\'s initial page (no orphan tab)', () =>
       url: () => 'about:blank',
       close: vi.fn(async () => {}),
       opener: async () => null,
+      isClosed: () => false,
       evaluate: async () => 'Mozilla/5.0 Chrome/120',
     };
     const sessionWithSend = { on: () => {}, send: vi.fn(async () => ({ frameId: 'f', loaderId: 'l' })) };
@@ -427,7 +429,7 @@ describe('first open adopts the launcher\'s initial page (no orphan tab)', () =>
       newCDPSession: async () => ({ on: () => {}, send: vi.fn(async () => ({ frameId: 'f', loaderId: 'l' })) }),
       close,
     });
-    const page = () => ({ on: () => {}, url: () => 'about:blank', close: vi.fn(async () => {}), opener: async () => null, evaluate: async () => 'Mozilla/5.0 Chrome/120' });
+    const page = () => ({ on: () => {}, url: () => 'about:blank', close: vi.fn(async () => {}), opener: async () => null, isClosed: () => false, evaluate: async () => 'Mozilla/5.0 Chrome/120' });
     const first = page();
     vi.mocked(launchBrowserContext)
       .mockImplementationOnce(async () => { events.push('launch 1'); return context(first, () => new Promise<void>((resolve) => { closed = () => { events.push('closed 1'); resolve(); }; })) as never; })

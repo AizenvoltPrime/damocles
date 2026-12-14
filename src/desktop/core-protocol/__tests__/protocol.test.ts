@@ -253,6 +253,70 @@ describe('the theme history on the wire', () => {
   });
 });
 
+describe('the forge tools on the wire', () => {
+  const target = { serverId: 'gitlab.com', kind: 'gitlab', repoPath: 'grp/app' };
+  const row = { number: 12, title: 'Token refresh races', state: 'open', author: 'ann' };
+  const details = { v: 1, target, tool: 'ForgeIssues', state: 'open', issues: [row] };
+
+  it('forgeToolAnswer keeps parsed details and refuses oversized ones', () => {
+    for (const answer of [CORE_TO_MAIN.requests['user.forge.tool'].result, MAIN_TO_CORE.requests['user.forge.tool'].result]) {
+      // a list row's labels and a target's name are no card's: dropped as unknown keys are
+      expect(answer({ text: 'framed', details: { ...details, target: { ...target, serverName: 'gitlab.com', webUrl: 'https://evil.example' }, issues: [{ ...row, labels: ['bug'] }], extra: 1 } })).toEqual({ text: 'framed', details });
+      expect(answer({ text: 'framed', details: { ...details, issues: Array.from({ length: 50 }, () => row) } })).toMatchObject({ details: { issues: expect.any(Array) } });
+      for (const oversized of [
+        { ...details, issues: Array.from({ length: 51 }, () => row) },
+        { v: 1, target, tool: 'ForgeIssue', issue: { ...row, labels: Array.from({ length: 11 }, () => 'x') } },
+        { ...details, issues: [{ ...row, title: 'x'.repeat(256) }] },
+      ]) {
+        expect(answer({ text: 'framed', details: oversized })).toEqual({ text: 'framed' });
+      }
+    }
+  });
+
+  it('forgeToolAnswer keeps CI details rebuilt and refuses them out of shape', () => {
+    const job = { id: 9102, name: 'e2e', stage: 'test', state: 'failed', durationSeconds: 72, pipelineId: 4312 };
+    const row = { spans: [{ text: '✗ refresh', fg: { palette: 1 }, bold: true }], level: 'error' };
+    const log = { v: 1, target, tool: 'ForgeJobLog', job, shown: 1, total: 9, sections: ['step_script'], section: 'step', rows: [row], partial: true };
+    // lone surrogates, 6 bytes each as JSON: every row within its bound, 200 of them over 256 KiB
+    const wide = { spans: [{ text: '\ud800'.repeat(1000) }] };
+    for (const answer of [CORE_TO_MAIN.requests['user.forge.tool'].result, MAIN_TO_CORE.requests['user.forge.tool'].result]) {
+      expect(answer({ text: 'framed', details: { ...log, rows: [{ ...row, html: '<b>', section: 'step_script' }] } })).toEqual({ text: 'framed', details: log });
+      expect(answer({ text: 'framed', details: { ...log, rows: [wide] } })).toMatchObject({ details: { rows: [wide] } });
+      for (const bad of [
+        { ...log, shown: 200, total: 200, rows: Array.from({ length: 200 }, () => wide) },
+        { ...log, rows: [{ spans: Array.from({ length: 65 }, () => ({ text: 'a' })) }] },
+        { ...log, rows: [{ spans: [{ text: 'a', fg: { palette: 99 } }] }] },
+        { ...log, job: { ...job, state: 'success' } },
+        { ...log, sections: Array.from({ length: 101 }, () => 's') },
+      ]) {
+        expect(answer({ text: 'framed', details: bad })).toEqual({ text: 'framed' });
+      }
+    }
+  });
+
+  it('carries forge.ci.matchRepository as repositories, a server and a path, answered by an index among them', () => {
+    const { params, result } = MAIN_TO_CORE.requests['forge.ci.matchRepository'];
+    const repo = { authorityKey: 'local', project: 'app', endpoints: [] };
+    expect(params({ repos: [repo], serverId: 'gitlab.com', repoPath: 'grp/app' })).toEqual({ repos: [repo], serverId: 'gitlab.com', repoPath: 'grp/app' });
+    expect(params({ repos: Array.from({ length: 201 }, () => repo), serverId: 'gitlab.com', repoPath: 'grp/app' })).toBe(INVALID);
+    expect(result(null)).toBeNull();
+    expect(result({ index: 3, serverName: 'gitlab.com' })).toEqual({ index: 3, serverName: 'gitlab.com' });
+    for (const bad of [{ index: -1, serverName: 'gitlab.com' }, { index: 200, serverName: 'gitlab.com' }, { index: 1.5, serverName: 'gitlab.com' }]) expect(result(bad)).toBe(INVALID);
+  });
+
+  it('carries a forge page target only in its own shape', () => {
+    const { params, result } = MAIN_TO_CORE.requests['forge.tools.pageUrl'];
+    const page = { serverId: 'gitlab.com', repoPath: 'grp/app', page: 'mergeRequest', id: 45 };
+    expect(params({ target: { ...page, url: 'https://evil.example' } })).toEqual({ target: page });
+    const job = { ...page, page: 'job', id: 9102, pipelineId: 4312 };
+    expect(params({ target: job })).toEqual({ target: job });
+    expect(params({ target: { ...page, page: 'pipeline', id: 4312 } })).toEqual({ target: { ...page, page: 'pipeline', id: 4312 } });
+    for (const bad of [{ ...page, id: 0 }, { ...page, id: 1.5 }, { ...page, repoPath: 'grp/../x' }, { ...page, page: 'commit' }, { ...page, pipelineId: 4312 }, { ...job, pipelineId: 0 }, { ...page, serverId: 'https://evil.example' }]) expect(params({ target: bad })).toBe(INVALID);
+    expect(result(null)).toBeNull();
+    expect(result({ url: 'https://gitlab.com/grp/app/-/merge_requests/45' })).toEqual({ url: 'https://gitlab.com/grp/app/-/merge_requests/45' });
+  });
+});
+
 describe('the theme requests main sends', () => {
   it('has no request that nothing sends', () => {
     expect(Object.keys(MAIN_TO_CORE.requests)).not.toContain('themes.save');

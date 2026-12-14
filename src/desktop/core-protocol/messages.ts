@@ -14,6 +14,7 @@ import type { ForgeMirror } from '../../core/forge';
 import { RELOCATION_STEPS, type Coded, type MovedFromCandidate, type PreflightAnswer, type PreflightRequest, type RelocationPauseAfter, type RelocationRequest, type RelocationView } from '../../core/project-relocation/types';
 import { FORGE_AVATAR_MAX_BYTES } from '../../shared/forge/accounts';
 import { MAX_FORGE_TOOL_TEXT_CHARS, type ForgeDescribeAnswer, type ForgeToolAnswer, type ForgeToolRequest, type RelayedForgeRequest } from '../../shared/forge/tools';
+import { parseForgePageTarget, parseForgeToolDetails, type ForgePageTarget, type ForgeToolDetails } from '../../shared/forge/tool-details';
 import type { PermissionDetail, PermissionUpdate } from '../../shared/types/permissions';
 import { CONTROL_FILE_BLOCK_KINDS } from '../../shared/control-file-block';
 import type { AvatarMime } from '../../core/forge/avatars';
@@ -32,7 +33,7 @@ import type { ForgeLinkTarget } from '../../shared/forge/links';
 import { MAX_REFERENCE_NUMBER } from '../../shared/forge/references';
 import { MAX_AUTHOR_EMAIL_CHARS, MAX_AUTHOR_KEYS, MAX_AUTHOR_NAME_CHARS, MAX_HISTORY_AUTHORS, type AuthorAvatars, type ContainingChange, type HistoryAuthor, type HistoryForgeContext } from '../../shared/forge/history';
 import { MAX_PROTECTED_REMOTES, MAX_PROTECTION_PATTERN_CHARS, MAX_PROTECTION_PATTERNS, MAX_PROTECTION_RULES, type RemoteBranchProtection } from '../../shared/forge/branch-protection';
-import { CI_STATES, MAX_JOB_LOG_BYTES, type CiAction, type CiJobView, type CiPipelineView, type CiStepView, type CiTarget } from '../../shared/forge/ci';
+import { CI_STATES, MAX_CI_MATCH_REPOS, MAX_JOB_LOG_BYTES, type CiAction, type CiJobView, type CiPipelineView, type CiStepView, type CiTarget } from '../../shared/forge/ci';
 import {
   FORGE_GIT_OPERATIONS,
   RESOLVE_HOWS,
@@ -166,6 +167,8 @@ export interface PanelCreate {
   readonly restoreId?: string;
   // a design chat's parent chat, by its view id
   readonly parent?: string;
+  // the browser page that opened this one, by its view id
+  readonly opener?: string;
 }
 
 /** A folder a chat may work in, as WorkspaceFolderRegistry resolves it, with its checked-out branch. */
@@ -725,6 +728,12 @@ export interface MainRequests {
   // the server's page of a pipeline, run, job or commit's checks, built from the server's web URL, the repository path and the
   // id or commit; main opens it
   'forge.ci.webUrl': Call<{ readonly repo: CiRepo; readonly target: CiTarget }, { readonly url: string; readonly serverName: string } | null>;
+  // a forge card's job row: the first of repos (main's open repositories, the chat's project's first) whose CI resolves to the
+  // server and path, whose log tab main opens; null: none, or CI status is off
+  'forge.ci.matchRepository': Call<{ readonly repos: readonly CiRepo[]; readonly serverId: string; readonly repoPath: string }, { readonly index: number; readonly serverName: string } | null>;
+  // a forge card row's page, built from the web URL of the server with an account by that id, the checked repository path and
+  // the id; null: no such server on this computer; main opens it
+  'forge.tools.pageUrl': Call<{ readonly target: ForgePageTarget }, { readonly url: string } | null>;
   // this computer's core, links (core/forge/links.ts): a file or commit address on the managed server a
   // remote of repo points at, which main opens or copies and never passes to a renderer
   'forge.link': Call<{ readonly repo: CiRepo; readonly target: ForgeLinkTarget }, { readonly url: string; readonly serverName: string; readonly remote: string } | { readonly unavailable: LocalizedText }>;
@@ -1528,6 +1537,7 @@ const panelCreate: Parser<PanelCreate> = obj({
   owner: opt(id),
   restoreId: opt(id),
   parent: opt(id),
+  opener: opt(id),
 });
 const folderTarget: Parser<FolderTargetEntry> = obj({
   key: filePath,
@@ -2222,6 +2232,9 @@ const themeShotCaptured: Parser<ThemeShotCaptured> = either<ThemeShotCaptured, T
 
 const relayedForgeShape = { toolCallId: id, folder: filePath, endpoints: remoteEndpoints, pushRemote: opt(label), branch: opt(label), tool: label, input: forgeToolInput, expected: opt(forgeTarget), page: opt(yes) };
 const forgeToolRequest: Parser<ForgeToolRequest> = obj({ tool: label, input: forgeToolInput, authorityKey: label, projectKey: opt(filePath), project: label, endpoints: remoteEndpoints, pushRemote: opt(label), branch: opt(label), expected: opt(forgeTarget), forPage: opt(yes) });
+const forgePageTarget: Parser<ForgePageTarget> = (raw) => parseForgePageTarget(raw) ?? INVALID;
+// details another version shaped otherwise are dropped, never the answer
+const forgeToolDetails: Parser<ForgeToolDetails | undefined> = (raw) => parseForgeToolDetails(raw);
 const forgeToolAnswer: Parser<ForgeToolAnswer> = obj({
   text: str(MAX_FORGE_TOOL_TEXT_CHARS),
   isError: opt(yes),
@@ -2233,6 +2246,7 @@ const forgeToolAnswer: Parser<ForgeToolAnswer> = obj({
     reason: oneOf(['noAccount', 'orgAccess'] as const),
     org: opt(obj({ name: label, kind: oneOf(['sso', 'approval'] as const) })),
   })),
+  details: opt(forgeToolDetails),
 });
 const permissionDetailShape = obj({
   title: opt(localizedLabel),
@@ -2739,6 +2753,8 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'forge.ci.jobAction': method(obj({ repo: ciRepo, target: ciTarget, action: oneOf(['retry', 'cancel'] as const) }), obj({ ok: bool, jobId: opt(ciId) })),
   'forge.ci.commitStatus': method(obj({ repo: ciRepo, sha: gitSha, retry: bool }), nullable(ciCommitStatus)),
   'forge.ci.webUrl': method(obj({ repo: ciRepo, target: ciTarget }), nullable(obj({ url: message, serverName: label }))),
+  'forge.ci.matchRepository': method(obj({ repos: arr(ciRepo, MAX_CI_MATCH_REPOS), serverId: label, repoPath: label }), nullable(obj({ index: int(0, MAX_CI_MATCH_REPOS - 1), serverName: label }))),
+  'forge.tools.pageUrl': method(obj({ target: forgePageTarget }), nullable(obj({ url: message }))),
   'forge.link': method(obj({ repo: ciRepo, target: forgeLinkTarget }), either(obj({ url: message, serverName: label, remote: label }), obj({ unavailable: localizedMessage }))),
   'forge.history.context': method(obj({ repo: ciRepo }), nullable(obj({ kind: forgeKind, serverName: label, showAvatars: bool }))),
   'forge.history.avatars': method(obj({ repo: ciRepo, authors: arr(historyAuthor, MAX_HISTORY_AUTHORS) }), dict(avatarKeyParser, MAX_AUTHOR_EMAIL_CHARS, MAX_HISTORY_AUTHORS)),

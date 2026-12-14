@@ -248,9 +248,12 @@ export function fakeWindow(width = 1200) {
         if (at >= 0) children.splice(at, 1);
         children.push(view);
       }),
+      // as in Electron, a view that leaves the window takes its keyboard focus with it
       removeChildView: vi.fn((view: unknown) => {
         const at = children.indexOf(view);
         if (at >= 0) children.splice(at, 1);
+        const contents = (view as { webContents?: { focused?: boolean } }).webContents;
+        if (contents && 'focused' in contents) contents.focused = false;
       }),
     },
     webContents: Object.assign(new EventEmitter(), { focus: vi.fn() }),

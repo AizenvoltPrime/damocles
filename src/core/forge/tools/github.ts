@@ -64,18 +64,23 @@ function required<T>(value: T | undefined, what: string): T {
 const statusOf = (body: unknown): string => stringField(body, 'conclusion') ?? stringField(body, 'status') ?? 'unknown';
 
 function runOf(body: unknown): Pipeline {
+  const number = numberField(body, 'run_number');
   const ref = stringField(body, 'head_branch');
   const sha = stringField(body, 'head_sha');
   const name = stringField(body, 'display_title') ?? stringField(body, 'name');
   const createdAt = stringField(body, 'created_at');
   const webUrl = stringField(body, 'html_url');
+  // a run's last update is its end once it completed
+  const seconds = stringField(body, 'status') === 'completed' ? (Date.parse(stringField(body, 'updated_at') ?? '') - Date.parse(stringField(body, 'run_started_at') ?? '')) / 1000 : Number.NaN;
   return {
     id: required(numberField(body, 'id'), 'a run id'),
+    ...(number !== undefined ? { number } : {}),
     status: statusOf(body),
     ...(ref !== undefined ? { ref } : {}),
     ...(sha !== undefined ? { sha } : {}),
     ...(name ? { name } : {}),
     ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(seconds >= 0 ? { durationSeconds: Math.round(seconds) } : {}),
     ...(webUrl !== undefined ? { webUrl } : {}),
   };
 }

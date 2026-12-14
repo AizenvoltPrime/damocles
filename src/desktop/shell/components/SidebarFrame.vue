@@ -9,6 +9,8 @@ const props = defineProps<{
   visible: boolean;
   // the user drags its edge, so the width follows the pointer with no transition
   resizing: boolean;
+  // a chat switch brought the width and visibility, which show at once
+  instant: boolean;
 }>();
 // The panes beside the sidebar take every width in between while it slides; a transition inside it bubbles here too.
 const emit = defineEmits<{ slide: [running: boolean] }>();
@@ -19,7 +21,7 @@ const root = ref<HTMLElement | null>(null);
 const slideStyle = computed(() => ({
   width: `${props.width}px`,
   marginLeft: props.visible ? '0px' : `-${props.width}px`,
-  transition: props.resizing ? 'none' : 'margin-left .28s var(--ease-out)',
+  transition: props.resizing || props.instant ? 'none' : 'margin-left .28s var(--ease-out)',
 }));
 
 function onSlide(event: TransitionEvent, running: boolean): void {

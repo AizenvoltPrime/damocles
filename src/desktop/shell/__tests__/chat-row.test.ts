@@ -61,7 +61,7 @@ describe('a chat row tag', () => {
     expect(name.text()).toBe('docs');
     expect(wrapper.get('[role="option"]').text()).toContain('docs');
 
-    const frame = mount(SidebarFrame, { props: { width: 240, visible: true, resizing: false }, global: { plugins: [shellI18n] } });
+    const frame = mount(SidebarFrame, { props: { width: 240, visible: true, resizing: false, instant: false }, global: { plugins: [shellI18n] } });
     mounted.push(frame);
     expect(frame.get('nav').classes()).toContain('@container/sb');
   });

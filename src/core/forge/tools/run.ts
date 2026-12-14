@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import type { ForgeKind } from '../../../shared/forge/accounts';
 import type { ResolveHow } from '../../../shared/forge/bindings';
 import type { ForgeApprovalAnswer, ForgeTarget, ForgeToolAnswer, ForgeToolRefusal, ForgeToolRequest } from '../../../shared/forge/tools';
+import { FORGE_DETAIL_CHARS, FORGE_DETAIL_LOG, isPositiveSafeInteger, MAX_FORGE_DETAIL_JOBS, MAX_FORGE_DETAIL_LABELS, MAX_FORGE_DETAIL_POSTED_CHARS, MAX_FORGE_DETAIL_ROWS, parseForgeToolDetails, type ForgeCardTarget, type ForgeChangeRow, type ForgeChangeState, type ForgeIssueRow, type ForgeIssueState, type ForgeJobRow, type ForgeLogRow, type ForgePipelineRow, type ForgeToolDetails } from '../../../shared/forge/tool-details';
 import type { LocalizedText } from '../../../shared/localized-text';
-import { ciLogLines, type CiLogKind } from '../../../shared/forge/ci-log';
+import type { CiState } from '../../../shared/forge/ci';
+import { CiLogParser, rowLineText, type CiLogKind, type CiLogRow } from '../../../shared/forge/ci-log';
 import type { PermissionDetail, PermissionFact } from '../../../shared/types/permissions';
 import {
   TOOL_FORGE_COMMENT,
@@ -30,23 +32,27 @@ import { ForgeHttpError, type AccountRecord, type ForgeServer } from '../types';
 import { checkedBranch, checkedRepoPath, InputError, MAX_JOB_LOG_BYTES, type ForgeRepoApi, type Issue, type Job, type MergeRequest, type Note, type Pipeline, type RepoContext } from './api';
 import { githubRepoApi } from './github';
 import { gitlabRepoApi } from './gitlab';
-import { boundedText, cleanLine, cleanText, frameOutput } from './output';
+import { boundedText, cleanLine, cleanText, detailLine, detailSpans, frameOutput } from './output';
+import { githubStatusState } from '../ci-github';
+import { gitlabState } from '../ci-gitlab';
 
 // The agent's GitHub and GitLab tools on the chat's own repository: docs/invariants.md "GitHub and GitLab accounts".
 
 /** Lines ForgeJobLog returns at most. */
-export const JOB_LOG_TAIL_LINES = 200;
-const MAX_LIST = 50;
+export const JOB_LOG_TAIL_LINES: number = FORGE_DETAIL_LOG.rows;
+const MAX_LIST = MAX_FORGE_DETAIL_ROWS;
 const DEFAULT_LIST = 20;
 const NOTES_SHOWN = 20;
 const MAX_TEXT_CHARS = 60_000;
 const MAX_TITLE_CHARS = 255;
 const MAX_FILTER_CHARS = 200;
 // section names ForgeJobLog lists at most
-const MAX_LISTED_SECTIONS = 100;
+const MAX_LISTED_SECTIONS = FORGE_DETAIL_LOG.sections;
 const MAX_REFUSAL_CHARS = 1_000;
 // GitHub's job statuses before `completed`; a completed job reads as its conclusion (statusOf in github.ts)
 const GITHUB_UNFINISHED: ReadonlySet<string> = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
+// a job log's rows' share of MAX_FORGE_DETAILS_BYTES, leaving room for the section names at their bound
+const LOG_ROWS_BYTES = 160 * 1024;
 
 export interface ForgeToolsDeps {
   readonly servers: () => readonly ForgeServer[];
@@ -189,32 +195,127 @@ function issueText(server: ForgeServer, issue: Issue, notes: readonly Note[]): s
   return `${head}\n\nDescription:\n${boundedText(issue.description, MAX_TEXT_CHARS) || '(none)'}\n\n${commentsHeading(server, false)}\n${notesText(notes)}`;
 }
 
+function changeState(state: string): ForgeChangeState {
+  switch (state) {
+    case 'open':
+    case 'opened': return 'open';
+    case 'closed': return 'closed';
+    case 'merged': return 'merged';
+    default: return 'other';
+  }
+}
+
+function issueState(state: string): ForgeIssueState {
+  return state === 'open' || state === 'opened' ? 'open' : state === 'closed' ? 'closed' : 'other';
+}
+
+/** A merge request as its card shows it: every server string cleaned as the result's text is, no address; withBranches: a single one's. */
+export function changeRow(mr: MergeRequest, withBranches: boolean): ForgeChangeRow {
+  const sourceBranch = withBranches ? detailLine(mr.sourceBranch, FORGE_DETAIL_CHARS.branch) : '';
+  const targetBranch = withBranches ? detailLine(mr.targetBranch, FORGE_DETAIL_CHARS.branch) : '';
+  return {
+    number: mr.number,
+    title: detailLine(mr.title, FORGE_DETAIL_CHARS.title),
+    state: changeState(mr.state),
+    draft: mr.draft,
+    author: detailLine(mr.author, FORGE_DETAIL_CHARS.author),
+    ...(sourceBranch !== '' ? { sourceBranch } : {}),
+    ...(targetBranch !== '' ? { targetBranch } : {}),
+  };
+}
+
+/** An issue as its card shows it: every server string cleaned as the result's text is, no address; withLabels: a single one's. */
+export function issueRow(issue: Issue, withLabels: boolean): ForgeIssueRow {
+  const labels = withLabels ? issue.labels.slice(0, MAX_FORGE_DETAIL_LABELS).map((label) => detailLine(label, FORGE_DETAIL_CHARS.label)) : [];
+  return {
+    number: issue.number,
+    title: detailLine(issue.title, FORGE_DETAIL_CHARS.title),
+    state: issueState(issue.state),
+    author: detailLine(issue.author, FORGE_DETAIL_CHARS.author),
+    ...(labels.length > 0 ? { labels } : {}),
+  };
+}
+
 /**
  * The last lines of a job log as plain text, only those in a section whose name holds `section` when given, read in one pass
- * that keeps only those lines and the first section names.
+ * that keeps only those lines and the first section names; and those lines as a card's styled rows, cleaned (detailSpans).
  */
-export function jobLogTail(kind: CiLogKind, raw: string, lines: number, section: string | undefined): { readonly text: string; readonly shown: number; readonly total: number; readonly sections: readonly string[] } {
+export function jobLogTail(kind: CiLogKind, raw: string, lines: number, section: string | undefined): { readonly text: string; readonly shown: number; readonly total: number; readonly sections: readonly string[]; readonly rows: readonly ForgeLogRow[] } {
   const wanted = section?.toLowerCase();
-  const ring: string[] = [];
+  const ring: CiLogRow[] = [];
   const sections = new Set<string>();
   let total = 0;
   let lastSection: string | undefined;
   let lastWanted = wanted === undefined;
-  const parser = ciLogLines(kind, (line) => {
-    if (line.section !== lastSection) {
-      lastSection = line.section;
+  const parser: CiLogParser = new CiLogParser(kind, (row) => {
+    const name = row.section === undefined ? undefined : parser.sections[row.section]!.name;
+    if (name !== lastSection) {
+      lastSection = name;
       lastWanted = wanted === undefined || lastSection?.toLowerCase().includes(wanted) === true;
       if (lastSection !== undefined && sections.size < MAX_LISTED_SECTIONS) sections.add(lastSection);
     }
     if (!lastWanted) return;
-    ring[total % lines] = line.text;
+    ring[total % lines] = row;
     total++;
   });
   parser.push(raw);
   parser.end();
   const shown = Math.min(total, lines);
   const tail = Array.from({ length: shown }, (_, at) => ring[(total - shown + at) % lines]!);
-  return { text: tail.join('\n'), shown, total, sections: [...sections] };
+  const rows = tail.map((row): ForgeLogRow => ({
+    spans: detailSpans(row.spans, FORGE_DETAIL_LOG.rowChars, FORGE_DETAIL_LOG.rowSpans),
+    ...(row.level !== undefined ? { level: row.level } : {}),
+  }));
+  return { text: tail.map(rowLineText).join('\n'), shown, total, sections: [...sections], rows };
+}
+
+/** The last rows whose JSON fits LOG_ROWS_BYTES. */
+function fittedRows(rows: readonly ForgeLogRow[]): ForgeLogRow[] {
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  let from = rows.length;
+  while (from > 0) {
+    bytes += encoder.encode(JSON.stringify(rows[from - 1])).byteLength + 1;
+    if (bytes > LOG_ROWS_BYTES) break;
+    from--;
+  }
+  return rows.slice(from);
+}
+
+/** Core's state of a server's raw status; the webview receives only this. */
+function ciState(server: ForgeServer, status: string): CiState {
+  return server.kind === 'github' ? githubStatusState(status) : gitlabState(status);
+}
+
+const isSeconds = (value: number | undefined): value is number => value !== undefined && Number.isSafeInteger(value) && value >= 0;
+
+/** A pipeline as its card shows it: every server string cleaned as the result's text is, no address. */
+function pipelineRow(server: ForgeServer, pipeline: Pipeline): ForgePipelineRow {
+  const sha = pipeline.sha !== undefined && /^[0-9a-f]{7,64}$/i.test(pipeline.sha) ? pipeline.sha.slice(0, 7).toLowerCase() : undefined;
+  const name = pipeline.name !== undefined ? detailLine(pipeline.name, FORGE_DETAIL_CHARS.name) : '';
+  const ref = pipeline.ref !== undefined ? detailLine(pipeline.ref, FORGE_DETAIL_CHARS.ref) : '';
+  return {
+    id: pipeline.id,
+    ...(pipeline.number !== undefined && isPositiveSafeInteger(pipeline.number) ? { number: pipeline.number } : {}),
+    state: ciState(server, pipeline.status),
+    ...(ref !== '' ? { ref } : {}),
+    ...(sha !== undefined ? { sha } : {}),
+    ...(name !== '' ? { name } : {}),
+    ...(isSeconds(pipeline.durationSeconds) ? { durationSeconds: pipeline.durationSeconds } : {}),
+  };
+}
+
+/** A job as its card shows it; withPipeline: the row names its pipeline, which a GitHub job's page needs. */
+function jobRow(server: ForgeServer, job: Job, withPipeline: boolean): ForgeJobRow {
+  const stage = job.stage !== undefined ? detailLine(job.stage, FORGE_DETAIL_CHARS.stage) : '';
+  return {
+    id: job.id,
+    name: detailLine(job.name, FORGE_DETAIL_CHARS.name),
+    ...(stage !== '' ? { stage } : {}),
+    state: ciState(server, job.status),
+    ...(isSeconds(job.durationSeconds) ? { durationSeconds: job.durationSeconds } : {}),
+    ...(withPipeline && job.pipelineId !== undefined && isPositiveSafeInteger(job.pipelineId) ? { pipelineId: job.pipelineId } : {}),
+  };
 }
 
 
@@ -357,6 +458,17 @@ export function createForgeTools(deps: ForgeToolsDeps): ForgeTools {
     return { text: await frameOutput({ kind: kindName(target.server), server: target.server.id, project: target.repoPath, login: target.account.login }, body, request.forPage ? 'page' : request.authorityKey === 'local' ? 'save' : 'remote') };
   }
 
+  /** answer with its card's details, rebuilt by the parser every hop uses; an artifact page's call gets none. */
+  function withDetails(request: ForgeToolRequest, target: Target, answer: ForgeToolAnswer, body: DistributiveOmit<ForgeToolDetails, 'v' | 'target'>): ForgeToolAnswer {
+    if (request.forPage) return answer;
+    const details = parseForgeToolDetails({ v: 1, target: cardTarget(target), ...body });
+    if (details === undefined) {
+      deps.log(`[forge] ${request.tool} on ${target.server.id}: its details are out of bounds, so its card shows none`);
+      return answer;
+    }
+    return { ...answer, details };
+  }
+
   async function read(request: ForgeToolRequest, target: Target, signal: AbortSignal): Promise<ForgeToolAnswer> {
     const input = request.input;
     const { server, api } = target;
@@ -365,9 +477,22 @@ export function createForgeTools(deps: ForgeToolsDeps): ForgeTools {
         const ref = branch(input, 'branch', request.branch);
         const limit = optionalInt(input, 'limit', MAX_LIST, DEFAULT_LIST);
         return withTarget(request, target, signal, repositoryNoun(target), async (ctx) => {
-          const pipelines = await api.pipelines(ctx, { ...(ref !== undefined ? { ref } : {}), limit });
+          const query = { ...(ref !== undefined ? { ref } : {}), limit };
+          const [listed, durations] = await Promise.all([api.pipelines(ctx, query), api.pipelineDurations?.(ctx, query).catch((err: unknown) => {
+            if (signal.aborted) throw err;
+            deps.log(`[forge] ${request.tool} on ${server.id}: the pipeline durations could not be read (${err instanceof ForgeHttpError ? err.kind : err instanceof Error ? err.name : typeof err})`);
+            return undefined;
+          })]);
+          const pipelines = durations === undefined ? listed : listed.map((pipeline) => {
+            const seconds = pipeline.number !== undefined ? durations.get(pipeline.number) : undefined;
+            return seconds !== undefined ? { ...pipeline, durationSeconds: seconds } : pipeline;
+          });
           const body = pipelines.length === 0 ? `No ${server.kind === 'github' ? 'workflow runs' : 'pipelines'}${ref !== undefined ? ` for ${ref}` : ''}.` : pipelines.map((pipeline) => pipelineLine(server, pipeline)).join('\n');
-          return framed(target, request, body);
+          return withDetails(request, target, await framed(target, request, body), {
+            tool: TOOL_FORGE_PIPELINES,
+            ...(ref !== undefined ? { ref: detailLine(ref, FORGE_DETAIL_CHARS.branch) } : {}),
+            pipelines: pipelines.map((pipeline) => pipelineRow(server, pipeline)),
+          });
         });
       }
       case TOOL_FORGE_JOBS: {
@@ -375,7 +500,13 @@ export function createForgeTools(deps: ForgeToolsDeps): ForgeTools {
         return withTarget(request, target, signal, `${server.kind === 'github' ? 'workflow run' : 'pipeline'} ${pipeline}`, async (ctx) => {
           const { jobs, truncated } = await api.jobs(ctx, pipeline);
           const cut = truncated ? `\nThe list is cut: ${server.id} lists more jobs than the ${MAX_LIST_PAGES} pages read${server.kind === 'gitlab' ? ', and the earliest stages are the ones left out' : ''}.` : '';
-          return framed(target, request, `${jobs.length === 0 ? `Pipeline ${pipeline} has no jobs.` : jobs.map(jobLine).join('\n')}${cut}`);
+          const answer = await framed(target, request, `${jobs.length === 0 ? `Pipeline ${pipeline} has no jobs.` : jobs.map(jobLine).join('\n')}${cut}`);
+          return withDetails(request, target, answer, {
+            tool: TOOL_FORGE_JOBS,
+            pipelineId: pipeline,
+            jobs: jobs.slice(0, MAX_FORGE_DETAIL_JOBS).map((job) => jobRow(server, job, false)),
+            truncated: truncated || jobs.length > MAX_FORGE_DETAIL_JOBS,
+          });
         });
       }
       case TOOL_FORGE_JOB_LOG: {
@@ -384,20 +515,34 @@ export function createForgeTools(deps: ForgeToolsDeps): ForgeTools {
         const section = text(input, 'section', MAX_FILTER_CHARS, false);
         return withTarget(request, target, signal, `job ${job}`, async (ctx) => {
           const details = await api.job(ctx, job);
-          if (server.kind === 'github' && GITHUB_UNFINISHED.has(details.status)) return framed(target, request, `${jobLine(details)}\nGitHub publishes this job's log when the job completes.`);
+          const row = jobRow(server, details, true);
+          if (server.kind === 'github' && GITHUB_UNFINISHED.has(details.status)) {
+            const answer = await framed(target, request, `${jobLine(details)}\nGitHub publishes this job's log when the job completes.`);
+            return withDetails(request, target, answer, { tool: TOOL_FORGE_JOB_LOG, job: row, shown: 0, total: 0, sections: [], rows: [], unpublished: true });
+          }
           const log = await api.jobLog(ctx, job);
           const tail = jobLogTail(server.kind, log.text, lines, section);
-          const sections = tail.sections.length > 0 ? `\nSections: ${tail.sections.map((name) => cleanLine(name, 120)).join(', ')}` : '';
+          const sections = tail.sections.length > 0 ? `\nSections: ${tail.sections.map((name) => cleanLine(name, FORGE_DETAIL_CHARS.section)).join(', ')}` : '';
           const filter = section !== undefined ? ` in sections matching "${cleanLine(section, MAX_FILTER_CHARS)}"` : '';
           const of = log.truncated ? `the log's last ${MAX_JOB_LOG_BYTES / 1024 / 1024} MiB, ${tail.total}` : String(tail.total);
-          return framed(target, request, `${jobLine(details)}\nLast ${tail.shown} of ${of} lines${filter}.${sections}\n\n${tail.text}`);
+          const answer = await framed(target, request, `${jobLine(details)}\nLast ${tail.shown} of ${of} lines${filter}.${sections}\n\n${tail.text}`);
+          return withDetails(request, target, answer, {
+            tool: TOOL_FORGE_JOB_LOG,
+            job: row,
+            shown: tail.shown,
+            total: tail.total,
+            sections: tail.sections.map((name) => detailLine(name, FORGE_DETAIL_CHARS.section)),
+            ...(section !== undefined ? { section: detailLine(section, FORGE_DETAIL_CHARS.filter) } : {}),
+            rows: fittedRows(tail.rows),
+            ...(log.truncated ? { partial: true as const } : {}),
+          });
         });
       }
       case TOOL_FORGE_MERGE_REQUEST: {
         const number = positiveInt(input, 'number');
         return withTarget(request, target, signal, `${mrWord(server)} ${mrRef(server, number)}`, async (ctx) => {
           const [mr, notes] = await Promise.all([api.mergeRequest(ctx, number), api.mergeRequestNotes(ctx, number, NOTES_SHOWN)]);
-          return framed(target, request, mergeRequestText(server, mr, notes));
+          return withDetails(request, target, await framed(target, request, mergeRequestText(server, mr, notes)), { tool: TOOL_FORGE_MERGE_REQUEST, change: changeRow(mr, true) });
         });
       }
       case TOOL_FORGE_MERGE_REQUESTS: {
@@ -406,14 +551,14 @@ export function createForgeTools(deps: ForgeToolsDeps): ForgeTools {
         return withTarget(request, target, signal, repositoryNoun(target), async (ctx) => {
           const mrs = await api.mergeRequests(ctx, { state, limit });
           const body = mrs.length === 0 ? `No ${state === 'all' ? '' : `${state} `}${mrWord(server)}s.` : mrs.map((mr) => `${mrRef(server, mr.number)} ${cleanLine(mr.title, MAX_TITLE_CHARS)} · ${cleanLine(mr.state, 40)}${mr.draft ? ', draft' : ''} · ${cleanLine(mr.author, 80)} · ${cleanLine(mr.sourceBranch, 255)} into ${cleanLine(mr.targetBranch, 255)}`).join('\n');
-          return framed(target, request, body);
+          return withDetails(request, target, await framed(target, request, body), { tool: TOOL_FORGE_MERGE_REQUESTS, state, changes: mrs.map((mr) => changeRow(mr, false)) });
         });
       }
       case TOOL_FORGE_ISSUE: {
         const number = positiveInt(input, 'number');
         return withTarget(request, target, signal, `issue #${number}`, async (ctx) => {
           const [issue, notes] = await Promise.all([api.issue(ctx, number), api.issueNotes(ctx, number, NOTES_SHOWN)]);
-          return framed(target, request, issueText(server, issue, notes));
+          return withDetails(request, target, await framed(target, request, issueText(server, issue, notes)), { tool: TOOL_FORGE_ISSUE, issue: issueRow(issue, true) });
         });
       }
       case TOOL_FORGE_ISSUES: {
@@ -422,7 +567,7 @@ export function createForgeTools(deps: ForgeToolsDeps): ForgeTools {
         return withTarget(request, target, signal, repositoryNoun(target), async (ctx) => {
           const issues = await api.issues(ctx, { state, limit });
           const body = issues.length === 0 ? `No ${state === 'all' ? '' : `${state} `}issues.` : issues.map((issue) => `#${issue.number} ${cleanLine(issue.title, MAX_TITLE_CHARS)} · ${cleanLine(issue.state, 40)} · ${cleanLine(issue.author, 80)}`).join('\n');
-          return framed(target, request, body);
+          return withDetails(request, target, await framed(target, request, body), { tool: TOOL_FORGE_ISSUES, state, issues: issues.map((issue) => issueRow(issue, false)) });
         });
       }
       default:
@@ -475,15 +620,19 @@ export function createForgeTools(deps: ForgeToolsDeps): ForgeTools {
         const what = call.on === 'mergeRequest' ? `${mrWord(server)} ${mrRef(server, call.number)}` : `issue #${call.number}`;
         return withTarget(request, target, signal, what, async (ctx) => {
           const posted = await api.comment(ctx, call.on, call.number, call.body);
-          return { text: `Posted comment ${posted.id} on ${what} of ${target.repoPath} as ${as}.` };
+          return withDetails(request, target, { text: `Posted comment ${posted.id} on ${what} of ${target.repoPath} as ${as}.` }, { tool: TOOL_FORGE_COMMENT, on: call.on, number: call.number, ...postedBody(call.body) });
         });
       }
       case TOOL_FORGE_JOB_ACTION:
         return withTarget(request, target, signal, `job ${call.job}`, async (ctx) => {
           const job = await api.jobAction(ctx, call.job, call.action);
-          if (job === null) return framed(target, request, `Requested a rerun of job ${call.job}. GitHub does not list its new attempt yet; ForgeJobs on its workflow run lists it once it starts.`);
+          const acted = { tool: TOOL_FORGE_JOB_ACTION, jobId: call.job, action: call.action } as const;
+          if (job === null) {
+            const pending = await framed(target, request, `Requested a rerun of job ${call.job}. GitHub does not list its new attempt yet; ForgeJobs on its workflow run lists it once it starts.`);
+            return withDetails(request, target, pending, { ...acted, rerunPending: true });
+          }
           const verb = call.action === 'retry' ? 'Retried' : server.kind === 'github' ? 'Cancelled the workflow run of' : 'Cancelled';
-          return framed(target, request, `${verb} job ${call.job}. Now: ${jobLine(job)}`);
+          return withDetails(request, target, await framed(target, request, `${verb} job ${call.job}. Now: ${jobLine(job)}`), { ...acted, job: jobRow(server, job, true) });
         });
       case TOOL_FORGE_OPEN_MERGE_REQUEST: {
         const expected = request.expected;
@@ -500,7 +649,8 @@ export function createForgeTools(deps: ForgeToolsDeps): ForgeTools {
             body: call.body,
             draft: call.draft,
           });
-          return framed(target, request, `Opened ${mrWord(server)} ${mrRef(server, mr.number)} from ${cleanLine(mr.sourceBranch, 255)} into ${cleanLine(mr.targetBranch, 255)} as ${as}.${link(mr.webUrl)}`);
+          const answer = await framed(target, request, `Opened ${mrWord(server)} ${mrRef(server, mr.number)} from ${cleanLine(mr.sourceBranch, 255)} into ${cleanLine(mr.targetBranch, 255)} as ${as}.${link(mr.webUrl)}`);
+          return withDetails(request, target, answer, { tool: TOOL_FORGE_OPEN_MERGE_REQUEST, change: changeRow(mr, true), ...postedBody(call.body) });
         });
       }
     }
@@ -646,6 +796,19 @@ export function createForgeTools(deps: ForgeToolsDeps): ForgeTools {
       return 'answer' in resolved ? { ok: false, answer: resolved.answer } : { ok: true, project: ruleContentOf(resolved.target), forge: resolved.target.server.kind, target: targetOf(resolved.target) };
     },
   };
+}
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+function cardTarget(target: Target): ForgeCardTarget {
+  return { serverId: target.server.id, kind: target.server.kind, repoPath: target.repoPath };
+}
+
+/** A write's posted text (outgoing) for its card, cut to MAX_FORGE_DETAIL_POSTED_CHARS code points; none when blank. */
+function postedBody(body: string): { readonly body?: string } {
+  if (body.trim() === '') return {};
+  const points = [...body];
+  return { body: points.length <= MAX_FORGE_DETAIL_POSTED_CHARS ? body : `${points.slice(0, MAX_FORGE_DETAIL_POSTED_CHARS - 1).join('')}…` };
 }
 
 function targetOf(target: Target): ForgeTarget {

@@ -41,6 +41,14 @@ const STATUS_STATES: Readonly<Record<string, CiState>> = {
 const ACTIONS_APP = 'github-actions';
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
+/** A status as the tools read it (statusOf, tools/github.ts): a finished run's or job's conclusion, else its status. */
+export function githubStatusState(status: string): CiState {
+  if (Object.hasOwn(CONCLUSIONS, status)) return CONCLUSIONS[status]!;
+  if (Object.hasOwn(STATUSES, status)) return STATUSES[status]!;
+  // completed with no conclusion, as githubState reads it
+  return status === 'completed' ? 'failed' : 'pending';
+}
+
 /** A run's, job's, check run's or step's state: its conclusion once completed, else its status. */
 export function githubState(body: unknown): CiState {
   const status = stringField(body, 'status');

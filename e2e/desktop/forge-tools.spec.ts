@@ -3,7 +3,8 @@ import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { forgeEnv, inAccounts, launchReady, setAgentShells, startStubOnTestCa, tokenSignIn } from './support/forge';
 import { CI_FIXTURES, PLANTED_LOG_TOKEN, type ForgeStub } from './support/forge-stub';
-import { expect, test } from './support/fixtures';
+import { expect, IPC_HANDLER_ERROR_ANNOTATION, test } from './support/fixtures';
+import { PANEL_CHANNELS } from '../../src/desktop/preload/panel-channels';
 import type { DesktopApp } from './support/app';
 import { startDesignChat } from './support/design';
 import { git, initRepo } from './support/git';
@@ -12,6 +13,7 @@ import { agentRequests, call, chatRequests, startOpenAIStub, type OpenAIStub } f
 import { openProjectChat } from './support/screenshots';
 import { setContentSize } from './support/settings';
 import { awaitTurnEnd, chatInput, postFromWebview, promptReady } from './support/ui';
+import { openedExternally, recordOpenExternal } from './support/updates';
 
 // The agent's GitHub and GitLab tools, deferred behind ToolSearch and scoped to the chat's project,
 // and the design's approval card for a forge write. The stub's gitlab.com stands in for the design's gitlab.indigital.gr and
@@ -127,8 +129,73 @@ test('ToolSearch loads the forge group on a stub GitLab project; ForgePipelines 
   expect(log).toContain('export GITLAB_TOKEN=');
   expect(log).not.toContain(PLANTED_LOG_TOKEN);
   expect(log).not.toContain('\u001b[');
-  // reads ask nothing
+  // reads ask nothing, and each CI read shows its card
   await expect(card(tab)).toHaveCount(0);
+  const cards = tab.getByTestId('forge-tool-card');
+  await expect(cards).toHaveCount(2);
+  // the stub's pipeline 4312 is #312
+  await expect(cards.nth(0).getByRole('button', { name: `Open pipeline #312 on ${GITLAB}`, exact: true })).toContainText('failed');
+  await expect(cards.nth(1).getByTestId('forge-tool-log-summary')).toContainText('lines');
+  await cards.nth(1).getByRole('button', { name: 'Show lines', exact: true }).click();
+  await expect(cards.nth(1).getByTestId('forge-tool-log-rows')).toContainText('export GITLAB_TOKEN=');
+  await expect(cards.nth(1)).not.toContainText(PLANTED_LOG_TOKEN);
+});
+
+test('a ForgeMergeRequests card lists its merge requests, stays after a reload, opens a row on the server, and expands to plain text', async ({ home, launch }) => {
+  test.setTimeout(240_000);
+  const run = await launchTools(launch, home);
+  await signIn(run, { 'alexios-s': false });
+  const tab = await damoclesProject(run, home);
+  await recordOpenExternal(run.app);
+
+  run.openai.replies.push(call('ToolSearch', { tools: ['forge'] }), call('ForgeMergeRequests', {}), { chunks: ['Listed.'] });
+  await send(tab, 'Which merge requests are open?');
+  await expect(tab.getByText('Listed.', { exact: true })).toBeVisible(CHECKED);
+  await awaitTurnEnd(tab);
+
+  const rowName = `Open merge request !${MR.number} on ${GITLAB}`;
+  const shown = async (): Promise<Locator> => {
+    const card = tab.getByTestId('forge-tool-card');
+    await expect(card).toBeVisible(CHECKED);
+    await expect(card.locator('[data-part="summary"]')).toHaveText(`open · ${REPO} on ${GITLAB}`);
+    const row = card.getByRole('listitem').getByRole('button', { name: rowName, exact: true });
+    await expect(row).toContainText(`!${MR.number}`);
+    await expect(row).toContainText(MR.title);
+    await expect(row).toContainText('Open');
+    await expect(row).toContainText('by alexios-s');
+    return row;
+  };
+  await shown();
+
+  await tab.reload();
+  const row = await shown();
+  const page = `${run.stub.gitlab.webUrl}/${REPO}/-/merge_requests/${MR.number}`;
+  await row.click();
+  await expect.poll(() => openedExternally(run.app)).toEqual([page]);
+  // Playwright's keys never reach main's before-input-event; sendInputEvent's do, as a user's key does
+  await row.focus();
+  await run.app.evaluate(({ webContents }, url) => {
+    const chat = webContents.getAllWebContents().find((contents) => contents.getURL() === url)!;
+    chat.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+    chat.sendInputEvent({ type: 'char', keyCode: '\r' });
+    chat.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+  }, tab.url());
+  await expect.poll(() => openedExternally(run.app)).toEqual([page, page]);
+  // a script's click is no gesture main observed, so main refuses it and opens nothing: the real click after it opens the third
+  // page, and the last check, well after both, still finds three
+  test.info().annotations.push({ type: IPC_HANDLER_ERROR_ANNOTATION, description: PANEL_CHANNELS.openForgePage });
+  await row.evaluate((button) => (button as HTMLButtonElement).click());
+  await row.click();
+  await expect.poll(() => openedExternally(run.app)).toEqual([page, page, page]);
+
+  // the overlay shows the full result as the model got it: text, with no link
+  await tab.getByRole('button', { name: 'Expand ForgeMergeRequests details', exact: true }).click();
+  const overlay = tab.getByRole('dialog');
+  const output = overlay.getByTestId('tool-overlay-output-text');
+  await expect(output).toContainText(MR.title);
+  expect(await output.evaluate((node) => node.textContent)).toBe(toolResults(run.openai)[1]);
+  await expect(overlay.locator('a')).toHaveCount(0);
+  expect(await openedExternally(run.app)).toEqual([page, page, page]);
 });
 
 test('ForgeComment asks in default and acceptEdits, is blocked in plan mode, and runs in YOLO', async ({ home, launch }) => {

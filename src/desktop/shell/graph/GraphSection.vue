@@ -11,7 +11,7 @@ import { visibleText } from '@shared/visible-text';
 import type { CommitFlyoutAnchor, CommitFlyoutClosed, CommitFlyoutView, OverlayRect, OverlayRefPickerRef } from '../../preload/overlay-channels';
 import { MAX_REF_PICKER_REFS } from '../../preload/overlay-channels';
 import type { ScmArtifactsResult, ScmCommitDetailsResult, ScmHistoryCommit, ScmHistoryLoad, ScmHistoryRef, ScmHistoryResult, ScmRunRequest } from '../../preload/scm-channels';
-import type { DamoclesShellApi, GraphRefChoice, ShellPlatform } from '../../preload/shell-channels';
+import type { DamoclesShellApi, GraphRefChoice, ShellPlatform, ShellViewState } from '../../preload/shell-channels';
 import ToolPane from '../components/ToolPane.vue';
 import { CHIP_LABEL_FOLD, TOOLBAR_BUTTON } from '../components/sidebar-section';
 import { TOOLS_DOCK } from '../components/tools-dock';
@@ -49,13 +49,12 @@ const props = defineProps<{
   // the shown folder's root key (D31)
   projectKey: string | undefined;
   platform: ShellPlatform;
-  // the ref choice per repository root, as the layout keeps it (AD8)
-  choices: { readonly [root: string]: GraphRefChoice };
+  // ShellViewState.graph: the saved ref choices of the selected project's repository roots (AD8)
+  saved: ShellViewState['graph'];
   collapsed: boolean;
   // false while the sidebar is hidden (it slides out with the pane still drawn): the details card closes
   sidebarShown: boolean;
 }>();
-const emit = defineEmits<{ choice: [root: string, choice: GraphRefChoice] }>();
 const { t, locale } = useI18n();
 const store = inject(SCM_STORE)!;
 const toolsDock = inject(TOOLS_DOCK, null);
@@ -81,7 +80,23 @@ const repo = computed(() => {
 });
 const repoId = computed(() => repo.value?.repoId);
 const snapshot = computed(() => (repoId.value === undefined ? undefined : store.snapshots.value.get(repoId.value)));
-const choice = computed<GraphRefChoice>(() => (repo.value ? props.choices[repo.value.root] ?? 'auto' : 'auto'));
+// The ref choice per repository root the section shows and saves, with the revision main gave it (0 for a root not listed).
+// Main's apply when the shown folder changes, and per root when main changed it (a new revision), never on another state
+// push, which may not carry the section's newest save yet.
+const choices = shallowRef(new Map<string, { readonly revision: number; readonly choice: GraphRefChoice | null }>());
+watch(() => props.projectKey, () => {
+  choices.value = new Map(props.saved.map((entry) => [entry.key, entry]));
+}, { immediate: true });
+watch(() => props.saved, (entries) => {
+  const changed = entries.filter((entry) => choices.value.get(entry.key)?.revision !== entry.revision);
+  if (changed.length > 0) choices.value = new Map([...choices.value, ...changed.map((entry) => [entry.key, entry] as const)]);
+});
+function saveChoice(root: string, next: GraphRefChoice): void {
+  const revision = choices.value.get(root)?.revision ?? 0;
+  choices.value = new Map(choices.value).set(root, { revision, choice: next });
+  props.api.saveViewState({ kind: 'graph', key: root, revision, choice: typeof next === 'string' ? next : [...next] });
+}
+const choice = computed<GraphRefChoice>(() => (repo.value ? choices.value.get(repo.value.root)?.choice ?? 'auto' : 'auto'));
 const choiceKey = computed(() => JSON.stringify(choice.value));
 
 type Status = 'idle' | 'loading' | 'ready' | 'empty' | 'failed' | 'untrusted';
@@ -309,7 +324,7 @@ async function reload(): Promise<void> {
     containerProps.ref.value?.scrollTo({ top: 0 });
     const kept = keptChoice(asked, next.resolvedRefs);
     shownFor = `${id}\0${JSON.stringify(kept)}`;
-    if (!sameChoice(kept, asked)) emit('choice', root, kept);
+    if (!sameChoice(kept, asked)) saveChoice(root, kept);
   }
   if (again) {
     again = false;
@@ -590,7 +605,7 @@ async function openPicker(event: MouseEvent): Promise<void> {
       failed: groups.some((result) => !result.ok),
       omitted,
     });
-    if (answer.kind === 'refPicker' && !sameChoice(answer.choice, choice.value)) emit('choice', root, answer.choice);
+    if (answer.kind === 'refPicker' && !sameChoice(answer.choice, choice.value)) saveChoice(root, answer.choice);
   };
   try {
     await (section.value ? section.value.holdActions(ask()) : ask());

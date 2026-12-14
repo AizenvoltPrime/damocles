@@ -6,7 +6,7 @@ import {
   DEFAULT_GRID_LAYOUT,
   MAX_SHELL_COORDINATE,
   MIN_SECTION_SIZE,
-  MIN_SIDEBAR_WIDTH,
+  isSidebarWidth,
   SIDEBAR_SECTIONS,
   type ShellDockLayout,
   type ShellGridLayout,
@@ -33,10 +33,16 @@ import {
   SCM_SORT_KEYS,
   SCM_VIEW_MODES,
   type ScmViewOptions,
-  boundChatView,
+  boundFoldedGroups,
   CHAT_GROUPINGS,
-  DEFAULT_CHAT_VIEW,
-  type ShellChatView,
+  type ShellChatGrouping,
+  boundFilesViewStates,
+  type FilesViewState,
+  type ShellLayoutScope,
+  type ShellViewState,
+  type ShellViewStateSave,
+  type ViewStateKind,
+  VIEW_STATE_KINDS,
 } from '../preload/shell-channels';
 import { arrangementOfDock, dockFromSections, SECTION_TOOLS, type SectionTool } from '../preload/sidebar-dock';
 import {
@@ -48,8 +54,9 @@ import {
 import { MAX_CONTEXT_LINES, MAX_REPLACEMENT_LENGTH, MAX_SEARCH_GLOBS_LENGTH, MAX_SEARCH_HISTORY, MAX_SEARCH_PATTERN_LENGTH } from '../../shared/text-search';
 import { SEARCH_DEFAULT_VIEW_MODES } from '../local-services/desktop-configuration';
 import { isRelativeFilePath } from '../../shared/relative-path';
-import { authorityKeyOfProject, isAbsoluteFolderKey } from '../../shared/project-location';
+import { authorityKeyOfProject, isAbsoluteFolderKey, isInsideFolder, movedWithFolder } from '../../shared/project-location';
 import { isUuid } from '../../shared/uuid';
+import { parseRootKey, rootKey } from '../preload/folder-root';
 import {
   MAX_RECENT_FILES,
   MAX_TAB_ORDER_KEY_LENGTH,
@@ -80,6 +87,7 @@ import {
 import { MAX_TERMINAL_GROUP_PANES } from '../preload/terminal-channels';
 import { isTerminalId } from '../pty-host/protocol';
 import { isFullRefName } from '../preload/scm-channels';
+import * as chatPanes from './pane-layouts';
 
 // An absolute path saved for a tab outside every project.
 const MAX_PATH_LENGTH = MAX_RELATIVE_PATH_LENGTH;
@@ -109,13 +117,30 @@ export interface WindowPlacement {
   readonly fullScreen: boolean;
 }
 
+// The per-project view state, main's alone; the file holds it inside `sidebar`, beside the layout.
+export interface ViewStates {
+  // by root key
+  readonly files: Readonly<Record<string, FilesViewState>>;
+  // by project key
+  readonly search: Readonly<Record<string, SearchViewState>>;
+  readonly repositories: Readonly<Record<string, readonly string[]>>;
+  readonly folded: Readonly<Record<string, readonly string[]>>;
+  // by repository root
+  readonly graph: Readonly<Record<string, GraphRefChoice>>;
+}
+
+export const EMPTY_VIEW_STATES: ViewStates = { files: {}, search: {}, repositories: {}, folded: {}, graph: {} };
+
 export interface WindowLayout {
   readonly window?: WindowPlacement;
   readonly sidebar: ShellLayout;
+  readonly views: ViewStates;
   readonly editor: PersistedEditor;
   readonly terminals: PersistedTerminals;
   // each project's selected repository, by project key, as the repository's root path (main's, never the shell's)
   readonly scmSelected: Readonly<Record<string, string>>;
+  // each project's and chat's per-chat parts of the sidebar and the grid (main's, never the shell's)
+  readonly paneLayouts: chatPanes.PaneLayouts;
 }
 
 export const EMPTY_EDITOR: PersistedEditor = { tabs: [], active: null, recent: [] };
@@ -133,13 +158,12 @@ export const DEFAULT_SHELL_LAYOUT: ShellLayout = {
   sidebarWidth: 264,
   dock: DEFAULT_DOCK_LAYOUT,
   grid: DEFAULT_GRID_LAYOUT,
-  search: {},
   // VS Code's scm.defaultViewMode and scm.defaultViewSortKey
   scm: { viewMode: 'list', sortKey: 'path' },
-  repositories: {},
-  graph: {},
-  chatView: DEFAULT_CHAT_VIEW,
+  chatGrouping: 'worktree',
 };
+
+const DEFAULT_CHAT_VIEW = { grouping: DEFAULT_SHELL_LAYOUT.chatGrouping, folded: {} };
 
 // Projects whose selected repository the layout keeps.
 const MAX_SCM_SELECTIONS = 100;
@@ -281,11 +305,12 @@ export function parseDockLayout(raw: unknown, fileLog?: Log): ShellDockLayout | 
 }
 
 // A repository root key: an absolute path in its host's rules (a remote host's may be either flavor) with no NUL, as ScmRepoSummary.root gives it.
-function isGraphRoot(key: string): boolean {
-  return key.length > 0 && key.length <= MAX_GRAPH_ROOT_LENGTH && !key.includes('\0') && isAbsoluteFolderKey(key);
+export function isGraphRoot(key: unknown): key is string {
+  return typeof key === 'string' && key.length > 0 && key.length <= MAX_GRAPH_ROOT_LENGTH && !key.includes('\0') && isAbsoluteFolderKey(key);
 }
 
-function parseGraphChoice(raw: unknown): GraphRefChoice | undefined {
+/** A Graph ref choice: Auto, All, or 1..MAX_GRAPH_CHOICE_REFS distinct full refnames; undefined for anything else. */
+export function parseGraphChoice(raw: unknown): GraphRefChoice | undefined {
   if (raw === 'auto' || raw === 'all') return raw;
   const refs = listOf(raw);
   if (!refs || refs.length === 0 || refs.length > MAX_GRAPH_CHOICE_REFS) return undefined;
@@ -294,58 +319,97 @@ function parseGraphChoice(raw: unknown): GraphRefChoice | undefined {
 }
 
 /**
- * The Graph's ref choices by repository root, within boundGraphChoices' bounds. A shell report is taken only whole, so a
- * malformed or out-of-bounds entry refuses it. With fileLog (reading the file), a malformed entry is dropped and the oldest
- * past the bounds go, each logged. Undefined unless raw is a record.
+ * The file's Graph ref choices by repository root, within boundGraphChoices' bounds: a malformed entry is dropped and the
+ * oldest past the bounds go, each logged. Undefined unless raw is a record.
  */
-export function parseGraphChoices(raw: unknown, fileLog?: Log): Record<string, GraphRefChoice> | undefined {
+export function parseGraphChoices(raw: unknown, fileLog: Log): Record<string, GraphRefChoice> | undefined {
   if (!isRecord(raw)) return undefined;
   const entries: Array<[string, GraphRefChoice]> = [];
   for (const [key, value] of Object.entries(raw)) {
     const choice = isGraphRoot(key) ? parseGraphChoice(value) : undefined;
     if (choice !== undefined) entries.push([key, choice]);
-    else if (fileLog) fileLog('[layout] dropping a malformed Graph ref choice');
-    else return undefined;
+    else fileLog('[layout] dropping a malformed Graph ref choice');
   }
   // fromEntries defines each key, so a "__proto__" key stays an entry and never sets the prototype
   const choices = boundGraphChoices(Object.fromEntries(entries));
-  if (Object.keys(choices).length === entries.length) return choices;
-  if (!fileLog) return undefined;
-  fileLog('[layout] dropping the oldest Graph ref choices past the layout\'s bounds');
+  if (Object.keys(choices).length !== entries.length) fileLog('[layout] dropping the oldest Graph ref choices past the layout\'s bounds');
   return choices;
 }
 
+/** A project's expanded Repositories rows: ids of 1..MAX_REPOSITORY_ROW_ID_LENGTH characters; undefined for anything else. */
+export function parseRepositoryRows(raw: unknown): string[] | undefined {
+  const rows = listOf(raw);
+  return rows?.every((id) => boundedString(id, MAX_REPOSITORY_ROW_ID_LENGTH) && id.length > 0) ? (rows as string[]) : undefined;
+}
+
 /**
- * The Repositories section's expanded rows by project key, within boundRepositoryViewStates' bounds. A shell report is taken
- * only whole, as the shell bounds it, so a malformed or out-of-bounds entry refuses it. With fileLog (reading the file), a
- * malformed project is dropped and the oldest past the bounds go, each logged. Undefined unless raw is a record.
+ * The file's Repositories expanded rows by project key, within boundRepositoryViewStates' bounds: a malformed project is
+ * dropped and the oldest past the bounds go, each logged. Undefined unless raw is a record.
  */
-export function parseRepositoryViewStates(raw: unknown, fileLog?: Log): Record<string, string[]> | undefined {
+export function parseRepositoryViewStates(raw: unknown, fileLog: Log): Record<string, string[]> | undefined {
   if (!isRecord(raw)) return undefined;
   const entries: Array<[string, string[]]> = [];
   for (const [key, value] of Object.entries(raw)) {
-    const rows = listOf(value);
-    const valid = key.length > 0 && key.length <= MAX_ID_LENGTH && rows !== undefined && rows.length <= MAX_EXPANDED_REPOSITORY_ROWS
-      && rows.every((id) => boundedString(id, MAX_REPOSITORY_ROW_ID_LENGTH) && id.length > 0);
-    if (valid) entries.push([key, rows as string[]]);
-    else if (fileLog) fileLog('[layout] dropping a project\'s malformed Repositories expanded rows');
-    else return undefined;
+    const rows = parseRepositoryRows(value);
+    if (key.length > 0 && key.length <= MAX_ID_LENGTH && rows !== undefined && rows.length <= MAX_EXPANDED_REPOSITORY_ROWS) entries.push([key, rows]);
+    else fileLog('[layout] dropping a project\'s malformed Repositories expanded rows');
   }
   // fromEntries defines each key, so a "__proto__" project key stays an entry and never sets the prototype
   const states = boundRepositoryViewStates(Object.fromEntries(entries));
   const size = (list: ReadonlyArray<readonly [string, readonly string[]]>): number => list.reduce((sum, [, rows]) => sum + 1 + rows.length, 0);
-  if (size(Object.entries(states)) === size(entries)) return states;
-  if (!fileLog) return undefined;
-  fileLog('[layout] dropping the oldest Repositories expanded rows past the layout\'s bounds');
+  if (size(Object.entries(states)) !== size(entries)) fileLog('[layout] dropping the oldest Repositories expanded rows past the layout\'s bounds');
   return states;
 }
 
 /**
- * The Chats list's grouping and folded groups, within boundChatView's bounds. A shell report is taken only whole, as the
- * shell bounds it, so a malformed or out-of-bounds entry refuses it. With fileLog (reading the file), a malformed project is
- * dropped and the oldest past the bounds go, each logged. Undefined unless raw is a record with a known grouping.
+ * One root's Files place, or undefined when a field is malformed. With fileLog (reading the file), a malformed field falls
+ * back alone, logged.
  */
-export function parseChatView(raw: unknown, fileLog?: Log): ShellChatView | undefined {
+export function parseFilesViewState(raw: unknown, fileLog?: Log): FilesViewState | undefined {
+  if (!isRecord(raw)) return undefined;
+  const rawExpanded = listOf(field(raw, 'expanded'));
+  const rawFocused = field(raw, 'focused');
+  const rawScroll = field(raw, 'scrollRows');
+  // the count of folders is boundFilesViewStates', so a list past it is trimmed rather than refused
+  const expanded = rawExpanded !== undefined && rawExpanded.every(isRelativeFilePath) ? rawExpanded : undefined;
+  const focused = isRelativeFilePath(rawFocused) ? { focused: rawFocused } : {};
+  const focusedValid = rawFocused === undefined || 'focused' in focused;
+  const scrollRows = inRange(rawScroll, 0, MAX_SHELL_COORDINATE) ? rawScroll : undefined;
+  if (expanded && focusedValid && scrollRows !== undefined) return { expanded, ...focused, scrollRows };
+  if (!fileLog) return undefined;
+  fileLog('[layout] dropping a root\'s malformed Files state fields');
+  return { expanded: expanded ?? [], ...focused, scrollRows: scrollRows ?? 0 };
+}
+
+/**
+ * The file's Files places by root key, within boundFilesViewStates' bounds: a malformed field falls back alone, an entry that
+ * is no record or names no root is dropped, and the oldest past the bounds go, each logged. Undefined unless raw is a record.
+ */
+export function parseFilesViewStates(raw: unknown, fileLog: Log): Record<string, FilesViewState> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const entries: Array<[string, FilesViewState]> = [];
+  for (const [key, value] of Object.entries(raw)) {
+    const state = parseRootKey(key) ? parseFilesViewState(value, fileLog) : undefined;
+    if (state) entries.push([key, state]);
+    else fileLog('[layout] dropping a malformed Files state');
+  }
+  // fromEntries defines each key, so a "__proto__" key stays an entry and never sets the prototype
+  const states = boundFilesViewStates(Object.fromEntries(entries));
+  if (JSON.stringify(states) !== JSON.stringify(Object.fromEntries(entries))) fileLog('[layout] dropping the oldest Files states past the layout\'s bounds');
+  return states;
+}
+
+/** A project's folded Chats groups: group keys of 1..MAX_ID_LENGTH characters; undefined for anything else. */
+export function parseFoldedGroups(raw: unknown): string[] | undefined {
+  const groups = listOf(raw);
+  return groups?.every((group) => typeof group === 'string' && group.length > 0 && group.length <= MAX_ID_LENGTH) ? (groups as string[]) : undefined;
+}
+
+/**
+ * The file's Chats list grouping and folded groups, within boundFoldedGroups' bounds: a malformed project is dropped and the
+ * oldest past the bounds go, each logged. Undefined unless raw is a record with a known grouping.
+ */
+export function parseChatView(raw: unknown, fileLog: Log): { readonly grouping: ShellChatGrouping; readonly folded: Record<string, string[]> } | undefined {
   if (!isRecord(raw)) return undefined;
   const grouping = field(raw, 'grouping');
   const folded = field(raw, 'folded');
@@ -355,18 +419,15 @@ export function parseChatView(raw: unknown, fileLog?: Log): ShellChatView | unde
   for (const [key, value] of Object.entries(folded)) {
     const groups = listOf(value);
     if (groups?.every((group) => typeof group === 'string')) entries.push([key, groups as string[]]);
-    else if (fileLog) malformed++;
-    else return undefined;
+    else malformed++;
   }
   // one line however many, so a corrupt file cannot flood the log
-  if (malformed > 0) fileLog?.(`[layout] dropping projects' malformed folded chat groups: ${malformed}`);
+  if (malformed > 0) fileLog(`[layout] dropping projects' malformed folded chat groups: ${malformed}`);
   // fromEntries defines each key, so a "__proto__" project key stays an entry and never sets the prototype
-  const view: ShellChatView = { grouping: grouping as ShellChatView['grouping'], folded: Object.fromEntries(entries) };
-  const bounded = boundChatView(view);
-  if (JSON.stringify(bounded) === JSON.stringify(view)) return bounded;
-  if (!fileLog) return undefined;
-  fileLog('[layout] dropping folded chat groups past the layout\'s bounds');
-  return bounded;
+  const read = Object.fromEntries(entries);
+  const bounded = boundFoldedGroups(read);
+  if (JSON.stringify(bounded) !== JSON.stringify(read)) fileLog('[layout] dropping folded chat groups past the layout\'s bounds');
+  return { grouping: grouping as ShellChatGrouping, folded: bounded };
 }
 
 /**
@@ -394,41 +455,46 @@ function newestSelections(entries: ReadonlyArray<readonly [string, string]>, log
   return entries.slice(dropped);
 }
 
-/**
- * The sidebar's part of a layout from the shell or the file, or undefined when any field is missing, of the wrong type or
- * out of range: a shell report is taken only whole. With fileLog (reading the file), a malformed field that has a default
- * falls back to it alone and is logged, so it never costs the rest of the sidebar.
- */
-export function parseSidebarLayout(raw: unknown, fileLog?: Log): ShellSidebarLayout | undefined {
+/** The sidebar's part of the layout the shell reports, or undefined when any field is missing, of the wrong type or out of range. */
+export function parseSidebarLayout(raw: unknown): ShellSidebarLayout | undefined {
   if (!isRecord(raw)) return undefined;
   const sidebarWidth = field(raw, 'sidebarWidth');
-  if (!inRange(sidebarWidth, MIN_SIDEBAR_WIDTH, MAX_SHELL_COORDINATE)) return undefined;
-  const orDefault = <T>(value: unknown, parse: (value: unknown) => T | undefined, fallback: T, name: string): T | undefined => {
-    const parsed = parse(value);
-    if (parsed !== undefined || !fileLog) return parsed;
-    fileLog(value === undefined ? `[layout] the file has no ${name}; using the default` : `[layout] dropping the malformed ${name}`);
-    return fallback;
-  };
-  const dock = parseDockLayout(field(raw, 'dock'), fileLog);
-  const search = orDefault(field(raw, 'search'), parseSearchViewStates, {}, 'Search states');
-  const scm = orDefault(field(raw, 'scm'), parseScmViewOptions, DEFAULT_SHELL_LAYOUT.scm, 'Source Control view options');
-  const repositories = orDefault(field(raw, 'repositories'), (value) => parseRepositoryViewStates(value, fileLog), {}, 'Repositories expanded rows');
-  const graph = orDefault(field(raw, 'graph'), (value) => parseGraphChoices(value, fileLog), {}, 'Graph ref choices');
-  // a file written before the Chats list's grouping has none
-  const rawChatView = field(raw, 'chatView');
-  const chatView = rawChatView === undefined && fileLog ? DEFAULT_CHAT_VIEW : orDefault(rawChatView, (value) => parseChatView(value, fileLog), DEFAULT_CHAT_VIEW, 'Chats list grouping');
-  if (!dock || !search || !scm || !repositories || !graph || !chatView) return undefined;
-  return { sidebarWidth, dock, search, scm, repositories, graph, chatView };
+  const dock = parseDockLayout(field(raw, 'dock'));
+  const scm = parseScmViewOptions(field(raw, 'scm'));
+  const chatGrouping = field(raw, 'chatGrouping');
+  if (!isSidebarWidth(sidebarWidth) || !dock || !scm || !(CHAT_GROUPINGS as readonly unknown[]).includes(chatGrouping)) return undefined;
+  return { sidebarWidth, dock, scm, chatGrouping: chatGrouping as ShellChatGrouping };
 }
 
-/** A shell layout from the file, or undefined when any field is missing, of the wrong type or out of range. */
-export function parseShellLayout(raw: unknown, log?: Log): ShellLayout | undefined {
+/**
+ * The file's sidebar: the layout, undefined when its visibility, width or grid is malformed, and the view state beside it,
+ * read whatever the layout holds. A malformed field that has a default falls back to it alone and is logged.
+ */
+export function parseShellLayout(raw: unknown, log: Log): { readonly layout: ShellLayout | undefined; readonly views: ViewStates } | undefined {
   if (!isRecord(raw)) return undefined;
   const sidebarVisible = field(raw, 'sidebarVisible');
-  const sidebar = parseSidebarLayout(raw, log);
+  const sidebarWidth = field(raw, 'sidebarWidth');
   const grid = parseGridLayout(field(raw, 'grid'));
-  if (typeof sidebarVisible !== 'boolean' || !sidebar || !grid) return undefined;
-  return { sidebarVisible, ...sidebar, grid };
+  const orDefault = <T>(value: unknown, parse: (value: unknown) => T | undefined, fallback: T, name: string): T => {
+    const parsed = parse(value);
+    if (parsed !== undefined) return parsed;
+    log(value === undefined ? `[layout] the file has no ${name}; using the default` : `[layout] dropping the malformed ${name}`);
+    return fallback;
+  };
+  const dock = parseDockLayout(field(raw, 'dock'), log)!;
+  const search = orDefault(field(raw, 'search'), parseSearchViewStates, {}, 'Search states');
+  const scm = orDefault(field(raw, 'scm'), parseScmViewOptions, DEFAULT_SHELL_LAYOUT.scm, 'Source Control view options');
+  const repositories = orDefault(field(raw, 'repositories'), (value) => parseRepositoryViewStates(value, log), {}, 'Repositories expanded rows');
+  const graph = orDefault(field(raw, 'graph'), (value) => parseGraphChoices(value, log), {}, 'Graph ref choices');
+  // a file written before the Chats list's grouping has none
+  const rawChatView = field(raw, 'chatView');
+  const chatView = rawChatView === undefined ? DEFAULT_CHAT_VIEW : orDefault(rawChatView, (value) => parseChatView(value, log), DEFAULT_CHAT_VIEW, 'Chats list grouping');
+  // a file written before Files kept its place has none
+  const rawFiles = field(raw, 'files');
+  const files = rawFiles === undefined ? {} : orDefault(rawFiles, (value) => parseFilesViewStates(value, log), {}, 'Files states');
+  const views = { files, search, repositories, folded: chatView.folded, graph };
+  if (typeof sidebarVisible !== 'boolean' || !isSidebarWidth(sidebarWidth) || !grid) return { layout: undefined, views };
+  return { layout: { sidebarVisible, sidebarWidth, dock, grid, scm, chatGrouping: chatView.grouping }, views };
 }
 
 // The tool sections a version 2 sidebar lacked, written before they existed, start as that version's defaults did; a section
@@ -478,19 +544,36 @@ function version1Sidebar(raw: unknown, log: Log): Record<string, unknown> | unde
 
 // Version 2 holds the dock beside the stacked sections it derives them from (sidebarWithSections); a sidebar without the dock
 // was written or rewritten by a build before it.
-function parseSidebarOfVersion(version: 1 | 2, raw: unknown, log: Log): ShellLayout | undefined {
+function parseSidebarOfVersion(version: 1 | 2, raw: unknown, log: Log): { readonly layout: ShellLayout | undefined; readonly views: ViewStates } | undefined {
   if (version === 1) return parseShellLayout(version1Sidebar(raw, log), log);
   return parseShellLayout(isRecord(raw) && field(raw, 'dock') !== undefined ? raw : version2Sidebar(raw, log), log);
 }
 
 /**
- * The sidebar as the file holds it: the layout, and for a build before the dock, which reads version 2 too and ignores the
- * fields it does not know, the dock as the stacked sections and order it reads (arrangementOfDock), each with a size.
+ * The sidebar as the file holds it: the layout with the view state in the fields every build since version 2 reads, and for
+ * a build before the dock, which reads version 2 too and ignores the fields it does not know, the dock as the stacked sections
+ * and order it reads (arrangementOfDock), each with a size.
  */
-function sidebarWithSections(layout: ShellLayout): Record<string, unknown> {
+function sidebarWithSections(layout: ShellLayout, views: ViewStates): Record<string, unknown> {
   const { sections, sectionOrder } = arrangementOfDock(layout.dock);
   const tools = Object.fromEntries(SECTION_TOOLS.map((id) => [id, { collapsed: sections[id]?.collapsed ?? true, size: sections[id]?.size ?? VERSION_2_SECTIONS[id].size }]));
-  return { ...layout, sections: { ...VERSION_2_FIXED_SECTIONS, ...tools }, sectionOrder };
+  // a ShellLayout field not named here fails to compile, so none goes unsaved
+  const { sidebarVisible, sidebarWidth, dock, grid, scm, chatGrouping, ...unnamed } = layout;
+  return {
+    ...(unnamed satisfies Record<string, never>),
+    sidebarVisible,
+    sidebarWidth,
+    dock,
+    grid,
+    search: views.search,
+    scm,
+    repositories: views.repositories,
+    graph: views.graph,
+    chatView: { grouping: chatGrouping, folded: views.folded },
+    files: views.files,
+    sections: { ...VERSION_2_FIXED_SECTIONS, ...tools },
+    sectionOrder,
+  };
 }
 
 function parsePlacement(raw: unknown): WindowPlacement | undefined {
@@ -944,21 +1027,23 @@ export function parseWindowLayout(text: string, log: Log): WindowLayout {
   const version = isRecord(parsed) ? field(parsed, 'version') : undefined;
   if (!isRecord(parsed) || (version !== SCHEMA_VERSION && version !== 1)) {
     log(`[layout] ignoring ${WINDOW_LAYOUT_FILE}: unknown schema`);
-    return { sidebar: DEFAULT_SHELL_LAYOUT, editor: EMPTY_EDITOR, terminals: DEFAULT_PERSISTED_TERMINALS, scmSelected: {} };
+    return { sidebar: DEFAULT_SHELL_LAYOUT, views: EMPTY_VIEW_STATES, editor: EMPTY_EDITOR, terminals: DEFAULT_PERSISTED_TERMINALS, scmSelected: {}, paneLayouts: {} };
   }
   const rawWindow = field(parsed, 'window');
   const placement = rawWindow === undefined ? undefined : parsePlacement(rawWindow);
   if (rawWindow !== undefined && !placement) log('[layout] dropping malformed window bounds');
   const rawSidebar = field(parsed, 'sidebar');
   const sidebar = rawSidebar === undefined ? undefined : parseSidebarOfVersion(version, rawSidebar, log);
-  if (rawSidebar !== undefined && !sidebar) log('[layout] dropping a malformed sidebar layout');
+  if (rawSidebar !== undefined && !sidebar?.layout) log('[layout] dropping a malformed sidebar layout');
   const rawEditor = field(parsed, 'editor');
   const editor = rawEditor === undefined ? EMPTY_EDITOR : parsePersistedEditor(rawEditor, log);
   const rawTerminals = field(parsed, 'terminals');
   const terminals = rawTerminals === undefined ? DEFAULT_PERSISTED_TERMINALS : parsePersistedTerminals(rawTerminals, log);
   const rawScmSelected = field(parsed, 'scmSelected');
   const scmSelected = rawScmSelected === undefined ? {} : parseScmSelected(rawScmSelected, log);
-  return { ...(placement ? { window: placement } : {}), sidebar: sidebar ?? DEFAULT_SHELL_LAYOUT, editor, terminals, scmSelected };
+  const rawPaneLayouts = field(parsed, 'paneLayouts');
+  const paneLayouts = rawPaneLayouts === undefined ? {} : chatPanes.parsePaneLayouts(rawPaneLayouts, log);
+  return { ...(placement ? { window: placement } : {}), sidebar: sidebar?.layout ?? DEFAULT_SHELL_LAYOUT, views: sidebar?.views ?? EMPTY_VIEW_STATES, editor, terminals, scmSelected, paneLayouts };
 }
 
 function overlapArea(a: Rect, b: Rect): number {
@@ -1013,15 +1098,47 @@ export function boundsToPersist(applied: AppliedBounds | undefined, read: Rect):
   return same ? applied.bounds : read;
 }
 
-// The window's placement, the sidebar layout, the grid, the open editors, the terminal list and the Search states under
-// userData; a relaunch restores them.
+// A key of every kind of view state, at the end of its record, as its newest entry.
+function keyedLast<T>(record: Readonly<Record<string, T>>, key: string, value: T): Record<string, T> {
+  // fromEntries defines each key, so a "__proto__" key stays an entry and never sets the prototype
+  return Object.fromEntries([...Object.entries(record).filter(([candidate]) => candidate !== key), [key, value]]);
+}
+
+/** The view state with the save's key as the newest entry of its kind, within the layout's bounds. */
+function withSaved(views: ViewStates, save: ShellViewStateSave): ViewStates {
+  switch (save.kind) {
+    case 'files':
+      return { ...views, files: boundFilesViewStates(keyedLast(views.files, save.key, save.state)) };
+    case 'search':
+      return { ...views, search: Object.fromEntries(Object.entries(keyedLast(views.search, save.key, save.state)).slice(-MAX_SEARCH_VIEW_STATES)) };
+    case 'repositories':
+      return { ...views, repositories: boundRepositoryViewStates(keyedLast(views.repositories, save.key, save.rows)) };
+    case 'folded':
+      return { ...views, folded: boundFoldedGroups(keyedLast(views.folded, save.key, save.groups)) };
+    case 'graph':
+      return { ...views, graph: boundGraphChoices(keyedLast(views.graph, save.key, save.choice)) };
+  }
+}
+
+function own<T>(record: Readonly<Record<string, T>>, key: string): T | null {
+  return Object.hasOwn(record, key) ? record[key]! : null;
+}
+
+// The window's placement, the sidebar layout, the grid, each chat's pane layout, the open editors, the terminal list and the
+// view state under userData; a relaunch restores them.
 export class WindowLayoutStore {
   private readonly filePath: string;
   private placement: WindowPlacement | undefined;
   private sidebarLayout: ShellLayout = DEFAULT_SHELL_LAYOUT;
+  private viewStates: ViewStates = EMPTY_VIEW_STATES;
+  // each key's revision by kind, bumped only by the store's own changes, never by a save; in memory, so 0 at launch
+  private readonly revisions: { readonly [K in ViewStateKind]: Map<string, number> } = { files: new Map(), search: new Map(), repositories: new Map(), folded: new Map(), graph: new Map() };
   private editorLayout: PersistedEditor = EMPTY_EDITOR;
   private terminalLayout: PersistedTerminals = DEFAULT_PERSISTED_TERMINALS;
   private scmSelectedLayout: Readonly<Record<string, string>> = {};
+  private paneLayouts: chatPanes.PaneLayouts = {};
+  // a write queued that has not built its text yet, which takes the state current when it does
+  private queuedWrite: Promise<void> | undefined;
   private sealed = false;
   private readonly log: Log;
 
@@ -1039,9 +1156,11 @@ export class WindowLayoutStore {
       const parsed = parseWindowLayout(text, log);
       this.placement = parsed.window;
       this.sidebarLayout = parsed.sidebar;
+      this.viewStates = parsed.views;
       this.editorLayout = parsed.editor;
       this.terminalLayout = parsed.terminals;
       this.scmSelectedLayout = parsed.scmSelected;
+      this.paneLayouts = parsed.paneLayouts;
     } catch (err) {
       log(`[layout] ignoring unreadable ${this.filePath}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1107,22 +1226,94 @@ export class WindowLayoutStore {
     this.persist();
   }
 
-  /** A deleted worktree's root key: its selected repository, Search state and expanded Repositories rows go. */
-  forgetRoot(key: string): void {
-    const { search, repositories } = this.sidebarLayout;
-    if (this.sealed || !(Object.hasOwn(this.scmSelectedLayout, key) || Object.hasOwn(search, key) || Object.hasOwn(repositories, key))) return;
+  /** The view state, every key of every kind. */
+  views(): ViewStates {
+    return this.viewStates;
+  }
+
+  /** The key's revision: how many times the store changed its content itself this run. */
+  revision(kind: ViewStateKind, key: string): number {
+    return this.revisions[kind].get(key) ?? 0;
+  }
+
+  /**
+   * A shell's save of one key, as its newest entry within the layout's bounds; refused (false) while sealed and when its
+   * revision is below the key's, since the shell based it on content the store changed since.
+   */
+  saveViewState(save: ShellViewStateSave): boolean {
+    if (this.sealed || save.revision < this.revision(save.kind, save.key)) return false;
+    const views = withSaved(this.viewStates, save);
+    const entry = (states: ViewStates): unknown => own<unknown>(states[save.kind], save.key);
+    if (JSON.stringify(entry(views)) === JSON.stringify(entry(this.viewStates))) return true;
+    this.viewStates = views;
+    this.persist();
+    return true;
+  }
+
+  /** The saved state of what the window shows, each part with its key's revision (ShellViewState). */
+  viewStateFor(shown: { readonly filesKey?: string; readonly projectKey?: string; readonly graphRoot: (root: string) => boolean }): ShellViewState {
+    const { filesKey, projectKey } = shown;
+    const views = this.viewStates;
+    const at = (kind: ViewStateKind, key: string): { key: string; revision: number } => ({ key, revision: this.revision(kind, key) });
+    const roots = [...new Set([...Object.keys(views.graph), ...this.revisions.graph.keys()])].filter(shown.graphRoot);
+    return {
+      files: filesKey === undefined ? null : { ...at('files', filesKey), state: own(views.files, filesKey) },
+      search: projectKey === undefined ? null : { ...at('search', projectKey), state: own(views.search, projectKey) },
+      repositories: projectKey === undefined ? null : { ...at('repositories', projectKey), rows: own(views.repositories, projectKey) },
+      folded: projectKey === undefined ? null : { ...at('folded', projectKey), groups: own(views.folded, projectKey) },
+      graph: roots.map((root) => ({ ...at('graph', root), choice: own(views.graph, root) })),
+    };
+  }
+
+  /** A deleted worktree's root key: its selected repository and Files state go, and the Graph choices of repositories inside its folder. */
+  forgetRoot(key: string, folder?: { readonly fsPath: string; readonly os: NodeJS.Platform }): void {
+    if (this.sealed) return;
     const without = <T>(record: Readonly<Record<string, T>>): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([candidate]) => candidate !== key));
-    this.scmSelectedLayout = without(this.scmSelectedLayout);
-    this.sidebarLayout = { ...this.sidebarLayout, search: without(search), repositories: without(repositories) };
+    const { files, graph } = this.viewStates;
+    const views: ViewStates = {
+      ...this.viewStates,
+      files: without(files),
+      graph: folder ? Object.fromEntries(Object.entries(graph).filter(([root]) => !isInsideFolder(folder, folder.fsPath, root))) : graph,
+    };
+    const scmSelected = without(this.scmSelectedLayout);
+    if (JSON.stringify([views, scmSelected]) === JSON.stringify([this.viewStates, this.scmSelectedLayout])) return;
+    this.scmSelectedLayout = scmSelected;
+    this.changeViews(views);
     this.persist();
   }
 
   /**
-   * A relocated project: its saved editor tabs, their places in the tab arrangement, recent files, terminal panes, Search
-   * state, expanded Repositories rows, selected repository and Graph choices name `to` instead of `from`. A key `to` holds
-   * already (a merge) keeps the target's. `flavor` is the path rules of the project's machine. A second call changes nothing.
+   * A project `stays` does not keep goes with its Search state, expanded Repositories rows, folded chat groups, Files states
+   * (its worktrees' included) and pane layouts, and so does every Graph choice `graphRootStays` does not keep
+   * (docs/invariants.md "Main applies the bounds of the shell's slots").
    */
-  relocateProject(from: { readonly key: string; readonly fsPath: string }, to: { readonly key: string; readonly fsPath: string }, flavor: path.PlatformPath): void {
+  forgetProjectsExcept(stays: (projectKey: string) => boolean, graphRootStays: (root: string) => boolean): void {
+    if (this.sealed) return;
+    const kept = <T>(record: Readonly<Record<string, T>>, keeps: (key: string) => boolean): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([key]) => keeps(key)));
+    const { files, search, repositories, folded, graph } = this.viewStates;
+    const views: ViewStates = {
+      files: kept(files, (key) => {
+        const root = parseRootKey(key);
+        return root !== undefined && stays(root.projectKey);
+      }),
+      search: kept(search, stays),
+      repositories: kept(repositories, stays),
+      folded: kept(folded, stays),
+      graph: kept(graph, graphRootStays),
+    };
+    const paneLayouts = chatPanes.forgetProjectsExcept(this.paneLayouts, stays);
+    const same = VIEW_STATE_KINDS.every((kind) => Object.keys(views[kind]).length === Object.keys(this.viewStates[kind]).length);
+    if (same && paneLayouts === this.paneLayouts) return;
+    this.changeViews(views);
+    this.paneLayouts = paneLayouts;
+    this.persist();
+  }
+
+  /**
+   * A relocated project: everything saved under `from` names `to`, `location` being the project's machine; a second call
+   * changes nothing (docs/invariants.md "Main applies the bounds of the shell's slots").
+   */
+  relocateProject(from: { readonly key: string; readonly fsPath: string }, to: { readonly key: string; readonly fsPath: string }, location: { readonly os: NodeJS.Platform }): void {
     if (this.sealed) return;
     const file = (ref: FileRef): FileRef => (ref.projectKey === from.key ? { ...ref, projectKey: to.key } : ref);
     const tabs = this.editorLayout.tabs.map((saved) => rekeyedTab(saved, from.key, to.key));
@@ -1135,12 +1326,7 @@ export class WindowLayoutStore {
       return moved !== key && savedOrder.includes(moved) ? [] : [moved];
     }))];
     const pane = (saved: PersistedPane): PersistedPane => (saved.kind === 'local' && saved.projectKey === from.key ? { ...saved, projectKey: to.key } : saved);
-    // a repository root under the old folder, as source control names it: the same place under the new one
-    const root = (rootPath: string): string => {
-      const relative = flavor.relative(from.fsPath, rootPath);
-      if (relative === '') return to.fsPath;
-      return relative === '..' || relative.startsWith(`..${flavor.sep}`) || flavor.isAbsolute(relative) ? rootPath : flavor.join(to.fsPath, relative);
-    };
+    const root = (rootPath: string): string => movedWithFolder(location, from.fsPath, to.fsPath, rootPath) ?? rootPath;
     const rekeyed = <T>(record: Readonly<Record<string, T>>, map: (key: string) => string, value: (entry: T) => T = (entry) => entry): Record<string, T> => {
       const entries = Object.entries(record);
       const kept = new Set(entries.map(([key]) => key));
@@ -1152,56 +1338,148 @@ export class WindowLayoutStore {
       }));
     };
     const projectKey = (key: string): string => (key === from.key ? to.key : key);
+    // a worktree's root key names its project first, so it moves with the project
+    const filesKey = (key: string): string => {
+      const root = parseRootKey(key);
+      return root?.worktreeId !== undefined && root.projectKey === from.key ? rootKey({ projectKey: to.key, worktreeId: root.worktreeId }) : projectKey(key);
+    };
+    const keyOf: { readonly [K in ViewStateKind]: (key: string) => string } = { files: filesKey, search: projectKey, repositories: projectKey, folded: projectKey, graph: root };
     const editor: PersistedEditor = { ...this.editorLayout, tabs, recent: this.editorLayout.recent.map(file), ...(order ? { order } : {}) };
     const { groups, editor: editorPanes } = this.terminalLayout;
     const terminals: PersistedTerminals = { ...this.terminalLayout, groups: groups.map((group) => ({ ...group, panes: group.panes.map(pane) })), editor: editorPanes.map(pane) };
-    const sidebar: ShellLayout = {
-      ...this.sidebarLayout,
-      search: rekeyed(this.sidebarLayout.search, projectKey),
-      repositories: rekeyed(this.sidebarLayout.repositories, projectKey),
-      graph: rekeyed(this.sidebarLayout.graph, root),
-      chatView: { ...this.sidebarLayout.chatView, folded: rekeyed(this.sidebarLayout.chatView.folded, projectKey) },
+    const { files, search, repositories, folded, graph } = this.viewStates;
+    const views: ViewStates = {
+      files: rekeyed(files, filesKey),
+      search: rekeyed(search, projectKey),
+      repositories: rekeyed(repositories, projectKey),
+      folded: rekeyed(folded, projectKey),
+      graph: rekeyed(graph, root),
     };
     const scmSelected = rekeyed(this.scmSelectedLayout, projectKey, root);
-    const unchanged = JSON.stringify([editor, terminals, sidebar, scmSelected]) === JSON.stringify([this.editorLayout, this.terminalLayout, this.sidebarLayout, this.scmSelectedLayout]);
-    if (unchanged) return;
-    this.editorLayout = editor;
-    this.terminalLayout = terminals;
-    this.sidebarLayout = sidebar;
-    this.scmSelectedLayout = scmSelected;
+    const paneLayouts = chatPanes.relocate(this.paneLayouts, from.key, to.key);
+    // a rename does not change content: each moved key's revision goes with it, never below the target's own
+    for (const kind of VIEW_STATE_KINDS) {
+      for (const [key, revision] of [...this.revisions[kind]]) {
+        const next = keyOf[kind](key);
+        if (next !== key) this.revisions[kind].set(next, Math.max(revision, this.revision(kind, next)));
+      }
+    }
+    const unchanged = JSON.stringify([editor, terminals, views, scmSelected]) === JSON.stringify([this.editorLayout, this.terminalLayout, this.viewStates, this.scmSelectedLayout]);
+    if (unchanged && paneLayouts === this.paneLayouts) return;
+    if (!unchanged) {
+      this.editorLayout = editor;
+      this.terminalLayout = terminals;
+      this.viewStates = views;
+      this.scmSelectedLayout = scmSelected;
+    }
+    this.paneLayouts = paneLayouts;
     this.persist();
   }
 
-  setSidebar(layout: ShellLayout): void {
-    if (this.sealed || JSON.stringify(this.sidebarLayout) === JSON.stringify(layout)) return;
-    this.sidebarLayout = layout;
+  /** The shown layout; with a scope, its per-chat parts become that chat's layout and its project's last-used one. */
+  setSidebar(layout: ShellLayout, scope?: ShellLayoutScope): void {
+    if (this.sealed) return;
+    const paneLayouts = scope ? chatPanes.recordPane(this.paneLayouts, scope, chatPanes.paneLayoutOf(layout)) : this.paneLayouts;
+    const same = JSON.stringify(this.sidebarLayout) === JSON.stringify(layout);
+    if (same && paneLayouts === this.paneLayouts) return;
+    if (!same) this.sidebarLayout = layout;
+    this.paneLayouts = paneLayouts;
     this.persist();
   }
 
-  // Clear Search History: every project's inputs forget what they held, as VS Code's clears the workspace's.
-  clearSearchHistory(): void {
-    const search = Object.fromEntries(Object.entries(this.sidebarLayout.search).map(([key, state]) => [key, { ...state, history: EMPTY_SEARCH_HISTORY }]));
-    this.setSidebar({ ...this.sidebarLayout, search });
+  /**
+   * A shell report made under a chat that no longer shows: `change` applied to the shown layout gives its window-wide parts,
+   * while the shown chat's per-chat parts stay, and applied to `scope`'s own layout that chat's; with no scope no chat's.
+   */
+  savePane(scope: ShellLayoutScope | undefined, change: (layout: ShellLayout) => ShellLayout): void {
+    if (this.sealed) return;
+    const shown = this.sidebarLayout;
+    const chatLayout = (reported: ShellLayoutScope): ShellLayout => chatPanes.withPaneLayout(shown, chatPanes.paneFor(this.paneLayouts, reported) ?? chatPanes.paneLayoutOf(shown));
+    const paneLayouts = scope ? chatPanes.recordPane(this.paneLayouts, scope, chatPanes.paneLayoutOf(change(chatLayout(scope)))) : this.paneLayouts;
+    const layout = chatPanes.withPaneLayout(change(shown), chatPanes.paneLayoutOf(shown));
+    const same = JSON.stringify(shown) === JSON.stringify(layout);
+    if (same && paneLayouts === this.paneLayouts) return;
+    if (!same) this.sidebarLayout = layout;
+    this.paneLayouts = paneLayouts;
+    this.persist();
   }
 
-  // Restore default layout: the window placement, sidebar and grid back to their defaults; the open editors, the terminals,
-  // each project's Search query and its expanded Repositories rows stay.
-  reset(): void {
+  /** The chat's own pane layout, else its project's last-used one, else undefined. */
+  paneLayoutFor(scope: ShellLayoutScope): chatPanes.PaneLayout | undefined {
+    return chatPanes.paneFor(this.paneLayouts, scope);
+  }
+
+  /** A new chat's first save gave it its stored id. */
+  renameChat(from: string, to: string): void {
+    this.setPaneLayouts(chatPanes.renameChat(this.paneLayouts, from, to));
+  }
+
+  /** The chat works in projectKey now. */
+  moveChat(chatId: string, projectKey: string): void {
+    this.setPaneLayouts(chatPanes.moveChat(this.paneLayouts, chatId, projectKey));
+  }
+
+  /** The chat was deleted, or a new one closed for good. */
+  forgetChat(chatId: string): void {
+    this.setPaneLayouts(chatPanes.forgetChat(this.paneLayouts, chatId));
+  }
+
+  /** Forget Host: the host's projects' view state and pane layouts go; its repositories' Graph choices go with the project list's change. */
+  forgetHost(authority: string): void {
+    this.forgetProjectsExcept((projectKey) => authorityKeyOfProject(projectKey) !== authority, () => true);
+  }
+
+  private setPaneLayouts(paneLayouts: chatPanes.PaneLayouts): void {
+    if (this.sealed || paneLayouts === this.paneLayouts) return;
+    this.paneLayouts = paneLayouts;
+    this.persist();
+  }
+
+  // The store's own change of the view state: every key whose content it changes or drops gets a new revision.
+  private changeViews(views: ViewStates): void {
+    for (const kind of VIEW_STATE_KINDS) {
+      const before: Readonly<Record<string, unknown>> = this.viewStates[kind];
+      const after: Readonly<Record<string, unknown>> = views[kind];
+      for (const [key, entry] of Object.entries(before)) {
+        if (!Object.hasOwn(after, key) || JSON.stringify(after[key]) !== JSON.stringify(entry)) this.revisions[kind].set(key, this.revision(kind, key) + 1);
+      }
+    }
+    this.viewStates = views;
+  }
+
+  // Clear Search History: every project's inputs forget what they held, as VS Code's clears the workspace's. The shown
+  // project's key gets a new revision whatever the store held, since its view may hold history it has not saved yet.
+  clearSearchHistory(shownProjectKey?: string): void {
+    if (this.sealed) return;
+    const shownRevision = shownProjectKey === undefined ? undefined : this.revision('search', shownProjectKey);
+    const search = Object.fromEntries(Object.entries(this.viewStates.search).map(([key, state]) => [key, { ...state, history: EMPTY_SEARCH_HISTORY }]));
+    const changed = JSON.stringify(search) !== JSON.stringify(this.viewStates.search);
+    if (changed) this.changeViews({ ...this.viewStates, search });
+    if (shownProjectKey !== undefined && this.revision('search', shownProjectKey) === shownRevision) this.revisions.search.set(shownProjectKey, this.revision('search', shownProjectKey) + 1);
+    if (changed) this.persist();
+  }
+
+  // Restore default layout (docs/invariants.md "Each chat keeps its own pane layout").
+  reset(scope?: ShellLayoutScope): void {
     if (this.sealed) return;
     this.placement = undefined;
-    this.sidebarLayout = { ...DEFAULT_SHELL_LAYOUT, search: this.sidebarLayout.search, repositories: this.sidebarLayout.repositories, graph: this.sidebarLayout.graph };
+    this.sidebarLayout = DEFAULT_SHELL_LAYOUT;
+    this.changeViews({ ...this.viewStates, folded: {} });
+    if (scope) this.paneLayouts = chatPanes.recordPane(this.paneLayouts, scope, chatPanes.paneLayoutOf(this.sidebarLayout));
     this.persist();
   }
 
-  // A launch with damocles.desktop.restoreLayout off: the default layout, no saved editors, terminals, Search queries or
-  // selected repositories.
+  // A launch with damocles.desktop.restoreLayout off: the default layout, no saved editors, terminals, view state, selected
+  // repositories or pane layouts.
   clear(): void {
     if (this.sealed) return;
     this.editorLayout = EMPTY_EDITOR;
     this.terminalLayout = DEFAULT_PERSISTED_TERMINALS;
     this.placement = undefined;
     this.sidebarLayout = DEFAULT_SHELL_LAYOUT;
+    this.changeViews(EMPTY_VIEW_STATES);
     this.scmSelectedLayout = {};
+    this.paneLayouts = {};
     this.persist();
   }
 
@@ -1211,17 +1489,30 @@ export class WindowLayoutStore {
   }
 
   private persist(): void {
+    if (this.queuedWrite) return;
+    const write = writeJsonConfig(this.filePath, () => {
+      this.queuedWrite = undefined;
+      return `${JSON.stringify(this.snapshot(), null, 2)}\n`;
+    });
+    this.queuedWrite = write;
+    void write.catch((err: unknown) => {
+      this.log(`[layout] failed to write ${this.filePath}: ${err instanceof Error ? err.message : String(err)}`);
+    }).finally(() => {
+      // a write that failed before it built its text
+      if (this.queuedWrite === write) this.queuedWrite = undefined;
+    });
+  }
+
+  private snapshot(): Record<string, unknown> {
     const placement = this.placement;
-    const snapshot = {
+    return {
       version: SCHEMA_VERSION,
       ...(placement ? { window: { ...placement.bounds, maximized: placement.maximized, fullScreen: placement.fullScreen } } : {}),
-      sidebar: sidebarWithSections(this.sidebarLayout),
+      sidebar: sidebarWithSections(this.sidebarLayout, this.viewStates),
       editor: this.editorLayout,
       terminals: this.terminalLayout,
       scmSelected: this.scmSelectedLayout,
+      paneLayouts: this.paneLayouts,
     };
-    void writeJsonConfig(this.filePath, () => `${JSON.stringify(snapshot, null, 2)}\n`).catch((err: unknown) => {
-      this.log(`[layout] failed to write ${this.filePath}: ${err instanceof Error ? err.message : String(err)}`);
-    });
   }
 }

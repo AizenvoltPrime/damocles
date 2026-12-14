@@ -121,6 +121,23 @@
   --d-thinking-label: var(--d-muted);
   --d-thinking-time: var(--d-faint);
   --d-thinking-text: var(--d-muted);
+  /* A job log's 16 terminal colors, in --d-ansi-0..15 order (ciColor in components/forge/ci-look.ts). */
+  --d-ansi-0: var(--vscode-terminal-ansiBlack);
+  --d-ansi-1: var(--vscode-terminal-ansiRed);
+  --d-ansi-2: var(--vscode-terminal-ansiGreen);
+  --d-ansi-3: var(--vscode-terminal-ansiYellow);
+  --d-ansi-4: var(--vscode-terminal-ansiBlue);
+  --d-ansi-5: var(--vscode-terminal-ansiMagenta);
+  --d-ansi-6: var(--vscode-terminal-ansiCyan);
+  --d-ansi-7: var(--vscode-terminal-ansiWhite);
+  --d-ansi-8: var(--vscode-terminal-ansiBrightBlack);
+  --d-ansi-9: var(--vscode-terminal-ansiBrightRed);
+  --d-ansi-10: var(--vscode-terminal-ansiBrightGreen);
+  --d-ansi-11: var(--vscode-terminal-ansiBrightYellow);
+  --d-ansi-12: var(--vscode-terminal-ansiBrightBlue);
+  --d-ansi-13: var(--vscode-terminal-ansiBrightMagenta);
+  --d-ansi-14: var(--vscode-terminal-ansiBrightCyan);
+  --d-ansi-15: var(--vscode-terminal-ansiBrightWhite);
   /* A near-black taken from the background, so a light theme gets a softer shadow and scrim than a dark one. */
   --d-shadow: 0 12px 32px color-mix(in srgb, color-mix(in srgb, var(--d-bg) 30%, black) 40%, transparent);
   --d-scrim: color-mix(in srgb, color-mix(in srgb, var(--d-bg) 30%, black) 55%, transparent);

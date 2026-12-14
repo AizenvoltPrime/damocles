@@ -242,6 +242,8 @@ export class ArtifactTabs {
   private readonly chats = new Map<ArtifactChat, ChatTabs>();
   private readonly tokens = new Map<string, ArtifactTab>();
   private selected: ArtifactChat | undefined;
+  // the selected chat's saved layout decided whether the editor pane shows (chatSelected)
+  private layoutDecided = false;
   private frame: ViewFrame | undefined;
   private shownCount = 0;
   private frameIds = 0;
@@ -384,7 +386,7 @@ export class ArtifactTabs {
     this.persist(chat);
     if (chat === this.selected) {
       this.deps.editor.browserTabsChanged();
-      this.deps.editor.activateBrowserTab(tab.id);
+      this.deps.editor.activateBrowserTab(tab.id, { showPane: true });
     }
     this.layout();
   }
@@ -778,7 +780,7 @@ export class ArtifactTabs {
     this.dropTab(tab);
     this.persist(tab.chat);
     this.deps.editor.browserTabsChanged();
-    if (wasActive && entry.active) this.deps.editor.activateBrowserTab(entry.active.id);
+    if (wasActive && entry.active) this.deps.editor.activateBrowserTab(entry.active.id, { showPane: true });
     else if (wasActive) this.deps.editor.leaveBrowserTab();
     this.layout();
   }
@@ -815,9 +817,11 @@ export class ArtifactTabs {
 
   /**
    * The swap, as browser tabs do it: the chat left keeps whether an artifact tab was active, the one selected shows its tab
-   * again. `swapPages` runs the other page tabs' own swap once this selection moved.
+   * again. `swapPages` runs the other page tabs' own swap once this selection moved. layoutDecided: the chat's saved layout
+   * decided whether the editor pane shows, so activating its tab leaves the pane as it is.
    */
-  chatSelected(chat: ArtifactChat | undefined, swapPages: () => void = () => undefined): void {
+  chatSelected(chat: ArtifactChat | undefined, swapPages: () => void = () => undefined, { layoutDecided }: { readonly layoutDecided: boolean } = { layoutDecided: false }): void {
+    this.layoutDecided = layoutDecided;
     const previous = this.selected;
     if (previous === chat) {
       swapPages();
@@ -831,7 +835,7 @@ export class ArtifactTabs {
     swapPages();
     const entry = chat ? this.chats.get(chat) : undefined;
     this.deps.editor.browserTabsChanged();
-    if (entry?.shown && entry.active) this.deps.editor.activateBrowserTab(entry.active.id);
+    if (entry?.shown && entry.active) this.deps.editor.activateBrowserTab(entry.active.id, { showPane: !layoutDecided });
     else if (leftShowing && this.deps.editor.activeTabId() === active) this.deps.editor.leaveBrowserTab();
     this.layout();
   }
@@ -862,7 +866,7 @@ export class ArtifactTabs {
     const entry = this.chats.get(chat)!;
     entry.active = entry.tabs.find((tab) => tab.artifactId === kept.active) ?? entry.active;
     entry.shown ||= kept.shown;
-    if (chat === this.selected && entry.shown && entry.active) this.deps.editor.activateBrowserTab(entry.active.id);
+    if (chat === this.selected && entry.shown && entry.active) this.deps.editor.activateBrowserTab(entry.active.id, { showPane: !this.layoutDecided });
     this.layout();
   }
 

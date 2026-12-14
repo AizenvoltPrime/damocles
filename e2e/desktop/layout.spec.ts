@@ -1,17 +1,22 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
-import { expect, test } from './support/fixtures';
+import { activeChat, chatIdOf, expect, nextChat, selectChatPage, test } from './support/fixtures';
 import { overlayPage, selectedProjectKey, shellPage, shellState, viewBounds } from './support/shell';
 import { chooseMenuItem, menuItem, overlayMenu, readyOverlay } from './support/overlay';
 import { closeSettingsModal, openSettingsModal, setContentSize, settingsRow } from './support/settings';
 import { hostMessage, openProjectChat, settled } from './support/screenshots';
-import { activeTabTopRow, openInEditor, toggleTerminal } from './support/editor';
+import { activeTabTopRow, editorState, openInEditor, toggleTerminal } from './support/editor';
 import { initRepo } from './support/git';
 import { openScmProject, scmSection } from './support/scm';
-import { sectionAction } from './support/shell-ui';
+import { projectRow, readyShell, sectionAction } from './support/shell-ui';
+import { seedStubModel, writeUserSettings, type HermeticHome } from './support/hermetic';
+import { startOpenAIStub } from './support/openai-stub';
+import { activePageTab, chromeEnv, openPage, startSite, systemChrome, viewOf, windowViews } from './support/browser';
+import { writeTheme } from './support/themes';
+import { answerDialogs, answerOpenDialog, chatInput, clickMenu, sendAndAwaitEcho, TRUST_PROMPT } from './support/ui';
 import { dockLayout, dockSash, foldTools, moreTools, openTool, paneHeading, paneSash, shownTabs, splitBelowButton, splitTool, tabMenu, toolPane, toolTab, toolTabs, unfoldTools, unsplitButton } from './support/dock';
-import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, MAX_PANE_SIZE, MIN_PANE_SIZE, TOOL_IDS, type GridPane, type GridSlot, type ToolId } from '../../src/desktop/preload/shell-channels';
+import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, MAX_PANE_SIZE, MIN_PANE_SIZE, TOOL_IDS, type GridPane, type GridSlot, type ShellGridLayout, type ToolId } from '../../src/desktop/preload/shell-channels';
 
 async function slots(app: ElectronApplication): Promise<Record<GridSlot, GridPane>> {
   return { ...(await shellState(app)).layout.grid.slots };
@@ -622,4 +627,304 @@ test('keyboard focus on the New split button shows a whole focus ring on New and
   await shell.keyboard.press('Shift+Tab');
   await expect(shell.getByTestId('new-chat')).toBeFocused();
   expect(await ringShown('new-chat')).toBe(true);
+});
+
+// A chat's own pane layout as window-layout.json keeps it, under its project beside the project's last-used one.
+interface SavedPane {
+  readonly sidebarVisible: boolean;
+  readonly sidebarWidth: number;
+  readonly grid: { readonly visible: ShellGridLayout['visible']; readonly sideWidth: number; readonly bottomHeight: number; readonly maximized: GridPane | null };
+}
+type SavedPanes = Record<string, { readonly last?: SavedPane; readonly chats: Record<string, SavedPane> }>;
+
+function savedPanes(home: HermeticHome): SavedPanes {
+  const file = path.join(home.userData, 'window-layout.json');
+  if (!fs.existsSync(file)) return {};
+  return (JSON.parse(fs.readFileSync(file, 'utf8')) as { paneLayouts?: SavedPanes }).paneLayouts ?? {};
+}
+
+// The per-chat parts of the layout the window shows.
+async function shownPane(app: ElectronApplication): Promise<SavedPane> {
+  const { sidebarVisible, sidebarWidth, grid } = (await shellState(app)).layout;
+  return { sidebarVisible, sidebarWidth, grid: { visible: grid.visible, sideWidth: grid.sideWidth, bottomHeight: grid.bottomHeight, maximized: grid.maximized } };
+}
+
+const ownPane = (pane: SavedPane | undefined): SavedPane | undefined => pane && { sidebarVisible: pane.sidebarVisible, sidebarWidth: pane.sidebarWidth, grid: pane.grid };
+
+/** The selected chat once it is stored: a new chat of the project gets one prompt, so it is kept when another is selected. */
+async function storedChat(app: ElectronApplication, projectKey: string, prompt: string): Promise<string> {
+  const shell = await readyShell(app);
+  const before = (await shellState(app)).selected.chatId;
+  if (!before?.startsWith('new:')) {
+    await shell.evaluate((key) => window.damoclesShell!.newChat(key), projectKey);
+    await expect.poll(async () => {
+      const id = (await shellState(app)).selected.chatId;
+      return id !== before && id?.startsWith('new:');
+    }).toBe(true);
+  }
+  const page = await activeChat(app);
+  await expect(chatInput(page)).toBeVisible();
+  await sendAndAwaitEcho(page, prompt);
+  await expect.poll(async () => (await shellState(app)).selected.chatId?.startsWith('new:')).toBe(false);
+  return (await shellState(app)).selected.chatId!;
+}
+
+async function selectChat(app: ElectronApplication, chatId: string): Promise<void> {
+  const shell = await readyShell(app);
+  expect(await shell.evaluate((id) => window.damoclesShell!.selectChat(id), chatId)).toEqual({ ok: true });
+  await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(chatId);
+}
+
+/** Records the size transitions the sidebar and the grid start from now on; the returned read takes them, as `testid:property`. */
+async function recordSizeTransitions(shell: Page): Promise<() => Promise<string[]>> {
+  await shell.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __e2eSizeTransitions: string[] }).__e2eSizeTransitions = seen;
+    window.addEventListener('transitionrun', (event) => {
+      if (/^(grid-template-|margin-left)/.test(event.propertyName)) seen.push(`${(event.target as HTMLElement).dataset.testid}:${event.propertyName}`);
+    }, true);
+  });
+  return async () => {
+    await settled(shell);
+    return shell.evaluate(() => (window as unknown as { __e2eSizeTransitions: string[] }).__e2eSizeTransitions.splice(0));
+  };
+}
+
+test('each chat keeps its own pane layout: a switch restores it at once with no transition, a new chat takes its project\'s last-used one, and a restart restores each', async ({ home, launch }) => {
+  test.setTimeout(300_000);
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    let desktop = await launch();
+    await openProjectChat(desktop.app, home.project);
+    let app = desktop.app;
+    const alpha = await selectedProjectKey(app);
+    let shell = await shellPage(app);
+    await setContentSize(app, 1400, 900);
+    await settled(shell);
+
+    // chat A: the terminal open and the editor wider
+    const a = await storedChat(app, alpha, 'chat a');
+    await toggleTerminal(app);
+    await expect(shell.getByTestId('sash-bottom')).toBeVisible();
+    await settled(shell);
+    await dragSash(shell, 'sash-side', -150, 0);
+    await expect.poll(async () => (await shellState(app)).layout.grid.sideWidth).toBeGreaterThan(DEFAULT_GRID_LAYOUT.sideWidth);
+    const paneA = await shownPane(app);
+    await expect.poll(() => ownPane(savedPanes(home)[alpha]?.chats[a])).toEqual(paneA);
+
+    // chat B starts from A's, the project's last-used, then hides the terminal and the sidebar and narrows the editor
+    const b = await storedChat(app, alpha, 'chat b');
+    expect(await shownPane(app)).toEqual(paneA);
+    await toggleTerminal(app);
+    await expect(shell.getByTestId('sash-bottom')).toBeHidden();
+    await dragSash(shell, 'sash-side', 120, 0);
+    await clickMenu(app, 'damocles.toggleSidebar');
+    await expect(shell.getByTestId('sidebar')).toHaveAttribute('inert', '');
+    await settled(shell);
+    const paneB = await shownPane(app);
+    expect(paneB).toMatchObject({ sidebarVisible: false, grid: { visible: { editor: true, terminal: false } } });
+    expect(paneB.grid.sideWidth).toBeLessThan(paneA.grid.sideWidth);
+    await expect.poll(() => ownPane(savedPanes(home)[alpha]?.chats[b])).toEqual(paneB);
+
+    const transitions = await recordSizeTransitions(shell);
+    await selectChat(app, a);
+    await expect.poll(() => shownPane(app)).toEqual(paneA);
+    await expect(shell.getByTestId('sidebar')).not.toHaveAttribute('inert');
+    await expect(shell.getByTestId('sash-bottom')).toBeVisible();
+    expect(await transitions()).toEqual([]);
+    await selectChat(app, b);
+    await expect.poll(() => shownPane(app)).toEqual(paneB);
+    await expect(shell.getByTestId('sash-bottom')).toBeHidden();
+    expect(await transitions()).toEqual([]);
+    // a change inside a chat still glides
+    await toggleTerminal(app);
+    expect(await transitions()).toContain('layout-grid:grid-template-rows');
+    await toggleTerminal(app);
+    await expect.poll(() => ownPane(savedPanes(home)[alpha]?.chats[b])).toEqual(paneB);
+    await transitions();
+
+    // a new chat of alpha shown from another project's chat takes alpha's last-used layout, chat B's
+    const beta = path.join(home.root, 'beta');
+    fs.mkdirSync(beta, { recursive: true });
+    await openProjectChat(app, beta);
+    const betaKey = await selectedProjectKey(app);
+    expect(await shownPane(app)).toEqual(paneB);
+    await clickMenu(app, 'damocles.toggleSidebar');
+    await toggleTerminal(app);
+    await expect.poll(() => savedPanes(home)[betaKey]?.last?.grid.visible.terminal).toBe(true);
+    await expect.poll(async () => (await shownPane(app)).sidebarVisible).toBe(true);
+    await transitions();
+    await shell.evaluate((key) => window.damoclesShell!.newChat(key), alpha);
+    await expect.poll(async () => (await shellState(app)).selected).toEqual({ projectKey: alpha, chatId: expect.stringMatching(/^new:/) });
+    await expect.poll(() => shownPane(app)).toEqual(paneB);
+    expect(await transitions()).toEqual([]);
+
+    await test.step('a restart restores each chat', async () => {
+      await desktop.close();
+      desktop = await launch();
+      app = desktop.app;
+      shell = await readyShell(app);
+      await selectChat(app, a);
+      await expect.poll(() => shownPane(app)).toEqual(paneA);
+      await selectChat(app, b);
+      await expect.poll(() => shownPane(app)).toEqual(paneB);
+    });
+  } finally {
+    await stub.close();
+  }
+});
+
+test('a saved layout decides the editor pane on a switch: a chat left with it hidden and a page tab active comes back hidden, one left with it open and no tabs comes back open', async ({ home, launch }) => {
+  test.skip(systemChrome() === undefined, 'No system-wide Chrome or Edge is installed on this runner, and the browser feature launches the installed browser by channel.');
+  test.setTimeout(300_000);
+  const stub = await startOpenAIStub();
+  const site = await startSite((pathname) => `Page ${pathname.slice(1)}`);
+  try {
+    seedStubModel(home, stub.baseUrl);
+    writeUserSettings(home, { 'damocles.browser.enabled': true });
+    const { app } = await launch({ env: chromeEnv() });
+    const chatC = await openProjectChat(app, home.project);
+    const key = await selectedProjectKey(app);
+    const shell = await shellPage(app);
+    const editorShown = async (): Promise<boolean> => (await shellState(app)).layout.grid.visible.editor;
+
+    // chat C: stored, its editor open with no tabs, which a hide and a show save as its own layout
+    const c = await storedChat(app, key, 'chat c');
+    await clickMenu(app, 'damocles.toggleEditor');
+    await expect.poll(editorShown).toBe(false);
+    await clickMenu(app, 'damocles.toggleEditor');
+    await expect.poll(() => savedPanes(home)[key]?.chats[c]?.grid.visible.editor).toBe(true);
+    expect((await editorState(app)).tabs).toEqual([]);
+
+    // chat B: a page tab, active, then the editor hidden
+    const opened = nextChat(app, [chatC]);
+    await shell.evaluate((projectKey) => window.damoclesShell!.newChat(projectKey), key);
+    const chatB = await opened;
+    await expect(chatInput(chatB)).toBeVisible();
+    await openPage(app, chatB, `${site.url}/b`);
+    const page = (await activePageTab(app))!;
+    await clickMenu(app, 'damocles.toggleEditor');
+    await expect.poll(editorShown).toBe(false);
+    const b = await chatIdOf(app, chatB);
+    await expect.poll(() => savedPanes(home)[key]?.chats[b]?.grid.visible.editor).toBe(false);
+
+    // C's tab list goes from B's page to none, which hides no pane its layout shows
+    await selectChatPage(app, chatC);
+    await expect.poll(async () => (await editorState(app)).tabs.length).toBe(0);
+    await expect(shell.getByTestId('editor-empty')).toBeVisible();
+    await settled(shell);
+    expect(await editorShown()).toBe(true);
+
+    // B's page tab is active again, and its layout keeps the pane hidden
+    await selectChatPage(app, chatB);
+    await expect.poll(async () => (await activePageTab(app))?.id).toBe(page.id);
+    await settled(shell);
+    expect(await editorShown()).toBe(false);
+    await expect(shell.getByTestId('grid-pane-editor')).toBeHidden();
+    expect(viewOf(await windowViews(app), `/panel/${page.id}/`)?.visible).toBe(false);
+  } finally {
+    await site.close();
+    await stub.close();
+  }
+});
+
+test('a theme\'s arrangement and Restore default layout change only the current chat and its project\'s last-used layout', async ({ home, launch }) => {
+  test.setTimeout(300_000);
+  const theme = 'a1b2c3d4-0000-4000-8000-000000000031';
+  const colors = { background: '#1a1033', panel: '#22163f', text: '#f0e8ff', accent: '#ff7ad9', success: '#5be3a0', warning: '#ffc857', danger: '#ff6b6b', info: '#8fb8ff' };
+  const arrangement = { grid: { slots: DEFAULT_GRID_LAYOUT.slots, visible: { editor: true, terminal: true }, sideWidth: 380, bottomHeight: 180 }, sidebarWidth: 360 };
+  writeTheme(home, theme, { schemaVersion: 1, id: theme, name: 'Arranged', looks: { dark: { colors } }, layout: arrangement });
+  writeUserSettings(home, { 'damocles.desktop.theme': 'dark' });
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    const { app } = await launch();
+    await openProjectChat(app, home.project);
+    const key = await selectedProjectKey(app);
+    const shell = await shellPage(app);
+
+    // chat A with its editor hidden; chat B starts from it
+    const a = await storedChat(app, key, 'chat a');
+    await clickMenu(app, 'damocles.toggleEditor');
+    await expect.poll(() => savedPanes(home)[key]?.chats[a]?.grid.visible.editor).toBe(false);
+    const paneA = await shownPane(app);
+    const b = await storedChat(app, key, 'chat b');
+
+    const settings = await openSettingsModal(app, 'appearance');
+    await settings.getByRole('radio', { name: 'Arranged, dark', exact: true }).click();
+    await expect.poll(async () => (await shownPane(app)).grid.sideWidth).toBe(380);
+    await closeSettingsModal(settings);
+    const arranged = await shownPane(app);
+    expect(arranged).toEqual({ sidebarVisible: true, sidebarWidth: 360, grid: { visible: arrangement.grid.visible, sideWidth: 380, bottomHeight: 180, maximized: null } });
+    await expect.poll(() => ownPane(savedPanes(home)[key]?.chats[b])).toEqual(arranged);
+    expect(ownPane(savedPanes(home)[key]?.last)).toEqual(arranged);
+    expect(ownPane(savedPanes(home)[key]?.chats[a])).toEqual(paneA);
+    await selectChat(app, a);
+    await expect.poll(() => shownPane(app)).toEqual(paneA);
+
+    const restore = await openSettingsModal(app, 'appearance');
+    await settingsRow(restore, 'restore-default-layout').getByRole('button').click();
+    await expect.poll(async () => (await shellState(app)).layout.grid).toEqual(DEFAULT_GRID_LAYOUT);
+    await closeSettingsModal(restore);
+    const restored = await shownPane(app);
+    await expect.poll(() => ownPane(savedPanes(home)[key]?.chats[a])).toEqual(restored);
+    expect(ownPane(savedPanes(home)[key]?.last)).toEqual(restored);
+    expect(ownPane(savedPanes(home)[key]?.chats[b])).toEqual(arranged);
+    await selectChat(app, b);
+    await expect.poll(() => shownPane(app)).toEqual(arranged);
+    await expect(shell.getByTestId('sash-bottom')).toBeVisible();
+  } finally {
+    await stub.close();
+  }
+});
+
+test('a deleted chat\'s pane layout leaves window-layout.json; a relocated project keeps its layouts under the new key, and Remove project drops them', async ({ home, launch }) => {
+  test.setTimeout(420_000);
+  const dir = path.join(home.root, 'acme');
+  fs.mkdirSync(dir, { recursive: true });
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    let desktop = await launch();
+    await openProjectChat(desktop.app, dir);
+    const key = await selectedProjectKey(desktop.app);
+    const kept = await storedChat(desktop.app, key, 'chat kept');
+    await toggleTerminal(desktop.app);
+    await expect.poll(() => savedPanes(home)[key]?.chats[kept]?.grid.visible.terminal).toBe(true);
+    const deleted = await storedChat(desktop.app, key, 'chat deleted');
+    await toggleTerminal(desktop.app);
+    await expect.poll(() => savedPanes(home)[key]?.chats[deleted]?.grid.visible.terminal).toBe(false);
+
+    const shell = await readyShell(desktop.app);
+    expect(await shell.evaluate((id) => window.damoclesShell!.deleteChat(id), deleted)).toEqual({ ok: true });
+    await expect.poll(() => Object.keys(savedPanes(home)[key]?.chats ?? {})).toEqual([kept]);
+    await desktop.close();
+
+    const moved = `${dir}-moved`;
+    fs.renameSync(dir, moved);
+    desktop = await launch();
+    const { app } = desktop;
+    await answerDialogs(app, { [TRUST_PROMPT]: 'Trust Folder', '\'s chats to ': 'Move Chats' });
+    const relaunched = await readyShell(app);
+    await expect.poll(async () => (await shellState(app)).projects.find((project) => project.key === key)?.presence, { timeout: 30_000 }).toBe('missing');
+    await answerOpenDialog(app, moved);
+    await projectRow(relaunched, key).click({ button: 'right' });
+    await chooseMenuItem(app, 'locate');
+    await expect.poll(async () => {
+      const project = (await shellState(app)).projects.find((candidate) => candidate.fsPath === moved);
+      return project !== undefined && project.presence === undefined && project.relocation === undefined;
+    }, { timeout: 120_000 }).toBe(true);
+    const movedKey = (await shellState(app)).projects.find((project) => project.fsPath === moved)!.key;
+    expect(movedKey).not.toBe(key);
+    await expect.poll(() => Object.keys(savedPanes(home)), { timeout: 30_000 }).not.toContain(key);
+    const relocated = savedPanes(home)[movedKey];
+    expect(Object.keys(relocated?.chats ?? {})).toEqual([kept]);
+    expect(relocated?.chats[kept]?.grid.visible.terminal).toBe(true);
+
+    expect(await relaunched.evaluate((projectKey) => window.damoclesShell!.removeProject(projectKey), movedKey)).toEqual({ ok: true, removed: true });
+    await expect.poll(() => Object.keys(savedPanes(home)), { timeout: 30_000 }).not.toContain(movedKey);
+  } finally {
+    await stub.close();
+  }
 });

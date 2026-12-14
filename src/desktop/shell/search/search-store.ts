@@ -345,8 +345,13 @@ export function createSearchStore(api: SearchApi, editor: SearchEditor, settings
     return { ...view.value, replaceText: view.value.replaceOpen ? replacement.value : '' };
   }
 
-  /** Main's saved state changed under the same project (Clear Search History empties every history). */
+  /**
+   * Main changed the project's histories (Clear Search History empties them); the entries a run or a replace scheduled
+   * before that are dropped with them.
+   */
   function syncHistories(saved: SearchViewState): void {
+    clearTimeout(historyTimer);
+    clearTimeout(replaceHistoryTimer);
     const now = view.value.history;
     if (JSON.stringify(now) === JSON.stringify(saved.history)) return;
     view.value = { ...view.value, history: saved.history };

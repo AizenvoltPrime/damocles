@@ -2,6 +2,7 @@ import type { ChatConnection, HeldMessageAction, HostRemoved } from './host-conn
 import type { HostColor } from './host-colors';
 import type { AppOutdated, HostUpdate } from './host-update';
 import type { HostActionResult } from './connect-failure';
+import type { ForgePageOpen, ForgePageTarget } from './forge/tool-details';
 
 /** A chat page's modal layers: whether one is open, and how many scrims show at the page's edge (none under an opaque cover). */
 export interface ModalLayers {
@@ -68,6 +69,10 @@ export interface DamoclesBridge {
   // answers whether the host allows YOLO now; rejects when main refused the ask (no click or key it observed in the shown
   // chat, a popup open) or the ask failed
   allowYolo(anchor: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): Promise<boolean>;
+  // a forge card row's click or key: main asks this computer's core for the page's address and opens it on the server; answers
+  // unknownServer when this computer holds no server with an account by that id; rejects when main refused it (no click or key
+  // it observed in the shown chat, a popup open, a malformed target) or the open failed
+  openForgePage(target: ForgePageTarget): Promise<ForgePageOpen>;
   // a remote chat's connection and the messages main holds for it while its host is away; undefined for a local chat
   getConnection(): ChatConnection | undefined;
   onConnection(listener: (connection: ChatConnection) => void): () => void;

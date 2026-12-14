@@ -13,7 +13,8 @@ import type { DamoclesOverlayApi, OverlayAnswer, OverlayRequest, PopupAnswer } f
 import type { ScmCommitFileChange, ScmHistoryRef } from '../../../preload/scm-channels';
 import FileIcon from '../../components/FileIcon.vue';
 import StatusLetter from '../../scm/StatusLetter.vue';
-import { ciLook, ciPipelineName, ciStateWord } from '../../forge/ci-view';
+import { ciLook, ciStateWord } from '@/components/forge/ci-look';
+import { ciPipelineName } from '../../forge/ci-view';
 import { LINK, mergedLabel } from '../../forge/history-view';
 import { answerOf } from '../popup-answer';
 import { flyoutFrame, placeFlyout } from '../placement';

@@ -75,6 +75,7 @@ beforeEach(() => {
       return () => undefined;
     },
     allowYolo: async () => false,
+    openForgePage: async () => 'opened' as const,
     queueAction: (action) => void queueActions.push(action),
     setModalLayers: () => undefined,
     pathsForFiles: () => [],

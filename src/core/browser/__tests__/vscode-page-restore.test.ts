@@ -23,6 +23,7 @@ function fakePage() {
       for (const handler of handlers.get('close') ?? []) handler();
     }),
     opener: async () => null,
+    isClosed: () => false,
     mainFrame: () => ({}),
     evaluate: async () => undefined,
   };

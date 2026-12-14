@@ -10,7 +10,8 @@ import type { DamoclesOverlayApi, OverlayAnswer, OverlayRequest } from '../../..
 import { answerOf } from '../popup-answer';
 import { placePanel } from '../placement';
 import { trapTab } from '../focus-trap';
-import { ciDuration, ciJobKeys, ciJobLook, ciJobStateWord, ciLook, ciOtherCommit, ciPipelineName, ciStageName, ciStateWord, jobsByStage } from '../../forge/ci-view';
+import { ciDuration, ciLook, ciStateWord } from '@/components/forge/ci-look';
+import { ciJobKeys, ciJobLook, ciJobStateWord, ciOtherCommit, ciPipelineName, ciStageName, jobsByStage } from '../../forge/ci-view';
 
 // The CI job list: the pipeline of the repository's CI chip, end-aligned under it, with its jobs by stage and their actions,
 // kept live by main's pushes while it is open. Custom markup: the reference's popover is no shadcn part.

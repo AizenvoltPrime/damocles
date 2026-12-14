@@ -749,6 +749,9 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   private persistScheduled = false;
   // the last state sent to the shell listed a tab; compared per publish, so a close an open replaces in the same tick keeps the pane
   private publishedTabs = false;
+  // the selected chat when the last state was sent, and the one selected now with whether its layout decided the pane
+  private publishedChat: string | undefined;
+  private selectedChat: { readonly chatPanelId: string | undefined; readonly layoutDecided: boolean } = { chatPanelId: undefined, layoutDecided: false };
   // a quit or window close the user agreed to; later asks pass through
   private released = false;
   private disposed = false;
@@ -811,9 +814,15 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     return this.activeId;
   }
 
-  activateBrowserTab(tabId: string): void {
+  activateBrowserTab(tabId: string, { showPane }: { readonly showPane: boolean }): void {
     this.setActive(tabId);
-    this.deps.showPane();
+    if (showPane) this.deps.showPane();
+  }
+
+  /** The selected chat changed; layoutDecided: its saved layout decided the pane, so the tab list it brings never hides it. */
+  chatSelected(chatPanelId: string | undefined, { layoutDecided }: { readonly layoutDecided: boolean }): void {
+    this.selectedChat = { chatPanelId, layoutDecided };
+    this.stateChanged(false);
   }
 
   leaveBrowserTab(): void {
@@ -3060,8 +3069,11 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
       if (this.syncOrder(keys)) this.persistScheduled = true;
       const state = this.stateOf(pageTabs, terminalTabs, keys);
       this.deps.sendState(state);
-      if (this.publishedTabs && state.tabs.length === 0) this.deps.hidePane();
+      // a switch whose layout decided the pane makes its list the new baseline
+      const decidedSwitch = this.selectedChat.layoutDecided && this.selectedChat.chatPanelId !== this.publishedChat;
+      if (this.publishedTabs && state.tabs.length === 0 && !decidedSwitch) this.deps.hidePane();
       this.publishedTabs = state.tabs.length > 0;
+      this.publishedChat = this.selectedChat.chatPanelId;
       if (!this.persistScheduled) return;
       this.persistScheduled = false;
       this.deps.persist(this.persisted());

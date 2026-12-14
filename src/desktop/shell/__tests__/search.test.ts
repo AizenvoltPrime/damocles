@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { SearchFileResult, SearchMatch, SearchQuery, SearchViewState, ShellDocumentContent, ShellEditorState, ShellEditorTab, ShellSearchSettings } from '../../preload/shell-channels';
 import type { PaletteCommand } from '../../preload/overlay-channels';
 import { createEditorStore, type BufferReplaceResult, type EditorStore, type ShellMonacoModule } from '../editor/editor-store';
-import { DEFAULT_SEARCH_VIEW, QUERY_HISTORY_DELAY_MS, createSearchStore, insertedText, type ResultRow } from '../search/search-store';
+import { DEFAULT_SEARCH_VIEW, QUERY_HISTORY_DELAY_MS, REPLACE_HISTORY_DELAY_MS, createSearchStore, insertedText, type ResultRow } from '../search/search-store';
 import { createInputHistory } from '../search/search-history';
 import { fileTypeGlob, mergeGlob } from '../search/search-globs';
 import { buildNodes, flattenRows, startsCollapsed, type TreeFile } from '../search/search-tree';
@@ -288,6 +288,21 @@ describe('search store', () => {
       expect(store.historyPrevious('query', '')).toBe('old');
       store.syncHistories({ ...VIEW, history: { query: [], replace: [], include: [], exclude: [] } });
       expect(store.historyPrevious('query', 'x')).toBe('x');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops the history entries a run or a replace scheduled before main cleared the histories (Clear Search History)', async () => {
+    vi.useFakeTimers();
+    try {
+      const { store } = searchSetup();
+      await store.run(false);
+      store.replacement.value = 'bar';
+      await Promise.resolve();
+      store.syncHistories({ ...VIEW, history: { query: [], replace: [], include: [], exclude: [] } });
+      vi.advanceTimersByTime(Math.max(QUERY_HISTORY_DELAY_MS, REPLACE_HISTORY_DELAY_MS));
+      expect(store.view.value.history).toEqual({ query: [], replace: [], include: [], exclude: [] });
     } finally {
       vi.useRealTimers();
     }

@@ -2,7 +2,11 @@
 import { computed, ref, type Component } from "vue";
 import { useI18n } from "vue-i18n";
 import type { ToolCall } from "@shared/types/session";
-import { TOOL_STRUCTURED_OUTPUT, TOOL_GENERATE_IMAGE, LIVE_OUTPUT_TOOLS, isMcpToolName, isShellTool } from "@shared/tool-names";
+import {
+  TOOL_STRUCTURED_OUTPUT, TOOL_GENERATE_IMAGE, LIVE_OUTPUT_TOOLS, FORGE_TOOLS, TOOL_FORGE_COMMENT, TOOL_FORGE_ISSUE, TOOL_FORGE_ISSUES,
+  TOOL_FORGE_JOB_ACTION, TOOL_FORGE_JOB_LOG, TOOL_FORGE_JOBS, TOOL_FORGE_MERGE_REQUEST, TOOL_FORGE_MERGE_REQUESTS,
+  TOOL_FORGE_OPEN_MERGE_REQUEST, TOOL_FORGE_PIPELINES, isMcpToolName, isShellTool,
+} from "@shared/tool-names";
 import { TEAM_TOOL_PRESENTATION } from "@shared/team-tool-labels";
 import { useDiffStore } from "@/stores/useDiffStore";
 import { useUIStore, type ExpandedToolSource } from "@/stores/useUIStore";
@@ -26,6 +30,7 @@ import LiveOutputPane from "./LiveOutputPane.vue";
 import ToolCancelControl from "./ToolCancelControl.vue";
 import DiffView from "./DiffView.vue";
 import StructuredResult from "./StructuredResult.vue";
+import { forgeToolIcon } from "./forge/forge-icon";
 
 const { t } = useI18n();
 const displayPath = useFolderRelativePath();
@@ -34,7 +39,7 @@ const permissionStore = usePermissionStore();
 const uiStore = useUIStore();
 const diffStore = useDiffStore();
 
-const EXPANDABLE_TOOLS = new Set(["Bash", "PowerShell", "Read", "Grep", "Glob", "Ls", "WebFetch", "WebSearch", "CodeSearch", "FeedRead", "YouTubeTranscript", "ToolSearch", "CronCreate", "CronDelete", "CronList", TOOL_GENERATE_IMAGE]);
+const EXPANDABLE_TOOLS = new Set(["Bash", "PowerShell", "Read", "Grep", "Glob", "Ls", "WebFetch", "WebSearch", "CodeSearch", "FeedRead", "YouTubeTranscript", "ToolSearch", "CronCreate", "CronDelete", "CronList", TOOL_GENERATE_IMAGE, ...FORGE_TOOLS]);
 
 /** Memory tool active-set names (source of truth: pi-session/tools/memory-tools.ts MEMORY_SPECS). They
  *  share no common prefix, so they are matched explicitly; browser/compass tools are matched by prefix. */
@@ -216,6 +221,9 @@ const toolIconComponent = computed((): Component => {
   if (toolGroup.value) {
     return GROUP_ICONS[toolGroup.value];
   }
+  if (FORGE_TOOLS.has(props.toolCall.name)) {
+    return forgeToolIcon(props.toolCall.name, input.value.action);
+  }
   return (
     ownEntry(TEAM_TOOL_ICONS, props.toolCall.name) ??
     ownEntry(BUILT_IN_TOOL_ICONS, props.toolCall.name) ??
@@ -257,7 +265,50 @@ function truncate(value: string, max = 50): string {
   return value.length > max ? value.slice(0, max) + "..." : value;
 }
 
+const FORGE_FILTERS = new Set(["open", "closed", "merged", "all"]);
+
+function forgeSummary(name: string, input: Record<string, unknown>): string {
+  const id = (key: string): string => (typeof input[key] === "number" ? String(input[key]) : "");
+  const numbered = (sigil: string, key: string): string => (id(key) === "" ? "" : `${sigil}${id(key)}`);
+  const filter = (): string => {
+    const state = input.state;
+    if (state === undefined) return t("forge.card.filter.open");
+    if (typeof state !== "string") return "";
+    return FORGE_FILTERS.has(state) ? t(`forge.card.filter.${state}`) : state;
+  };
+  switch (name) {
+    case TOOL_FORGE_MERGE_REQUEST:
+      return numbered("", "number");
+    case TOOL_FORGE_ISSUE:
+      return numbered("#", "number");
+    case TOOL_FORGE_COMMENT:
+      return numbered(input.on === "issue" ? "#" : "", "number");
+    case TOOL_FORGE_MERGE_REQUESTS:
+      return t("forge.card.summary.mergeRequests", { state: filter() });
+    case TOOL_FORGE_ISSUES:
+      return t("forge.card.summary.issues", { state: filter() });
+    case TOOL_FORGE_PIPELINES:
+      return typeof input.branch === "string" && input.branch !== ""
+        ? t("forge.card.summary.pipelinesOn", { branch: input.branch })
+        : t("forge.card.summary.pipelines");
+    case TOOL_FORGE_JOBS:
+      return t("forge.card.summary.pipeline", { id: id("pipeline") });
+    case TOOL_FORGE_JOB_LOG:
+      return typeof input.section === "string" && input.section !== ""
+        ? t("forge.card.summary.jobSection", { id: id("job"), section: input.section })
+        : t("forge.card.summary.job", { id: id("job") });
+    case TOOL_FORGE_JOB_ACTION:
+      return t(input.action === "cancel" ? "forge.card.summary.cancelJob" : input.action === "retry" ? "forge.card.summary.retryJob" : "forge.card.summary.job", { id: id("job") });
+    case TOOL_FORGE_OPEN_MERGE_REQUEST:
+      return typeof input.title === "string" ? truncate(input.title) : "";
+  }
+  return "";
+}
+
 function formatInput(input: Record<string, unknown>): string {
+  if (FORGE_TOOLS.has(props.toolCall.name)) {
+    return forgeSummary(props.toolCall.name, input);
+  }
   if ("file_path" in input) {
     return displayPath(input.file_path as string);
   }

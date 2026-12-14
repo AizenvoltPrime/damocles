@@ -31,6 +31,7 @@ function bridge(initial: Label | undefined, hostNames?: Record<string, { name: s
     getConnection: vi.fn(),
     onConnection: vi.fn(() => () => {}),
     allowYolo: vi.fn(async () => false),
+    openForgePage: vi.fn(async () => 'opened' as const),
     queueAction: vi.fn(),
     setModalLayers: vi.fn(),
     pathsForFiles: () => [],

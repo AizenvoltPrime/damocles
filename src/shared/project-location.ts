@@ -82,6 +82,14 @@ export function isInsideFolder(location: { readonly os: NodeJS.Platform }, folde
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${flavor.sep}`) && !flavor.isAbsolute(relative));
 }
 
+/** Where target is after its folder `from` moved to `to`, by the OS's path rules; undefined when from does not hold it. */
+export function movedWithFolder(location: { readonly os: NodeJS.Platform }, from: string, to: string, target: string): string | undefined {
+  if (!isInsideFolder(location, from, target)) return undefined;
+  const flavor = pathFor(location);
+  const relative = flavor.relative(from, target);
+  return relative === '' ? to : flavor.join(to, relative);
+}
+
 /**
  * The deepest root that holds target below it as written, by the OS's path rules and with no file system call, and target's
  * '/'-separated path in it; undefined when none does. A path a root holds is that root's to confine, wherever it is stored.

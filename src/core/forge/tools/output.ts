@@ -3,6 +3,7 @@ import { redactSecrets } from '../../browser/redaction';
 import { EMITTED_TAG_NAMES, tagNeutralizer } from '../../memory/injection/render';
 import { saveForgeOutputToTempFile, truncateMiddle } from '../../pi-session/mcp/content';
 import { knownSecrets } from '../known-secrets';
+import type { CiLogSpan } from '../../../shared/forge/ci-log';
 
 // Server text is hostile: cleaned, framed as data and bounded here, linear-time patterns only (docs/invariants.md "GitHub and GitLab accounts").
 
@@ -41,6 +42,44 @@ export function cleanLine(text: string, max = 300): string {
   const flat = cleanText(text).replace(/\s+/g, ' ').trim();
   const points = [...flat];
   return points.length <= max ? flat : `${points.slice(0, max - 1).join('')}…`;
+}
+
+/** One line of server text for a card's details: cleanLine, its tags then broken as frameOutput breaks the text's. */
+export function detailLine(text: string, max: number): string {
+  return neutralize(cleanLine(text, max));
+}
+
+/**
+ * A log row's styled spans for a card's details, cleaned as detailLine cleans a line but with its spacing kept: a tab reads as
+ * a space, hidden characters go, then the row's whole text is redacted and its tags broken, so neither a secret nor a tag can
+ * hide across spans; a row that redaction or tag breaking changes becomes one unstyled span. At most maxSpans spans (the rest takes the
+ * last one's style) and maxChars code points, cut with '…'.
+ */
+export function detailSpans(spans: readonly CiLogSpan[], maxChars: number, maxSpans: number): CiLogSpan[] {
+  let kept: CiLogSpan[] = spans.map((span) => ({ ...span, text: span.text.replace(/[\t\n]/g, ' ').replace(HIDDEN, '') }));
+  const joined = kept.map((span) => span.text).join('');
+  const redacted = redactText(joined);
+  if (redacted !== joined) kept = [{ text: redacted }];
+  if (kept.length > maxSpans) kept = [...kept.slice(0, maxSpans - 1), { ...kept[maxSpans - 1]!, text: kept.slice(maxSpans - 1).map((span) => span.text).join('') }];
+  if (kept.reduce((sum, span) => sum + [...span.text].length, 0) > maxChars) {
+    const bounded: CiLogSpan[] = [];
+    let left = maxChars - 1;
+    for (const span of kept) {
+      const points = [...span.text];
+      if (points.length <= left) {
+        bounded.push(span);
+        left -= points.length;
+        continue;
+      }
+      bounded.push({ ...span, text: `${points.slice(0, left).join('')}…` });
+      break;
+    }
+    kept = bounded;
+  }
+  const shown = kept.filter((span) => span.text !== '');
+  const plain = shown.map((span) => span.text).join('');
+  const broken = neutralize(plain);
+  return broken === plain ? shown : [{ text: broken }];
 }
 
 /** Server text of many lines, such as a description or a comment, cleaned first, then bounded by code point; newlines stay. */

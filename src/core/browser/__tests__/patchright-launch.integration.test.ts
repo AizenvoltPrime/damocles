@@ -236,6 +236,18 @@ const CHAT_RULES: Record<string, { type: string; text: string }> = {
   '/s12/popup': { type: 'text/html', text: '<!doctype html><html><head><title>real popup</title></head><body>popup</body></html>' },
   '/s12/data': { type: 'text/plain', text: 'real-data' },
   '/s12/sub': { type: 'text/plain', text: 'real-sub' },
+  // a sign-in flow: the opener opens a sized popup, which posts its result back and closes itself
+  '/signin-opener': {
+    type: 'text/html',
+    text: `<!doctype html><html><head><title>signin opener</title></head>
+<body><button id="open" onclick="window.open('/signin-popup', 'signin', 'width=480,height=600')">Sign in</button>
+<script>window.addEventListener('message', (e) => { document.title = 'got:' + e.data; });</script></body></html>`,
+  },
+  '/signin-popup': {
+    type: 'text/html',
+    text: `<!doctype html><html><head><title>signin popup</title></head>
+<body style="margin:0;background:#e00;height:100vh"><button id="done" onclick="window.opener.postMessage('signed-in', '*'); window.close()">done</button></body></html>`,
+  },
 };
 
 describe.runIf(RUN_IT)('Patchright launch smoke (env-gated)', () => {
@@ -1931,6 +1943,56 @@ describe.runIf(RUN_IT)('Patchright launch smoke (env-gated)', () => {
       expect([...pages.values()].map((entry) => entry.chat)).toEqual([b]);
       expect((service as unknown as { interceptManager: { rules: unknown[] } }).interceptManager.rules).toEqual([]);
       expect(await fetched(pageB, '/s12/data')).toBe('real-data');
+    } finally {
+      await service.dispose();
+      await fsp.rm(profile, { recursive: true, force: true }).catch(() => {});
+    }
+  }, 90_000);
+
+  it('a window.open popup belongs to its opener\'s chat, paints frames, posts to its opener and leaves when it closes', async () => {
+    const { BrowserService } = await import('../index');
+    const platform = createFakePlatform();
+    const profile = await fsp.mkdtemp(join(tmpdir(), 'damocles-it-signin-'));
+    const service = new BrowserService(platform, { profileDir: profile });
+    const chat = chatPanel(platform);
+    const scope = service.chatScope(chat);
+    type Entry = { readonly chat: unknown; lastFrame: { bytes: Buffer } | null; panel: unknown };
+    const pages = (service as unknown as { pages: Map<unknown, Entry> }).pages;
+    try {
+      await scope.open(`${baseUrl}/signin-opener`);
+      const opener = scope.getCurrentPage()!;
+      const popupOpened = opener.context().waitForEvent('page');
+      await opener.click('#open');
+      const popup = await popupOpened;
+      await popup.waitForLoadState('load');
+      await expect.poll(() => pages.get(popup)?.chat, { timeout: 10_000 }).toBe(chat);
+      expect(scope.listTabs().map((tab) => tab.url)).toContain(`${baseUrl}/signin-popup`);
+
+      // the popup's first document replaces its about:blank in the same Window, yet reports its title and console
+      await expect.poll(() => scope.listTabs().find((tab) => tab.url === `${baseUrl}/signin-popup`)?.title, { timeout: 10_000 }).toBe('signin popup');
+      type Collector = { consoleCollector: { getMessages(): Array<{ text: string }> } };
+      await popup.evaluate("console.log('popup-first-document-probe')", undefined, false);
+      await expect.poll(() => (pages.get(popup) as unknown as Collector).consoleCollector.getMessages().some((m) => m.text === 'popup-first-document-probe'), { timeout: 10_000 }).toBe(true);
+
+      // the popup's panel reports ready, which starts its screencast; its first frame is the page's red background
+      const entry = pages.get(popup)!;
+      (entry.panel as { panel: { fireMessage(message: unknown): void } }).panel.fireMessage({ type: 'ready' });
+      await expect.poll(() => entry.lastFrame !== null, { timeout: 15_000 }).toBe(true);
+      const pixel = await opener.evaluate(async (base64: string) => {
+        const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const context = canvas.getContext('2d')!;
+        context.drawImage(bitmap, 0, 0);
+        return [...context.getImageData(Math.floor(bitmap.width / 2), Math.floor(bitmap.height / 2), 1, 1).data.slice(0, 3)];
+      }, entry.lastFrame!.bytes.toString('base64'));
+      expect(pixel[0]).toBeGreaterThan(180);
+      expect(pixel[1]).toBeLessThan(80);
+      expect(pixel[2]).toBeLessThan(80);
+
+      await popup.click('#done');
+      await expect.poll(() => opener.title(), { timeout: 10_000 }).toBe('got:signed-in');
+      await expect.poll(() => pages.has(popup), { timeout: 10_000 }).toBe(false);
     } finally {
       await service.dispose();
       await fsp.rm(profile, { recursive: true, force: true }).catch(() => {});

@@ -2,13 +2,13 @@
 import { computed, inject, nextTick, provide, ref, shallowRef, toRaw, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useElementSize, useWindowSize } from '@vueuse/core';
-import { boundChatView, boundGraphChoices, boundRepositoryViewStates, MAX_SEARCH_VIEW_STATES, MIN_SECTION_SIZE, MIN_SIDEBAR_WIDTH, TOOL_IDS, type DamoclesShellApi, type FileRef, type GraphRefChoice, type SearchViewState, type ShellChatView, type ShellDockLayout, type ShellLayout, type ScmViewOptions, type ShellSidebarLayout, type ShellState, type ToolId } from '../../preload/shell-channels';
+import { MIN_SECTION_SIZE, MIN_SIDEBAR_WIDTH, TOOL_IDS, type DamoclesShellApi, type FileRef, type ShellChatGrouping, type ShellDockLayout, type ShellLayout, type ScmViewOptions, type ShellSidebarLayout, type ShellState, type ToolId } from '../../preload/shell-channels';
 import { CHAT_LIST_STORE } from '../chat-list-store';
 import { projectHost } from '../project-host';
 import { revealTool, setDockHeight, shownDock } from '../../preload/sidebar-dock';
 import { remPx } from '@/composables/useRemPx';
 import { useHostConnection } from '@/composables/useHostConnection';
-import { atRootScale, GRID_SASH_REM, paneBounds, SASH_KEY_STEP_REM, SECTION_HEADER_REM, SIDEBAR_CHROME_REM, storedMinimum } from '../layout';
+import { atRootScale, GRID_SASH_REM, layoutScope, paneBounds, SASH_KEY_STEP_REM, SECTION_HEADER_REM, SIDEBAR_CHROME_REM, storedMinimum } from '../layout';
 import ProjectRail from './ProjectRail.vue';
 import ProjectHeader from './ProjectHeader.vue';
 import SidebarNotices from './SidebarNotices.vue';
@@ -28,6 +28,7 @@ import GraphSection from '../graph/GraphSection.vue';
 import { ALWAYS_SHOW_SECTION_ACTIONS } from './sidebar-section';
 import { COLUMN_MIN_PX, gridAreas, gridMinWidth } from '../layout/layout-model';
 import { moveSash, sashRange, sidebarColumn, yieldTo, type SidebarPart, type SizedPart, type SplitItem } from '../layout/section-sizes';
+import { useInstantLayout } from '../layout/instant-layout';
 
 defineOptions({ name: 'ShellSidebar' });
 
@@ -49,18 +50,22 @@ const split = ref<HTMLElement | null>(null);
 const { width: windowWidth } = useWindowSize();
 const { height: splitHeight } = useElementSize(split);
 
-// The sidebar owns its width, tools dock, chat view and Search states: it edits them here and reports them, and main's
-// replace them only when main replaced the layout itself, so a state push carrying older ones never undoes a change.
+// The sidebar owns its width, tools dock, View & Sort and chat grouping: it edits them here and reports them, and main's
+// replace them only when main replaced the layout itself, so a state push carrying older ones never undoes a change. The
+// sections save their view state themselves, one key at a time (ShellState.viewState).
 // Shallow and raw: every change replaces the whole object, and the context bridge cannot clone a Vue proxy.
 const sidebarPart = (state: ShellLayout): ShellSidebarLayout => {
-  const { sidebarWidth, dock, search, scm, repositories, graph, chatView } = toRaw(state);
-  return { sidebarWidth, dock, search, scm, repositories, graph, chatView };
+  const { sidebarWidth, dock, scm, chatGrouping } = toRaw(state);
+  return { sidebarWidth, dock, scm, chatGrouping };
 };
 const layout = shallowRef<ShellSidebarLayout>(sidebarPart(props.state.layout));
+const instant = useInstantLayout(() => props.state);
+const dragging = ref<{ pointerId: number; startX: number; startWidth: number } | null>(null);
+// A layout main replaces ends a width sash drag, which then reports nothing.
 watch(() => props.state.layoutRevision, () => {
   layout.value = sidebarPart(props.state.layout);
+  dragging.value = null;
 });
-const dragging = ref<{ pointerId: number; startX: number; startWidth: number } | null>(null);
 
 const selectedProject = computed(() => props.state.projects.find((project) => project.key === props.state.selected.projectKey));
 // The selected project's host as its banner shows it: away once a drop outlasted the grace, or while it is not connected at all.
@@ -120,6 +125,9 @@ const dockSash = computed(() => {
 });
 // The parts when a sash drag started: the drag moves from them, so dragging back restores what it took.
 let dragBase: readonly SplitItem[] | undefined;
+// The layoutRevision that drag started under: once main replaces the layout the drag is over and reports nothing.
+let rowDragRevision: number | undefined;
+const rowDragEnded = (): boolean => rowDragRevision !== undefined && rowDragRevision !== props.state.layoutRevision;
 
 const wslNotice = computed(() => {
   const project = selectedProject.value;
@@ -141,7 +149,7 @@ const filesAway = computed(() => {
 // A folded dock keeps the size it had, so it unfolds at that size even after the sidebar got shorter.
 function report(): void {
   layout.value = { ...layout.value, sidebarWidth: width.value, dock: setDockHeight(layout.value.dock, sizes.value.dock) };
-  props.api.reportSidebarLayout(layout.value);
+  props.api.reportSidebarLayout(layout.value, layoutScope(props.state.selected));
 }
 
 function setDockSize(size: number): void {
@@ -167,55 +175,29 @@ function reveal(tool: ToolId): void {
 
 function startRowDrag(): void {
   dragBase = splitItems.value;
+  rowDragRevision = props.state.layoutRevision;
 }
 
 function endRowDrag(): void {
+  const ended = rowDragEnded();
   dragBase = undefined;
-  report();
+  rowDragRevision = undefined;
+  if (!ended) report();
 }
 
 // The dock sash's value is the dock's size, which grows as it moves up; it moves from where its drag started, so dragging
 // back restores what it took.
 function resizeDock(size: number): void {
+  if (rowDragEnded()) return;
   const items = dragBase ?? splitItems.value;
   const next = moveSash(items, 0, Math.round(items[1]!.size) - size);
   if (column.value.fixed.includes('dock')) setDockSize(next[1]!);
 }
 
-// The project's Search query and toggles; the most recently saved projects stay within MAX_SEARCH_VIEW_STATES.
-function saveSearchView(projectKey: string, state: SearchViewState): void {
-  const { [projectKey]: _previous, ...others } = layout.value.search;
-  const kept = Object.entries(others).slice(-(MAX_SEARCH_VIEW_STATES - 1));
-  layout.value = { ...layout.value, search: { ...Object.fromEntries(kept), [projectKey]: state } };
+// The chat list's grouping, one choice for every project.
+function saveChatGrouping(chatGrouping: ShellChatGrouping): void {
+  layout.value = { ...layout.value, chatGrouping };
   report();
-}
-
-// The Repositories rows the user expanded in a project (AD8), that project now the newest; main takes the report only within
-// the bounds boundRepositoryViewStates keeps.
-function saveRepositoryRows(projectKey: string, rows: readonly string[]): void {
-  const { [projectKey]: _previous, ...others } = layout.value.repositories;
-  layout.value = { ...layout.value, repositories: boundRepositoryViewStates({ ...others, [projectKey]: rows }) };
-  report();
-}
-
-// The Graph's ref choice for a repository (AD8), that repository now the newest; main takes the report only within the bounds
-// boundGraphChoices keeps.
-function saveGraphChoice(root: string, choice: GraphRefChoice): void {
-  const { [root]: _previous, ...others } = layout.value.graph;
-  layout.value = { ...layout.value, graph: boundGraphChoices({ ...others, [root]: choice }) };
-  report();
-}
-
-// The chat list's grouping, one choice for every project; main takes the report only within boundChatView's bounds.
-function saveChatView(view: ShellChatView): void {
-  layout.value = { ...layout.value, chatView: boundChatView(view) };
-  report();
-}
-
-// A project's folded chat groups, that project now the newest.
-function saveFoldedGroups(projectKey: string, folded: readonly string[]): void {
-  const { [projectKey]: _previous, ...others } = layout.value.chatView.folded;
-  saveChatView({ grouping: layout.value.chatView.grouping, folded: { ...others, [projectKey]: folded } });
 }
 
 // App.vue's, which the starred tabs share
@@ -299,6 +281,7 @@ defineExpose({
     :width="width"
     :visible="state.layout.sidebarVisible"
     :resizing="dragging !== null"
+    :instant="instant"
     @slide="emit('slide', $event)"
     @focusin="onFocusIn"
     @focusout="onFocusOut"
@@ -367,13 +350,12 @@ defineExpose({
           :new-chat-in-worktree-shortcut="state.shortcuts.newChatInWorktree"
           :tag-colors="state.tagColors"
           :tag-colors-full="state.tagColorsFull"
-          :grouping="layout.chatView.grouping"
-          :folded="state.selected.projectKey !== undefined ? layout.chatView.folded[state.selected.projectKey] ?? NO_KEYS : NO_KEYS"
+          :grouping="layout.chatGrouping"
+          :folded="state.viewState.folded"
           :worktree-order="selectedChatList?.worktreeOrder ?? NO_KEYS"
           :starred="state.starred"
           :style="{ flex: '1 1 0px', minHeight: `${minSection}px` }"
-          @grouping="saveChatView({ ...layout.chatView, grouping: $event })"
-          @folded="saveFoldedGroups"
+          @grouping="saveChatGrouping"
         />
         <ToolsDock
           :api="api"
@@ -403,6 +385,7 @@ defineExpose({
             :offline="selectedProject?.connection !== 'connected'"
             :transfers-unsupported-on="selectedProject?.transfersUnsupported ? selectedProject.authority.name : undefined"
             :presence="filesPresence"
+            :saved="state.viewState.files"
             @expand="reveal('files')"
           />
           <ScmSection
@@ -423,30 +406,27 @@ defineExpose({
             :api="api"
             :project-key="viewKey"
             :platform="state.platform"
-            :choices="layout.graph"
+            :saved="state.viewState.graph"
             :collapsed="toolCollapsed('graph')"
             :sidebar-shown="state.layout.sidebarVisible"
-            @choice="saveGraphChoice"
           />
           <RepositoriesSection
             :api="api"
             :project-key="viewKey"
             :platform="state.platform"
-            :expanded="selectedProject ? layout.repositories[selectedProject.key] : undefined"
+            :saved="state.viewState.repositories"
             :collapsed="toolCollapsed('repos')"
-            @expanded="selectedProject && saveRepositoryRows(selectedProject.key, $event)"
           />
           <SearchSection
             :api="api"
             :project-key="viewKey"
             :project-name="selectedProject?.name ?? t('projects.home')"
             :platform="state.platform"
-            :saved="selectedProject ? layout.search[selectedProject.key] : undefined"
+            :saved="state.viewState.search"
             :settings="state.search"
             :shortcuts="state.shortcuts"
             :collapsed="toolCollapsed('search')"
             @expand="reveal('search')"
-            @view-state="selectedProject && saveSearchView(selectedProject.key, $event)"
             @reveal-in-files="files?.reveal($event)"
           />
           <!-- A remote project's forwarded ports. -->

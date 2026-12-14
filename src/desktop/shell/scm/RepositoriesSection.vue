@@ -6,7 +6,7 @@ import { CopyMinus, History } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { remPx } from '@/composables/useRemPx';
 import type { ScmArtifactsResult, ScmRunRequest } from '../../preload/scm-channels';
-import type { DamoclesShellApi, ShellPlatform } from '../../preload/shell-channels';
+import { MAX_REPOSITORY_ROW_ID_LENGTH, type DamoclesShellApi, type ShellPlatform, type ShellViewState } from '../../preload/shell-channels';
 import ToolPane from '../components/ToolPane.vue';
 import { TOOLBAR_BUTTON } from '../components/sidebar-section';
 import ArtifactRow from './ArtifactRow.vue';
@@ -52,11 +52,10 @@ const props = defineProps<{
   api: DamoclesShellApi;
   projectKey: string | undefined;
   platform: ShellPlatform;
-  // the project's expanded row ids as the layout keeps them (AD8)
-  expanded: readonly string[] | undefined;
+  // ShellViewState.repositories: the selected project's expanded row ids (AD8)
+  saved: ShellViewState['repositories'];
   collapsed: boolean;
 }>();
-const emit = defineEmits<{ expanded: [rows: string[]] }>();
 const { t, locale } = useI18n();
 const store = inject(SCM_STORE)!;
 
@@ -101,7 +100,13 @@ const repos = computed<RepositoryEntry[]>((previous) => {
     : [];
   return previous && previous.length === next.length && next.every((entry, index) => sameEntry(entry, previous[index]!)) ? previous : next;
 });
-const expandedSet = computed<ReadonlySet<string>>(() => new Set(props.expanded ?? []));
+// The expanded rows the section shows and saves. Main's apply only when the project changes or main changed them (a new
+// revision), never on another state push, which may not carry the section's newest save yet.
+const expandedRows = shallowRef<readonly string[]>([]);
+watch([() => props.saved?.key, () => props.saved?.revision], () => {
+  expandedRows.value = props.saved?.rows ?? [];
+}, { immediate: true });
+const expandedSet = computed<ReadonlySet<string>>(() => new Set(expandedRows.value));
 
 // Each group's rows by repository, read through damocles:scm:artifacts when the group is first expanded (D58: one data source).
 const lists = shallowRef(new Map<string, GroupList>());
@@ -151,9 +156,12 @@ function setList(key: string, list: GroupList | undefined): void {
   triggerRef(lists);
 }
 
-function emitExpanded(next: readonly string[]): void {
+function saveExpanded(next: readonly string[]): void {
   const missing = new Set([...missingFolders.values()].flat());
-  emit('expanded', next.filter((key) => !missing.has(key)));
+  expandedRows.value = next.filter((key) => !missing.has(key));
+  const saved = props.saved;
+  // main refuses a save whole for one id past the bound
+  if (saved) props.api.saveViewState({ kind: 'repositories', key: saved.key, revision: saved.revision, rows: expandedRows.value.filter((id) => id.length <= MAX_REPOSITORY_ROW_ID_LENGTH) });
 }
 
 // A group's count rose or fell live: it bumps for a moment.
@@ -187,7 +195,7 @@ async function load(repoId: string, group: RepositoryGroup): Promise<void> {
   const next: GroupList = result.ok && result.artifacts.group === group ? { state: 'ready', artifacts: result.artifacts } : { state: 'failed' };
   const repo = repos.value.find((entry) => entry.repoId === repoId);
   if (next.state === 'ready' && repo && (next.artifacts.group === 'branches' || next.artifacts.group === 'tags')) {
-    missingFolders.set(key, missingFolderIds(props.expanded ?? [], repo, next.artifacts.group, next.artifacts.rows.map((ref) => ref.name)));
+    missingFolders.set(key, missingFolderIds(expandedRows.value, repo, next.artifacts.group, next.artifacts.rows.map((ref) => ref.name)));
   }
   if (previous?.state === 'ready') {
     awaitMotion('live');
@@ -229,14 +237,14 @@ watch(() => new Set((view.value?.repos ?? []).map((repo) => repo.repoId)), (open
 function setExpanded(row: RepositoryRow, expanded: boolean): void {
   if (!isExpandable(row) || row.expanded === expanded) return;
   awaitMotion(expanded ? 'reveal' : 'toggle');
-  const rest = (props.expanded ?? []).filter((key) => key !== row.key);
-  emitExpanded(expanded ? [...rest, row.key] : rest);
+  const rest = expandedRows.value.filter((key) => key !== row.key);
+  saveExpanded(expanded ? [...rest, row.key] : rest);
 }
 
 function collapseAll(): void {
-  if ((props.expanded ?? []).length === 0) return;
+  if (expandedRows.value.length === 0) return;
   awaitMotion('toggle');
-  emitExpanded([]);
+  saveExpanded([]);
 }
 
 // Motion: a row animates only for a change the user made or watched, never for one a scroll mounts or a project switch brings.
