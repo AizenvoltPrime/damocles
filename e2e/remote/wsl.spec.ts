@@ -37,8 +37,9 @@ const addDistro = (app: ElectronApplication, distro: string): Promise<string> =>
 
 const quote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 
-// The development Electron, which the layout below names Damocles.exe as an installed app's binary
-const ELECTRON = createRequire(import.meta.url)('electron') as string;
+// The development Electron, which the layout below names Damocles.exe as an installed app's binary. Resolved at a call, never
+// at load: the electron package downloads its binary on first require, and listing the suite loads this.
+const electronBinary = (): string => createRequire(import.meta.url)('electron') as string;
 
 /**
  * An installed app's layout around this checkout: Electron's files hard-linked beside Damocles.exe, resources/bin/damocles
@@ -48,11 +49,12 @@ function appInstallLayout(home: HermeticHome): { readonly script: string; readon
   fs.mkdirSync(path.join(home.root, 'install'));
   // the long form: a distro's /mnt/c names no 8.3 short name
   const root = fs.realpathSync.native(path.join(home.root, 'install'));
-  const electronDir = path.dirname(ELECTRON);
+  const electron = electronBinary();
+  const electronDir = path.dirname(electron);
   const link = (from: string, to: string): void => {
     for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
       const source = path.join(from, entry.name);
-      const target = path.join(to, entry.name === path.basename(ELECTRON) ? 'Damocles.exe' : entry.name);
+      const target = path.join(to, entry.name === path.basename(electron) ? 'Damocles.exe' : entry.name);
       if (entry.isDirectory()) {
         fs.mkdirSync(target, { recursive: true });
         link(source, target);

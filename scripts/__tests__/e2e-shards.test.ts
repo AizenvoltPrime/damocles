@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { desktopTarget, durationWarning, fileSeconds, fileWeights, mergeTimings, parseShard, planShards, SHARD_PLAN_SHARE, specFiles, testList, type Report } from '../e2e-shards.ts';
+import { desktopTarget, durationWarning, fileSeconds, fileWeights, listSuite, mergeTimings, parseShard, planShards, SHARD_PLAN_SHARE, specFiles, testList, type Report } from '../e2e-shards.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -97,13 +97,24 @@ describe('the desktop suite\'s shards', () => {
     try {
       const list = join(dir, 'tests.txt');
       writeFileSync(list, testList(['about.spec.ts']));
-      // with this set, the json reporter writes to that file instead of stdout
-      const { PLAYWRIGHT_JSON_OUTPUT_FILE: _, ...env } = process.env;
-      const listed = spawnSync(process.execPath, [join(ROOT, 'node_modules', '@playwright', 'test', 'cli.js'), 'test', '--config', 'playwright.desktop.config.ts', '--project=dev', '--list', '--reporter=json', `--test-list=${list}`], { cwd: ROOT, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-      expect(listed.status, listed.stderr).toBe(0);
-      const files = specFiles(JSON.parse(listed.stdout) as Report);
+      const files = specFiles(listSuite([`--test-list=${list}`]));
       expect(files.map((file) => file.file)).toEqual(['about.spec.ts']);
       expect(files[0]!.tests).toBeGreaterThan(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // the electron package downloads its binary on first require, printing to stdout, and a job that only plans has none
+  it('lists the whole suite without loading the electron package', { timeout: 120_000 }, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'damocles-shards-'));
+    try {
+      const marker = join(dir, 'electron-loaded');
+      const hook = join(dir, 'hook.cjs');
+      writeFileSync(hook, `process.on('exit', () => { if (Object.keys(require.cache).some((file) => /[\\\\/]node_modules[\\\\/]electron[\\\\/]index\\.js$/.test(file))) require('node:fs').writeFileSync(${JSON.stringify(marker)}, ''); });\n`);
+      const files = specFiles(listSuite([], { NODE_OPTIONS: `--require ${JSON.stringify(hook.replaceAll('\\', '/'))}` }));
+      expect(files.length).toBeGreaterThan(100);
+      expect(existsSync(marker)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

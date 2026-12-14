@@ -10,7 +10,8 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntryPoint } from './entry-point.ts';
@@ -146,18 +147,24 @@ export function durationWarning(report: RunReport): string | undefined {
   return `::warning title=Shard run time::Playwright ran ${minutes(ran)} min, past the ${minutes(limit)} min of globalTimeout this target's shard count is planned for; refresh the timings and add a shard (docs/release.md "Shard balance")`;
 }
 
-/** The suite's spec files as Playwright lists them, the files CI plans. */
-export function listedFiles(): SpecFile[] {
-  // with this set, the json reporter writes the listing to that file instead of stdout
-  const env = { ...process.env };
-  delete env['PLAYWRIGHT_JSON_OUTPUT_FILE'];
-  const cli = join(ROOT, 'node_modules', '@playwright', 'test', 'cli.js');
-  const listed = spawnSync(process.execPath, [cli, 'test', '--config', 'playwright.desktop.config.ts', `--project=${PROJECT}`, '--list', '--reporter=json'], {
-    cwd: ROOT, env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
-  });
-  if (listed.status !== 0) throw new Error(`Listing the suite failed (${listed.error?.message ?? `exit ${listed.status}`}): ${listed.stderr}`);
-  return specFiles(JSON.parse(listed.stdout) as Report);
+/** Playwright's listing of the dev project, read from the json reporter's own file: stdout also carries what loaded modules print. */
+export function listSuite(args: readonly string[] = [], env: Readonly<Record<string, string>> = {}): Report {
+  const dir = mkdtempSync(join(tmpdir(), 'damocles-list-'));
+  try {
+    const output = join(dir, 'list.json');
+    const cli = join(ROOT, 'node_modules', '@playwright', 'test', 'cli.js');
+    const listed = spawnSync(process.execPath, [cli, 'test', '--config', 'playwright.desktop.config.ts', `--project=${PROJECT}`, '--list', '--reporter=json', ...args], {
+      cwd: ROOT, env: { ...process.env, ...env, PLAYWRIGHT_JSON_OUTPUT_FILE: output }, encoding: 'utf8',
+    });
+    if (listed.status !== 0) throw new Error(`Listing the suite failed (${listed.error?.message ?? `exit ${listed.status}`}): ${listed.stderr}`);
+    return JSON.parse(readFileSync(output, 'utf8')) as Report;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
+
+/** The suite's spec files as Playwright lists them, the files CI plans. */
+export const listedFiles = (): SpecFile[] => specFiles(listSuite());
 
 const option = (args: readonly string[], name: string): string | undefined => {
   const at = args.indexOf(name);
