@@ -127,11 +127,22 @@ async function seedProject(home: HermeticHome, launch: () => Promise<DesktopApp>
 
 const locateNotice = (shell: Page, key: string) => shell.locator(`[data-testid="project-locate"][data-project-key=${cssString(key)}]`);
 
-/** Locate… in the menu of the avatar of the project main shows missing, picking `to`; its folder card shows only while it is selected. */
-async function locate(app: ElectronApplication, key: string, to: string): Promise<void> {
+/**
+ * Locate… in the menu of the avatar of the project main shows missing, picking `to`; its folder card shows only while it is
+ * selected. `recreated`: a folder the picker makes as it answers.
+ */
+async function locate(app: ElectronApplication, key: string, to: string, recreated?: string): Promise<void> {
   const shell = await readyShell(app);
   await expect.poll(async () => (await shellState(app)).projects.find((p) => p.key === key)?.presence).toBe('missing');
-  await answerOpenDialog(app, to);
+  if (recreated === undefined) await answerOpenDialog(app, to);
+  else {
+    await app.evaluate(({ dialog }, { picked, folder }) => {
+      dialog.showOpenDialog = (() => {
+        process.getBuiltinModule('node:fs').mkdirSync(folder, { recursive: true });
+        return Promise.resolve({ canceled: false, filePaths: [picked] });
+      }) as typeof dialog.showOpenDialog;
+    }, { picked: to, folder: recreated });
+  }
   await projectRow(shell, key).click({ button: 'right' });
   await chooseMenuItem(app, 'locate');
 }
@@ -496,9 +507,10 @@ test('preflight refuses the same folder, a folder inside ~/.damocles, a chat ano
       await release();
     }
 
-    // main still shows the row missing (presence is read again on focus), so core's preflight finds the folder
-    fs.mkdirSync(home.project, { recursive: true });
-    await expectRefusal(moved, 'fromExists');
+    // the folder comes back as the picker answers, after main read it missing, so core's preflight is the check that finds it;
+    // main may find it too on any window focus, which hides the card, so the outcome is read from main's log
+    await locate(app, seeded.key, moved, home.project);
+    await expect.poll(() => mainLog(home)).toContain(`[projects] Locate of ${seeded.key}: refused (fromExists)`);
     expect(chatFiles(home)).toEqual(before);
     expect(fs.existsSync(path.join(home.damoclesDir, 'project-relocations.json'))).toBe(false);
     expect((await askedDialogs(app)).filter((dialog) => dialog.message.includes(CONFIRM_TITLE))).toEqual([]);

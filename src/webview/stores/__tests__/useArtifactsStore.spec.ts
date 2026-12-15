@@ -33,5 +33,16 @@ describe('useArtifactsStore', () => {
     expect(store.list).toBeNull();
     store.setList(LIST);
     expect(store.list).toBe(LIST);
+    sessions.setSelectedSession(null);
+    expect(store.list).toBeNull();
+  });
+
+  // a reset there unmounts the header's panel the user opened before the session started
+  it('keeps the list a new chat asked for when that chat\'s own session starts', () => {
+    const sessions = useSessionStore();
+    const store = useArtifactsStore();
+    store.setList(LIST);
+    sessions.setSelectedSession('chat-1');
+    expect(store.list).toBe(LIST);
   });
 });
