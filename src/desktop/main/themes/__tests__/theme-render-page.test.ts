@@ -7,7 +7,7 @@ interface FakeWindow {
   destroyed: boolean;
   closedBeforeItsPage: boolean;
 }
-const fake = vi.hoisted(() => ({ session: undefined as unknown, partitions: [] as string[], windows: [] as FakeWindow[], loadFails: false, holdClose: false, steps: [] as string[], presented: new Uint8Array(), decoded: undefined as unknown }));
+const fake = vi.hoisted(() => ({ session: undefined as unknown, partitions: [] as string[], windows: [] as FakeWindow[], loadFails: false, holdClose: false, steps: [] as string[], presented: new Uint8Array(), decoded: undefined as unknown, blankFirst: false }));
 
 // offscreen-frame.test.ts covers how the window's size is waited for, window-capture.test.ts how the page's frame is taken
 vi.mock('../offscreen-frame', () => ({
@@ -19,8 +19,12 @@ vi.mock('../offscreen-frame', () => ({
   }),
 }));
 vi.mock('../window-capture', () => ({
-  presentedFrame: async () => {
+  presentedFrame: async (_contents: unknown, presented: () => Promise<boolean>) => {
     fake.steps.push('presented');
+    if (fake.blankFirst) {
+      fake.blankFirst = false;
+      fake.steps.push(`next frame ${String(await presented())}`);
+    }
     return fake.presented;
   },
 }));
@@ -107,6 +111,7 @@ beforeEach(() => {
   fake.loadFails = false;
   fake.holdClose = false;
   fake.steps.length = 0;
+  fake.blankFirst = false;
 });
 
 describe("the theme renderer's session", () => {
@@ -218,6 +223,14 @@ describe("the theme renderer's window", () => {
     fake.presented = new Uint8Array([7, 8]);
     expect(await page.capture(1280, 820)).toBe(fake.presented);
     expect(fake.steps).toEqual(['sized 1280x820', 'presented']);
+  });
+
+  it("waits for a new frame at the job's size before it takes the page again after a copy that held no image", async () => {
+    const page = await openThemeRenderPage(THEME_RENDER_PAGE_URL, () => undefined);
+    fake.presented = new Uint8Array([7, 8]);
+    fake.blankFirst = true;
+    expect(await page.capture(1280, 820)).toBe(fake.presented);
+    expect(fake.steps).toEqual(['sized 1280x820', 'presented', 'sized 1280x820', 'next frame true']);
   });
 
   it("captures a crop of the page's frame, at the frame's own pixels", async () => {

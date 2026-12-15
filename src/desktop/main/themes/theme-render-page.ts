@@ -123,7 +123,10 @@ export async function openThemeRenderPage(url: string, gone: (reason: string) =>
     // the fence only sizes the window: a 'paint' frame, like capturePage, can hold the page from before its drawing (window-capture.ts)
     capture: async (width, height, crop) => {
       await frames.fresh(width, height);
-      const png = await presentedFrame(contents);
+      const png = await presentedFrame(contents, async () => {
+        await frames.fresh(width, height);
+        return true;
+      });
       return crop ? new Uint8Array(nativeImage.createFromBuffer(Buffer.from(png)).crop(crop).toPNG()) : png;
     },
     // settles on the page's destroyed event: until then it shares the session with whatever job runs next

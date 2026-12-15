@@ -1,10 +1,23 @@
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runProcess, type LaunchedProcess } from '../../../../core/process-launcher';
 import { posixTool, windowsSystemTool } from '../../../../core/system-tools';
 import { bridgeSpec, bridgeStream, unpackServerPackage, type LoopbackTransportOptions } from '../loopback-transport';
+
+// runs once, right ahead of the next fs.promises.rename
+const beforeRename: { hook: ((to: string) => Promise<void>) | undefined } = { hook: undefined };
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const rename = async (from: string, to: string): Promise<void> => {
+    const hook = beforeRename.hook;
+    beforeRename.hook = undefined;
+    await hook?.(to);
+    return actual.promises.rename(from, to);
+  };
+  return { ...actual, promises: { ...actual.promises, rename } };
+});
 
 const options: LoopbackTransportOptions = {
   execPath: '/opt/Damocles/damocles',
@@ -79,5 +92,18 @@ describe('unpackServerPackage', () => {
     await fs.writeFile(path.join(first, 'marker'), '');
     await expect(unpackServerPackage(file, root)).resolves.toBe(first);
     await expect(fs.readFile(path.join(first, 'marker'), 'utf8')).resolves.toBe('');
+  });
+
+  // Windows refuses a rename onto a full folder with EPERM, which the rename retries as a held file; the test's 5 s timeout
+  // is below that 10 s retry budget
+  it('takes the folder another start renamed into place just ahead of its own rename, without retrying that rename', async () => {
+    const { file, root } = await archive();
+    beforeRename.hook = async (other) => {
+      await fs.mkdir(path.join(other, 'dist'), { recursive: true });
+      await fs.writeFile(path.join(other, 'dist', 'daemon.js'), 'daemon');
+    };
+    const dir = await unpackServerPackage(file, root);
+    await expect(fs.readFile(path.join(dir, 'dist', 'daemon.js'), 'utf8')).resolves.toBe('daemon');
+    expect(await fs.readdir(root)).toEqual([path.basename(dir)]);
   });
 });

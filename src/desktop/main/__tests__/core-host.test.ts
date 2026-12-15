@@ -440,6 +440,39 @@ describe('CoreHost reopening the tabs', () => {
     await again;
   });
 
+  it('holds a request made during the launch until the launch\'s reopening made the tabs\' views, and lets a read through meanwhile', async () => {
+    const prepared = deferred();
+    const order: string[] = [];
+    // as openInitialChats does, the views exist once openTabs returned, before its first await
+    const { coreHost } = host({ openTabs: async () => void order.push('views') });
+    coreHost.start();
+    const opening = coreHost.openTabsAtLaunch(async () => {
+      await prepared.promise;
+      return true;
+    });
+    const selected = coreHost.run('Select Chat', () => void order.push('select'));
+    expect(await coreHost.read('Read Chat List', (core) => core.id)).toBe(1);
+    expect(await outcome(selected)).toBe('pending');
+
+    prepared.resolve();
+    await Promise.all([opening, selected]);
+    expect(order).toEqual(['views', 'select']);
+  });
+
+  it('runs the requests a launch held once it reopens nothing, or its preparation failed', async () => {
+    const { coreHost, openTabs } = host();
+    coreHost.start();
+    const skipped = coreHost.openTabsAtLaunch(async () => false);
+    expect(await coreHost.run('Select Chat', (core) => core.id)).toBe(1);
+    await skipped;
+    expect(openTabs).not.toHaveBeenCalled();
+
+    const failed = coreHost.openTabsAtLaunch(() => Promise.reject(new Error('no presence')));
+    expect(await coreHost.run('Select Chat', (core) => core.id)).toBe(1);
+    await expect(failed).rejects.toThrow('no presence');
+    expect(openTabs).not.toHaveBeenCalled();
+  });
+
   it('leaves the reopening to a reload under way', async () => {
     const teardown = deferred();
     const { coreHost, openTabs } = host({ dispose: () => teardown.promise });

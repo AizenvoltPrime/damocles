@@ -13,11 +13,25 @@ export interface CaptureContents {
   isDestroyed(): boolean;
 }
 
+// Chromium's Page.captureScreenshot failure when the surface copy held no image (page_handler.cc)
+const NO_SURFACE_IMAGE = 'Unable to capture screenshot';
+
 /**
  * A PNG of the page in device pixels, from a frame it presented after the call: Page.captureScreenshot from the surface forces a
- * redraw and copies once that frame was presented, so the image holds everything the page drew before the call.
+ * redraw and copies once that frame was presented, so the image holds everything the page drew before the call. A copy that
+ * held no image, as when the GPU process crashes during it and Chromium starts another, is taken again once `presented`
+ * says the page presented a new frame; it fails as it did when `presented` answers false.
  */
-export async function presentedFrame(contents: CaptureContents): Promise<Uint8Array> {
+export async function presentedFrame(contents: CaptureContents, presented: () => Promise<boolean>): Promise<Uint8Array> {
+  try {
+    return await surfaceFrame(contents);
+  } catch (err) {
+    if (!(err instanceof Error) || err.message !== NO_SURFACE_IMAGE || contents.isDestroyed() || !(await presented())) throw err;
+    return surfaceFrame(contents);
+  }
+}
+
+async function surfaceFrame(contents: CaptureContents): Promise<Uint8Array> {
   const ours = !contents.debugger.isAttached();
   if (ours) contents.debugger.attach('1.3');
   try {

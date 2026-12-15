@@ -287,7 +287,8 @@ export function installArtifactBridge(deps: ArtifactBridgeDeps): ArtifactBridge 
     if (refusal !== undefined || !view) {
       // never the frame's URL: its host is the view's token
       deps.log(`[artifacts] refused a page call from webContents ${bridgeEvent.sender.id}${view ? ` of artifact ${view.target.artifactId}` : ''}: ${refusal}`);
-      throw new Error('Refused');
+      // answered, never thrown: a reload detaches a document whose call is still on its way, and a throw is Electron's handler error
+      return refused('unavailable');
     }
     const { target } = view;
     const request = parseArtifactPageRequest(raw);

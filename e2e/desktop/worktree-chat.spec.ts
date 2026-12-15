@@ -642,10 +642,11 @@ test('deleting a worktree\'s last chat asks nothing more: the worktree stays as 
     expect(liveRecords(home).map((each) => each.id)).toEqual([record!.id]);
     expect(fs.existsSync(record!.worktreeRoot)).toBe(true);
 
-    // its header's New chat here starts a chat in it
+    // its header's New chat here starts a chat in it, replacing the new project chat the delete selected
+    const projectChat = await nextChat(app, [tab]);
     await groupHeader(shell, record!.id).hover();
     await groupHeader(shell, record!.id).getByTestId('chat-group-new').click();
-    const fresh = await nextChat(app, [tab]);
+    const fresh = await nextChat(app, [tab, projectChat]);
     await expect(fresh.getByTestId('chat-header-worktree')).toContainText(record!.branch!);
     expect((await shownFolder(app))?.root.worktreeId).toBe(record!.id);
   });

@@ -125,12 +125,20 @@ describe('the sender', () => {
     ["another view's origin", () => call(get(), frame({ url: 'damocles-artifact://ffffffffffffffffffffffffffffffff/index.html' })), 'another origin'],
     ['an opaque origin at the view URL', () => call(get(), frame({ origin: 'null' })), 'another origin'],
     ['a blob: document', () => call(get(), frame({ url: `blob:${ORIGIN}/0b4c` })), 'another origin'],
-  ])('refuses %s, logging neither the URL nor the token', async (_name, send, reason) => {
-    await expect(send()).rejects.toThrow('Refused');
+  ])('refuses %s with an answer, not a throw Electron logs, logging neither the URL nor the token', async (_name, send, reason) => {
+    expect(await send()).toEqual({ ok: false, error: 'unavailable' });
     expect(forwarded()).toBe(0);
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain(reason);
     expect(logs[0]).not.toContain(TOKEN);
+  });
+
+  it('answers a call its document sent before a reload replaced it unavailable, and serves the new document', async () => {
+    const replaced = frame({ detached: true });
+    contents.mainFrame.routingId = 2;
+    expect(await call(get(), replaced)).toEqual({ ok: false, error: 'unavailable' });
+    expect(await call(get())).toEqual({ ok: true, value: '{"n":1}' });
+    expect(state.get).toHaveBeenCalledOnce();
   });
 
   it('accepts a call while the document is still loading, before dom-ready', async () => {
@@ -276,9 +284,9 @@ describe('a closing view', () => {
 
   it("refuses a call from a frame other than its main frame, and any from its destroyed webContents, as a live view's", async () => {
     close();
-    await expect(call(get(), frame({ routingId: 2 }))).rejects.toThrow('Refused');
+    expect(await call(get(), frame({ routingId: 2 }))).toEqual({ ok: false, error: 'unavailable' });
     contents.destroyed = true;
-    await expect(call(get())).rejects.toThrow('Refused');
+    expect(await call(get())).toEqual({ ok: false, error: 'unavailable' });
     expect(forwarded()).toBe(0);
     expect(logs).toEqual([
       `[artifacts] refused a page call from webContents 7 of artifact ${ARTIFACT}: not its main frame`,

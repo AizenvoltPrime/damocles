@@ -260,10 +260,11 @@ import { logUncaughtErrors } from '../local-services/process-errors';
 import { ProjectList } from './projects';
 import { announceInstalledVersion, ReleaseNotesSource } from './release-notes';
 import { appResourceUri, ARTIFACT_SCHEME, handleAppProtocol, registerAppScheme, THEME_RENDER_PAGE_URL, THEME_SHOT_URL_PREFIX } from './protocol';
-import { AgentThemes, type AgentThemesDeps, type ScreenshotNoticeState } from './themes/agent-themes';
+import { AgentThemes, WINDOW_CAPTURE_TIMEOUT_MS, type AgentThemesDeps, type ScreenshotNoticeState } from './themes/agent-themes';
 import { THEME_APPLIED_TIMEOUT_MS, ThemeAcks } from './themes/theme-acks';
 import { pngSize, ThemeRenderer } from './themes/theme-renderer';
 import { presentedFrame } from './themes/window-capture';
+import { presentedImage } from './page-views/last-frame';
 import { createThemeRenderSession, openThemeRenderPage, themeRenderHtml } from './themes/theme-render-page';
 import { ThemeCommands } from './theme-commands';
 import { keepKnownHosts } from './remote/keep-hosts';
@@ -629,6 +630,11 @@ function windowStateOf(window: BrowserWindow | undefined): ShellWindowState {
   if (!window || window.isDestroyed()) return 'normal';
   if (window.isFullScreen()) return 'fullScreen';
   return window.isMaximized() ? 'maximized' : 'normal';
+}
+
+// A screencast's first frame waits for a presented surface, which a GPU process restarting after a crash does not have yet.
+async function framePresented(contents: WebContents): Promise<boolean> {
+  return (await presentedImage(contents, WINDOW_CAPTURE_TIMEOUT_MS)) !== undefined;
 }
 
 // Position and content size: getBounds reads a frameless Windows window a DIP larger than setBounds made it at 150%
@@ -2433,17 +2439,20 @@ class DesktopApp {
 
   // The launch's chats reopen into the first core once it is ready. A quit that began meanwhile opens nothing, and a core that
   // ended before it was ready took the crash path, whose reload reopens them into the next core. A chat that fails to open is
-  // no failed start: the quit or a crash can end the core under it.
+  // no failed start: the quit or a crash can end the core under it. A request made meanwhile waits for the saved chats' views.
   private async openTabsAtLaunch(launched: DesktopCore, presenceChecked: Promise<unknown>): Promise<void> {
-    const [ready] = await Promise.all([launched.ready.then(() => true, () => false), presenceChecked]);
-    if (!ready || this.lifecycle.phase === 'disposing' || this.lifecycle.phase === 'done' || this.core.started() !== launched) return;
-    // before the chats reopen: a host part cut short re-keyed them to a destination the list does not name yet
-    const moved = await this.localRelocationsFrom(launched).catch((err: unknown) => {
-      this.report('Looking for moved projects')(err);
-      return [];
-    });
-    for (const view of moved) if (view.state === 'coreDone') this.movedProjects.set(folderKey(view.to), folderKey(view.from));
-    await this.core.openTabs().catch(this.report('Reopening chats'));
+    let moved: readonly RelocationView[] = [];
+    await this.core.openTabsAtLaunch(async () => {
+      const [ready] = await Promise.all([launched.ready.then(() => true, () => false), presenceChecked]);
+      if (!ready || this.lifecycle.phase === 'disposing' || this.lifecycle.phase === 'done' || this.core.started() !== launched) return false;
+      // before the chats reopen: a host part cut short re-keyed them to a destination the list does not name yet
+      moved = await this.localRelocationsFrom(launched).catch((err: unknown) => {
+        this.report('Looking for moved projects')(err);
+        return [];
+      });
+      for (const view of moved) if (view.state === 'coreDone') this.movedProjects.set(folderKey(view.to), folderKey(view.from));
+      return true;
+    }).catch(this.report('Reopening chats'));
     for (const view of moved) this.relocationReached('local', view);
   }
 
@@ -2517,14 +2526,14 @@ class DesktopApp {
   private async captureWindowForTheme(): ReturnType<AgentThemesDeps['captureWindow']> {
     const window = this.window;
     if (!window || window.isDestroyed()) throw new Error('The window is closed');
-    const shell = await presentedFrame(window.webContents);
+    const shell = await presentedFrame(window.webContents, () => framePresented(window.webContents));
     const shellSize = pngSize(shell);
     if (!shellSize) throw new Error('The window capture is not a PNG');
     const scale = shellSize.width / Math.max(1, window.getContentBounds().width);
     const chat = this.views?.inSlot();
     if (!chat || !chat.view.getVisible()) return { shell };
     const bounds = chat.view.getBounds();
-    const image = await presentedFrame(chat.webContents);
+    const image = await presentedFrame(chat.webContents, () => framePresented(chat.webContents));
     return {
       shell,
       chat: { png: image, bounds: { x: Math.round(bounds.x * scale), y: Math.round(bounds.y * scale), width: Math.round(bounds.width * scale), height: Math.round(bounds.height * scale) } },

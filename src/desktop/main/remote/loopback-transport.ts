@@ -43,13 +43,14 @@ export async function unpackServerPackage(archive: string, unpackRoot: string): 
   try {
     const output = await runProcess({ file: tar, args: [archive.endsWith('.zip') ? '-xf' : '-xzf', archive, '-C', staging], stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     if (output.exit?.code !== 0) throw new Error(`${tar} could not unpack ${archive}: ${output.stderr.toString('utf8').trim()}`);
-    if (!(await unpacked())) {
-      try {
-        await renameWithRetry(staging, dir);
-      } catch (err) {
-        // the other app's rename landed first
-        if (!(await unpacked())) throw err;
-      }
+    // checked ahead of every attempt: Windows refuses a rename onto the other start's folder with EPERM, which reads as a held file
+    try {
+      await renameWithRetry(staging, dir, async () => {
+        if (await unpacked()) throw new Error(`${dir} was unpacked by another start`);
+      });
+    } catch (err) {
+      // the other start's rename landed first
+      if (!(await unpacked())) throw err;
     }
   } finally {
     await fs.rm(staging, { recursive: true, force: true });

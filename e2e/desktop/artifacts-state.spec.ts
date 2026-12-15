@@ -202,8 +202,7 @@ test('saved state survives an app restart; main refuses a call from another fram
     }, [ARTIFACT_SCHEME, SHELL_URL] as const);
     expect(replies.own).toEqual({ result: { ok: true, value: ['done'] } });
     for (const refused of [replies.subframe, replies.otherOrigin, replies.detached, replies.shell]) {
-      expect(refused).not.toBe('no reply');
-      expect(refused).toHaveProperty('error');
+      expect(refused).toEqual({ result: { ok: false, error: 'unavailable' } });
     }
     await expect.poll(() => mainLog(home)).toContain('not its main frame');
     expect(mainLog(home)).toContain('another origin');

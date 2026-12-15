@@ -672,7 +672,7 @@ test('Files keeps each project\'s expanded folders, scroll and focused row acros
     fs.writeFileSync(path.join(home.project, folder, 'note.md'), '# note\n');
   }
   const beta = path.join(home.root, 'beta');
-  fs.mkdirSync(beta);
+  fs.mkdirSync(path.join(beta, 'docs'), { recursive: true });
   fs.writeFileSync(path.join(beta, 'beta.txt'), 'beta\n');
 
   let desktop = await launch();
@@ -737,9 +737,11 @@ test('Files keeps each project\'s expanded folders, scroll and focused row acros
 
   await test.step('a saved folder deleted on disk and one files.exclude hides are dropped from the tree and the file', async () => {
     await showProject(desktop.app, shell, betaKey);
-    await expect(filesRow(shell, 'beta.txt')).toBeVisible();
+    await expect(filesRow(shell, 'docs')).toBeVisible();
     fs.rmSync(path.join(home.project, 'cache'), { recursive: true });
     writeUserSettings(home, { 'damocles.desktop.files.exclude': { '**/docs': true } });
+    // main applies the exclude when its settings watch fires; a folder hidden while alpha shows stays expanded, so alpha waits for it
+    await expect(filesRow(shell, 'docs')).toHaveCount(0);
     await showProject(desktop.app, shell, alpha);
     await expect(filesRow(shell, 'src/deep')).toHaveAttribute('aria-expanded', 'true');
     await expect(filesRow(shell, 'docs')).toHaveCount(0);

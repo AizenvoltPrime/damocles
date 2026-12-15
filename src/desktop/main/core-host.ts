@@ -94,6 +94,8 @@ export class CoreHost<C extends HostedCore> {
   private readonly running = new Map<Promise<void>, Request<C>>();
   // the reopening of the tabs under way outside a reload
   private readonly opening = new Set<Promise<void>>();
+  // settles once the launch's reopening made the tabs' views, or found it opens none; run() holds requests until then
+  private launchHold: Promise<void> | undefined;
   // settles once every core this host disposed was reaped
   private reaping: Promise<void> = Promise.resolve();
 
@@ -130,26 +132,59 @@ export class CoreHost<C extends HostedCore> {
     return Promise.reject(this.stopped ? stoppedForQuit() : notRunning());
   }
 
-  /** Runs work on ready()'s core, which a reload disposes only once work settled; work passes that core on, never asking ready() again. */
+  /**
+   * Runs work on ready()'s core, which a reload disposes only once work settled; work passes that core on, never asking ready()
+   * again. During the launch it runs once the launch's reopening made the tabs' views, so it finds them, as after a reload.
+   */
   run<T>(label: string, work: (core: C) => T | Promise<T>): Promise<T> {
-    const core = this.current();
-    if (!this.replacing && core) return this.track(label, core, work);
-    return this.ready().then((ready) => this.track(label, ready, work));
+    if (this.launchHold) return this.launchHold.then(() => this.run(label, work));
+    return this.runNow(label, work);
   }
 
   /**
    * run() for work that is safe to repeat, such as a list: work whose core ended under it runs once more on the core that
-   * replaces it, which main has already begun starting by the time work sees its core's channel close.
+   * replaces it, which main has already begun starting by the time work sees its core's channel close. It makes no tab, so
+   * it does not wait for the launch's reopening.
    */
   read<T>(label: string, work: (core: C) => T | Promise<T>): Promise<T> {
     let ranOn: C | undefined;
-    return this.run(label, (core) => {
+    return this.runNow(label, (core) => {
       ranOn = core;
       return work(core);
     }).catch((err: unknown) => {
       if (ranOn === undefined || !ranOn.hasEnded()) throw err;
-      return this.run(label, work);
+      return this.runNow(label, work);
     });
+  }
+
+  /**
+   * The launch's reopening of the tabs, once prepare answered true; false reopens none. run() holds its requests until the
+   * reopening made the tabs' views, or prepare answered or failed.
+   */
+  openTabsAtLaunch(prepare: () => Promise<boolean>): Promise<void> {
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => (release = resolve));
+    this.launchHold = hold;
+    const released = (): void => {
+      if (this.launchHold === hold) this.launchHold = undefined;
+      release();
+    };
+    return prepare().then((open) => {
+      try {
+        return open ? this.openTabs() : undefined;
+      } finally {
+        released();
+      }
+    }, (err: unknown) => {
+      released();
+      throw err;
+    });
+  }
+
+  private runNow<T>(label: string, work: (core: C) => T | Promise<T>): Promise<T> {
+    const core = this.current();
+    if (!this.replacing && core) return this.track(label, core, work);
+    return this.ready().then((ready) => this.track(label, ready, work));
   }
 
   /** Reopens the persisted tabs into the running core; under a reload, that reload's own reopening. */

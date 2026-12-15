@@ -33,7 +33,7 @@ async function send(op: unknown, args: unknown): Promise<ArtifactPageResult> {
   const probe = refusal === 'rateLimited' && isStateRequest(request) && !mainRefused && !probing;
   if (refusal && !probe) return { ok: false, error: refusal };
   probing ||= probe;
-  // main logs why it refused; Electron's rejection text names the channel, which the page must not see
+  // Electron's rejection text names the channel, which the page must not see
   const result = await (ipcRenderer.invoke(ARTIFACT_PAGE_CHANNEL, request) as Promise<ArtifactPageResult>).catch((): ArtifactPageResult => ({ ok: false, error: 'unavailable' }));
   if (probe) {
     probing = false;

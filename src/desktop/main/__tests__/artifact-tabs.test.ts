@@ -905,7 +905,7 @@ describe("a closing view's page calls", () => {
     expect(acted()).toBe(0);
     contents.emit('destroyed');
     expect(h.deps.closing.of(contents as never)).toBeUndefined();
-    await expect(pageCall(contents, 'state.set', ['n', '2'])).rejects.toThrow('Refused');
+    expect(await pageCall(contents, 'state.set', ['n', '2'])).toEqual({ ok: false, error: 'unavailable' });
     expect(state.set).toHaveBeenCalledOnce();
   });
 
@@ -926,7 +926,7 @@ describe("a closing view's page calls", () => {
     saved({ bytes: 12 });
     expect(await saving).toEqual({ ok: true });
     contents.emit('destroyed');
-    await expect(pageCall(contents, 'state.get', ['n'])).rejects.toThrow('Refused');
+    expect(await pageCall(contents, 'state.get', ['n'])).toEqual({ ok: false, error: 'unavailable' });
   });
 
   it("ends the saved state calls of the artifact's closing views before its saved state is cleared, and of no other artifact's", async () => {
@@ -950,7 +950,7 @@ describe("a closing view's page calls", () => {
     const { contents } = await shown(h);
     contents.emit('destroyed');
     expect(h.deps.closing.of(contents as never)).toBeUndefined();
-    await expect(pageCall(contents, 'state.get', ['n'])).rejects.toThrow('Refused');
+    expect(await pageCall(contents, 'state.get', ['n'])).toEqual({ ok: false, error: 'unavailable' });
   });
 });
 
