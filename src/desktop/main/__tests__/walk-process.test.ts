@@ -137,10 +137,4 @@ describe('main\'s walk host', () => {
     expect(logged).toEqual([]);
     await host.close();
   });
-
-  it('is the walk host main\'s index builds, so no walk process of main starts on its launcher', () => {
-    const index = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
-    expect(index).toMatch(/this\.walks = mainWalkHost\(appPaths\.workerEntry\('walkChild'\), /);
-    expect(index).not.toMatch(/startWalkChild|createWalkHost/);
-  });
 });

@@ -39,6 +39,13 @@ describe.each([
     expect(await findings(filePath, `export const probe = [import('${coreHost}/core-service'), require('${coreHost}/scm')];\n`)).toBe(2);
   }, 60_000);
 
+  it('fails for the walk host module, which only main/walk-process.ts builds on, and passes as a type import', async () => {
+    expect(await findings(filePath, `import { startWalkChild } from '${core}/search-walk/walk-host';\nexport const probe = startWalkChild;\n`)).toBe(1);
+    expect(await findings(filePath, `import { createWalkHost } from '${core}/search-walk/walk-host';\nexport const probe = createWalkHost;\n`)).toBe(1);
+    expect(await findings(filePath, `export const probe = [import('${core}/search-walk/walk-host'), require('${core}/search-walk/walk-host')];\n`)).toBe(2);
+    expect(await findings(filePath, `import type { WalkHost } from '${core}/search-walk/walk-host';\nexport type Probe = WalkHost;\n`)).toBe(0);
+  }, 60_000);
+
   it('passes for an allowlisted stateless helper', async () => {
     expect(await findings(filePath, `import { folderKey } from '${core}/workspace-folders/folder-key';\nexport const probe = folderKey;\n`)).toBe(0);
   }, 60_000);
@@ -72,6 +79,11 @@ describe.each([
 it('lets main\'s own workspace folder import the workspace modules', async () => {
   expect(await findings('src/desktop/main/workspace/workspace-imports-probe.ts', "import { createFileSystem } from '../../workspace/file-system';\nexport const probe = createFileSystem;\n")).toBe(0);
   expect(await findings('src/desktop/main/search/workspace-imports-probe.ts', "import { createLocalWorkspace } from '../workspace/local-workspace';\nexport const probe = createLocalWorkspace;\n")).toBe(0);
+}, 60_000);
+
+it('lets main/walk-process.ts build main\'s walk host, keeping main\'s other bans', async () => {
+  expect(await findings('src/desktop/main/walk-process.ts', "import { createWalkHost } from '../../core/search-walk/walk-host';\nexport const probe = createWalkHost;\n")).toBe(0);
+  expect(await findings('src/desktop/main/walk-process.ts', "import { ChatPanelProvider } from '../../core/chat-panel';\nexport const probe = ChatPanelProvider;\n")).toBe(1);
 }, 60_000);
 
 it('allowlists only modules that exist', () => {

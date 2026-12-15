@@ -435,6 +435,12 @@ const workspaceFromMain = (up) => ({
 });
 const WORKSPACE_FROM_MAIN = workspaceFromMain('+');
 const WORKSPACE_FROM_MAIN_SUBFOLDER = workspaceFromMain('{2,}');
+// Main's walk processes are utility processes; startWalkChild would start them on main's launcher. Type imports stay allowed.
+const NO_WALK_HOST_IN_MAIN = 'Build main\'s walk host with mainWalkHost (main/walk-process.ts), which forks utility processes, never on main\'s launcher (docs/perf.md "Starts outside the launcher").';
+const WALK_HOST_FROM_MAIN = {
+  pattern: { regex: '^(?:\\.\\./)+core/search-walk/walk-host$', message: NO_WALK_HOST_IN_MAIN, allowTypeImports: true },
+  syntax: valueImportSyntax('/^(?:\\.\\.\\u002F)+core\\u002Fsearch-walk\\u002Fwalk-host$/', NO_WALK_HOST_IN_MAIN),
+};
 const CORE_FROM_MAIN = (() => {
   const regex = String.raw`^(?:\.\./)+core/(?!(?:${MAIN_CORE_IMPORTS.join('|')})$)`;
   return {
@@ -618,9 +624,9 @@ export default [
     rules: {
       '@typescript-eslint/no-restricted-imports': ['error', {
         paths: [{ name: 'vscode', message: VSCODE_ONLY }, ...PROCESS_BAN.paths],
-        patterns: [CORE_FROM_MAIN.pattern, CORE_HOST_FROM_MAIN.pattern, WORKSPACE_FROM_MAIN.pattern],
+        patterns: [CORE_FROM_MAIN.pattern, CORE_HOST_FROM_MAIN.pattern, WORKSPACE_FROM_MAIN.pattern, WALK_HOST_FROM_MAIN.pattern],
       }],
-      'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...PROCESS_BAN.syntax, ...CORE_FROM_MAIN.syntax, ...CORE_HOST_FROM_MAIN.syntax, ...WORKSPACE_FROM_MAIN.syntax, ...FS_BUILTIN_BAN],
+      'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...PROCESS_BAN.syntax, ...CORE_FROM_MAIN.syntax, ...CORE_HOST_FROM_MAIN.syntax, ...WORKSPACE_FROM_MAIN.syntax, ...WALK_HOST_FROM_MAIN.syntax, ...FS_BUILTIN_BAN],
       // verbatimModuleSyntax keeps `import { type X } from 'm'` as `import 'm'`, which bundles m into main
       '@typescript-eslint/no-import-type-side-effects': 'error',
     },
@@ -631,20 +637,31 @@ export default [
     rules: {
       '@typescript-eslint/no-restricted-imports': ['error', {
         paths: [{ name: 'vscode', message: VSCODE_ONLY }, ...PROCESS_BAN.paths],
-        patterns: [CORE_FROM_MAIN.pattern, CORE_HOST_FROM_MAIN_SUBFOLDER.pattern, WORKSPACE_FROM_MAIN_SUBFOLDER.pattern],
+        patterns: [CORE_FROM_MAIN.pattern, CORE_HOST_FROM_MAIN_SUBFOLDER.pattern, WORKSPACE_FROM_MAIN_SUBFOLDER.pattern, WALK_HOST_FROM_MAIN.pattern],
       }],
-      'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...PROCESS_BAN.syntax, ...CORE_FROM_MAIN.syntax, ...CORE_HOST_FROM_MAIN_SUBFOLDER.syntax, ...WORKSPACE_FROM_MAIN_SUBFOLDER.syntax, ...FS_BUILTIN_BAN],
+      'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...PROCESS_BAN.syntax, ...CORE_FROM_MAIN.syntax, ...CORE_HOST_FROM_MAIN_SUBFOLDER.syntax, ...WORKSPACE_FROM_MAIN_SUBFOLDER.syntax, ...WALK_HOST_FROM_MAIN.syntax, ...FS_BUILTIN_BAN],
     },
   },
   {
-    // main's one file of direct starts keeps its subfolder's core, core-host and workspace bans
+    // main's one builder of its walk host keeps main's other bans
+    files: ['src/desktop/main/walk-process.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': ['error', {
+        paths: [{ name: 'vscode', message: VSCODE_ONLY }, ...PROCESS_BAN.paths],
+        patterns: [CORE_FROM_MAIN.pattern, CORE_HOST_FROM_MAIN.pattern, WORKSPACE_FROM_MAIN.pattern],
+      }],
+      'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...PROCESS_BAN.syntax, ...CORE_FROM_MAIN.syntax, ...CORE_HOST_FROM_MAIN.syntax, ...WORKSPACE_FROM_MAIN.syntax, ...FS_BUILTIN_BAN],
+    },
+  },
+  {
+    // main's one file of direct starts keeps its subfolder's core, core-host, workspace and walk host bans
     files: PROCESS_STARTERS_MAIN,
     rules: {
       '@typescript-eslint/no-restricted-imports': ['error', {
         paths: [{ name: 'vscode', message: VSCODE_ONLY }],
-        patterns: [CORE_FROM_MAIN.pattern, CORE_HOST_FROM_MAIN_SUBFOLDER.pattern, WORKSPACE_FROM_MAIN_SUBFOLDER.pattern],
+        patterns: [CORE_FROM_MAIN.pattern, CORE_HOST_FROM_MAIN_SUBFOLDER.pattern, WORKSPACE_FROM_MAIN_SUBFOLDER.pattern, WALK_HOST_FROM_MAIN.pattern],
       }],
-      'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...CORE_FROM_MAIN.syntax, ...CORE_HOST_FROM_MAIN_SUBFOLDER.syntax, ...WORKSPACE_FROM_MAIN_SUBFOLDER.syntax, ...FS_BUILTIN_BAN],
+      'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...CORE_FROM_MAIN.syntax, ...CORE_HOST_FROM_MAIN_SUBFOLDER.syntax, ...WORKSPACE_FROM_MAIN_SUBFOLDER.syntax, ...WALK_HOST_FROM_MAIN.syntax, ...FS_BUILTIN_BAN],
     },
   },
   {
@@ -654,9 +671,9 @@ export default [
     rules: {
       '@typescript-eslint/no-restricted-imports': ['error', {
         paths: [{ name: 'vscode', message: VSCODE_ONLY }, ...PROCESS_BAN.paths],
-        patterns: [CORE_FROM_MAIN.pattern, CORE_HOST_FROM_MAIN_SUBFOLDER.pattern],
+        patterns: [CORE_FROM_MAIN.pattern, CORE_HOST_FROM_MAIN_SUBFOLDER.pattern, WALK_HOST_FROM_MAIN.pattern],
       }],
-      'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...PROCESS_BAN.syntax, ...CORE_FROM_MAIN.syntax, ...CORE_HOST_FROM_MAIN_SUBFOLDER.syntax, ...FS_BUILTIN_BAN],
+      'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...PROCESS_BAN.syntax, ...CORE_FROM_MAIN.syntax, ...CORE_HOST_FROM_MAIN_SUBFOLDER.syntax, ...WALK_HOST_FROM_MAIN.syntax, ...FS_BUILTIN_BAN],
     },
   },
   {
