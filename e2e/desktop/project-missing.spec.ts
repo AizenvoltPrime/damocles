@@ -33,6 +33,25 @@ async function loadedSessionIds(app: ElectronApplication): Promise<string[]> {
   return ids;
 }
 
+interface LookupHold {
+  readonly reached: boolean;
+  release(): void;
+}
+type HoldGlobals = typeof globalThis & {
+  __damoclesE2e?: { holdChatLookup(): LookupHold };
+  __e2eLookupHold?: LookupHold;
+};
+
+// The session ids of every chat view main holds, read from main's own web contents so no view is missed while Playwright
+// attaches to it; undefined while one still loads.
+async function viewSessionIds(app: ElectronApplication): Promise<(string | null)[] | undefined> {
+  return app.evaluate(async ({ webContents }) => {
+    const panels = webContents.getAllWebContents().filter((contents) => !contents.isDestroyed() && contents.getURL().includes('/panel/'));
+    if (panels.some((contents) => contents.isLoading())) return undefined;
+    return Promise.all(panels.map((contents) => contents.executeJavaScript('window.damoclesBridge?.getState()?.sessionId ?? null') as Promise<string | null>));
+  });
+}
+
 // What main does when the window gains focus, without depending on the OS giving it focus.
 async function focusWindow(app: ElectronApplication): Promise<void> {
   await app.evaluate(({ app: electronApp, BrowserWindow }, shellUrl) => {
@@ -109,6 +128,56 @@ test('a project whose folder moved while the app was closed shows Folder not fou
     await expect.poll(() => loadedSessionIds(app)).toContain(sessionId);
     await expect((await activeChat(app)).getByText('Echo: a chat in the folder that moves', { exact: true })).toBeVisible();
     expect((await recordedToasts(app)).filter((toast) => toast.severity === 'error')).toEqual([]);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('a chat selected while its folder is missing, whose saved chat reopens as the folder comes back before the select looks it up, opens in one view', async ({ home, launch }) => {
+  test.setTimeout(240_000);
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    let desktop = await launch();
+    let app = desktop.app;
+    await expect(chatInput(await activeChat(app))).toBeVisible();
+    await addProject(app, home.project, true);
+    const projectKey = (await shellState(app)).projects.find((p) => p.fsPath === home.project)!.key;
+    await sendAndAwaitEcho(await activeChat(app), 'a chat selected while its folder comes back');
+    let sessionId: string | undefined;
+    await expect.poll(async () => (sessionId = (await shellState(app)).selected.chatId)?.startsWith('new:')).toBe(false);
+    await expect.poll(() => savedSessionIds(home)).toContain(sessionId);
+    await desktop.close();
+
+    const moved = `${home.project}-moved`;
+    fs.renameSync(home.project, moved);
+    desktop = await launch({ env: { DAMOCLES_E2E_HOOKS: '1' } });
+    app = desktop.app;
+    const shell = await readyShell(app);
+    await expect.poll(async () => (await shellState(app)).projects.find((p) => p.key === projectKey)?.presence).toBe('missing');
+    expect(await loadedSessionIds(app)).not.toContain(sessionId);
+
+    // the select finds no view of the chat and waits before its lookup
+    await expect.poll(() => app.evaluate(() => (globalThis as HoldGlobals).__damoclesE2e !== undefined)).toBe(true);
+    await app.evaluate(() => {
+      const globals = globalThis as HoldGlobals;
+      globals.__e2eLookupHold = globals.__damoclesE2e!.holdChatLookup();
+    });
+    const selecting = shell.evaluate((id) => window.damoclesShell!.selectChat(id), sessionId!);
+    await expect.poll(() => app.evaluate(() => (globalThis as HoldGlobals).__e2eLookupHold!.reached)).toBe(true);
+
+    // the folder comes back, and its skipped saved chat reopens in its own view
+    fs.renameSync(moved, home.project);
+    await focusWindow(app);
+    await expect.poll(async () => (await shellState(app)).projects.find((p) => p.key === projectKey)?.presence).toBeUndefined();
+    await expect.poll(() => loadedSessionIds(app)).toContain(sessionId);
+
+    await app.evaluate(() => (globalThis as HoldGlobals).__e2eLookupHold!.release());
+    expect(await selecting).toEqual({ ok: true });
+
+    let ids: (string | null)[] | undefined;
+    await expect.poll(async () => (ids = await viewSessionIds(app)) !== undefined).toBe(true);
+    expect(ids!.filter((id) => id === sessionId), 'the chat views holding the conversation').toHaveLength(1);
   } finally {
     await stub.close();
   }

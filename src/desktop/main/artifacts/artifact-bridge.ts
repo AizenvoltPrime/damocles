@@ -165,7 +165,8 @@ export function installCheckStateSnapshot(deps: CheckStateDeps): void {
     const refusal = senderRefusal(bridgeEvent, snapshot && origin !== undefined ? { origin } : undefined);
     if (refusal !== undefined || !snapshot) {
       deps.log(`[design-renderer] refused a check page's saved state call from webContents ${bridgeEvent.sender.id}: ${refusal}`);
-      throw new Error('Refused');
+      // answered, never thrown: a reload or navigation detaches a document whose call is still on its way, and Electron logs a throwing handler
+      return null;
     }
     return snapshot;
   });
@@ -287,7 +288,7 @@ export function installArtifactBridge(deps: ArtifactBridgeDeps): ArtifactBridge 
     if (refusal !== undefined || !view) {
       // never the frame's URL: its host is the view's token
       deps.log(`[artifacts] refused a page call from webContents ${bridgeEvent.sender.id}${view ? ` of artifact ${view.target.artifactId}` : ''}: ${refusal}`);
-      // answered, never thrown: a reload detaches a document whose call is still on its way, and a throw is Electron's handler error
+      // answered, never thrown: a reload or navigation detaches a document whose call is still on its way, and Electron logs a throwing handler
       return refused('unavailable');
     }
     const { target } = view;

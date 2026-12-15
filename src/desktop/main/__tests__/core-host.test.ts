@@ -440,17 +440,17 @@ describe('CoreHost reopening the tabs', () => {
     await again;
   });
 
-  it('holds a request made during the launch until the launch\'s reopening made the tabs\' views, and lets a read through meanwhile', async () => {
+  it("holds a chat request made during the launch until the launch's reopening made the tabs' views, and lets run and read through", async () => {
     const prepared = deferred();
     const order: string[] = [];
-    // as openInitialChats does, the views exist once openTabs returned, before its first await
     const { coreHost } = host({ openTabs: async () => void order.push('views') });
     coreHost.start();
     const opening = coreHost.openTabsAtLaunch(async () => {
       await prepared.promise;
       return true;
     });
-    const selected = coreHost.run('Select Chat', () => void order.push('select'));
+    const selected = coreHost.runRestored('Select Chat', () => void order.push('select'));
+    expect(await coreHost.run('Credentials for a remote chat', (core) => core.id)).toBe(1);
     expect(await coreHost.read('Read Chat List', (core) => core.id)).toBe(1);
     expect(await outcome(selected)).toBe('pending');
 
@@ -459,18 +459,113 @@ describe('CoreHost reopening the tabs', () => {
     expect(order).toEqual(['views', 'select']);
   });
 
-  it('runs the requests a launch held once it reopens nothing, or its preparation failed', async () => {
+  // openTabs makes the views before it returns; a hold kept until its restores settle would wait on every chat's restore
+  it('releases its hold once openTabs returned, before the restores it started settle', async () => {
+    const restored = deferred();
+    const { coreHost } = host({ openTabs: () => restored.promise });
+    coreHost.start();
+    const opening = coreHost.openTabsAtLaunch(async () => true);
+    expect(await coreHost.runRestored('Select Chat', (core) => core.id)).toBe(1);
+    expect(await outcome(opening)).toBe('pending');
+    restored.resolve();
+    await opening;
+  });
+
+  it('runs the requests a launch held once it reopens nothing, or its preparation failed or threw', async () => {
     const { coreHost, openTabs } = host();
     coreHost.start();
     const skipped = coreHost.openTabsAtLaunch(async () => false);
-    expect(await coreHost.run('Select Chat', (core) => core.id)).toBe(1);
+    expect(await coreHost.runRestored('Select Chat', (core) => core.id)).toBe(1);
     await skipped;
-    expect(openTabs).not.toHaveBeenCalled();
 
     const failed = coreHost.openTabsAtLaunch(() => Promise.reject(new Error('no presence')));
-    expect(await coreHost.run('Select Chat', (core) => core.id)).toBe(1);
+    expect(await coreHost.runRestored('Select Chat', (core) => core.id)).toBe(1);
     await expect(failed).rejects.toThrow('no presence');
+
+    const threw = coreHost.openTabsAtLaunch(() => {
+      throw new Error('prepare threw');
+    });
+    expect(await coreHost.runRestored('Select Chat', (core) => core.id)).toBe(1);
+    await expect(threw).rejects.toThrow('prepare threw');
     expect(openTabs).not.toHaveBeenCalled();
+  });
+
+  it('runs the requests a launch held when its reopening fails, as a rejection or a throw', async () => {
+    const rejected = host({ openTabs: () => Promise.reject(new Error('views closing')) });
+    rejected.coreHost.start();
+    const opening = rejected.coreHost.openTabsAtLaunch(async () => true);
+    expect(await rejected.coreHost.runRestored('Select Chat', (core) => core.id)).toBe(1);
+    await expect(opening).rejects.toThrow('views closing');
+
+    const thrown = host({ openTabs: () => {
+      throw new Error('no window');
+    } });
+    thrown.coreHost.start();
+    const threw = thrown.coreHost.openTabsAtLaunch(async () => true);
+    expect(await thrown.coreHost.runRestored('Select Chat', (core) => core.id)).toBe(1);
+    await expect(threw).rejects.toThrow('no window');
+    // a reopened window's openTabs() too settles a throw as its rejection
+    await expect(thrown.coreHost.openTabs()).rejects.toThrow('no window');
+  });
+
+  it('runs a request the launch held on the core a crash started in place of the launched one', async () => {
+    const prepared = deferred();
+    const { coreHost, started, openTabs } = host();
+    coreHost.start();
+    // as the launch answers once its core ended before it was ready
+    const opening = coreHost.openTabsAtLaunch(async () => {
+      await prepared.promise;
+      return false;
+    });
+    const selected = coreHost.runRestored('Select Chat', (core) => core.id);
+    started[0]!.ended = true;
+    const restarted = coreHost.restart(started[0]!);
+    prepared.resolve();
+    await Promise.all([opening, restarted]);
+    expect(await selected).toBe(2);
+    expect(openTabs.mock.calls).toEqual([[true]]);
+  });
+
+  it("runs a request the launch held on the core of a reload under way, after that reload's own reopening", async () => {
+    const teardown = deferred();
+    const { coreHost, openTabs } = host({ dispose: () => teardown.promise });
+    coreHost.start();
+    const reload = coreHost.reload();
+    const opening = coreHost.openTabsAtLaunch(async () => true);
+    const selected = coreHost.runRestored('Select Chat', (core) => core.id);
+    expect(await outcome(selected)).toBe('pending');
+    teardown.resolve();
+    await Promise.all([reload, opening]);
+    expect(await selected).toBe(2);
+    expect(openTabs.mock.calls).toEqual([[true]]);
+  });
+
+  it('refuses a request the launch held once the quit stopped the host, or a halt ended the engine', async () => {
+    const quitting = host();
+    quitting.coreHost.start();
+    const quitPrepared = deferred();
+    const quitOpening = quitting.coreHost.openTabsAtLaunch(async () => {
+      await quitPrepared.promise;
+      return false;
+    });
+    const quitSelected = quitting.coreHost.runRestored('Select Chat', (core) => core.id);
+    await quitting.coreHost.dispose();
+    quitPrepared.resolve();
+    await quitOpening;
+    await expect(quitSelected).rejects.toThrow('Core services are stopped for the quit');
+
+    const halting = host();
+    halting.coreHost.start();
+    const haltPrepared = deferred();
+    const haltOpening = halting.coreHost.openTabsAtLaunch(async () => {
+      await haltPrepared.promise;
+      return false;
+    });
+    const haltSelected = halting.coreHost.runRestored('Select Chat', (core) => core.id);
+    await halting.coreHost.halt();
+    haltPrepared.resolve();
+    await haltOpening;
+    await expect(haltSelected).rejects.toThrow('The Damocles engine is not running');
   });
 
   it('leaves the reopening to a reload under way', async () => {

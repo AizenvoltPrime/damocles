@@ -137,7 +137,7 @@ describe('state calls', () => {
     await expect(api.state.get('k')).rejects.toThrow('Too many saved state calls');
     H.invoke.mockResolvedValue({ ok: false, error: 'unavailable' });
     await expect(api.state.keys()).rejects.toBeInstanceOf(pageWorld.Error);
-    H.invoke.mockRejectedValue(new Error("Error invoking remote method 'damocles:artifact-page:call': Error: Refused"));
+    H.invoke.mockRejectedValue(new Error("Error invoking remote method 'damocles:artifact-page:call': Error: No handler registered for 'damocles:artifact-page:call'"));
     const failed = api.state.get('k');
     await expect(failed).rejects.toThrow('Saved state is unavailable.');
     await expect(failed).rejects.not.toThrow(/damocles:/);
@@ -232,7 +232,7 @@ describe('page actions', () => {
       await expect(refusal).rejects.toThrow(message);
     }
     clock += 1_000;
-    H.invoke.mockRejectedValueOnce(new Error("Error invoking remote method 'damocles:artifact-page:call': Error: Refused"));
+    H.invoke.mockRejectedValueOnce(new Error("Error invoking remote method 'damocles:artifact-page:call': Error: No handler registered for 'damocles:artifact-page:call'"));
     await expect(api.chat.send('x')).rejects.toThrow('This call is unavailable.');
   });
 

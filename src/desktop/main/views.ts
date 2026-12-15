@@ -303,6 +303,13 @@ export interface CreatePanelRequest {
   readonly heldFor?: string;
 }
 
+/** The stored session a chat's saved state names. */
+export function savedSessionIdOf(state: unknown): string | undefined {
+  if (typeof state !== 'object' || state === null || !Object.hasOwn(state, 'sessionId')) return undefined;
+  const sessionId = (state as { sessionId: unknown }).sessionId;
+  return typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined;
+}
+
 export class DesktopPanel implements PanelHost {
   readonly panelId: string;
   readonly kind: PanelOptions['kind'];
@@ -612,10 +619,7 @@ export class DesktopPanel implements PanelHost {
 
   // The stored session the chat's saved state names, which its webview's `ready` asks core to restore.
   get savedSessionId(): string | undefined {
-    const state = this.state;
-    if (this.kind !== 'chat' || typeof state !== 'object' || state === null || !Object.hasOwn(state, 'sessionId')) return undefined;
-    const sessionId = (state as { sessionId: unknown }).sessionId;
-    return typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined;
+    return this.kind === 'chat' ? savedSessionIdOf(this.state) : undefined;
   }
 
   // A restore its lease refused waits to retry (ChatEntry.restoring) while the page shows an empty chat: the saved state names

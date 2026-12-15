@@ -137,8 +137,26 @@ describe('the sender', () => {
     const replaced = frame({ detached: true });
     contents.mainFrame.routingId = 2;
     expect(await call(get(), replaced)).toEqual({ ok: false, error: 'unavailable' });
+    expect(logs).toEqual([expect.stringContaining('a frame that is gone')]);
     expect(await call(get())).toEqual({ ok: true, value: '{"n":1}' });
     expect(state.get).toHaveBeenCalledOnce();
+  });
+
+  it("checks the sender before the payload: a refused sender's malformed call answers unavailable, not invalid", async () => {
+    expect(await call({ op: 'state.get', args: [] }, frame({ routingId: 2 }))).toEqual({ ok: false, error: 'unavailable' });
+    expect(logs).toEqual([expect.stringContaining('not its main frame')]);
+  });
+
+  it("takes no click and runs no action for a refused sender's action call", async () => {
+    granted = true;
+    expect(await call({ op: 'chat.send', args: ['hi'] }, frame({ routingId: 2 }))).toEqual({ ok: false, error: 'unavailable' });
+    expect(granted).toBe(true);
+    expect(Object.values(actions).every((action) => action.mock.calls.length === 0)).toBe(true);
+  });
+
+  it("charges a refused sender's calls to no rate bucket", async () => {
+    for (let index = 0; index < 60; index++) await call(get(), frame({ routingId: 2 }));
+    for (let index = 0; index < 50; index++) expect(await call(get())).toEqual({ ok: true, value: '{"n":1}' });
   });
 
   it('accepts a call while the document is still loading, before dom-ready', async () => {
@@ -311,15 +329,21 @@ describe("a check page's saved state snapshot", () => {
     });
   });
 
-  it("answers its run's snapshot to the page's main frame on the page's origin only", () => {
+  it("answers its run's snapshot to the page's main frame on the page's origin only, and null, never a throw, to any other", () => {
     expect(ask()).toEqual([['n', '1']]);
-    expect(() => ask(frame({ routingId: 9 }))).toThrow('Refused');
-    expect(() => ask(frame({ origin: 'damocles-artifact://ffffffffffffffffffffffffffffffff' }))).toThrow('Refused');
-    expect(() => ask(frame({ detached: true }))).toThrow('Refused');
-    expect(() => ask(null)).toThrow('Refused');
+    expect(ask(frame({ routingId: 9 }))).toBeNull();
+    expect(ask(frame({ origin: 'damocles-artifact://ffffffffffffffffffffffffffffffff' }))).toBeNull();
+    expect(ask(frame({ detached: true }))).toBeNull();
+    expect(ask(null)).toBeNull();
     contents.mainFrame.url = 'about:blank';
-    expect(() => ask(frame())).toThrow('Refused');
-    expect(logs).toHaveLength(5);
+    expect(ask(frame())).toBeNull();
+    expect(logs).toEqual([
+      expect.stringContaining('not its main frame'),
+      expect.stringContaining('another origin'),
+      expect.stringContaining('a frame that is gone'),
+      expect.stringContaining('a frame that is gone'),
+      expect.stringContaining('not a live artifact view'),
+    ]);
     expect(logs.join('\n')).not.toContain(TOKEN);
   });
 });

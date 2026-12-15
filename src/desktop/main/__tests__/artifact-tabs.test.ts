@@ -857,7 +857,9 @@ describe("a closing view's page calls", () => {
   const state = { get: vi.fn(), set: vi.fn(), remove: vi.fn(), keys: vi.fn() };
   const actions = { sendToChat: vi.fn(), openFile: vi.fn(), model: vi.fn(), toolCall: vi.fn() };
   let handler: Handler;
+  let logs: string[];
   beforeEach(() => {
+    logs = [];
     state.set.mockReset().mockResolvedValue({ bytes: 12 });
     state.get.mockReset().mockResolvedValue({ json: '1' });
     for (const fn of Object.values(actions)) fn.mockReset();
@@ -874,7 +876,7 @@ describe("a closing view's page calls", () => {
       liveDataSupported: () => true,
       toolCallSettled: () => undefined,
       render: (text) => text.message,
-      log: () => undefined,
+      log: (line) => logs.push(line),
     });
   });
   // the invoke of the page's main frame, as Electron names its sender
@@ -907,6 +909,7 @@ describe("a closing view's page calls", () => {
     expect(h.deps.closing.of(contents as never)).toBeUndefined();
     expect(await pageCall(contents, 'state.set', ['n', '2'])).toEqual({ ok: false, error: 'unavailable' });
     expect(state.set).toHaveBeenCalledOnce();
+    expect(logs).toEqual([expect.stringContaining('not a live artifact view')]);
   });
 
   it('keeps answering the pages of the views dispose() closes, a call in flight across it included, and cancels their model calls', async () => {
@@ -927,6 +930,7 @@ describe("a closing view's page calls", () => {
     expect(await saving).toEqual({ ok: true });
     contents.emit('destroyed');
     expect(await pageCall(contents, 'state.get', ['n'])).toEqual({ ok: false, error: 'unavailable' });
+    expect(logs).toEqual([expect.stringContaining('not a live artifact view')]);
   });
 
   it("ends the saved state calls of the artifact's closing views before its saved state is cleared, and of no other artifact's", async () => {
@@ -951,6 +955,8 @@ describe("a closing view's page calls", () => {
     contents.emit('destroyed');
     expect(h.deps.closing.of(contents as never)).toBeUndefined();
     expect(await pageCall(contents, 'state.get', ['n'])).toEqual({ ok: false, error: 'unavailable' });
+    expect(state.get).not.toHaveBeenCalled();
+    expect(logs).toEqual([expect.stringContaining('not a live artifact view')]);
   });
 });
 

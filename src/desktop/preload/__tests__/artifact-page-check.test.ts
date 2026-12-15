@@ -77,10 +77,13 @@ describe('window.damocles in check mode', () => {
     const junk = await pageApi(async () => [['filter', 7]]);
     await expect(junk.state.keys()).rejects.toThrow('Saved state is unavailable.');
     await expect(junk.state.set('a', 1)).rejects.toThrow('Saved state is unavailable.');
-    const refused = await pageApi(async () => {
-      throw new Error('Error invoking remote method: Refused');
-    });
+    // main answers a refused sender null
+    const refused = await pageApi(async () => null);
     await expect(refused.state.get('a')).rejects.toThrow(/^Saved state is unavailable\.$/);
+    const unhandled = await pageApi(async () => {
+      throw new Error("Error invoking remote method 'damocles:artifact-page:check-state': Error: No handler registered for 'damocles:artifact-page:check-state'");
+    });
+    await expect(unhandled.state.get('a')).rejects.toThrow(/^Saved state is unavailable\.$/);
   });
 });
 

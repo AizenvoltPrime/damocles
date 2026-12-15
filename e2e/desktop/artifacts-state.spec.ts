@@ -206,6 +206,7 @@ test('saved state survives an app restart; main refuses a call from another fram
     }
     await expect.poll(() => mainLog(home)).toContain('not its main frame');
     expect(mainLog(home)).toContain('another origin');
+    expect(mainLog(home)).toContain('a frame that is gone');
     expect(mainLog(home)).toContain('not a live artifact view');
     // The token is the view's origin, so no refusal logs it.
     expect(mainLog(home)).not.toContain('0'.repeat(32));

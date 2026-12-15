@@ -489,7 +489,7 @@ import type { DiffRequest, DiffSide } from '../../platform/editor-service';
 import type { EditorDocument } from '../../shared/types/messages';
 import { readContributedConfiguration } from '../../core/config/read-contributed-configuration';
 import { desktopHostCapabilities } from '../local-services/capabilities';
-import { PanelViews, type DesktopPanel, type PageStrings, type ShowFocus } from './views';
+import { PanelViews, savedSessionIdOf, type DesktopPanel, type PageStrings, type ShowFocus } from './views';
 import {
   boundsToPersist,
   clampToWorkAreas,
@@ -1264,6 +1264,13 @@ class DesktopApp {
     log: (line) => log(line),
     windowFocused: () => this.window?.isFocused() ?? false,
   });
+  // this computer's core for chat requests: during the launch they run once the saved chats' views exist
+  private readonly localChats: ChatCoreHost = {
+    run: (label, work) => this.core.runRestored(label, work),
+    read: (label, work) => this.core.read(label, work),
+    current: () => this.core.current(),
+    halted: () => this.core.halted(),
+  };
   private readonly core = new CoreHost<DesktopCore>({
     start: () => this.startCoreServices(),
     openTabs: (afterRestart) => this.openInitialChats(afterRestart),
@@ -1344,6 +1351,8 @@ class DesktopApp {
   private beforeChatRestore = (): Promise<void> => Promise.resolve();
   // Runs as each Graph history request begins; the e2e hooks hold it open.
   private beforeHistory = (): Promise<void> => Promise.resolve();
+  // Runs as a select looks up a stored chat no view holds; the e2e hooks hold it open.
+  private beforeChatLookup = (): Promise<void> => Promise.resolve();
   // Runs as the settings modal looks for the chat a tab attaches to; the e2e hooks hold it open or fail it.
   private beforeSettingsTarget = (): Promise<void> => Promise.resolve();
   // The browser page restores main asked core for, while the e2e hooks count them.
@@ -2439,19 +2448,20 @@ class DesktopApp {
 
   // The launch's chats reopen into the first core once it is ready. A quit that began meanwhile opens nothing, and a core that
   // ended before it was ready took the crash path, whose reload reopens them into the next core. A chat that fails to open is
-  // no failed start: the quit or a crash can end the core under it. A request made meanwhile waits for the saved chats' views.
+  // no failed start: the quit or a crash can end the core under it. A chat request made meanwhile waits for the saved chats' views.
   private async openTabsAtLaunch(launched: DesktopCore, presenceChecked: Promise<unknown>): Promise<void> {
     let moved: readonly RelocationView[] = [];
+    const reopens = (): boolean => this.lifecycle.phase !== 'disposing' && this.lifecycle.phase !== 'done' && this.core.started() === launched;
     await this.core.openTabsAtLaunch(async () => {
       const [ready] = await Promise.all([launched.ready.then(() => true, () => false), presenceChecked]);
-      if (!ready || this.lifecycle.phase === 'disposing' || this.lifecycle.phase === 'done' || this.core.started() !== launched) return false;
+      if (!ready || !reopens()) return false;
       // before the chats reopen: a host part cut short re-keyed them to a destination the list does not name yet
       moved = await this.localRelocationsFrom(launched).catch((err: unknown) => {
         this.report('Looking for moved projects')(err);
         return [];
       });
       for (const view of moved) if (view.state === 'coreDone') this.movedProjects.set(folderKey(view.to), folderKey(view.from));
-      return true;
+      return reopens();
     }).catch(this.report('Reopening chats'));
     for (const view of moved) this.relocationReached('local', view);
   }
@@ -3694,9 +3704,9 @@ class DesktopApp {
   // before any of them loads. With none saved, the saved (else default) project gets a new chat. The shown chat takes
   // keyboard focus once its page is ready, unless the user acted first; a reopened window and a host reload do the same.
   // Only CoreHost calls this, so a reload never disposes the core it reopens the chats into; it runs only once that core is
-  // ready (openTabsAtLaunch, the reload path), and creates the views before its first await, so a request a reload held
-  // finds them. After a restart each chat gets the permissions the ended core published for it.
-  private async openInitialChats(afterRestart: boolean): Promise<void> {
+  // ready (openTabsAtLaunch, the reload path). It is not async: it makes the views before it returns, so a request the launch
+  // or a reload held finds them. After a restart each chat gets the permissions the ended core published for it.
+  private openInitialChats(afterRestart: boolean): Promise<void> {
     const core = this.requireCore();
     const views = this.requireViews();
     const kept = this.keptPermissions.reopening(afterRestart);
@@ -3716,12 +3726,15 @@ class DesktopApp {
     });
     if (opening.length === 0) {
       const target = this.restoreAtLaunch ? savedProject : undefined;
-      if (selectedElsewhere) return;
-      if (target !== undefined && this.chatsHeld(target)) this.showAbsentProject(target);
-      else await this.newChatIn(core, target, { focus: 'whenReady' });
-      return;
+      if (selectedElsewhere) return Promise.resolve();
+      if (target === undefined || !this.chatsHeld(target)) return this.openNewChat(core, target, { focus: 'whenReady' });
+      this.showAbsentProject(target);
+      return Promise.resolve();
     }
-    const restored = opening.map((saved) => ({ host: this.createSavedChat(core, views, saved), saved }));
+    const restored = opening.flatMap((saved) => {
+      const host = this.createSavedChat(core, views, saved);
+      return host ? [{ host, saved }] : [];
+    });
     const selected = restored.find(({ saved }) => saved.panelId === selection?.panelId)
       ?? restored.find(({ host }) => selection?.sessionId !== undefined && host.savedSessionId === selection.sessionId)
       ?? restored.find(({ host }) => this.projectOf(host) === savedProject)
@@ -3738,13 +3751,17 @@ class DesktopApp {
       this.chatRestores.set(host, restore);
       previous = restore.catch(this.report('Restoring a chat'));
     }
-    await previous;
-    this.scheduleRetention();
+    return previous.then(() => this.scheduleRetention());
   }
 
-  // A saved chat's view, made before any restore awaits (openInitialChats).
-  private createSavedChat(core: ChatCore, views: PanelViews, saved: PersistedChat): DesktopPanel {
-    const host = views.create({ options: CHAT_PANEL, restore: { panelId: saved.panelId, state: saved.state } });
+  // A saved chat's view, made before any restore awaits (openInitialChats); none when a view already holds its conversation,
+  // whose panels.json entry then goes, so no launch reopens that conversation twice.
+  private createSavedChat(core: ChatCore, views: PanelViews, saved: PersistedChat): DesktopPanel | undefined {
+    const { host, made } = this.conversationView(savedSessionIdOf(saved.state), () => views.create({ options: CHAT_PANEL, restore: { panelId: saved.panelId, state: saved.state } }));
+    if (!made) {
+      this.states.delete(saved.panelId);
+      return undefined;
+    }
     // Tracked under its project, never its working folder: until core binds it, projectOf reads this key.
     this.trackChat(host, this.savedProjectOf(core, saved));
     // A chat whose saved pages are on their way back is active, so retention keeps it until they arrive.
@@ -3793,6 +3810,7 @@ class DesktopApp {
     for (const { saved } of reopening) {
       this.skippedChats.delete(saved.panelId);
       const host = this.createSavedChat(core, views, saved);
+      if (!host) continue;
       const restore = previous.then(() => this.restoreSavedChat(core, host, saved));
       this.chatRestores.set(host, restore);
       previous = restore.catch(this.report('Restoring a chat'));
@@ -3890,24 +3908,18 @@ class DesktopApp {
   }
 
   private async newChatIn(core: ChatCore, projectKey: string | undefined, options: { readonly focus: ShowFocus } = { focus: true }, worktree?: NewChatWorktree): Promise<void> {
+    if (!worktree) return this.openNewChat(core, projectKey, options);
     const views = this.requireViews();
-    const selected = this.selectedProjectKey !== undefined && authorityKeyOfProject(this.selectedProjectKey) === core.authority ? this.selectedProjectKey : undefined;
-    const key = projectKey ?? selected ?? this.defaultProjectKey(core);
-    if (!this.isKnownProject(key, core)) throw new Error(this.requireLocalization().t('The project is no longer in the project list.'));
+    const key = this.newChatProject(core, projectKey);
     if (this.projectAbsent(key)) {
       this.showAbsentProject(key);
       return;
     }
-    if (worktree && !(await this.worktreesOf(core.authority).checkOptIn(this.worktreeProject(key), worktree.startRef, worktree.bringChanges))) {
+    if (!(await this.worktreesOf(core.authority).checkOptIn(this.worktreeProject(key), worktree.startRef, worktree.bringChanges))) {
       throw new Error(this.requireLocalization().t('The worktree options changed. Open the New menu again.'));
     }
     const host = views.create({ options: CHAT_PANEL, ...(core.authority !== 'local' ? { authority: core.authority } : {}) });
     this.trackChat(host, key);
-    if (!worktree) {
-      this.showChat(host, options);
-      await this.restoreChat(core, host, key);
-      return;
-    }
     // The chat shows only once core holds the opt-in, so its first send can never reach the project folder; until then
     // retention leaves it alone.
     this.openingInWorktree.add(host);
@@ -3923,6 +3935,27 @@ class DesktopApp {
       this.openingInWorktree.delete(host);
     }
     this.showChat(host, options);
+  }
+
+  // The project a new chat opens in: the one named, else the selected one of this core, else the core's default.
+  private newChatProject(core: ChatCore, projectKey: string | undefined): string {
+    const selected = this.selectedProjectKey !== undefined && authorityKeyOfProject(this.selectedProjectKey) === core.authority ? this.selectedProjectKey : undefined;
+    const key = projectKey ?? selected ?? this.defaultProjectKey(core);
+    if (!this.isKnownProject(key, core)) throw new Error(this.requireLocalization().t('The project is no longer in the project list.'));
+    return key;
+  }
+
+  // A new chat, shown; not async, so its view exists once this returns (openInitialChats), and the promise settles once core set it up.
+  private openNewChat(core: ChatCore, projectKey: string | undefined, options: { readonly focus: ShowFocus }): Promise<void> {
+    const key = this.newChatProject(core, projectKey);
+    if (this.projectAbsent(key)) {
+      this.showAbsentProject(key);
+      return Promise.resolve();
+    }
+    const host = this.requireViews().create({ options: CHAT_PANEL, ...(core.authority !== 'local' ? { authority: core.authority } : {}) });
+    this.trackChat(host, key);
+    this.showChat(host, options);
+    return this.restoreChat(core, host, key);
   }
 
   // Core binds the new chat to the worktree before its first session exists, and it shows only once bound.
@@ -4093,7 +4126,7 @@ class DesktopApp {
 
   // The core host of an authority; a remote one that never connected has none.
   private chatHost(authority: string): ChatCoreHost {
-    if (authority === 'local') return this.core;
+    if (authority === 'local') return this.localChats;
     const remote = this.remoteCores.get(authority);
     if (!remote) throw this.notConnected(authority);
     return remote.host;
@@ -4156,6 +4189,13 @@ class DesktopApp {
       ? (candidate: string) => this.projects.folders().some((each) => folderKey(each.fsPath) === candidate)
       : (candidate: string) => this.remoteProject(candidate) !== undefined;
     return chatProjectKey(folder, client, listed);
+  }
+
+  // A stored conversation's view: the one already holding it, else the one create makes. Not async, so no other view of it
+  // can be made between the look and the make.
+  private conversationView(sessionId: string | undefined, create: () => DesktopPanel): { readonly host: DesktopPanel; readonly made: boolean } {
+    const loaded = sessionId === undefined ? undefined : this.loadedChat(sessionId);
+    return loaded ? { host: loaded, made: false } : { host: create(), made: true };
   }
 
   private loadedChat(chatId: string): DesktopPanel | undefined {
@@ -4372,6 +4412,7 @@ class DesktopApp {
         this.showChat(again, { focus: true });
         return { ok: true };
       }
+      await this.beforeChatLookup();
       const stored = await this.storedChat(core, chatId);
       if (!current()) return { ok: true };
       if (!stored) {
@@ -4388,7 +4429,12 @@ class DesktopApp {
       if (leased) return { ok: false, reason: 'leased' };
       const views = this.requireViews();
       const workspaceFolderKey = core.client.keys.toCore(stored.projectKey);
-      const host = views.create({ options: CHAT_PANEL, restore: { panelId: randomUUID(), state: { sessionId: chatId, workspaceFolderKey } }, ...(core.authority !== 'local' ? { authority: core.authority } : {}) });
+      // a saved chat reopened while this looked it up, as when its folder came back
+      const { host, made } = this.conversationView(chatId, () => views.create({ options: CHAT_PANEL, restore: { panelId: randomUUID(), state: { sessionId: chatId, workspaceFolderKey } }, ...(core.authority !== 'local' ? { authority: core.authority } : {}) }));
+      if (!made) {
+        this.showChat(host, { focus: true });
+        return { ok: true };
+      }
       this.trackChat(host, stored.projectKey);
       this.showChat(host, { focus: true });
       // a conversation another device has open on the host: this view joins its panel, which stays the one writer
@@ -4450,7 +4496,7 @@ class DesktopApp {
       this.showAbsentProject(key);
       return;
     }
-    return this.core.run('Select Project', (core) => this.selectProjectIn(core, key, current));
+    return this.localChats.run('Select Project', (core) => this.selectProjectIn(core, key, current));
   }
 
   private localProjects(): CheckedProject[] {
@@ -5752,7 +5798,7 @@ class DesktopApp {
       this.selectProject(key, false).catch(this.report('Selecting a chat after a refused removal'));
       return;
     }
-    this.core.run('Select Project', async (core) => {
+    this.localChats.run('Select Project', async (core) => {
       await core.client.whenFolderReleased(fsPath);
       if (!this.views?.selected()) await this.selectProjectIn(core, this.defaultProjectKey(core));
     }).catch(this.report('Selecting a chat after a project removal'));
@@ -6887,7 +6933,8 @@ class DesktopApp {
     });
     this.askCredential = createAskpassBridge({ ask: this.ask, askInput, t });
     const scmClient = createScmClient({
-      core: (authority, label, work) => this.chatHost(authority).run(label, (core) => work(core.client)),
+      // git work opens no chat, so it does not wait for the launch's reopening
+      core: (authority, label, work) => (authority === 'local' ? this.core : this.chatHost(authority)).run(label, (core) => work(core.client)),
       features: (authority) => this.authorities?.connection(authority)?.features,
       gitVersion: git.available ? git.version : undefined,
       log: report,
@@ -7383,6 +7430,16 @@ class DesktopApp {
             e2eFinishHolds.delete(worktreeId);
             await hold?.release();
           },
+        },
+        // reached turns true once a select's lookup of a stored chat waits on the hold
+        holdChatLookup: () => {
+          const hold = { reached: false, release: (): void => undefined };
+          const released = new Promise<void>((resolve) => (hold.release = resolve));
+          this.beforeChatLookup = () => {
+            hold.reached = true;
+            return released;
+          };
+          return hold;
         },
         // reached turns true once a chat restore waits on the hold; fail makes every held restore reject
         holdChatRestore: () => {
@@ -13206,9 +13263,9 @@ class DesktopApp {
       },
       newChat: () => { this.newChat(undefined).catch(report('New Chat')); },
       newChatInWorktree: (target) => { this.newChatInWorktree(target).catch(this.newChatInWorktreeFailure()); },
-      openChat: () => { this.core.run('Open Chat', (core) => core.client.openChat()).catch(report('Open Chat')); },
+      openChat: () => { this.localChats.run('Open Chat', (core) => core.client.openChat()).catch(report('Open Chat')); },
       openChatForProject: (fsPath) => { this.newChat(folderKey(fsPath)).catch(report('Open Chat in Project')); },
-      newSession: () => { this.core.run('New Session', (core) => core.client.newSession()).catch(report('New Session')); },
+      newSession: () => { this.localChats.run('New Session', (core) => core.client.newSession()).catch(report('New Session')); },
       cancelSession: () => { this.core.run('Cancel Session', (core) => core.client.cancelSession()).catch(report('Cancel Session')); },
       quickOpen: () => { this.openQuickOpen('files').catch(report('Quick Open')); },
       showCommands: () => { this.openQuickOpen('commands').catch(report('Command Palette')); },
