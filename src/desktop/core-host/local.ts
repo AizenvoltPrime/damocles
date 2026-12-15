@@ -18,6 +18,7 @@ import { DesktopSettingsStore, type DesktopSettingsStoreDeps } from '../local-se
 import { createDesktopWalkSettings } from '../local-services/walk-settings';
 import type { SettingsObject } from '../../core/config/settings-file';
 import type { RemoteHost } from '../../platform/remote-host';
+import type { WalkHost } from '../../core/search-walk';
 import { createWorkerTreeHost } from '../local-services/watch-worker-host';
 import type { CoreLocalServices, CoreShared } from './platform';
 
@@ -64,11 +65,11 @@ export function remoteSettings(remote: RemoteHost): NonNullable<DesktopSettingsS
 }
 
 /** The services core's process holds its own instance of (docs/invariants.md "Platform boundary"), over the mirrors of main's. */
-export function createCoreLocal(shared: CoreShared, logSinks: DesktopLogSinkFactory, log: (line: string) => void): CoreLocal {
+export function createCoreLocal(shared: CoreShared, logSinks: DesktopLogSinkFactory, walks: WalkHost, log: (line: string) => void): CoreLocal {
   const { init } = shared;
   const paths = coreAppPaths(init);
   const windowsTree = createWorkerTreeHost(() => new Worker(init.paths.watchWorker), log);
-  const fileWatchers = new DesktopFileWatcherFactory(shared.workspaceFolders, log, windowsTree);
+  const fileWatchers = new DesktopFileWatcherFactory(shared.workspaceFolders, log, windowsTree, walks);
   let chatFolders: () => readonly SettingsFolder[] = () => [];
   const chatFoldersChanged = new Emitter<[]>('chat-folders', log);
   const settings = new DesktopSettingsStore({

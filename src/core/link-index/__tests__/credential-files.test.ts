@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TreeChanges, TreeWatcherFactory } from '../../../platform/tree-watcher';
+import { subscribeTree } from '../../fsevents-hub';
 import { CredentialFiles, type CredentialFolder } from '../credential-files';
 import { nodeTreeWatchers } from '../node-tree-watch';
 import type { ReadRemoteName } from '../remote-links';
@@ -143,7 +144,7 @@ describe.skipIf(process.platform === 'win32')('the table of the files in each cr
     const root = scratch();
     const keys = path.join(root, 'keys');
     fs.mkdirSync(keys);
-    const table = tableOn(nodeTreeWatchers(() => undefined));
+    const table = tableOn(nodeTreeWatchers(() => undefined, { subscribe: subscribeTree }));
     await table.follow(whole(keys));
     const outside = path.join(root, 'outside');
     fs.mkdirSync(outside);
@@ -504,17 +505,17 @@ describe.skipIf(process.platform === 'win32')('the table of the files in each cr
     expect(await table.reads().namesLater(insideLink)).toEqual({ names: [inside] });
   });
 
-  it('watches a filtered folder\'s own entries alone, and a whole folder at every depth', async () => {
+  it('keeps a filtered folder\'s watch to its names, and watches a whole folder at every depth', async () => {
     const root = scratch();
     const agent = path.join(root, 'agent');
     fs.mkdirSync(agent);
     const keys = path.join(root, 'keys');
     fs.mkdirSync(keys);
-    const shallow: unknown[] = [];
+    const asked: unknown[] = [];
     const hand = handWatchers();
-    const table = tableOn({ watchTree: (root, changes, pool, entered) => (shallow.push([root, entered]), hand.factory.watchTree(root, changes, pool)) });
+    const table = tableOn({ watchTree: (root, changes, pool, names) => (asked.push([root, names]), hand.factory.watchTree(root, changes, pool)) });
     await table.follow([{ folder: agent, names: ['auth.json'] }, { folder: keys }]);
-    expect(shallow.sort()).toEqual([[agent, true], [keys, false]]);
+    expect(asked.sort()).toEqual([[agent, ['auth.json']], [keys, undefined]]);
   });
 
   // a home folder whose users are mounted from elsewhere, with this user's own on a local disk

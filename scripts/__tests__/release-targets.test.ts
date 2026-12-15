@@ -83,6 +83,15 @@ describe('release-targets.ts mirrors the release workflow VSIX matrix', () => {
     }
   });
 
+  // Only macOS loads @parcel/watcher; vsce's darwin target names match its prebuild package names one to one.
+  it('names this target\'s parcel prebuild on each darwin leg alone', () => {
+    for (const leg of legs) {
+      const target = leg.target as string;
+      const expected = target.startsWith('darwin-') ? `node_modules/@parcel/watcher-${target}/watcher.node` : undefined;
+      expect({ target, parcelAsset: leg.parcelAsset }).toEqual({ target, parcelAsset: expected });
+    }
+  });
+
   it('agrees on the suspiciously-small VSIX floor', () => {
     const floor = /-lt\s+(\d+)\s*\]/.exec(workflowText)?.[1];
     expect(floor).toBeDefined();

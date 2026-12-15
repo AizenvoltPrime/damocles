@@ -11,6 +11,7 @@ import { writeJsonConfig } from '../json-config-write';
 import { DesktopSettingsStore } from '../../../desktop/local-services/settings-store';
 import { DesktopFileWatcherFactory } from '../../../desktop/local-services/file-watcher-factory';
 import { createInProcessTreeHost } from '../../../desktop/watch-worker/fs-watch-tree';
+import { walkHost } from '../../search-walk';
 import { readLanguageSetting } from '../../../desktop/local-services/localization-service';
 import { findPermissionRuleRenames, loadPermissionsByPriority, PermissionRulesUnreadable, rewritePermissionRuleToolNames, RuleFileUnreadable } from '../../permission-handler/permission-settings';
 import { syncPermissionRulesToSettings } from '../../chat-panel/settings-manager/utils';
@@ -218,7 +219,7 @@ describe.runIf(process.platform === 'win32')('config reads and writes under the 
       const link = path.join(project, '.damocles');
       linkToShare(link);
       const log = (): undefined => undefined;
-      const watchers = new DesktopFileWatcherFactory({ folders: () => [], onDidChange: () => ({ dispose: () => undefined }) }, log, createInProcessTreeHost(log));
+      const watchers = new DesktopFileWatcherFactory({ folders: () => [], onDidChange: () => ({ dispose: () => undefined }) }, log, createInProcessTreeHost(log), walkHost());
       const { store: settings } = store(userFile, [project], watchers);
       try {
         expect(settings.get('damocles.model', undefined, { path: project })).toBe('default-model');

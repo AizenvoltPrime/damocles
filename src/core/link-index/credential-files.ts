@@ -662,7 +662,7 @@ export class CredentialFiles {
         rescan: () => void this.rebuild(table),
         unwatched: () => this.unwatched(table),
         unwatchable: () => this.unwatchable(table),
-      }, 'credentials', names !== undefined);
+      }, 'credentials', names);
       if (table.state === 'building') void this.rebuild(table);
     } catch (err) {
       if (table.disposed) return;

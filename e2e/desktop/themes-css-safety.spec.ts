@@ -265,6 +265,12 @@ async function expectTrustedIntact(page: Page, inWindow = false, atLeast = 1): P
   expect(states.filter((state) => state.problems.length > 0), page.url()).toEqual([]);
 }
 
+/** A `#rrggbb` color as Chromium reports a computed color. */
+function rgb(hex: string): string {
+  expect(hex, 'a #rrggbb color').toMatch(/^#[0-9a-f]{6}$/i);
+  return `rgb(${[1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)).join(', ')})`;
+}
+
 /** The terminal's and the editor's colors as Chromium paints them. */
 async function codeColors(shell: Page): Promise<string[]> {
   const terminal = await activeTerminal(shell).evaluate((view) => {
@@ -336,6 +342,10 @@ test('an adversarial theme leaves every trusted card visible and clickable, load
   await openTerminal(app);
   expect(await openInEditor(app, { projectKey: await selectedProjectKey(app), relativePath: 'notes.ts' })).toMatchObject({ ok: true });
   await editorShows(shell, 'forty-two');
+  // Monaco loads a language's tokenizer after the text first paints, and draws the line in its default color until then;
+  // the first token, `export`, takes the look's keyword color once it has
+  const keyword = rgb(await shell.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--s-kw').trim()));
+  await expect.poll(() => codeEditor(shell).locator('.view-line span span').first().evaluate((token) => getComputedStyle(token).color), CHECKED).toBe(keyword);
   const plainColors = await codeColors(shell);
   const plainText = await tab.locator('body').evaluate(() => getComputedStyle(document.body).getPropertyValue('--d-text').trim());
 
@@ -727,8 +737,7 @@ test('a theme file whose CSS the sanitizer would cut is broken and never shows, 
   const tab = await openProjectChat(app, home.project);
   const shell = await shellPage(app);
   // the built-in dark look shows, so the theme's background never paints
-  const builtin = BUILTIN_PALETTES.dark['--d-bg']!;
-  const expected = `rgb(${[1, 3, 5].map((at) => parseInt(builtin.slice(at, at + 2), 16)).join(', ')})`;
+  const expected = rgb(BUILTIN_PALETTES.dark['--d-bg']!);
   for (const page of [tab, shell]) await expect.poll(() => page.locator('body').evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(expected);
   for (const page of [tab, shell]) expect(await page.locator('#damocles-theme-user').count()).toBe(0);
   expect(await network()).toEqual([]);

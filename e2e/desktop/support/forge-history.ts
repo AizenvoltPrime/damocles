@@ -88,7 +88,7 @@ export async function launchHistory(launch: (options?: LaunchOptions) => Promise
 export const graph = (shell: Page): Locator => shell.getByTestId('graph-section');
 export const graphRow = (shell: Page, subject: string): Locator => graph(shell).getByTestId('graph-row').filter({ has: shell.getByTestId('graph-subject').getByText(subject, { exact: true }) });
 // the HEAD commit's details card, in the overlay view's panel mode, named by its subject
-export const headCard = (overlay: Page): Locator => overlay.getByRole('dialog', { name: SUBJECT, exact: true });
+export const headCard = (overlay: Page): Locator => overlay.getByTestId('commit-flyout').and(overlay.getByRole('dialog', { name: SUBJECT, exact: true }));
 export const blameText = (shell: Page): Locator => codeEditor(shell).locator('.qd-blame');
 export const blameCard = (shell: Page): Locator => shell.getByTestId('blame-card');
 export const line = (shell: Page, n: number): Locator => codeEditor(shell).locator('.view-line', { hasText: `line${n} =` });

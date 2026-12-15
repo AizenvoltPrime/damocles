@@ -1,7 +1,8 @@
-// Recursive tree watches on Node's fs.watch, for the hosts' TreeWatcherFactory (docs/link-index.md "Watching").
+// Recursive tree watches on Node's fs.watch, and on macOS on a host's SubscribeTree, for the hosts' TreeWatcherFactory
+// (docs/link-index.md "Watching").
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { TreeChanges, TreeWatch, TreeWatcherFactory, WatchPool } from '../../platform/tree-watcher';
+import type { SubscribeTree, TreeChanges, TreeWatch, TreeWatcherFactory, WatchPool } from '../../platform/tree-watcher';
 import { mountRows, NETWORK_FS } from '../mountinfo';
 
 type Log = (line: string) => void;
@@ -13,7 +14,7 @@ const REOPEN_MAX_MS = 60_000;
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const codeOf = (err: unknown): string | undefined => (err as NodeJS.ErrnoException | undefined)?.code;
 
-/** `fs.watch` with `recursive`, which Windows (ReadDirectoryChangesW) and macOS (FSEvents) give natively and which follows no link. */
+/** `fs.watch` with `recursive`, which Windows gives natively (ReadDirectoryChangesW) and which follows no link. */
 export function watchRecursive(root: string, changes: TreeChanges, log: Log): TreeWatch {
   return watchNative(root, changes, log, true);
 }
@@ -92,7 +93,7 @@ const NOTHING_TO_WATCH: ReadonlySet<string | undefined> = new Set(['ENOENT', 'EN
 
 /**
  * `root`'s own entries through a watch of it alone, and each folder the consumer enters directly in `root` through a recursive
- * watch of it (Windows and macOS). A folder renamed or removed in `root`, or whose watch fails or overflows, loses its watch and is
+ * watch of it (Windows). A folder renamed or removed in `root`, or whose watch fails or overflows, loses its watch and is
  * reported, so the consumer's walk of it enters it anew.
  */
 function watchEntries(root: string, changes: TreeChanges, log: Log): TreeWatch {
@@ -283,14 +284,25 @@ export function watchInotifyTree(root: string, changes: TreeChanges, log: Log, p
 }
 
 /**
- * Tree watches on this process's event loop for `platform`; `log` takes one line per watch that fails or cannot see every change.
- * inotify watches each folder entered, a shallow tree's included; elsewhere a shallow tree watches its root's own entries.
+ * `subscribe`: the process's shared FSEvents streams, which every macOS tree is watched on, never libuv's (docs/invariants.md
+ * "macOS watches share a budget of FSEvents streams, never libuv's"); only a platform given as another may leave it out.
  */
-export function nodeTreeWatchers(log: Log, platform: NodeJS.Platform = process.platform): TreeWatcherFactory {
+export type NodeTreeWatcherOptions =
+  | { readonly subscribe: SubscribeTree; readonly platform?: NodeJS.Platform }
+  | { readonly subscribe?: undefined; readonly platform: Exclude<NodeJS.Platform, 'darwin'> };
+
+/**
+ * Tree watches on this process's event loop for `platform`; `log` takes one line per watch that fails or cannot see every change.
+ * inotify watches each folder entered, a tree kept to names included; macOS each tree on the host's shared streams; elsewhere a
+ * tree kept to names watches its root's own entries and each folder entered.
+ */
+export function nodeTreeWatchers(log: Log, options: NodeTreeWatcherOptions): TreeWatcherFactory {
+  const platform = options.platform ?? process.platform;
   return {
-    watchTree: (root, changes, pool, shallow) => {
+    watchTree: (root, changes, pool, names) => {
       if (platform === 'linux') return watchInotifyTree(root, changes, log, pool);
-      return shallow === true ? watchEntries(root, changes, log) : watchRecursive(root, changes, log);
+      if (platform === 'darwin') return options.subscribe!(root, changes, log, names);
+      return names !== undefined ? watchEntries(root, changes, log) : watchRecursive(root, changes, log);
     },
   };
 }

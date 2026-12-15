@@ -119,7 +119,7 @@ describe.runIf(process.platform === 'win32')('createWindowsLinkRelay', () => {
     const outside = tmp('dam-wlr-out-');
     const project = tmp('dam-wlr-proj-');
     fs.mkdirSync(path.join(project, 'deep', 'er'), { recursive: true });
-    const relay = createWindowsLinkRelay({ watchers: nodeTreeWatchers(() => undefined), log: () => undefined, placement: local });
+    const relay = createWindowsLinkRelay({ watchers: nodeTreeWatchers(() => undefined, { platform: 'win32' }), log: () => undefined, placement: local });
     expect((await relay.sync(asker, asked(project))).paths).toEqual([]);
     for (let k = 0; k < 20; k++) {
       link(outside, path.join(project, 'deep', 'er', `l${k}`));

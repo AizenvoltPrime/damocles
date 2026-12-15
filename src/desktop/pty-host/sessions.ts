@@ -1,6 +1,9 @@
 // The pty host's terminals: spawn, input, resize and kill, output batching, flow control and screens (AD6). No electron import.
 
 import { TERMINAL_HIGH_WATERMARK_CHARS, TERMINAL_LOW_WATERMARK_CHARS } from '../preload/terminal-channels';
+import type { OpenedProcess } from '../daemon/win32-processes';
+import type { ConsoleRead } from './console-helper-protocol';
+import type { ConsoleProcesses } from './console-processes';
 import { MAX_HOST_MESSAGE_CHARS, MAX_HOST_PROCESS_NAME_CHARS, TERMINAL_BATCH_CHARS, TERMINAL_BATCH_MS, type HostMessage, type HostRequest } from './protocol';
 import type { PtyScreen, PtyScreenOptions } from './screen';
 
@@ -13,8 +16,11 @@ export const CONPTY_THROTTLE_MS = 250;
 export const CONPTY_SPACING_MS = 50;
 // The foreground process name is read this long after output, at most once per interval (VS Code polls at the same 200 ms).
 export const PROCESS_NAME_THROTTLE_MS = 200;
-// node-pty reports a Windows shell's pid only through pty.pid, set once its connect created the shell; shutdown polls it.
+// node-pty reports a Windows shell's pid only through pty.pid, set once its connect created the shell, with no event; a spawn
+// polls it.
 const SHELL_PID_POLL_MS = 10;
+// how long ending a Windows pty waits at most, after its pseudoconsole closed, for a late attacher still connecting
+export const LATE_ATTACH_WAIT_MS = 1000;
 
 // The part of node-pty's IPty the host uses.
 export interface Pty {
@@ -50,8 +56,8 @@ export interface PtySessionsDeps {
   readonly screen: (options: PtyScreenOptions) => PtyScreen;
   // output is acknowledged once the screen parsed it, and the parent's acks are ignored, until setSelfAcknowledge says otherwise
   readonly selfAcknowledge?: boolean;
-  // ends a shell by pid at shutdown, for a Windows pty node-pty cannot kill before its first output
-  readonly killShell?: (pid: number) => void;
+  // Windows: the shells' consoles, whose processes end with their pty (`endConsole` below)
+  readonly console?: ConsoleProcesses;
   readonly log: (line: string) => void;
 }
 
@@ -73,15 +79,6 @@ interface Session {
   // the pending foreground process read, and the last name posted
   processTimer: NodeJS.Timeout | undefined;
   processName: string | undefined;
-}
-
-/** PtySessionsDeps.killShell: TerminateProcess on Windows; a shell that already ended needs nothing. */
-export function terminateShell(pid: number): void {
-  try {
-    process.kill(pid);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err;
-  }
 }
 
 function errorText(err: unknown): string {
@@ -107,16 +104,83 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
   // counts the changes of selfAcknowledge: a screen acknowledgement written under an earlier one is dropped
   let pacing = 0;
   let lastKillOrStart = 0;
-  // Windows ptys with no output and no exit yet. node-pty runs their kill only on the first output, in the same data event
-  // after the host's listener. A shell that attaches to its console after the host ended never gets CTRL_CLOSE_EVENT and
-  // keeps running with its conhost, so shutdown ends each of these shells by pid instead.
-  const connecting = new Map<Pty, Promise<void>>();
+  // Ptys whose exit node-pty has not reported.
+  const running = new Set<Pty>();
+  // Windows: each shell's handle, held from the moment its pid is known until its pty's exit and end are both over, so its pid
+  // names no other process meanwhile (node-pty closes its own handle as the shell exits and reports that exit up to a second
+  // later); null when the shell had ended or could not be opened. `identified` settles once it is set or the pty exited.
+  const shells = new Map<Pty, OpenedProcess | null>();
+  const identified = new Map<Pty, Promise<void>>();
+  // Windows ptys being ended, each settled once its console's processes ended; shutdown waits for them
+  const ending = new Set<Promise<void>>();
+  const endingPtys = new Set<Pty>();
 
-  const endShell = async (pty: Pty, settled: Promise<void>, killShell: (pid: number) => void): Promise<void> => {
-    let done = false;
-    void settled.then(() => (done = true));
-    while (!done && pty.pid === 0) await new Promise((resolve) => setTimeout(resolve, SHELL_PID_POLL_MS));
-    if (!done) killShell(pty.pid);
+  const identify = (pty: Pty, consoles: ConsoleProcesses): Promise<void> => {
+    const settled = (): boolean => {
+      if (!running.has(pty) || shells.has(pty)) return true;
+      if (pty.pid === 0) return false;
+      try {
+        shells.set(pty, consoles.holdShell(pty.pid) ?? null);
+      } catch (err) {
+        shells.set(pty, null);
+        deps.log(`the shell ${pty.pid} could not be opened, so its end only closes its pseudoconsole: ${errorText(err)}`);
+      }
+      return true;
+    };
+    return (async () => {
+      while (!settled()) await new Promise((resolve) => setTimeout(resolve, SHELL_PID_POLL_MS));
+    })();
+  };
+
+  const release = (pty: Pty): void => {
+    shells.get(pty)?.close();
+    shells.delete(pty);
+    identified.delete(pty);
+  };
+
+  // Ends a Windows pty as closing its console would end every process attached to it (docs/invariants.md "The terminal runs
+  // in one pty host process"): the list is read before the pseudoconsole closes and each listed process held open at once,
+  // they and the shell are ended through those handles after it, then each process that connected to the console after the
+  // list. A console that cannot be read ends the shell alone.
+  const endConsole = async (pty: Pty, consoles: ConsoleProcesses): Promise<void> => {
+    await identified.get(pty);
+    if (!running.has(pty)) return;
+    const shell = shells.get(pty);
+    if (!shell) {
+      pty.kill();
+      return;
+    }
+    let read: ConsoleRead = 'none';
+    try {
+      read = await consoles.read(shell);
+    } catch (err) {
+      deps.log(`the console of shell ${shell.pid} could not be read, so only the shell is ended: ${errorText(err)}`);
+    }
+    const members = typeof read === 'object' ? consoles.holdMembers(read, shell.pid) : [];
+    try {
+      // the read may have outlasted the pty, and it delayed the close past the kill's throttle
+      if (running.has(pty)) pty.kill();
+      lastKillOrStart = Date.now();
+      for (const member of [...members, shell]) consoles.end(member);
+      if (typeof read === 'object') await consoles.endLate(read, shell, Date.now() + LATE_ATTACH_WAIT_MS);
+    } finally {
+      for (const member of members) member.close();
+    }
+  };
+
+  const end = (pty: Pty): void => {
+    const consoles = deps.console;
+    if (!consoles) {
+      pty.kill();
+      return;
+    }
+    endingPtys.add(pty);
+    const ended = endConsole(pty, consoles).catch((err: unknown) => deps.log(`ending a terminal's console failed: ${errorText(err)}`)).finally(() => {
+      endingPtys.delete(pty);
+      release(pty);
+    });
+    ending.add(ended);
+    void ended.then(() => ending.delete(ended));
   };
 
   const throttle = async (): Promise<void> => {
@@ -206,21 +270,14 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
     }
     const session: Session = { pty, screen, serializing: undefined, holding: false, unacked: 0, paused: false, buffer: '', timer: undefined, exited: false, announced: false, processTimer: undefined, processName: undefined };
     sessions.set(request.id, session);
-    let connected = (): void => undefined;
-    if (pty.pid === 0) {
-      connecting.set(pty, new Promise((resolve) => {
-        connected = () => {
-          connecting.delete(pty);
-          resolve();
-        };
-      }));
-    }
+    running.add(pty);
+    if (deps.console) identified.set(pty, identify(pty, deps.console));
     pty.onData((data) => {
-      connected();
       if (sessions.get(request.id) === session) output(request.id, session, data);
     });
     pty.onExit(({ exitCode }) => {
-      connected();
+      running.delete(pty);
+      if (!endingPtys.has(pty)) release(pty);
       if (sessions.get(request.id) !== session) return;
       session.exited = true;
       clearTimeout(session.processTimer);
@@ -236,7 +293,8 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
         });
       }, EXIT_FLUSH_MS);
     });
-    // node-pty connects a Windows pty after spawn returns, with pid 0 until its first output (microsoft/node-pty#885).
+    // node-pty connects a Windows pty after spawn returns, with pid 0 until that connect, which precedes its first output
+    // (microsoft/node-pty#885).
     if (pty.pid > 0) announce(request.id, session);
   };
 
@@ -261,7 +319,7 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
     if (session.exited) return;
     dying.add(session.pty);
     await throttle();
-    if (dying.delete(session.pty)) session.pty.kill();
+    if (dying.delete(session.pty)) end(session.pty);
   };
 
   // Every pty at once, unthrottled, as a quit always did; a spawn still waiting is cancelled by the caller's epoch.
@@ -271,9 +329,9 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
       session.screen.dispose();
       clearTimeout(session.timer);
       clearTimeout(session.processTimer);
-      if (!session.exited) session.pty.kill();
+      if (!session.exited) end(session.pty);
     }
-    for (const pty of dying) pty.kill();
+    for (const pty of dying) end(pty);
     dying.clear();
   };
 
@@ -365,8 +423,7 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
         case 'shutdown': {
           epoch++;
           killAll();
-          const { killShell } = deps;
-          await Promise.all([...connecting].map(([pty, settled]) => (killShell ? endShell(pty, settled, killShell) : settled)));
+          await Promise.all(ending);
           return;
         }
         // only a daemon's hub keeps views

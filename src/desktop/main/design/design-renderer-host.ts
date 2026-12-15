@@ -68,12 +68,19 @@ const pdf = (value: unknown): Uint8Array => {
   if (!(value instanceof Uint8Array) || value.byteLength > MAX_PDF_BYTES || !PDF_MAGIC.every((byte, index) => value[index] === byte)) throw new Error('The design renderer answered a PDF that is not bounded PDF bytes');
   return value;
 };
-const ANSWERS: Readonly<Record<PageOp, (value: unknown) => unknown>> = {
+// The list is sweepPage's, at most one entry for each width main sent; the runner parses the entries, the page's, as
+// hostile (parseSweep).
+const sweep = (value: unknown, [widths]: readonly unknown[]): unknown => {
+  if (!Array.isArray(value) || value.length > (widths as readonly number[]).length) throw new Error('The design renderer answered a sweep that is not one entry a width at most');
+  return value;
+};
+const ANSWERS: Readonly<Record<PageOp, (value: unknown, args: readonly unknown[]) => unknown>> = {
   load: none,
   resize: none,
   insertCss: none,
   // the runner parses every evaluated answer as hostile (parseMeasure, parseProbeOutput)
   evaluate: (value) => value,
+  sweep,
   screenshot: png,
   pdf,
   // the journey parses every CDP answer as hostile (design-journey.ts)
@@ -117,13 +124,14 @@ export class DesignRendererHost {
     const call = async <T>(op: PageOp, args: readonly unknown[]): Promise<T> => {
       const holder = await opened;
       if (holder.ended) throw new Error('The design renderer ended');
-      return this.request(holder, { t: 'page', id: 0, page, op, args }, ANSWERS[op]) as Promise<T>;
+      return this.request(holder, { t: 'page', id: 0, page, op, args }, (value) => ANSWERS[op](value, args)) as Promise<T>;
     };
     return {
       load: (url) => call('load', [url]),
       resize: (w, h) => call('resize', [w, h]),
       insertCss: (css) => call('insertCss', [css]),
       evaluate: (code) => call('evaluate', [code]),
+      sweep: (widths, height) => call('sweep', [widths, height]),
       screenshot: (w, h, scale, options) => call('screenshot', options === undefined ? [w, h, scale] : [w, h, scale, options]),
       pdf: () => call('pdf', []),
       cdp: (method, params) => call('cdp', [method, params]),

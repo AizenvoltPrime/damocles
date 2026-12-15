@@ -95,10 +95,14 @@ function optionalShipRoots(): Set<string> {
 
 /**
  * The top-level node_modules packages `roots` load: each root and its production-dependency closure, as Node resolves it
- * from this checkout's installed tree. `label` names the artifact in the errors. Shared by the VSIX allowlist and the
- * server packages (scripts/build-server.ts).
+ * from this checkout's installed tree. `label` names the artifact in the errors, and `unwalked` maps a package name to the
+ * dependencies of it the walk skips. Shared by the VSIX allowlist and the server packages (scripts/build-server.ts).
  */
-export function productionClosure(roots: string[], label: string): { packages: string[]; requirers: Map<string, Set<string>> } {
+export function productionClosure(
+  roots: string[],
+  label: string,
+  unwalked: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+): { packages: string[]; requirers: Map<string, Set<string>> } {
   const topLevel = new Set<string>();
   const visited = new Set<string>();
   const optional = optionalShipRoots();
@@ -114,7 +118,7 @@ export function productionClosure(roots: string[], label: string): { packages: s
     // package require()s at runtime must ship too. Uninstalled peers (host-provided) resolve to null.
     const deps = { ...(json.dependencies || {}), ...(json.optionalDependencies || {}), ...(json.peerDependencies || {}) };
     for (const dep of Object.keys(deps)) {
-      if (isUnwalkedPeer(json, dep)) continue;
+      if (isUnwalkedPeer(json, dep) || unwalked.get(json.name ?? '')?.has(dep)) continue;
       const resolved = resolveDep(dir, dep);
       if (!resolved) continue; // optional/peer dep not installed (other platform / host-provided) — nothing to ship
       if (isBuildToolPackage(dep)) buildTools.add(`${dep} (required by ${json.name}@${deps[dep]})`);
@@ -149,7 +153,7 @@ export function productionClosure(roots: string[], label: string): { packages: s
 
 /** The set of top-level node_modules package names to allowlist (the externals + their prod closure). */
 function computeClosure(): string[] {
-  const { packages, requirers } = productionClosure(shipRoots(), 'packaged extension');
+  const { packages, requirers } = productionClosure(shipRoots(), 'packaged extension', BUILD_ONLY_DEPENDENCIES);
   assertNoDesktopOnlyPackages(new Set(packages), requirers);
   return packages;
 }
@@ -190,6 +194,14 @@ const UNREACHABLE_OPTIONAL_PEERS = new Map([
  * nested marked, and the hoisted marked is the webview's devDependency. Re-check on a pi-tui or marked-cjk-friendly bump.
  */
 const TYPE_ONLY_PEERS = new Map([['marked-cjk-friendly', new Set(['marked'])]]);
+
+/**
+ * Dependencies a shipped package needs only to build itself from source, which no VSIX does, so the VSIX closure does not
+ * walk them; the server packages and the desktop app still ship them.
+ * node-addon-api is C++ headers @parcel/watcher's binding.gyp compiles against; its index.js and wrapper.js never require
+ * it. Re-check on a @parcel/watcher bump.
+ */
+export const BUILD_ONLY_DEPENDENCIES: ReadonlyMap<string, ReadonlySet<string>> = new Map([['@parcel/watcher', new Set(['node-addon-api'])]]);
 
 function isUnwalkedPeer(json: PackageJson, dep: string): boolean {
   const declaredOnlyAsPeer = !Object.hasOwn(json.dependencies || {}, dep) && !Object.hasOwn(json.optionalDependencies || {}, dep);
@@ -238,8 +250,7 @@ function assertNoDevOnlyPackages(topLevel: Set<string>, requirers: Map<string, S
 }
 
 /**
- * Packages only the desktop app uses: its externals that the extension lacks (Electron, the native
- * watcher, the updater), node-pty, which only the pty host loads, and the desktop editor, terminal, fonts, test and packaging tooling.
+ * Packages only the desktop app uses: its externals that the extension lacks (Electron, the updater), node-pty, which only the pty host loads, and the desktop editor, terminal, fonts, test and packaging tooling.
  */
 export const DESKTOP_ONLY_PACKAGES = [
   ...DESKTOP_EXTERNALS.filter((name) => !EXTENSION_EXTERNALS.includes(name)),
@@ -260,8 +271,8 @@ export const DESKTOP_ONLY_PACKAGES = [
   '@electron/fuses',
 ];
 
-/** Package name prefixes that are desktop-only as a family: every `@electron/*` tool, the watcher's native prebuilds and xterm with its addons. */
-export const DESKTOP_ONLY_PACKAGE_PREFIXES = ['@electron/', '@parcel/watcher-', '@xterm/'];
+/** Package name prefixes that are desktop-only as a family: every `@electron/*` tool and xterm with its addons. */
+export const DESKTOP_ONLY_PACKAGE_PREFIXES = ['@electron/', '@xterm/'];
 
 function isDesktopOnly(name: string): boolean {
   return DESKTOP_ONLY_PACKAGES.includes(name) || DESKTOP_ONLY_PACKAGE_PREFIXES.some((prefix) => name.startsWith(prefix));
@@ -318,11 +329,14 @@ export function platformFamilyGlob(pkgName: string): string | null {
 }
 
 /**
- * Per-package narrow allowlists: packages that ship large, never-loaded alternate builds. Listing the
- * exact runtime files (instead of the whole `pkg/**`) drops the dead weight — safe because we control
- * the package's `!` patterns directly, so vsce's negate-wins rule can't re-include the omitted files.
+ * Packages that ship only these files, by package-relative path, in place of the whole `pkg/**`; a missing one fails the
+ * run. vsce keeps a file only when a negation matches it, so nothing else of the package can come back in.
+ * @parcel/watcher: index.js requires wrapper.js and its prebuild by package name; src/, binding.gyp and scripts/ only
+ * build it from source. Re-check on a @parcel/watcher bump.
  */
-const NARROW_ALLOWLIST: Record<string, string[]> = {};
+const NARROW_ALLOWLIST: Record<string, readonly string[]> = {
+  '@parcel/watcher': ['LICENSE', 'index.js', 'package.json', 'wrapper.js'],
+};
 
 /**
  * Extension-level narrowing for big pure-runtime packages.
@@ -566,7 +580,11 @@ function runtimeKeepPatterns(pkgName: string, dir: string): string[] {
 /** Allowlist patterns for a closure package: a narrow override, a native-binary family glob, else `pkg/**`. */
 export function allowPatterns(pkgName: string): string[] {
   const narrow = NARROW_ALLOWLIST[pkgName];
-  if (narrow) return narrow;
+  if (narrow) {
+    const missing = narrow.filter((file) => !existsSync(join(NM, pkgName, file)));
+    if (missing.length) throw new Error(`${missing.map((file) => `${pkgName}/${file}`).join(', ')}, which NARROW_ALLOWLIST ships, is missing; update scripts/sync-vscodeignore.ts.`);
+    return narrow.map((file) => `${pkgName}/${file}`);
+  }
   if (isPlatformBinary(pkgName)) {
     const family = platformFamilyGlob(pkgName);
     if (family) return [`${family}/**`];

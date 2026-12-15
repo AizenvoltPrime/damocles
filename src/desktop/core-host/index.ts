@@ -7,7 +7,6 @@ import { setEndedLeaseHolders } from '../../core/pi-session/session-store/sessio
 import { createLauncherPool, installProcessLauncher, lockThreadSpawns } from '../../core/process-launcher';
 import { createWalkHost, installWalkHost, startWalkChild } from '../../core/search-walk';
 import { createThreadDiffService, installDiffService } from '../../core/diff';
-import { disposeLinkIndex } from '../../core/link-index';
 import { followCredentialFoldersAtStart } from '../../core/control-files';
 import { heldRepoLocksReleased } from '../../core/pi-session/checkpoints';
 import { tempFoldersSettled } from '../../core/worktrees/create';
@@ -16,6 +15,7 @@ import { INVALID, parseCoreInit, type CoreProtocolError } from '../core-protocol
 import { createDesktopLogSinkFactory } from '../local-services/log-sink';
 import { logUncaughtErrors } from '../local-services/process-errors';
 import { processProfiler, StallMonitor } from '../local-services/stall-monitor';
+import { closeWatches } from './close-watches';
 import { startCoreService } from './core-service';
 import { createCoreLocal, type CoreLocal } from './local';
 import { installCaCertificates } from './network/ca-certificates';
@@ -86,7 +86,7 @@ async function start(port: ParentChannel): Promise<void> {
   const idleTimeoutMs = await httpIdleTimeoutMs((line) => log(line));
 
   let local: CoreLocal | undefined;
-  const platform = createCorePlatform(transport, init, (shared) => (local = createCoreLocal(shared, logSinks, (line) => log(line))), onViolation);
+  const platform = createCorePlatform(transport, init, (shared) => (local = createCoreLocal(shared, logSinks, walks, (line) => log(line))), onViolation);
   const { endpoint } = platform;
   channel.endpoint = endpoint;
   const coreLocal = local!;
@@ -96,7 +96,6 @@ async function start(port: ParentChannel): Promise<void> {
   }
   owned.push(installProxyDispatcher({ resolveProxy: (url) => platform.resolveProxy(url), onResume: (listener) => endpoint.onEvent('power.resume', listener) }, idleTimeoutMs, (line) => log(line)));
   installPlatform(platform);
-  owned.push({ dispose: () => disposeLinkIndex(platform) });
   void followCredentialFoldersAtStart().catch((err: unknown) => log(`[link-index] the credential folders' tables could not start: ${err instanceof Error ? err.message : String(err)}`));
   // Source control's Git log (D36); every git call of the app runs here, so this process is its one writer.
   const gitLog = logSinks.create('Git');
@@ -121,7 +120,7 @@ async function start(port: ParentChannel): Promise<void> {
       scm.dispose();
       forge?.dispose();
       themes?.dispose();
-      await Promise.all([scm.close(), tempFoldersSettled(), heldRepoLocksReleased(), coreLocal.settings.flush(), coreLocal.fileWatchers.close(), walks.close(), themes?.settled()]);
+      await Promise.all([scm.close(), tempFoldersSettled(), heldRepoLocksReleased(), coreLocal.settings.flush(), closeWatches(platform, coreLocal.fileWatchers), walks.close(), themes?.settled()]);
       for (const disposable of owned.reverse()) disposable.dispose();
       coreLocal.dispose();
     },

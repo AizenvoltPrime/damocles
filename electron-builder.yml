@@ -36,6 +36,7 @@ files:
   - dist/diff-worker.js
   - dist/formatter-host.js
   - dist/pty-host.js
+  - dist/console-helper.js
   - dist/quick-open-worker.js
   - dist/watch-worker.js
   # The askpass scripts ship from dist/askpass, where the desktop build set their mode; resources/askpass is their source.
@@ -113,6 +114,7 @@ asarUnpack:
   - dist/diff-worker.js
   - dist/formatter-host.js
   - dist/pty-host.js
+  - dist/console-helper.js
   - dist/quick-open-worker.js
   - dist/watch-worker.js
   - dist/askpass-main.js

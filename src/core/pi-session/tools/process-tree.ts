@@ -103,8 +103,8 @@ let jobObjectApi: JobObjectApi | null | undefined;
 /**
  * Bind the kernel32 entry points the job object needs.
  *
- * koffi is the project's only native dependency and is required lazily from here, so no POSIX code path
- * ever loads it. A failure here is reported once and leaves Windows on the degraded `taskkill /T` sweep,
+ * koffi is the only native dependency on the agent shells' path and is required lazily from here, so no
+ * POSIX code path ever loads it. A failure here is reported once and leaves Windows on the degraded `taskkill /T` sweep,
  * which cannot reach a descendant whose parent link has been severed.
  */
 function loadJobObjectApi(): JobObjectApi | null {

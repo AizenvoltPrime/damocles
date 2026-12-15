@@ -25,6 +25,7 @@ export {
   type WalkIgnore,
   type WalkOptions,
 } from './walk';
-export { createWalkHost, installWalkHost, startWalkChild, walkHost, type TreeStream, type WalkChild, type WalkHost, type WalkStream } from './walk-host';
+export { createWalkHost, installWalkHost, startWalkChild, walkHost, type StampEntry, type StampStream, type TreeStream, type WalkChild, type WalkHost, type WalkStream } from './walk-host';
+export type { StampSpec } from './stamp-listing';
 export type { TreeKind, TreeSpec } from './tree-listing';
 export { WALK_BATCH_FILES, type WalkSpec } from './walk-protocol';

@@ -1,6 +1,7 @@
 // The walk process's messages, shared by its hosts and the process: one JSON text a line on its stdin and stdout, or structured
 // clones over a utility process's parent port (walk-channels.ts).
 import { BATCH_COMMAND_LINE, commandLineCost } from './command-line';
+import type { Stamp, StampSpec } from './stamp-listing';
 import { treeKindOf, type TreeSpec } from './tree-listing';
 import type { TimedFiles, WalkIgnore } from './walk';
 
@@ -9,7 +10,7 @@ export const WALK_BATCH_FILES = 1000;
 // A count batch also ends before its paths pass this many UTF-16 units, so its line stays within MAX_WALK_LINE_BYTES.
 export const WALK_BATCH_UNITS: number = 512 * 1024;
 // The longest reply line a host reads: WALK_BATCH_UNITS units of JSON at most 6 bytes each (\uXXXX), the quotes and commas of
-// WALK_BATCH_FILES files, a times pair per file, and the envelope; an end's MAX_WALK_ERRORS messages take less.
+// WALK_BATCH_FILES files, a times pair or a stamp per file, and the envelope; an end's MAX_WALK_ERRORS messages take less.
 export const MAX_WALK_LINE_BYTES: number = 4 * 1024 * 1024;
 // A batch is sent when the walk next lists a folder, one with no file listed included, once its first file waited this long, so a
 // slow walk still delivers; a folder whose read takes longer holds it until the read returns.
@@ -50,24 +51,26 @@ export interface WalkSpec {
 }
 
 /**
- * host → process. tree: a checkpoint's listing (`listTree`), batched as a walk is. ack: the host took one of the walk's batches,
- * which gives the walk one more. cancel: stop, and send nothing more but the walk's released.
+ * host → process. tree: a checkpoint's listing (`listTree`), batched as a walk is. stamps: a recursive watch's listing
+ * (`listStamps`), batched as a walk is. ack: the host took one of the walk's batches, which gives the walk one more. cancel: stop,
+ * and send nothing more but the walk's released.
  */
 export type WalkRequest =
   | ({ readonly kind: 'walk'; readonly id: number } & WalkSpec)
   | ({ readonly kind: 'tree'; readonly id: number } & TreeSpec)
+  | ({ readonly kind: 'stamps'; readonly id: number } & StampSpec)
   | { readonly kind: 'ack'; readonly id: number }
   | { readonly kind: 'cancel'; readonly id: number };
 
 /**
  * process → host. files: listed files, '/'-separated paths below the root, and times: [index in files, modified time in ms] of
- * each timed one, in files' order, and under a tree request kinds: one `TREE_KIND_CODES` character a file. end: the walk is over,
- * after its last batch; errors
+ * each timed one, in files' order, under a tree request kinds: one `TREE_KIND_CODES` character a file, and under a stamps request
+ * stamps: one `Stamp` a file. end: the walk is over, after its last batch; errors
  * names folders below the root it could not read (the walk went on), error the failure that ended it early, and reading that
  * folders it read ahead are still being read. released: a walk cancelled, or ended while reading, has no read left running.
  */
 export type WalkReply =
-  | { readonly kind: 'files'; readonly id: number; readonly files: readonly string[]; readonly times?: ReadonlyArray<readonly [number, number]>; readonly kinds?: string }
+  | { readonly kind: 'files'; readonly id: number; readonly files: readonly string[]; readonly times?: ReadonlyArray<readonly [number, number]>; readonly kinds?: string; readonly stamps?: readonly Stamp[] }
   | { readonly kind: 'end'; readonly id: number; readonly errors: readonly string[]; readonly error?: string; readonly reading?: true }
   | { readonly kind: 'released'; readonly id: number };
 
@@ -144,6 +147,12 @@ function isTimes(value: unknown, files: number): value is ReadonlyArray<readonly
   });
 }
 
+// A files reply's stamps: one for each of its files, two finite times and a 0 or 1.
+function isStamps(value: unknown, files: number): value is readonly Stamp[] {
+  if (!Array.isArray(value) || value.length !== files) return false;
+  return value.every((stamp) => Array.isArray(stamp) && stamp.length === 3 && Number.isFinite(stamp[0]) && Number.isFinite(stamp[1]) && (stamp[2] === 0 || stamp[2] === 1));
+}
+
 /** A reply from the process, checked as untrusted data: anything outside the contract or its bounds is undefined. */
 export function parseWalkReply(raw: unknown): WalkReply | undefined {
   const value = record(raw);
@@ -160,7 +169,9 @@ export function parseWalkReply(raw: unknown): WalkReply | undefined {
     if (times !== undefined && !isTimes(times, files.length)) return undefined;
     const kinds = own(value, 'kinds');
     if (kinds !== undefined && (typeof kinds !== 'string' || kinds.length !== files.length || [...kinds].some((code) => treeKindOf(code) === undefined))) return undefined;
-    return { kind, id, files: files as string[], ...(times !== undefined ? { times } : {}), ...(kinds !== undefined ? { kinds } : {}) };
+    const stamps = own(value, 'stamps');
+    if (stamps !== undefined && !isStamps(stamps, files.length)) return undefined;
+    return { kind, id, files: files as string[], ...(times !== undefined ? { times } : {}), ...(kinds !== undefined ? { kinds } : {}), ...(stamps !== undefined ? { stamps } : {}) };
   }
   if (kind === 'released') return { kind, id };
   if (kind !== 'end') return undefined;

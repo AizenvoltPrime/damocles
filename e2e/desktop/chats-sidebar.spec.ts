@@ -7,7 +7,7 @@ import { DEFAULT_GRID_LAYOUT } from '../../src/desktop/preload/shell-channels';
 import { readUserSettings, seedStubModel, writeUserSettings, type HermeticHome } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
 import { onMainWindow, selectedProjectKey, shellState } from './support/shell';
-import { addProject, chatInput, hostMessages, postFromWebview, recordHostMessages, sendAndAwaitEcho } from './support/ui';
+import { addProject, chatInput, hostMessages, postFromWebview, recordHostMessages, sendAndAwaitEcho, settledBox } from './support/ui';
 import { chatEntry, chatList, chatRow, clickChat, clickRowAction, clickSectionAction, listChats, projectKeyOf, projectRow, readyShell, renameInline, sectionAction } from './support/shell-ui';
 import { answerConfirm, answerTagPicker, confirmDialog, focusedMenuItem, overlayMenu, overlayViewState, readyOverlay, tagPicker } from './support/overlay';
 import { escapeRegExp, seedStoredChat } from './support/journeys';
@@ -311,7 +311,9 @@ test('stars: a star from the row, the row menu or the chat header shows in all t
       await expect(strip.getByTestId('starred-tab-announcement')).toContainText('moved to position 2 of 3');
       await expect(tab(third)).toBeFocused();
 
-      // The tab menu's Move left.
+      // The tab menu's Move left. The key's reorder slides the tabs, and a right-click mid-slide opens the menu of whichever tab
+      // the slide has under the pointer; Playwright's stable check can pass while the slide's start is still pending.
+      await settledBox(tab(second));
       await tab(second).click({ button: 'right' });
       await (await readyOverlay(app)).locator('[data-item-id="moveLeft"]').click();
       await expect.poll(() => starredIds(app)).toEqual([first, second, third]);

@@ -20,7 +20,7 @@ const REPO = path.resolve(__dirname, '..', '..', '..', '..');
 const WINDOWS = process.platform === 'win32';
 const START_TIMEOUT_MS = 60_000;
 // what main.ts loads from the package root's dist/
-const PACKAGE_BUNDLES = ['dist/terminal-host.js', 'dist/process-launcher-worker.js', 'dist/sentinel.js'];
+const PACKAGE_BUNDLES = ['dist/terminal-host.js', 'dist/console-helper.js', 'dist/process-launcher-worker.js', 'dist/sentinel.js'];
 
 interface HostProcess {
   readonly paths: RunPaths;

@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { commandLineCost } from './command-line';
 import { overrideRules } from './rg-ignore';
+import { listStamps, type Stamp } from './stamp-listing';
 import { listTree, TREE_KIND_CODES, type TreeKind } from './tree-listing';
 import { insideGitRepo, rootHosts, walkFiles, type Walk } from './walk';
 import { MAX_WALK_ERRORS, MAX_WALK_MESSAGE_CHARS, WALK_BATCH_FILES, WALK_BATCH_UNITS, WALK_CREDIT, WALK_FLUSH_MS, type WalkReply, type WalkRequest } from './walk-protocol';
@@ -32,13 +33,15 @@ async function searchWalk(request: Extract<WalkRequest, { kind: 'walk' }>, signa
 }
 
 // True when the walk was cancelled or ended with folders still being read ahead: its released follows once they settle.
-async function run(request: Extract<WalkRequest, { kind: 'walk' | 'tree' }>, running: Running, post: (reply: WalkReply) => void): Promise<boolean> {
+async function run(request: Extract<WalkRequest, { kind: 'walk' | 'tree' | 'stamps' }>, running: Running, post: (reply: WalkReply) => void): Promise<boolean> {
   const { id } = request;
   const lineBudget = request.kind === 'walk' ? request.lineBudget : undefined;
   const maxFiles = request.kind === 'walk' ? request.maxFiles : undefined;
   const { signal } = running.controller;
   let walk: Walk | undefined;
   let kinds: Map<string, TreeKind> | undefined;
+  let stampOf: Map<string, Stamp> | undefined;
+  let stamps: Stamp[] = [];
   let batch: string[] = [];
   let times: Array<readonly [number, number]> = [];
   let codes = '';
@@ -50,9 +53,10 @@ async function run(request: Extract<WalkRequest, { kind: 'walk' | 'tree' }>, run
     while (running.credit === 0 && !signal.aborted) await new Promise<void>((resolve) => (running.wake = resolve));
     if (signal.aborted) throw new Error('Operation aborted');
     running.credit--;
-    post({ kind: 'files', id, files: batch, ...(times.length > 0 ? { times } : {}), ...(kinds !== undefined ? { kinds: codes } : {}) });
+    post({ kind: 'files', id, files: batch, ...(times.length > 0 ? { times } : {}), ...(kinds !== undefined ? { kinds: codes } : {}), ...(stampOf !== undefined ? { stamps } : {}) });
     batch = [];
     times = [];
+    stamps = [];
     codes = '';
     size = 0;
     units = 0;
@@ -62,6 +66,10 @@ async function run(request: Extract<WalkRequest, { kind: 'walk' | 'tree' }>, run
       const tree = listTree(request, signal);
       kinds = tree.kinds;
       walk = running.walk = tree;
+    } else if (request.kind === 'stamps') {
+      const listing = listStamps(request, signal);
+      stampOf = listing.stamps;
+      walk = running.walk = listing;
     } else {
       walk = running.walk = await searchWalk(request, signal);
     }
@@ -77,6 +85,10 @@ async function run(request: Extract<WalkRequest, { kind: 'walk' | 'tree' }>, run
         if (kinds !== undefined) {
           codes += TREE_KIND_CODES[kinds.get(found) ?? 'file'];
           kinds.delete(found);
+        }
+        if (stampOf !== undefined) {
+          stamps.push(stampOf.get(found)!);
+          stampOf.delete(found);
         }
         const modifiedAt = modified.get(found);
         if (modifiedAt !== undefined) {
@@ -116,7 +128,7 @@ export function serveWalks(channel: WalkChannel): void {
   const post = (reply: WalkReply): void => channel.send(reply);
   // Its host builds every request.
   channel.onRequest((request) => {
-    if (request.kind === 'walk' || request.kind === 'tree') {
+    if (request.kind === 'walk' || request.kind === 'tree' || request.kind === 'stamps') {
       const running: Running = { controller: new AbortController(), credit: WALK_CREDIT, wake: undefined, walk: undefined };
       walks.set(request.id, running);
       void run(request, running, post)

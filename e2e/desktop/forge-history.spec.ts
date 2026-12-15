@@ -48,7 +48,7 @@ async function expectToast(app: ElectronApplication, message: string): Promise<v
 }
 
 for (const width of [900, 1280]) {
-  test(`history details journey at ${width} px, with the CI status row and Open on server`, async ({ home, launch }) => {
+  test(`history details journey at ${width} px, with the CI status row and Open on server`, async ({ foreground: _foreground, home, launch }) => {
     test.setTimeout(240_000);
     const run = await launchRun(launch, home, width);
     const { app, shell, server, sha } = run;
@@ -71,7 +71,7 @@ for (const width of [900, 1280]) {
   });
 }
 
-test('#123 and !45 in a commit message are links that open on the server, and the details card names its merge request', async ({ home, launch }) => {
+test('#123 and !45 in a commit message are links that open on the server, and the details card names its merge request', async ({ foreground: _foreground, home, launch }) => {
   test.setTimeout(240_000);
   const run = await launchRun(launch, home, 1280);
   const { app, shell, server, stub } = run;
@@ -144,7 +144,7 @@ test('avatars show in the Graph, the inline blame and its card; the card toggles
   await expect.poll(() => codeEditor(shell).evaluate((element) => element.contains(document.activeElement))).toBe(true);
 });
 
-test('with showAvatars off nothing shows an avatar and the server gets no avatar request', async ({ home, launch }) => {
+test('with showAvatars off nothing shows an avatar and the server gets no avatar request', async ({ foreground: _foreground, home, launch }) => {
   test.setTimeout(240_000);
   const run = await launchRun(launch, home, 1280, { 'damocles.desktop.forge.showAvatars': false });
   const { app, shell, stub } = run;

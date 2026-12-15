@@ -1,3 +1,4 @@
+import { subscribeTree } from '../../../core/fsevents-hub';
 import { nodeTreeWatchers } from '../../../core/link-index/node-tree-watch';
 import { log } from '../../../core/logger';
 import type { PlatformWithWorktrees, WorktreeHostServices } from '../../../core/worktrees/host';
@@ -103,7 +104,7 @@ export function createCorePlatform(
     trust,
     workspaceFolders,
     fileWatchers: local.fileWatchers,
-    treeWatchers: nodeTreeWatchers((line) => log(line)),
+    treeWatchers: nodeTreeWatchers((line) => log(line), { subscribe: subscribeTree }),
     confinement: local.confinement,
     notifications,
     paths: local.paths,

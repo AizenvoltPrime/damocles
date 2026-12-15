@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('electron', () => ({ BrowserWindow: class {}, protocol: {}, app: {}, net: {} }));
 import { DesignRendererHost, type RendererChild } from '../design/design-renderer-host';
 import { MAX_METHOD_CHARS, MAX_URL_CHARS, parseRendererMessage, readRequest, type MainToRenderer } from '../design/design-renderer-protocol';
-import { DesignRunner } from '../design/design-runner';
+import { DesignRunner, sweepWidths } from '../design/design-runner';
 import type { JourneyStep } from '../../../shared/types/design';
 import { DEFAULT_RENDER_MEDIA } from '../../../shared/design-render';
 import { contactsPage, type FakeJourneyPage } from './fake-journey-page';
@@ -135,6 +135,26 @@ describe('the design renderer process', () => {
     expect(children).toHaveLength(1);
   });
 
+  // Guards the sweep's cost: a swept width makes no round trip through main.
+  it('sends the overflow sweep as one page call and reads its answer', async () => {
+    const { runner, children } = setUp((message, child) => {
+      if (message.t === 'page' && message.op === 'sweep') {
+        const [widths] = message.args as [number[], number];
+        child.emit({ t: 'done', id: message.id, ok: true, value: widths.map((width) => [width < 400 ? 714 : width, width, width, 0]) });
+        return;
+      }
+      defaultAnswer(message, child);
+    });
+    const probe = await runner.probe(target, { relPath: capture.relPath, widths: [640, 1280], state: null, sweepTo: 1536 }, new AbortController().signal);
+    expect(probe.sweep!.overflowAt.map((hit) => hit.width)).toEqual(sweepWidths(1536).filter((width) => width < 400));
+    const ops = children[0]!.sent.flatMap((message) => (message.t === 'page' ? [message.op] : []));
+    expect(ops.filter((op) => op === 'sweep')).toHaveLength(1);
+    expect(children[0]!.sent.find((message) => message.t === 'page' && message.op === 'sweep')).toMatchObject({ args: [sweepWidths(1536), 900] });
+    // each checked width's fit resizes twice; no swept width reaches main
+    expect(ops.filter((op) => op === 'resize')).toHaveLength(4);
+    expect(ops.length).toBeLessThan(20);
+  });
+
   it('answers a design scheme request of the renderer as the preview does, through main', async () => {
     const { runner, children, read } = setUp(readingAnswer);
     await runner.capture(target, capture, new AbortController().signal);
@@ -238,6 +258,23 @@ describe('the design renderer process', () => {
       });
       await expect(runner.capture(target, capture, new AbortController().signal)).rejects.toThrow();
       expect(children[0]!.killed).toBe(1);
+    }
+  });
+
+  // the outer list is the renderer's own sweepPage's, one entry a width at most; only its entries are the page's
+  it('kills a renderer that answers a sweep with anything but a list of at most one entry a width', async () => {
+    for (const shape of ['text', 'longer'] as const) {
+      const { runner, children, logged } = setUp((message, child) => {
+        if (message.t === 'page' && message.op === 'sweep') {
+          const [widths] = message.args as [number[], number];
+          child.emit({ t: 'done', id: message.id, ok: true, value: shape === 'text' ? '[]' : [...widths, 0].map(() => [390, 390, 390, 0]) });
+          return;
+        }
+        defaultAnswer(message, child);
+      });
+      await expect(runner.probe(target, { relPath: capture.relPath, widths: [390], state: null, sweepTo: 336 }, new AbortController().signal)).rejects.toThrow('The design renderer answered a sweep that is not one entry a width at most');
+      expect(children[0]!.killed, shape).toBe(1);
+      expect(logged, shape).toContain('[design] ending the design renderer: The design renderer answered a sweep that is not one entry a width at most');
     }
   });
 

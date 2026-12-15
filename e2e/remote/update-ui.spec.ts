@@ -370,9 +370,13 @@ async function screens(testInfo: TestInfo, page: Page, name: string, target?: ()
 }
 
 const stripOf = (page: Page): Locator => page.getByTestId('host-update-banner');
+const anyChat = (): Promise<boolean> => Promise.resolve(true);
 
 /** The shown chat page with the update strip; a reconnect may have replaced the page a test held. */
 const stripPage = async (app: ElectronApplication): Promise<Page> => {
+  // a chat shown after the hide applies its own pane layout, which shows the sidebar again (docs/invariants.md "Each chat
+  // keeps its own pane layout")
+  await shownPage(app, anyChat);
   await hideSidebar(app);
   return shownPage(app, (page) => stripOf(page).isVisible());
 };

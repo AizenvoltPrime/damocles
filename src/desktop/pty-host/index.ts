@@ -1,10 +1,12 @@
 // The pty host (AD6): a child process (main's utility process locally) that owns every terminal's pty and its screen, so a
 // native crash or a blocked read cannot take down its parent. The parent validated every request and resolved every path.
 import * as os from 'node:os';
+import * as path from 'node:path';
 import { parentChannel } from '../local-services/parent-channel';
 import { NODE_PTY_ARG_PREFIX, parseHostRequest } from './protocol';
 import { createPtyScreen } from './screen';
-import { createPtySessions, terminateShell } from './sessions';
+import { consoleProcesses } from './console-processes';
+import { createPtySessions } from './sessions';
 
 const nodePtyPath = process.argv.find((arg) => arg.startsWith(NODE_PTY_ARG_PREFIX))?.slice(NODE_PTY_ARG_PREFIX.length);
 if (!nodePtyPath) throw new Error(`the pty host was started without ${NODE_PTY_ARG_PREFIX}`);
@@ -14,13 +16,15 @@ const nodePty = require(nodePtyPath) as typeof import('node-pty');
 const channel = parentChannel();
 if (!channel) throw new Error('the pty host runs only as a child process');
 
+const log = (line: string): void => void process.stderr.write(`${line}\n`);
 const sessions = createPtySessions({
   spawn: (file, args, options) => nodePty.spawn(file, [...args], { ...options, env: { ...options.env } }),
   post: (message) => channel.postMessage(message),
   throttleConpty: process.platform === 'win32',
   readProcessName: process.platform !== 'win32',
-  killShell: terminateShell,
-  log: (line) => process.stderr.write(`${line}\n`),
+  // a POSIX pty's kill hangs up its session; the console helper is the bundle beside this one (ASAR_UNPACK)
+  ...(process.platform === 'win32' ? { console: consoleProcesses({ helperScript: path.join(__dirname, 'console-helper.js'), log }) } : {}),
+  log,
   // the shell's xterm sets the same windowsPty from main's os.release()
   screen: (options) => createPtyScreen(process.platform === 'win32' ? { ...options, windowsPty: { backend: 'conpty', buildNumber: Number(/^\d+\.\d+\.(\d+)/.exec(os.release())?.[1] ?? 0) } } : options),
 });

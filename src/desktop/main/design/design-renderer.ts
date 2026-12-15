@@ -68,6 +68,7 @@ export async function pageOpAnswer(page: RunnerPage, op: Exclude<PageOp, 'close'
     case 'resize': return page.resize(a, b);
     case 'insertCss': return page.insertCss(a);
     case 'evaluate': return page.evaluate(a);
+    case 'sweep': return page.sweep(a, b);
     case 'screenshot': return bounded(await page.screenshot(a, b, c, d), MAX_SCREENSHOT_BYTES, `The capture is larger than ${MAX_SCREENSHOT_BYTES / 1024 / 1024} MiB`);
     case 'pdf': return bounded(await page.pdf(), MAX_PDF_BYTES, `The PDF is larger than ${MAX_PDF_BYTES / 1024 / 1024} MiB`);
     case 'cdp': return page.cdp(a, b);

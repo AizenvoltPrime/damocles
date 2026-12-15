@@ -32,11 +32,18 @@ export type WatchPool = 'trees' | 'credentials';
 export interface TreeWatcherFactory {
   /**
    * `root` is an absolute path, watched as its real path; every reported path lies below that real path. `pool` is `trees` by
-   * default. `shallow`: the consumer needs only `root`'s own entries and the folders it enters, and enters only folders below
-   * those it needs (`TreeWatch.enter`), so the watch may see nothing else below `root`.
+   * default. `names` (folded where names compare without case): the consumer needs only `root`'s entries whose names start with
+   * one of them, with what lies below those, and enters only folders among them (`TreeWatch.enter`), so the watch may see
+   * nothing else below `root`.
    */
-  watchTree(root: string, changes: TreeChanges, pool?: WatchPool, shallow?: boolean): TreeWatch;
+  watchTree(root: string, changes: TreeChanges, pool?: WatchPool, names?: readonly string[]): TreeWatch;
 }
+
+/**
+ * A macOS tree watch on the host's shared FSEvents streams, with `watchTree`'s contract and no `enter`; `log` takes one line per
+ * stream that fails or cannot be had.
+ */
+export type SubscribeTree = (root: string, changes: TreeChanges, log: (line: string) => void, names?: readonly string[]) => TreeWatch;
 
 /** Watches that report every tree unwatched, so a link index on them walks each folder at the time of a check. */
 export const UNWATCHED_TREES: TreeWatcherFactory = {

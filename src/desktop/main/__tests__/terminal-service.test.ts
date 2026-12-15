@@ -5,6 +5,7 @@ import { RemoteState, type RemoteTerminalRecord } from '../remote/remote-state';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_HOST_ENV_CHARS, MAX_HOST_ENV_ENTRIES, parseHostRequest, TERMINAL_BATCH_CHARS, TERMINAL_BATCH_MS, type HostMessage, type HostRequest } from '../../pty-host/protocol';
 import { CONPTY_SPACING_MS, CONPTY_THROTTLE_MS, createPtySessions, EXIT_FLUSH_MS, PROCESS_NAME_THROTTLE_MS, type Pty, type PtySpawnOptions } from '../../pty-host/sessions';
+import type { ConsoleProcesses } from '../../pty-host/console-processes';
 import {
   MAX_TERMINAL_GROUP_PANES,
   MAX_TERMINAL_INPUT_CHARS,
@@ -182,7 +183,7 @@ interface Harness {
 }
 
 // remote: the loopback host's workspace while it is connected; it throws while it is not
-function harness(options: { saved?: PersistedTerminals; throttleConpty?: boolean; defaultProfile?: string; platform?: NodeJS.Platform; readProcessName?: boolean; remote?: () => ProjectWorkspace } = {}): Harness {
+function harness(options: { saved?: PersistedTerminals; throttleConpty?: boolean; defaultProfile?: string; platform?: NodeJS.Platform; readProcessName?: boolean; remote?: () => ProjectWorkspace; console?: ConsoleProcesses } = {}): Harness {
   const ptys: FakePty[] = [];
   const posted: unknown[] = [];
   let exitHost: (exit: PtyHostExit) => void = () => undefined;
@@ -248,6 +249,7 @@ function harness(options: { saved?: PersistedTerminals; throttleConpty?: boolean
       throttleConpty: options.throttleConpty ?? false,
       readProcessName: options.readProcessName ?? false,
       screen: createPtyScreen,
+      ...(options.console ? { console: options.console } : {}),
       log: (line) => h.logs.push(line),
     });
     const exit = (hostExit: PtyHostExit): void => {
@@ -1040,8 +1042,16 @@ describe('exit, kill and restart', () => {
     expect(h.hosts.killed).toBe(0);
   });
 
-  it('ends the host on quit only once a Windows pty killed before its first output has run that kill', async () => {
-    const h = harness();
+  it('ends the host on quit only once a Windows pty killed before node-pty reported its shell\'s pid has had its shell ended', async () => {
+    const terminated: number[] = [];
+    const consoles: ConsoleProcesses = {
+      holdShell: (pid) => ({ pid, created: 1n, terminate: () => void terminated.push(pid), close: () => undefined }),
+      read: () => Promise.resolve('none'),
+      holdMembers: () => [],
+      end: (member) => member.terminate(),
+      endLate: () => Promise.resolve(),
+    };
+    const h = harness({ console: consoles });
     FakePty.next = 0;
     h.service.create({ profileId: null, target: { current: true } }, false);
     await settle();
@@ -1055,13 +1065,12 @@ describe('exit, kill and restart', () => {
     });
     await settle();
     expect(h.posted.at(-1)).toEqual({ type: 'shutdown' });
-    expect(pty.killed).toBe(false);
+    await settle(100);
     expect(ended).toBe(false);
     pty.pid = 4242;
-    pty.emit('Microsoft Windows');
-    await settle();
+    await settle(100);
     await quit;
-    expect(pty.killed).toBe(true);
+    expect(terminated).toEqual([4242]);
     expect(h.hosts.killed).toBe(0);
   });
 });

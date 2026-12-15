@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import * as path from 'node:path';
-import type { TreeChanges } from '../../../platform/tree-watcher';
+import type { SubscribeTree, TreeChanges, TreeWatch } from '../../../platform/tree-watcher';
 import { nodeTreeWatchers, watchInotifyTree, watchRecursive } from '../node-tree-watch';
 
 type Listener = (eventType: string, filename: string | null | undefined) => void;
@@ -153,7 +153,7 @@ describe('watchInotifyTree', () => {
   });
 });
 
-// macOS cannot be run here: the plan of watches each platform opens is checked with the platform given
+// The plan of watches each platform opens is checked with the platform given
 describe('the watches of a tree whose consumer enters only the folders it needs', () => {
   beforeEach(() => {
     proc.mountinfo = ROOT_MOUNT;
@@ -162,9 +162,9 @@ describe('the watches of a tree whose consumer enters only the folders it needs'
   });
   const root = path.resolve('/home/u');
 
-  it.each(['darwin', 'win32'] as const)('watch on %s the root\'s own entries, and each folder entered directly in it with what lies below', (platform) => {
+  it('watch on Windows the root\'s own entries, and each folder entered directly in it with what lies below', () => {
     const changes = recorded();
-    const watch = nodeTreeWatchers(() => undefined, platform).watchTree(root, changes, 'credentials', true);
+    const watch = nodeTreeWatchers(() => undefined, { platform: 'win32' }).watchTree(root, changes, 'credentials', ['auth.json']);
     expect(opened.map(({ folder, recursive }) => [folder, recursive])).toEqual([[root, false]]);
     const held = path.join(root, 'auth.json.d');
     for (const folder of [root, held, path.join(held, 'deep'), held]) watch.enter!(folder);
@@ -183,18 +183,45 @@ describe('the watches of a tree whose consumer enters only the folders it needs'
     expect(opened.every((record) => record.closed)).toBe(true);
   });
 
-  it.each(['darwin', 'win32'] as const)('watch on %s a whole tree with one recursive watch', (platform) => {
-    const watch = nodeTreeWatchers(() => undefined, platform).watchTree(root, recorded(), 'credentials');
+  it('watch on Windows a whole tree with one recursive watch', () => {
+    const watch = nodeTreeWatchers(() => undefined, { platform: 'win32' }).watchTree(root, recorded(), 'credentials');
     expect(opened.map(({ folder, recursive }) => [folder, recursive])).toEqual([[root, true]]);
     watch.dispose();
   });
 
-  it('watches on Linux each folder entered, whichever the tree', async () => {
-    const watch = nodeTreeWatchers(() => undefined, 'linux').watchTree(root, recorded(), 'credentials', true);
+  it('watches on Linux each folder entered, whichever the tree, and never subscribes', async () => {
+    const subscribe = vi.fn<SubscribeTree>();
+    const watch = nodeTreeWatchers(() => undefined, { platform: 'linux', subscribe }).watchTree(root, recorded(), 'credentials', ['auth.json']);
     await watch.ready;
     watch.enter!(path.join(root, 'auth.json.d'));
     expect(opened.map(({ folder, recursive }) => [folder, recursive])).toEqual([[root, false], [path.join(root, 'auth.json.d'), false]]);
+    expect(subscribe).not.toHaveBeenCalled();
     watch.dispose();
+  });
+
+  it('watch on Windows with fs.watch, never a subscription', () => {
+    const subscribe = vi.fn<SubscribeTree>();
+    nodeTreeWatchers(() => undefined, { platform: 'win32', subscribe }).watchTree(root, recorded(), 'credentials').dispose();
+    expect(opened.map(({ folder, recursive }) => [folder, recursive])).toEqual([[root, true]]);
+    expect(subscribe).not.toHaveBeenCalled();
+  });
+});
+
+// docs/invariants.md "macOS watches share a budget of FSEvents streams, never libuv's"
+describe('macOS tree watches', () => {
+  const root = '/Users/u/.pi/agent';
+  beforeEach(() => {
+    opened.length = 0;
+  });
+
+  it('watches each tree on the host\'s shared streams, never fs.watch', () => {
+    const changes = recorded();
+    const shared: TreeWatch = { ready: Promise.resolve(), dispose: () => undefined };
+    const subscribe = vi.fn<SubscribeTree>(() => shared);
+    const log = (): void => undefined;
+    expect(nodeTreeWatchers(log, { platform: 'darwin', subscribe }).watchTree(root, changes, 'credentials', ['auth.json'])).toBe(shared);
+    expect(subscribe.mock.calls).toEqual([[root, changes, log, ['auth.json']]]);
+    expect(opened).toEqual([]);
   });
 });
 

@@ -988,7 +988,7 @@ export async function verifyPackage({ platform, arch, app, repoRoot, serverPacka
   if (platform === 'win32') {
     const triplet = `win32_${arch}`;
     results.push(checkFile('koffi native', join(unpacked, 'node_modules', '@koromix', `koffi-win32-${arch}`, triplet, 'koffi.node')));
-    // the launcher worker runs from app.asar.unpacked, so it requires koffi from there
+    // the launcher worker, the pty host and the console helper run from app.asar.unpacked, so they require koffi from there
     results.push(checkFile('koffi loader', join(unpacked, 'node_modules', 'koffi', 'package.json')));
   }
   if (platform === 'win32') {

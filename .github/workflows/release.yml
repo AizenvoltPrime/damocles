@@ -145,6 +145,7 @@ jobs:
             rgBin: rg
             nativeAsset: dist/sentinel.js
             nativeReason: the shell sentinel, without which a closed panel leaves process groups running
+            parcelAsset: node_modules/@parcel/watcher-darwin-arm64/watcher.node
           - target: linux-x64
             runner: ubuntu-latest
             rgPkg: ripgrep-linux-x64
@@ -248,6 +249,22 @@ jobs:
           echo "Checking for: $expected"
           if ! grep -qxF "$expected" "$listing"; then
             echo "ERROR: $VSIX_NAME is missing $expected (${{ matrix.nativeReason }})" >&2
+            echo "--- VSIX contents ---"
+            cat "$listing"
+            exit 1
+          fi
+
+      # Only macOS loads @parcel/watcher (src/core/fsevents-hub.ts), so only a darwin leg names a parcelAsset.
+      - name: Verify VSIX bundles this target's parcel prebuild
+        if: matrix.parcelAsset
+        shell: bash
+        run: |
+          listing=$(mktemp)
+          node scripts/zip-list.ts "$VSIX_NAME" > "$listing"
+          expected="extension/${{ matrix.parcelAsset }}"
+          echo "Checking for: $expected"
+          if ! grep -qxF "$expected" "$listing"; then
+            echo "ERROR: $VSIX_NAME is missing $expected (the parcel prebuild, without which the link index's macOS trees stay unwatched and every check walks them)" >&2
             echo "--- VSIX contents ---"
             cat "$listing"
             exit 1

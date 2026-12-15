@@ -8,7 +8,7 @@ import { processLauncher, type LaunchedProcess, type ProcessExit } from '../../p
 import { commandLineCost } from '../command-line';
 import { ALL_IGNORE_FILES } from '../walk';
 import { createWalkHost, lineWalkChild, MAX_WALK_FAILURES, MAX_WALK_PROCESSES, startWalkChild, WALK_CLOSE_WAIT_MS, WALK_FAILURE_WINDOW_MS, WALK_IDLE_MS, type LineWalkProcess, type WalkChild, type WalkStream } from '../walk-host';
-import { lineReader, MAX_WALK_LINE_BYTES, WALK_CREDIT, walkLine, type WalkReply, type WalkRequest, type WalkSpec } from '../walk-protocol';
+import { lineReader, MAX_WALK_LINE_BYTES, parseWalkReply, WALK_CREDIT, walkLine, type WalkReply, type WalkRequest, type WalkSpec } from '../walk-protocol';
 
 let root: string;
 let logged: string[];
@@ -163,6 +163,81 @@ describe('the walk host', () => {
       for await (const batch of stream) void batch;
     })()).rejects.toThrow('The walk process sent a malformed reply');
     await scripted.close();
+  });
+
+  it('lists a watch\'s stamps: each path with its lstat times and whether it is a folder, no ignored path listed or entered, no link entered, at most maxEntries', async () => {
+    touch('a.txt');
+    touch('sub/b.txt');
+    touch('node_modules/dep/x.js');
+    touch('.git/objects/ab/cd');
+    touch('.git/HEAD');
+    const outside = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dm-stamps-outside-')));
+    const host = createWalkHost(() => new InThreadWalkChild(), (line) => logged.push(line));
+    try {
+      fs.writeFileSync(path.join(outside, 'secret.ts'), '');
+      fs.symlinkSync(outside, path.join(root, 'link'), 'junction');
+      const listed = async (maxEntries: number): Promise<string[]> => {
+        const entries: string[] = [];
+        const stream = host.stamps({ root, ignore: ['**/node_modules/**', '**/.git/objects/**'], maxEntries });
+        for await (const batch of stream) {
+          for (const entry of batch) {
+            const stats = fs.lstatSync(path.join(root, ...entry.path.split('/')));
+            expect([entry.mtimeMs, entry.ctimeMs]).toEqual([stats.mtimeMs, stats.ctimeMs]);
+            entries.push(`${entry.folder ? 'folder' : 'entry'} ${entry.path}`);
+          }
+        }
+        expect(stream.errors).toEqual([]);
+        return entries;
+      };
+      expect((await listed(100)).sort()).toEqual(['entry .git/HEAD', 'entry a.txt', 'entry link', 'entry sub/b.txt', 'folder .git', 'folder sub']);
+      expect(await listed(2)).toHaveLength(2);
+    } finally {
+      await host.close();
+      fs.rmSync(path.join(root, 'link'), { force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('fails a process whose batch breaks the stamp contract: none on a stamp listing\'s batch, stamps on a walk\'s or a tree\'s, more paths than maxEntries', async () => {
+    const broken = Array.from({ length: 4 }, () => new ScriptedChild());
+    const host = createWalkHost(() => broken.shift()!, (line) => logged.push(line));
+    const drained = async (stream: AsyncIterable<unknown>): Promise<void> => {
+      for await (const batch of stream) void batch;
+    };
+    try {
+      const cases: Array<{ readonly start: () => AsyncIterable<unknown>; readonly replies: ReadonlyArray<Record<string, unknown>>; readonly error: string }> = [
+        { start: () => host.stamps({ root, ignore: [], maxEntries: 10 }), replies: [{ files: ['a.txt'] }], error: 'The walk process sent a malformed reply' },
+        { start: () => host.walk(spec()), replies: [{ files: ['a.txt'], stamps: [[1, 2, 0]] }], error: 'The walk process sent a malformed reply' },
+        { start: () => host.tree({ root, excludes: [], skip: [], ignoreCase: false }), replies: [{ files: ['a.txt'], kinds: 'f', stamps: [[1, 2, 0]] }], error: 'The walk process sent a malformed reply' },
+        { start: () => host.stamps({ root, ignore: [], maxEntries: 2 }), replies: [{ files: ['a.txt', 'b.txt'], stamps: [[1, 2, 0], [1, 2, 0]] }, { files: ['c.txt'], stamps: [[1, 2, 0]] }], error: 'The walk process sent more paths than its listing asked for' },
+      ];
+      for (const { start, replies, error } of cases) {
+        const child = broken[0]!;
+        const stream = start();
+        for (const reply of replies) child.reply({ kind: 'files', id: child.requests[0]!.id, ...reply });
+        await expect(drained(stream)).rejects.toThrow(error);
+        expect(child.killed).toBe(true);
+      }
+    } finally {
+      await host.close();
+    }
+  });
+
+  it('cancels a stamp listing whose signal aborts', async () => {
+    const child = new ScriptedChild();
+    const host = createWalkHost(() => child, (line) => logged.push(line));
+    try {
+      const controller = new AbortController();
+      const iterator = host.stamps({ root, ignore: [], maxEntries: 10 }, controller.signal)[Symbol.asyncIterator]();
+      const first = iterator.next();
+      const id = child.requests[0]!.id;
+      child.reply({ kind: 'files', id, files: ['a.txt'], stamps: [[1, 2, 0]] });
+      expect((await first).value).toEqual([{ path: 'a.txt', mtimeMs: 1, ctimeMs: 2, folder: false }]);
+      controller.abort();
+      expect(child.requests.at(-1)).toEqual({ kind: 'cancel', id });
+    } finally {
+      await host.close();
+    }
   });
 
   it('lists through a junction and under it only for a walk that follows links', async () => {
@@ -624,6 +699,29 @@ describe('lineReader', () => {
     read(Buffer.from('9\nnext\n'));
     expect(overflowed).toBe(1);
     expect(lines).toEqual(['ab', 'cdef', '\u00e9']);
+  });
+});
+
+describe('parseWalkReply', () => {
+  const batch = (stamps: unknown): unknown => ({ kind: 'files', id: 0, files: ['a.txt', 'b.txt'], stamps });
+
+  it('takes one stamp a file, two finite times and a folder flag of 0 or 1', () => {
+    expect(parseWalkReply(batch([[1, 2, 0], [3.5, 4, 1]]))).toEqual({ kind: 'files', id: 0, files: ['a.txt', 'b.txt'], stamps: [[1, 2, 0], [3.5, 4, 1]] });
+  });
+
+  it.each([
+    ['fewer stamps than files', [[1, 2, 0]]],
+    ['more stamps than files', [[1, 2, 0], [1, 2, 0], [1, 2, 0]]],
+    ['a time that is not finite', [[1, Number.POSITIVE_INFINITY, 0], [1, 2, 0]]],
+    ['a time that is NaN', [[Number.NaN, 2, 0], [1, 2, 0]]],
+    ['a time that is no number', [['1', 2, 0], [1, 2, 0]]],
+    ['a folder flag of 2', [[1, 2, 2], [1, 2, 0]]],
+    ['a folder flag of true', [[1, 2, true], [1, 2, 0]]],
+    ['a stamp of four elements', [[1, 2, 0, 0], [1, 2, 0]]],
+    ['a stamp of two elements', [[1, 2], [1, 2, 0]]],
+    ['stamps that are no array', { 0: [1, 2, 0], 1: [1, 2, 0] }],
+  ])('refuses %s', (_case, stamps) => {
+    expect(parseWalkReply(batch(stamps))).toBeUndefined();
   });
 });
 

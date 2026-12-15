@@ -12,6 +12,7 @@ import { DAMOCLES_HOME_DIR } from '../../../../core/paths';
 import { folderKey } from '../../../../core/workspace-folders/folder-key';
 import { DesktopFileWatcherFactory } from '../../../local-services/file-watcher-factory';
 import { createWorkerTreeHost } from '../../../local-services/watch-worker-host';
+import { walkHost } from '../../../../core/search-walk/walk-host';
 import type { Project } from '../../../local-services/confine';
 import { createFileSystem, WriteRefusedError, type WatchEvent } from '../../../workspace/file-system';
 import { createFormatter } from '../../../workspace/format/formatter';
@@ -79,7 +80,7 @@ function releaseFifo(fifo: string): void {
 }
 
 function watchers(): DesktopFileWatcherFactory {
-  return new DesktopFileWatcherFactory({ folders: () => [], onDidChange: () => ({ dispose: () => undefined }) }, () => undefined, createWorkerTreeHost(() => new Worker(watchWorker), () => undefined));
+  return new DesktopFileWatcherFactory({ folders: () => [], onDidChange: () => ({ dispose: () => undefined }) }, () => undefined, createWorkerTreeHost(() => new Worker(watchWorker), () => undefined), walkHost());
 }
 
 async function localAdapter(): Promise<Adapter> {

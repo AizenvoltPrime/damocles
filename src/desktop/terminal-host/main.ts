@@ -8,6 +8,7 @@ import { closeInheritedFds } from '../daemon/process-starts';
 import { readServerVersion } from '../daemon/server-version';
 import { runPathsIn, terminalHostLogName, TOUCH_INTERVAL_MS } from '../daemon/token';
 import { createDesktopLogSinkFactory } from '../local-services/log-sink';
+import { consoleProcesses } from '../pty-host/console-processes';
 import { NODE_PTY_ARG_PREFIX } from '../pty-host/protocol';
 import { createPtyScreen } from '../pty-host/screen';
 import { createTerminalHost } from './host';
@@ -54,7 +55,8 @@ async function start(): Promise<void> {
   process.on('unhandledRejection', (reason) => log(`[terminal-host] unhandled rejection: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`));
   // the bundle is dist/terminal-host.js; its package root holds dist/ and node_modules/
   const root = path.resolve(__dirname, '..');
-  // the host's only starts besides its shells: macOS's start identity reads run ps on the launcher (process-identity.ts)
+  // the host's only starts besides its shells: macOS's start identity reads run ps on the launcher (process-identity.ts), and
+  // on Windows the console helper (console-processes.ts)
   if (process.platform === 'darwin') {
     lockThreadSpawns();
     installProcessLauncher(createLauncherPool({ workerPath: path.join(root, 'dist', 'process-launcher-worker.js'), sentinelPath: path.join(root, 'dist', 'sentinel.js') }));
@@ -70,6 +72,9 @@ async function start(): Promise<void> {
     screen: (options) => createPtyScreen(process.platform === 'win32' ? { ...options, windowsPty: { backend: 'conpty', buildNumber: Number(/^\d+\.\d+\.(\d+)/.exec(os.release())?.[1] ?? 0) } } : options),
     throttleConpty: process.platform === 'win32',
     readProcessName: process.platform !== 'win32',
+    // The host keeps the hidden console its WMI start gave it: node-pty's console-list agent, forked at each kill, inherits it,
+    // where a console process started with none would get a console window of its own.
+    ...(process.platform === 'win32' ? { console: consoleProcesses({ helperScript: path.join(root, 'dist', 'console-helper.js'), log }) } : {}),
     exit: (reason) => void stop(reason, 0),
     // a spawn reaches the host only over its endpoint, so the start is set by then
     endpointFolder: async () => {

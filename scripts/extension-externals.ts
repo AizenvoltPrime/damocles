@@ -47,4 +47,8 @@ export const EXTENSION_EXTERNALS = [
   // from source on Alpine, where nothing ever loads it, and the release workflow asserts its `.node`
   // is inside every win32 VSIX rather than trusting the install.
   'koffi',
+  // @parcel/watcher resolves its native prebuild by package name (an optionalDependency the closure walk ships),
+  // so it is never bundled; only macOS loads it (src/core/fsevents-hub.ts), and the release workflow asserts the
+  // darwin VSIX holds it.
+  '@parcel/watcher',
 ];

@@ -28,7 +28,7 @@ const rows = (shell: Page): Locator => graph(shell).getByTestId('graph-row');
 const row = (shell: Page, subject: string): Locator => rows(shell).filter({ has: shell.getByTestId('graph-subject').getByText(subject, { exact: true }) });
 const badge = (target: Locator, ref: string): Locator => target.locator(`[data-testid="graph-badge"][data-ref="${ref}"]`);
 // A commit's details card, in the overlay view's panel mode, named by its subject.
-const card = (overlay: Page, subject: string): Locator => overlay.getByRole('dialog', { name: subject, exact: true });
+const card = (overlay: Page, subject: string): Locator => overlay.getByTestId('commit-flyout').and(overlay.getByRole('dialog', { name: subject, exact: true }));
 const cardFile = (target: Locator, path: string): Locator => target.locator(`[data-testid="commit-flyout-file"][data-path="${path}"]`);
 const chipText = (shell: Page): Locator => graph(shell).getByTestId('graph-ref-chip-text');
 const picker = (overlay: Page): Locator => overlay.getByTestId('graph-ref-picker');

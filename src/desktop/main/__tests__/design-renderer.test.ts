@@ -52,4 +52,10 @@ describe('the design renderer process', () => {
     expect((await pageOpAnswer(fits, 'pdf', []) as Uint8Array).byteLength).toBe(MAX_PDF_BYTES);
     expect((await pageOpAnswer(fits, 'screenshot', [390, 800, 1]) as Uint8Array).byteLength).toBe(MAX_SCREENSHOT_BYTES);
   });
+
+  it("hands the sweep op to the page's sweep, one call for every width", async () => {
+    const sweep = vi.fn(async () => [[320, 320, 320]]);
+    expect(await pageOpAnswer({ sweep } as unknown as RunnerPage, 'sweep', [[320, 328], 900])).toEqual([[320, 320, 320]]);
+    expect(sweep).toHaveBeenCalledWith([320, 328], 900);
+  });
 });

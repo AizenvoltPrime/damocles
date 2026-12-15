@@ -262,8 +262,9 @@ const ptyHostOptions: BundleOptions = {
   ...formatterHostOptions,
   entryPoints: ['src/desktop/pty-host/index.ts'],
   outfile: 'dist/pty-host.js',
-  // node-pty finds its native prebuild relative to its own lib directory, so it is never bundled.
-  external: ['node-pty'],
+  // node-pty finds its native prebuild relative to its own lib directory, so it is never bundled; koffi (win32-processes.ts)
+  // resolves its native module relative to its own folder.
+  external: ['node-pty', 'koffi'],
 };
 
 const terminalHostOptions: BundleOptions = {
@@ -271,8 +272,13 @@ const terminalHostOptions: BundleOptions = {
   entryPoints: ['src/desktop/terminal-host/main.ts'],
   // A daemon starts it detached and a later daemon adopts it, so it never loads the daemon bundle; electron-builder never lists it.
   outfile: 'dist/terminal-host.js',
-  // koffi (win32-processes.ts reads start identities through it) resolves its native module relative to its own folder
-  external: ['node-pty', 'koffi'],
+};
+
+// The pty host and the terminal host fork it beside their own bundle on Windows (console-processes.ts).
+const consoleHelperOptions: BundleOptions = {
+  ...formatterHostOptions,
+  entryPoints: ['src/desktop/pty-host/console-helper.ts'],
+  outfile: 'dist/console-helper.js',
 };
 
 const quickOpenWorkerOptions: BundleOptions = {
@@ -366,13 +372,14 @@ export function copyCliScripts(dir = 'dist/bin'): void {
 
 /**
  * The bundles a server package carries in dist/ (scripts/build-server.ts): the daemon, Damocles Core, the terminal host the
- * daemon starts detached, the formatter host it forks, every worker in CoreInit.paths.workers (the walk process's included),
+ * daemon starts detached and the console helper that host forks on Windows, the formatter host it forks, every worker in CoreInit.paths.workers (the walk process's included),
  * the watch worker, the askpass helper and the terminals' damocles command.
  */
 export const SERVER_BUNDLES: BundleOptions[] = [
   daemonOptions,
   coreHostOptions,
   terminalHostOptions,
+  consoleHelperOptions,
   formatterHostOptions,
   processLauncherWorkerOptions,
   sentinelOptions,
@@ -392,6 +399,7 @@ export const SERVER_BUNDLES: BundleOptions[] = [
 export const DESKTOP_BUNDLES: BundleOptions[] = [
   formatterHostOptions,
   ptyHostOptions,
+  consoleHelperOptions,
   quickOpenWorkerOptions,
   watchWorkerOptions,
   walkChildOptions,

@@ -91,6 +91,7 @@ import * as fs from 'node:fs';
 import { renameWithRetry } from '../../../core/config/json-config-write';
 import type { FileWatcher } from '../../../platform/file-watcher';
 import { createInProcessTreeHost, REOPEN_FIRST_MS, SHALLOW_COALESCE_MS } from '../../watch-worker/fs-watch-tree';
+import { walkHost } from '../../../core/search-walk';
 import { DesktopFileWatcherFactory } from '../file-watcher-factory';
 
 let dir: string;
@@ -141,7 +142,7 @@ beforeEach(() => {
   lines = [];
   const log = (line: string): number => lines.push(line);
   // The tree runs on this thread, where the node:fs mock above reaches it.
-  factory = new DesktopFileWatcherFactory(noFolders, log, createInProcessTreeHost(log));
+  factory = new DesktopFileWatcherFactory(noFolders, log, createInProcessTreeHost(log), walkHost());
   H.dropping = false;
   H.gate = undefined;
   H.recursive.length = 0;

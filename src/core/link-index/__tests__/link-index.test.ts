@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { TreeChanges, TreeWatcherFactory } from '../../../platform/tree-watcher';
+import { subscribeTree } from '../../fsevents-hub';
 import { climbsPastName, LinkIndex, LinkReads, LinksUnknown, MAX_KEPT_FOLDERS, MAX_WALKED_ENTRIES, NAMED_IDLE_MS, nodeTreeWatchers, type IndexedLink } from '..';
 
 /** Folders whose listing fails with EIO while named here. */
@@ -268,7 +269,7 @@ describe('LinkIndex', () => {
   it('keeps a tracked folder current through the host\'s tree watch', async () => {
     const outside = tmp('dam-li-out-');
     const project = tmp('dam-li-proj-');
-    const index = new LinkIndex({ watchers: nodeTreeWatchers(quietLog), log: quietLog });
+    const index = new LinkIndex({ watchers: nodeTreeWatchers(quietLog, { subscribe: subscribeTree }), log: quietLog });
     const tracked = index.track(project);
     try {
       expect(await targetsOf(index, project)).toEqual([]);
@@ -604,6 +605,25 @@ describe('LinkIndex', () => {
     listings.count = 0;
     expect(await targetsOf(index, other)).toEqual([outside]);
     expect(listings.count).toBe(0);
+  });
+
+  // macOS's hub leaves such a tree unwatched while its root is spelled otherwise, and the rename keeps the folder's inode
+  it.runIf(process.platform === 'win32' || process.platform === 'darwin')('opens anew under its new spelling an unwatched folder renamed in case only (win32, darwin)', async () => {
+    const outside = tmp('dam-li-out-');
+    const parent = tmp('dam-li-respelled-');
+    const before = path.join(parent, 'Proj');
+    const after = path.join(parent, 'proj');
+    link(outside, path.join(before, 'l'));
+    const trees = drivenTrees();
+    const index = new LinkIndex({ watchers: trees, log: quietLog });
+    index.track(before);
+    expect(await targetsOf(index, before)).toEqual([outside]);
+    fs.renameSync(before, after);
+    trees.changes(before).unwatched();
+    await index.checkRoots();
+    expect(await targetsOf(index, before)).toEqual([outside]);
+    expect(trees.open()).toEqual([after]);
+    expect(namedBy(index.linksNow(after))).toEqual([outside]);
   });
 
   it.runIf(caseSensitive !== undefined)('answers each of two folders whose names differ only in case with its own links (win32)', async () => {

@@ -9,6 +9,23 @@ const core = vi.hoisted(() => ({
   runtimeDispose: (): Promise<void> => Promise.resolve(),
   runtimeDisposeCalls: 0,
   log: vi.fn<(line: string) => void>(),
+  // the link index's dispose and the FSEvents hub's idle, in the order deactivate reaches them
+  watchSteps: [] as string[],
+  fsEventsIdle: (): Promise<void> => Promise.resolve(),
+  // the platform activate installed
+  platform: undefined as unknown,
+}));
+
+vi.mock('../../core/link-index', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../core/link-index')>()),
+  disposeLinkIndex: (host: unknown) => core.watchSteps.push(host === core.platform ? 'dispose link index' : 'dispose another platform\'s link index'),
+}));
+vi.mock('../../core/fsevents-hub', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../core/fsevents-hub')>()),
+  sharedFsEventsIdle: (): Promise<void> => {
+    core.watchSteps.push('await streams');
+    return core.fsEventsIdle();
+  },
 }));
 
 vi.mock('../../core/pi-session/pi-runtime', () => ({
@@ -31,7 +48,7 @@ vi.mock('../../core/chat-panel', () => ({
   },
   flushCoreWrites: core.flushCoreWrites,
 }));
-vi.mock('../platform', () => ({ createVsCodePlatform: () => createFakePlatform() }));
+vi.mock('../platform', () => ({ createVsCodePlatform: () => (core.platform = createFakePlatform()) }));
 vi.mock('../panels/sidebar-view-provider', () => ({ SidebarViewProvider: class {} }));
 vi.mock('../relocation-offer', () => ({ registerRelocationOffer: () => undefined }));
 vi.mock('../voice/status-bar', () => ({ createVoiceStatusBarItem: () => ({ dispose: () => undefined }) }));
@@ -70,6 +87,8 @@ beforeEach(async () => {
   core.runtimeDispose = () => Promise.resolve();
   core.runtimeDisposeCalls = 0;
   core.log.mockReset();
+  core.watchSteps = [];
+  core.fsEventsIdle = () => Promise.resolve();
   await activate({ subscriptions: [] } as unknown as vscode.ExtensionContext);
 });
 
@@ -149,6 +168,38 @@ describe('deactivate', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(await settles(deactivating)).toBe(true);
     expect(core.log.mock.calls.some(([line]) => line.includes('the pi runtime did not settle'))).toBe(true);
+  });
+
+  // a parcel unsubscribe that completes while the extension host frees its environment aborts it (napi_throw in PromiseRunner)
+  it('closes the link index\'s watches, then waits for the FSEvents streams they held to stop', async () => {
+    const idle = deferred();
+    core.fsEventsIdle = () => idle.promise;
+    const deactivating = deactivate();
+    expect(await settles(deactivating)).toBe(false);
+    expect(core.watchSteps).toEqual(['dispose link index', 'await streams']);
+    idle.resolve();
+    await deactivating;
+  });
+
+  // the provider's dispose waits for Chrome, which may take most of the budget the streams' unsubscribes need
+  it('closes the link index\'s watches and starts waiting for their streams before the provider disposes', async () => {
+    const disposed = deferred();
+    core.dispose.mockReturnValue(disposed.promise);
+    const deactivating = deactivate();
+    expect(core.watchSteps).toEqual(['dispose link index', 'await streams']);
+    disposed.resolve();
+    await deactivating;
+  });
+
+  it('stops waiting for the FSEvents streams at the end of the budget', async () => {
+    vi.useFakeTimers();
+    core.fsEventsIdle = () => new Promise<void>(() => undefined);
+    const deactivating = deactivate();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(await settles(deactivating)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await settles(deactivating)).toBe(true);
+    expect(core.log.mock.calls.some(([line]) => line.includes('the FSEvents streams did not settle'))).toBe(true);
   });
 
   it('counts the bound from the start of deactivate, so a slow dispose leaves the writes only what remains of it', async () => {

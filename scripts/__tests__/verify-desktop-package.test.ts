@@ -896,6 +896,7 @@ describe('verifyPackage', () => {
       'dist/diff-worker.js',
       'dist/formatter-host.js',
       'dist/pty-host.js',
+      'dist/console-helper.js',
       'dist/quick-open-worker.js',
       'dist/watch-worker.js',
       'dist/askpass-main.js',

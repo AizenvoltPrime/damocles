@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { Platform } from '../../platform/platform';
 import { nodeTreeWatchers } from '../../core/link-index/node-tree-watch';
+import { subscribeTree } from '../../core/fsevents-hub';
 import { log } from '../../core/logger';
 import { LocalServedRoots } from '../../core/served-pages/local-served-roots';
 import { readPreviewFile } from '../../core/design/design-preview';
@@ -46,7 +47,7 @@ export function createVsCodePlatform(context: vscode.ExtensionContext): Platform
     workspaceFolders: createVsCodeWorkspaceFolders(),
     fileWatchers: createVsCodeFileWatcherFactory(),
     // VS Code's own watcher leaves out what files.watcherExclude names and reports no overflow
-    treeWatchers: nodeTreeWatchers((line) => log('%s', line)),
+    treeWatchers: nodeTreeWatchers((line) => log('%s', line), { subscribe: subscribeTree }),
     confinement: createVsCodeFileConfinement(),
     notifications: createVsCodeNotificationService(),
     paths: createVsCodeAppPaths(context.extensionUri.fsPath, {

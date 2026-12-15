@@ -8,6 +8,8 @@ import { createLauncherPool, installProcessLauncher, lockThreadSpawns } from "..
 import { createWalkHost, installWalkHost, startWalkChild, type WalkHost } from "../core/search-walk";
 import { createThreadDiffService, installDiffService } from "../core/diff";
 import { disposeLinkIndex } from "../core/link-index";
+import { sharedFsEventsIdle } from "../core/fsevents-hub";
+import type { Platform } from "../platform/platform";
 import { followCredentialFoldersAtStart } from "../core/control-files";
 import { createVsCodePlatform } from "./platform";
 import { wrapBrowserPanel, wrapChatPanel } from "./panels/webview-hosts";
@@ -32,6 +34,8 @@ import { registerOpenSettingsCommand } from "./open-settings-command";
 let chatPanelProvider: ChatPanelProvider | undefined;
 // the extension host's walk processes, which deactivate kills
 let walks: WalkHost | undefined;
+// the platform whose link index deactivate closes
+let installed: Platform | undefined;
 
 /**
  * The URL a persisted browser editor tab may be restored to.
@@ -67,7 +71,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   markActivationStart();
   const platform = createVsCodePlatform(context);
   installPlatform(platform);
-  context.subscriptions.push({ dispose: () => disposeLinkIndex(platform) });
+  installed = platform;
   context.subscriptions.push({ dispose: lockThreadSpawns() });
   // read at each call: VS Code patches globalThis.fetch with its proxy resolution
   context.subscriptions.push({ dispose: connectGuardedFetchThroughHost((url, init) => globalThis.fetch(url, init)) });
@@ -217,10 +221,19 @@ export async function deactivate(): Promise<void> {
   const deadline = Date.now() + DEACTIVATE_BUDGET_MS;
   // Awaited within the budget: the runtime's dispose waits for an OAuth refresh's credential write, whose refresh token is spent.
   const runtimeDisposed = settleBy(PiRuntime.exists ? PiRuntime.disposeInstance() : Promise.resolve(), deadline, 'the pi runtime');
+  // Before the provider's dispose, which waits for Chrome: the unsubscribes of the index's macOS streams must land before the host
+  // exits (docs/invariants.md "Desktop watchers never throw and never die quietly"), and the hub's idle waits only for those started.
+  if (installed) disposeLinkIndex(installed);
+  const streamsStopped = settleBy(sharedFsEventsIdle(), deadline, 'the FSEvents streams');
   try {
     await chatPanelProvider?.dispose();
   } finally {
-    await Promise.all([runtimeDisposed, settleBy(flushCoreWrites(), deadline, 'config writes'), settleBy(walks?.close() ?? Promise.resolve(), deadline, 'the walk processes')]);
+    await Promise.all([
+      runtimeDisposed,
+      settleBy(flushCoreWrites(), deadline, 'config writes'),
+      settleBy(walks?.close() ?? Promise.resolve(), deadline, 'the walk processes'),
+      streamsStopped,
+    ]);
   }
   log("Damocles extension deactivated");
 }

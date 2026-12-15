@@ -88,7 +88,7 @@ const traceReads = (stub: ForgeStub): number => stub.gitlab.requests.filter((req
 const pipelineReads = (stub: ForgeStub): number => stub.gitlab.requests.filter((request) => /\/pipelines(\/\d+(\/jobs)?)?$/.test(request.path)).length;
 
 for (const width of [768, 1280]) {
-  test(`CI chip, job log tab and CI status link journeys at ${width} px`, async ({ home, launch }) => {
+  test(`CI chip, job log tab and CI status link journeys at ${width} px`, async ({ foreground: _foreground, home, launch }) => {
     test.setTimeout(240_000);
     const run = await launchCi(launch, home, width);
     const { shell, app, stub } = run;

@@ -179,10 +179,10 @@ export function buildDaemon(deps: DaemonDeps): Daemon {
     log,
     ...(deps.socketBase ? { base: deps.socketBase } : {}),
   });
-  const watchers = new DesktopFileWatcherFactory({ folders: () => [], onDidChange: () => ({ dispose: () => undefined }) }, log, createWorkerTreeHost(() => new Worker(deps.watchWorker ?? path.join(root, 'dist', 'watch-worker.js')), log));
-  const rgPath = (): Promise<string> => resolveRgPath({ resourceRoot: root, unpackedRoot: root });
-  // one walk host serves every client's Quick Open and Search walks (docs/invariants.md "Quick Open")
+  // one walk host serves every client's Quick Open and Search walks (docs/invariants.md "Quick Open") and the watches' listings
   const walks = createWalkHost(deps.walkChild ?? (() => startWalkChild(path.join(root, 'dist', 'walk-child.js'))), log);
+  const watchers = new DesktopFileWatcherFactory({ folders: () => [], onDidChange: () => ({ dispose: () => undefined }) }, log, createWorkerTreeHost(() => new Worker(deps.watchWorker ?? path.join(root, 'dist', 'watch-worker.js')), log), walks);
+  const rgPath = (): Promise<string> => resolveRgPath({ resourceRoot: root, unpackedRoot: root });
   // in WSL the client probes whether WSL forwards loopback ports; the probe's own listener is no port of the user's
   const probe = process.platform === 'linux' && isWsl(os.release()) ? openPortProbe(log) : undefined;
   const scan = scannerFor(process.platform);

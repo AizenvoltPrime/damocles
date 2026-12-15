@@ -55,7 +55,7 @@ const WITHOUT_KOFFI = ALL_BUNDLES.filter((options) => !(options.external ?? []).
 
 describe('koffi stays out of every bundle that does not keep it external', () => {
   it('covers the workers that import the path functions', () => {
-    expect(WITHOUT_KOFFI.map(([outfile]) => outfile)).toEqual(expect.arrayContaining(['dist/session-meta-index-worker.js', 'dist/compass-worker.js', 'dist/pty-host.js']));
+    expect(WITHOUT_KOFFI.map(([outfile]) => outfile)).toEqual(expect.arrayContaining(['dist/session-meta-index-worker.js', 'dist/compass-worker.js']));
   });
 
   it.each(WITHOUT_KOFFI)('%s reaches no koffi loader', async (_outfile, entry) => {
@@ -65,6 +65,17 @@ describe('koffi stays out of every bundle that does not keep it external', () =>
   // the path functions every worker imports, through paths.ts; mapped-drives.ts joins them to Windows' placement
   it.each(['src/core/canonical-path.ts', 'src/core/network-fs.ts', 'src/core/paths.ts'])('%s reaches no koffi loader', async (entry) => {
     expect(await koffiChains(entry)).toEqual([]);
+  }, 60_000);
+
+  // docs/invariants.md "The terminal runs in one pty host process": an attach makes its caller one of that console's processes
+  it('binds the console calls only in the console helper, never in the pty host or the terminal host', async () => {
+    for (const host of ['src/desktop/pty-host/index.ts', 'src/desktop/terminal-host/main.ts']) {
+      expect((await koffiChains(host)).map((chain) => chain.split(' -> ').at(-1)), host).toEqual(['src/desktop/daemon/win32-processes.ts']);
+    }
+    expect(await koffiChains('src/desktop/pty-host/console-helper.ts')).toEqual([
+      'src/desktop/pty-host/console-helper.ts -> src/desktop/daemon/win32-processes.ts',
+      'src/desktop/pty-host/console-helper.ts -> src/desktop/pty-host/console-reader.ts',
+    ]);
   }, 60_000);
 
   it('finds the chain to each koffi loader of the placement, all through mapped-drives.ts', async () => {

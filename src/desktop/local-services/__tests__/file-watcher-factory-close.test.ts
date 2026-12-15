@@ -35,6 +35,7 @@ vi.mock('@parcel/watcher', () => ({
 }));
 
 import { createInProcessTreeHost } from '../../watch-worker/fs-watch-tree';
+import { walkHost } from '../../../core/search-walk';
 import { DesktopFileWatcherFactory } from '../file-watcher-factory';
 
 let dir: string;
@@ -65,7 +66,7 @@ function closing(): { readonly settled: () => boolean; readonly done: Promise<vo
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'damocles-watch-close-'));
-  factory = new DesktopFileWatcherFactory(noFolders, () => undefined, createInProcessTreeHost(() => undefined));
+  factory = new DesktopFileWatcherFactory(noFolders, () => undefined, createInProcessTreeHost(() => undefined), walkHost());
   H.subscribes.length = 0;
   H.unsubscribes.length = 0;
 });

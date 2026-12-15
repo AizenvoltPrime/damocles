@@ -33,7 +33,7 @@ async function everyWidth(app: ElectronApplication, testInfo: TestInfo, name: st
   }
 }
 
-test('CI chip and job list, job log tab and CI status row in Dark and Light at 390, 768 and 1280 px', async ({ home, launch }, testInfo: TestInfo) => {
+test('CI chip and job list, job log tab and CI status row in Dark and Light at 390, 768 and 1280 px', async ({ foreground: _foreground, home, launch }, testInfo: TestInfo) => {
   test.setTimeout(600_000);
   const started = await startStubOnTestCa(home);
   const { stub } = started;

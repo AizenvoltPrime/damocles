@@ -1,4 +1,5 @@
 import { processLauncher, type ProcessExit } from '../process-launcher';
+import type { StampSpec } from './stamp-listing';
 import { treeKindOf, type TreeKind, type TreeSpec } from './tree-listing';
 import { lineReader, MAX_WALK_LINE_BYTES, maxBatchFiles, parseWalkReply, WALK_BATCH_FILES, WALK_CREDIT, walkLine, type WalkReply, type WalkRequest, type WalkSpec } from './walk-protocol';
 
@@ -29,11 +30,27 @@ export interface WalkStream extends AsyncIterable<readonly string[]> {
 /** A checkpoint's listing (`listTree`) in batches; its iteration throws the listing's failure. */
 export type TreeStream = AsyncIterable<ReadonlyArray<{ readonly path: string; readonly kind: TreeKind }>>;
 
+/** A path of a stamp listing (`listStamps`): '/'-separated below its root, with its lstat's times in ms. */
+export interface StampEntry {
+  readonly path: string;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+  readonly folder: boolean;
+}
+
+/** A recursive watch's listing in batches; its iteration throws the listing's failure. */
+export interface StampStream extends AsyncIterable<readonly StampEntry[]> {
+  // folders and entries below the root the listing could not read (it went on); complete once the iteration ended
+  readonly errors: readonly string[];
+}
+
 export interface WalkHost {
   // an abort of signal, or leaving the iteration early, cancels the walk in its process
   walk(spec: WalkSpec, signal?: AbortSignal): WalkStream;
   // a checkpoint's listing, run and cancelled as a walk is
   tree(spec: TreeSpec, signal?: AbortSignal): TreeStream;
+  // a recursive watch's listing, run and cancelled as a walk is; a process that sends more than spec.maxEntries paths fails
+  stamps(spec: StampSpec, signal?: AbortSignal): StampStream;
   // ends every running walk with an error and kills the processes, waiting at most WALK_CLOSE_WAIT_MS for them; a later walk starts a fresh one
   close(): Promise<void>;
 }
@@ -54,8 +71,11 @@ const MAX_STDERR_CHARS = 2000;
 
 interface Pending {
   readonly batchFiles: number;
-  // a tree listing, whose every batch carries its kinds and no other does
-  readonly tree: boolean;
+  // the paths the walk may send in all, and those it sent
+  readonly maxFiles: number;
+  listed: number;
+  // every batch of a tree listing carries its kinds and of a stamp listing its stamps, and no other batch does
+  readonly shape: 'walk' | 'tree' | 'stamps';
   readonly batches: Array<Extract<WalkReply, { kind: 'files' }>>;
   ended: { readonly errors: readonly string[]; readonly error?: Error } | undefined;
   // settles the iteration waiting for a batch or the end
@@ -213,8 +233,13 @@ export function createWalkHost(start: () => WalkChild, log: (line: string) => vo
       return;
     }
     if (reply.kind === 'files') {
-      if (reply.files.length > pending.batchFiles || pending.tree !== (reply.kinds !== undefined)) {
+      if (reply.files.length > pending.batchFiles || (pending.shape === 'tree') !== (reply.kinds !== undefined) || (pending.shape === 'stamps') !== (reply.stamps !== undefined)) {
         fail(run, 'sent a malformed reply');
+        return;
+      }
+      pending.listed += reply.files.length;
+      if (pending.listed > pending.maxFiles) {
+        fail(run, 'sent more paths than its listing asked for');
         return;
       }
       // every batch queued here is one the host has not acked
@@ -257,9 +282,9 @@ export function createWalkHost(start: () => WalkChild, log: (line: string) => vo
 
   type FilesReply = Extract<WalkReply, { kind: 'files' }>;
   // One walk's batches as the process sends them, and its errors once the iteration ended.
-  const open = (request: (id: number) => WalkRequest, batchFiles: number, tree: boolean, signal: AbortSignal | undefined): { batches: AsyncGenerator<FilesReply, void, undefined>; errors: string[] } => {
+  const open = (request: (id: number) => WalkRequest, batchFiles: number, shape: Pending['shape'], signal: AbortSignal | undefined, maxFiles = Infinity): { batches: AsyncGenerator<FilesReply, void, undefined>; errors: string[] } => {
     const id = nextId++;
-    const pending: Pending = { batchFiles, tree, batches: [], ended: undefined, wake: undefined };
+    const pending: Pending = { batchFiles, maxFiles, listed: 0, shape, batches: [], ended: undefined, wake: undefined };
     const errors: string[] = [];
     const run = signal?.aborted ? undefined : pick();
     if (signal?.aborted) {
@@ -307,7 +332,7 @@ export function createWalkHost(start: () => WalkChild, log: (line: string) => vo
 
   return {
     walk: (spec, signal) => {
-      const { batches, errors } = open((id) => ({ kind: 'walk', id, ...spec }), maxBatchFiles(spec), false, signal);
+      const { batches, errors } = open((id) => ({ kind: 'walk', id, ...spec }), maxBatchFiles(spec), 'walk', signal);
       const modified = new Map<string, number>();
       async function* files(): AsyncGenerator<readonly string[], void, undefined> {
         for await (const batch of batches) {
@@ -319,12 +344,25 @@ export function createWalkHost(start: () => WalkChild, log: (line: string) => vo
       return { [Symbol.asyncIterator]: () => iterator, errors, modified };
     },
     tree: (spec, signal) => {
-      const { batches } = open((id) => ({ kind: 'tree', id, ...spec }), WALK_BATCH_FILES, true, signal);
+      const { batches } = open((id) => ({ kind: 'tree', id, ...spec }), WALK_BATCH_FILES, 'tree', signal);
       async function* entries(): AsyncGenerator<ReadonlyArray<{ readonly path: string; readonly kind: TreeKind }>, void, undefined> {
         for await (const batch of batches) yield batch.files.map((file, index) => ({ path: file, kind: treeKindOf(batch.kinds?.[index]) ?? 'file' }));
       }
       const iterator = entries();
       return { [Symbol.asyncIterator]: () => iterator };
+    },
+    stamps: (spec, signal) => {
+      const { batches, errors } = open((id) => ({ kind: 'stamps', id, ...spec }), WALK_BATCH_FILES, 'stamps', signal, spec.maxEntries);
+      async function* entries(): AsyncGenerator<readonly StampEntry[], void, undefined> {
+        for await (const batch of batches) {
+          yield batch.files.map((file, index) => {
+            const [mtimeMs, ctimeMs, folder] = batch.stamps![index]!;
+            return { path: file, mtimeMs, ctimeMs, folder: folder === 1 };
+          });
+        }
+      }
+      const iterator = entries();
+      return { [Symbol.asyncIterator]: () => iterator, errors };
     },
     close: async () => {
       const killed = running;

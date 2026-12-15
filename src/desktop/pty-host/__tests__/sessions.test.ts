@@ -1,21 +1,33 @@
 import { describe, expect, it } from 'vitest';
 import { TERMINAL_HIGH_WATERMARK_CHARS } from '../../preload/terminal-channels';
+import { HOST_SHUTDOWN_TIMEOUT_MS } from '../../main/terminal/terminal-service';
+import { SHUTDOWN_TIMEOUT_MS } from '../../terminal-host/host';
 import type { HostMessage, HostRequest } from '../protocol';
+import { consoleProcessesOf, HELPER_ANSWER_MS, type ConsoleProcesses } from '../console-processes';
 import { createPtyScreen } from '../screen';
-import { createPtySessions, type Pty, type PtySessions } from '../sessions';
+import { createPtySessions, LATE_ATTACH_WAIT_MS, type Pty, type PtySessions } from '../sessions';
+import { FakeConsoles, FakeProcesses, KILLED } from './fake-processes';
 
 class FakePty implements Pty {
   pid = 42;
   readonly process = 'sh';
   paused = false;
   killed = false;
+  // what a Windows pty's end did, in order; kill closes the pseudoconsole
+  events: string[] | undefined;
   private dataListener: (data: string) => void = () => undefined;
+  private exitListener: (event: { exitCode: number }) => void = () => undefined;
   onData(listener: (data: string) => void): void {
     this.dataListener = listener;
   }
-  onExit(): void {}
+  onExit(listener: (event: { exitCode: number }) => void): void {
+    this.exitListener = listener;
+  }
   print(data: string): void {
     this.dataListener(data);
+  }
+  exit(exitCode: number): void {
+    this.exitListener({ exitCode });
   }
   write(): void {}
   resize(): void {}
@@ -27,6 +39,7 @@ class FakePty implements Pty {
   }
   kill(): void {
     this.killed = true;
+    this.events?.push(`close ${this.pid}`);
   }
 }
 
@@ -162,37 +175,241 @@ describe('the pty sessions', () => {
     expect(pty.paused).toBe(true);
   });
 
-  // A conpty whose host ends before its shell attached to the console leaves that shell running with its conhost.
-  it('shutdown ends by pid the shells of ptys that showed no output yet, once each has a pid, and leaves the others to their kill', async () => {
-    const ptys: FakePty[] = [];
-    const killedShells: number[] = [];
-    const sessions = createPtySessions({
-      spawn: () => {
-        const pty = new FakePty();
-        pty.pid = 0;
-        ptys.push(pty);
-        return pty;
-      },
-      post: () => undefined,
-      throttleConpty: false,
-      readProcessName: false,
-      screen: createPtyScreen,
-      killShell: (pid) => killedShells.push(pid),
-      log: () => undefined,
-    });
+  it('kills a pty and nothing else without a console to end, at a kill, a killAll and a shutdown', async () => {
+    const { sessions, ptys } = sessionsWith(false);
     await sessions.handle(SPAWN);
     await sessions.handle({ ...SPAWN, id: 'term-2' });
     await sessions.handle({ ...SPAWN, id: 'term-3' });
-    const [silent, connectingLate, talking] = ptys;
-    silent!.pid = 101;
-    talking!.pid = 103;
-    talking!.print('PS> ');
-    const shutdown = sessions.handle({ type: 'shutdown' });
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(killedShells).toEqual([101]);
-    connectingLate!.pid = 102;
-    await shutdown;
-    expect(killedShells).toEqual([101, 102]);
+    await sessions.handle({ type: 'kill', id: 'term-1' });
+    expect(ptys.map((pty) => pty.killed)).toEqual([true, false, false]);
+    await sessions.handle({ type: 'killAll' });
     expect(ptys.map((pty) => pty.killed)).toEqual([true, true, true]);
+    await sessions.handle({ ...SPAWN, id: 'term-4' });
+    await sessions.handle({ type: 'shutdown' });
+    expect(ptys.map((pty) => pty.killed)).toEqual([true, true, true, true]);
+  });
+});
+
+interface WindowsSessions {
+  readonly sessions: PtySessions;
+  readonly ptys: FakePty[];
+  readonly events: string[];
+  readonly logged: string[];
+  readonly processes: FakeProcesses;
+  readonly helper: FakeConsoles;
+  // settles every endLate in flight
+  readonly release: () => void;
+}
+
+const HOST = 9;
+
+// ptys spawned with pid 0, as node-pty's Windows ptys are, whose consoles the real console processes end over a fake process
+// table and helper, each step recorded in events
+function windowsSessions(): WindowsSessions {
+  const ptys: FakePty[] = [];
+  const events: string[] = [];
+  const logged: string[] = [];
+  const processes = new FakeProcesses();
+  const helper = new FakeConsoles(processes);
+  let release = (): void => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const real = consoleProcessesOf({ helper, processes: () => processes, self: HOST, log: (line) => logged.push(line) });
+  const pids = (members: readonly { readonly pid: number }[]): string => members.map((member) => member.pid).join(',');
+  const consoles: ConsoleProcesses = {
+    holdShell: (pid) => {
+      const shell = real.holdShell(pid);
+      events.push(`hold ${pid}${shell ? '' : ' none'}`);
+      return shell;
+    },
+    read: (shell) => {
+      events.push(`read ${shell.pid}`);
+      return real.read(shell);
+    },
+    holdMembers: (read, except) => {
+      const held = real.holdMembers(read, except);
+      events.push(`hold members ${pids(held)}`);
+      return held;
+    },
+    end: (member) => {
+      events.push(`end ${member.pid}`);
+      real.end(member);
+    },
+    endLate: async (read, shell, deadline) => {
+      events.push(`endLate ${pids(read.members)}`);
+      await released;
+      await real.endLate(read, shell, deadline);
+      events.push('endLate done');
+    },
+  };
+  const sessions = createPtySessions({
+    spawn: () => {
+      const pty = new FakePty();
+      pty.pid = 0;
+      pty.events = events;
+      ptys.push(pty);
+      return pty;
+    },
+    post: () => undefined,
+    throttleConpty: false,
+    readProcessName: false,
+    screen: createPtyScreen,
+    console: consoles,
+    log: (line) => logged.push(line),
+  });
+  return { sessions, ptys, events, logged, processes, helper, release };
+}
+
+const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+const until = async (done: () => boolean): Promise<void> => {
+  while (!done()) await new Promise((resolve) => setTimeout(resolve, 5));
+};
+
+describe('ending a Windows pty', () => {
+  it('holds each listed process right after the read, before the pseudoconsole closes, ends them and the shell through those handles after, then the late attachers, and the shutdown waits for that', async () => {
+    const { sessions, ptys, events, processes, helper, release } = windowsSessions();
+    helper.windows.set('pty', 7n);
+    for (const name of ['shell', 'tool', 'job']) helper.consoles.set(name, 'pty');
+    await sessions.handle(SPAWN);
+    processes.start('shell', 101, HOST);
+    processes.start('tool', 201, 101);
+    processes.start('job', 202, 101);
+    ptys[0]!.pid = 101;
+    let done = false;
+    const shutdown = sessions.handle({ type: 'shutdown' }).then(() => (done = true));
+    await until(() => events.at(-1)?.startsWith('endLate') === true);
+    expect(events).toEqual(['hold 101', 'read 101', 'hold members 201,202', 'close 101', 'end 201', 'end 202', 'end 101', 'endLate 101,201,202']);
+    expect(done).toBe(false);
+    release();
+    await shutdown;
+    expect(events.at(-1)).toBe('endLate done');
+    expect(['shell', 'tool', 'job'].map((name) => processes.named(name).exitCode)).toEqual([KILLED, KILLED, KILLED]);
+    expect(processes.openHandles).toBe(0);
+  });
+
+  it('ends no process that took a listed pid, neither between the read and the hold nor after the close', async () => {
+    const { sessions, ptys, processes, helper, release } = windowsSessions();
+    release();
+    helper.windows.set('pty', 7n);
+    for (const name of ['shell', 'tool', 'job']) helper.consoles.set(name, 'pty');
+    await sessions.handle(SPAWN);
+    processes.start('shell', 101, HOST);
+    processes.start('tool', 201, 101);
+    processes.start('job', 202, 101);
+    ptys[0]!.pid = 101;
+    // job ends once the helper listed it, and an unrelated process takes its pid before the host opens it
+    const read = helper.read.bind(helper);
+    helper.read = async (pid, created) => {
+      const answer = await read(pid, created);
+      processes.exit('job');
+      processes.start('builder', 202);
+      return answer;
+    };
+    // the close ends every process still attached, and an unrelated process takes tool's pid where it is free
+    let reused = 0;
+    ptys[0]!.kill = () => {
+      processes.exit('tool');
+      processes.exit('shell');
+      reused = processes.free(201) ? 201 : 301;
+      processes.start('editor', reused);
+    };
+    await sessions.handle({ type: 'shutdown' });
+    expect(reused).toBe(301);
+    expect(['builder', 'editor'].filter((name) => processes.alive(name))).toEqual(['builder', 'editor']);
+    expect(processes.openHandles).toBe(0);
+  });
+
+  it('holds each shell from the moment its pid is known, printed or not, and lets go of a shell that exited', async () => {
+    const { sessions, ptys, events, processes } = windowsSessions();
+    await sessions.handle(SPAWN);
+    await sessions.handle({ ...SPAWN, id: 'term-2' });
+    processes.start('silent', 101, HOST);
+    ptys[0]!.pid = 101;
+    await until(() => events.includes('hold 101'));
+    expect(processes.openHandles).toBe(1);
+    processes.start('ended', 102, HOST);
+    ptys[1]!.pid = 102;
+    await until(() => events.includes('hold 102'));
+    processes.exit('ended');
+    ptys[1]!.exit(0);
+    expect(processes.openHandles).toBe(1);
+    await sessions.handle({ type: 'shutdown' });
+    expect(events.filter((event) => event.startsWith('read'))).toEqual(['read 101']);
+    expect(ptys.map((pty) => pty.killed)).toEqual([true, false]);
+    expect(processes.openHandles).toBe(0);
+  });
+
+  it('stops waiting for a pty whose shell exits before it had a pid, and reads and ends nothing', async () => {
+    const { sessions, ptys, events } = windowsSessions();
+    await sessions.handle(SPAWN);
+    const shutdown = sessions.handle({ type: 'shutdown' });
+    await turn();
+    ptys[0]!.exit(1);
+    await shutdown;
+    expect(events).toEqual([]);
+  });
+
+  it('ends the shell alone when the helper fails or the shell has not connected to its console yet, and looks for no late attacher', async () => {
+    const failing = windowsSessions();
+    failing.helper.failing = new Error('the console helper exited with 1');
+    await failing.sessions.handle(SPAWN);
+    failing.processes.start('shell', 101, HOST);
+    failing.ptys[0]!.pid = 101;
+    await failing.sessions.handle({ type: 'shutdown' });
+    expect(failing.events).toEqual(['hold 101', 'read 101', 'close 101', 'end 101']);
+    expect(failing.logged).toEqual(['the console of shell 101 could not be read, so only the shell is ended: the console helper exited with 1']);
+    expect(failing.processes.named('shell').exitCode).toBe(KILLED);
+
+    const connecting = windowsSessions();
+    connecting.helper.consoles.set('shell', 'connecting');
+    await connecting.sessions.handle(SPAWN);
+    connecting.processes.start('shell', 102, HOST);
+    connecting.ptys[0]!.pid = 102;
+    await connecting.sessions.handle({ type: 'shutdown' });
+    expect(connecting.events).toEqual(['hold 102', 'read 102', 'close 102', 'end 102']);
+    expect(connecting.processes.openHandles).toBe(0);
+  });
+
+  // node-pty reports a Windows shell's exit up to a second after it ended, and its pid may name another process by then
+  it('only closes the pseudoconsole of a shell that had ended when its pid became known, or whose pid names a process this host did not start', async () => {
+    const { sessions, ptys, events, processes } = windowsSessions();
+    await sessions.handle(SPAWN);
+    await sessions.handle({ ...SPAWN, id: 'term-2' });
+    ptys[0]!.pid = 101;
+    processes.start('stranger', 102, 77);
+    ptys[1]!.pid = 102;
+    await until(() => events.length === 2);
+    await sessions.handle({ type: 'shutdown' });
+    expect(events).toEqual(['hold 101 none', 'hold 102 none', 'close 101', 'close 102']);
+    expect(processes.alive('stranger')).toBe(true);
+    expect(processes.openHandles).toBe(0);
+  });
+
+  it('ends one terminal\'s console at its kill the same way, without holding the next spawn, and the shutdown waits for that end', async () => {
+    const { sessions, ptys, events, processes, helper, release } = windowsSessions();
+    helper.windows.set('pty', 7n);
+    helper.consoles.set('shell', 'pty');
+    await sessions.handle(SPAWN);
+    processes.start('shell', 101, HOST);
+    ptys[0]!.pid = 101;
+    await sessions.handle({ type: 'kill', id: 'term-1' });
+    await until(() => events.at(-1)?.startsWith('endLate') === true);
+    expect(events).toEqual(['hold 101', 'read 101', 'hold members ', 'close 101', 'end 101', 'endLate 101']);
+    await sessions.handle({ ...SPAWN, id: 'term-2' });
+    expect(ptys).toHaveLength(2);
+    ptys[1]!.exit(0);
+    let done = false;
+    const shutdown = sessions.handle({ type: 'shutdown' }).then(() => (done = true));
+    await turn();
+    expect(done).toBe(false);
+    release();
+    await shutdown;
+    expect(events.at(-1)).toBe('endLate done');
+    expect(processes.openHandles).toBe(0);
+  });
+
+  it('bounds one end within both 2 s shutdown bounds: the helper\'s answer and the wait for late attachers', () => {
+    expect(HELPER_ANSWER_MS + LATE_ATTACH_WAIT_MS).toBeLessThan(Math.min(HOST_SHUTDOWN_TIMEOUT_MS, SHUTDOWN_TIMEOUT_MS));
   });
 });

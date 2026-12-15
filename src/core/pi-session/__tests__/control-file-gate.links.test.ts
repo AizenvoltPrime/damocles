@@ -8,6 +8,7 @@ import { initPiLoader } from '../pi-loader';
 import { PI_AGENT_DIR } from '../agent-dir';
 import { installFakePlatform } from '../../../__mocks__/fake-platform';
 import { platform } from '../../platform-host';
+import { subscribeTree } from '../../fsevents-hub';
 import { LinkReads, linkIndexFor, nodeTreeWatchers } from '../../link-index';
 import { TOOL_BASH, TOOL_POWERSHELL } from '../../../shared/tool-names';
 import { DAMOCLES_HOME_DIR, sshKeyFolderIn } from '../../paths';
@@ -348,7 +349,7 @@ describe('a walker that follows links below the folder it walks', () => {
   });
 
   it.runIf(caseSensitiveAvailable)('judges two folders whose names differ only in case, in a case-sensitive folder, each by its own links (win32)', async () => {
-    installFakePlatform({ treeWatchers: nodeTreeWatchers(() => undefined) });
+    installFakePlatform({ treeWatchers: nodeTreeWatchers(() => undefined, { subscribe: subscribeTree }) });
     /** `D` holding `A`, with a plain file, and `a`, whose `s` is a junction to the agent folder. */
     const pair = (): string => {
       const folder = caseSensitiveFolder();
@@ -374,7 +375,7 @@ describe('a walker that follows links below the folder it walks', () => {
   });
 
   it('follows the index of a tracked folder as its links change', async () => {
-    installFakePlatform({ treeWatchers: nodeTreeWatchers(() => undefined) });
+    installFakePlatform({ treeWatchers: nodeTreeWatchers(() => undefined, { subscribe: subscribeTree }) });
     const root = tmp('dam-cfl-tracked-');
     write(path.join(root, 'a.txt'), 'plain\n');
     const tracked = linkIndexFor(platform()).track(root);

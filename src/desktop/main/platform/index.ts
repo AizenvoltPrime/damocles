@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { BrowserWindow } from 'electron';
 import type { LogSinkFactory } from '../../../platform/log-sink';
+import type { WalkHost } from '../../../core/search-walk';
 import type { WindowService } from '../../../platform/window-service';
 import { readContributedConfiguration } from '../../../core/config/read-contributed-configuration';
 import { DAMOCLES_HOME_DIR } from '../../../core/paths';
@@ -67,6 +68,8 @@ export interface DesktopPlatformDeps {
   readonly revealRefused: (absolutePath: string, reason: Exclude<RevealVerdict, true>) => void;
   // lines logged before the core log sink is installed
   readonly log: (line: string) => void;
+  // main's walk processes, which also list a macOS recursive watch's tree
+  readonly walks: WalkHost;
 }
 
 export interface DesktopPlatform extends Platform {
@@ -87,7 +90,7 @@ export function createDesktopPlatform(deps: DesktopPlatformDeps): DesktopPlatfor
   const workspaceFolders = createDesktopWorkspaceFolders(deps.projects);
   const paths = createDesktopAppPaths(deps.layout);
   const windowsTree = createWorkerTreeHost(() => new Worker(watchWorkerPath(paths)), deps.log);
-  const fileWatchers = new DesktopFileWatcherFactory(workspaceFolders, deps.log, windowsTree);
+  const fileWatchers = new DesktopFileWatcherFactory(workspaceFolders, deps.log, windowsTree, deps.walks);
   const shell = createDesktopShellService(deps.log, deps.revealable, deps.revealRefused);
   const trust = createDesktopTrustService(deps.trust);
   const { state } = deps;

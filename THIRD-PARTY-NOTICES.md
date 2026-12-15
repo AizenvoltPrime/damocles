@@ -1512,7 +1512,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Bundled runtime libraries (file locking, gitignore matching, desktop networking, watching and editing)
 
-These npm packages ship inside the VSIX, the desktop app or both. esbuild bundles the first eight into the bundle each entry names (they are not externals; Vite also bundles jsdiff into the webview and the desktop shell), Vite bundles Monaco into the desktop app's `dist/webview/assets/monaco-*`, and electron-builder ships the last two as `node_modules` in the desktop app. Listed here for attribution and license compliance.
+These npm packages ship inside the VSIX, the desktop app or both. esbuild bundles the first eight into the bundle each entry names (they are not externals; Vite also bundles jsdiff into the webview and the desktop shell), Vite bundles Monaco into the desktop app's `dist/webview/assets/monaco-*`, and the rest ship as `node_modules` where each entry says. Listed here for attribution and license compliance.
 
 - **proper-lockfile** (v4.1.2) — MIT, Copyright (c) 2018 Made With MOXY Lda <hello@moxy.studio> — https://github.com/moxystudio/node-proper-lockfile
   — cross-process locks for config, auth and session-lease writes; bundled into `dist/extension.cjs` and `dist/desktop/main.js`.
@@ -1525,7 +1525,7 @@ These npm packages ship inside the VSIX, the desktop app or both. esbuild bundle
 - **undici** (v8.12.4) — MIT, Copyright (c) Matteo Collina and Undici contributors — https://github.com/nodejs/undici
   — the desktop app's process-wide HTTP dispatcher and proxy support; bundled into `dist/desktop/main.js`.
 - **picomatch** (v4.0.7) — MIT, Copyright (c) 2017-present, Jon Schlinkert. — https://github.com/micromatch/picomatch
-  — glob matching for the desktop file watchers; bundled into `dist/desktop/main.js`.
+  — glob matching for the desktop file watchers; bundled into `dist/desktop/main.js`, and shipped as `node_modules/picomatch` with @parcel/watcher, whose loader requires it.
 - **ignore** (v7.0.12) — MIT, Copyright (c) 2013 Kael Zhang <i@kael.me>, contributors — https://github.com/kaelzhang/node-ignore
   — gitignore-style path matching for permission rules; bundled into `dist/extension.cjs` and `dist/desktop/main.js`.
 - **jsdiff** (`diff`, v8.0.4) — BSD-3-Clause, Copyright (c) 2009-2015, Kevin Decker <kpdecker@gmail.com> — https://github.com/kpdecker/jsdiff
@@ -1533,11 +1533,19 @@ These npm packages ship inside the VSIX, the desktop app or both. esbuild bundle
 - **monaco-editor** (v0.57.0) — MIT, Copyright (c) 2016 - present Microsoft Corporation — https://github.com/microsoft/monaco-editor
   — the desktop app's file and diff editor. Monaco vendors further components (among them marked and DOMPurify); their notices are in Monaco's `ThirdPartyNotices.txt`, which the desktop app ships as `resources/monaco-editor-ThirdPartyNotices.txt`, and DOMPurify's license comment stays in the bundle.
 - **koffi** (v3.1.6) — MIT, Copyright (C) 2026 Niels Martignène <niels.martignene@protonmail.com> — https://github.com/Koromix/koffi
-  — Windows API calls (job objects, process identity and kill, ports, DOS device paths, network share folders); shipped as `node_modules/koffi` with its license file in the VSIX, the desktop app and Windows server packages, never bundled.
+  — Windows API calls (job objects, process identity and kill, terminal console processes, ports, DOS device paths, network share folders); shipped as `node_modules/koffi` with its license file in the VSIX, the desktop app and Windows server packages, never bundled.
 - **electron-updater** (v6.8.9) — MIT, Copyright (c) 2015 Loopline Systems — https://github.com/electron-userland/electron-builder
   — the desktop app's update client; shipped as `node_modules/electron-updater` with its dependencies and their license files.
 - **@parcel/watcher** (v2.6.0) — MIT, Copyright (c) 2017-present Devon Govett — https://github.com/parcel-bundler/watcher
-  — the desktop app's native file watcher on macOS; shipped as `node_modules/@parcel/watcher` with its platform prebuild on macOS and Linux, and without a prebuild in the Windows package, where nothing loads it.
+  — the native file watcher on macOS of the desktop app and of the extension's link index; shipped as `node_modules/@parcel/watcher` with its license file and platform prebuild in the VSIX (of the package itself only its loader), the macOS, Linux and Alpine server packages and the desktop app on macOS and Linux; the Windows desktop package carries no prebuild, since nothing there loads it.
+- **detect-libc** (v2.1.2) — Apache-2.0 (full text under "Apache License 2.0" above), Copyright 2017 Lovell Fuller and others — https://github.com/lovell/detect-libc
+  — @parcel/watcher's loader's check of the C library on Linux; shipped with it as `node_modules/detect-libc`.
+- **is-glob** (v4.0.3) — MIT, Copyright (c) 2014-2017, Jon Schlinkert. — https://github.com/micromatch/is-glob
+  — @parcel/watcher's reading of its ignore option; shipped with it as `node_modules/is-glob`.
+- **is-extglob** (v2.1.1) — MIT, Copyright (c) 2014-2016, Jon Schlinkert — https://github.com/jonschlinkert/is-extglob
+  — is-glob's extglob test; shipped with it as `node_modules/is-extglob`.
+- **node-addon-api** (v7.1.1) — MIT, Copyright (c) 2017 Node.js API collaborators — https://github.com/nodejs/node-addon-api
+  — the C++ headers @parcel/watcher's prebuild is compiled against, a dependency it declares; shipped with it as `node_modules/node-addon-api` in the macOS, Linux and Alpine server packages and the desktop app, where nothing loads it, and left out of the VSIX.
 
 The desktop app also ships Electron (MIT, Copyright (c) Electron contributors, Copyright (c) 2013-2020 GitHub Inc.), whose license and Chromium's third-party licenses (`LICENSE.electron.txt`, `LICENSES.chromium.html`) electron-builder packages with the app.
 

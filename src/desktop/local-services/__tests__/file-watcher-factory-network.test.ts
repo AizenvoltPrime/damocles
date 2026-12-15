@@ -67,6 +67,7 @@ vi.mock('node:fs', async (importOriginal) => fsMock(await importOriginal<typeof 
 import * as fs from 'node:fs';
 import type { FileWatcher } from '../../../platform/file-watcher';
 import { createInProcessTreeHost, REOPEN_FIRST_MS, SHALLOW_COALESCE_MS } from '../../watch-worker/fs-watch-tree';
+import { walkHost } from '../../../core/search-walk';
 import { DesktopFileWatcherFactory } from '../file-watcher-factory';
 import { literalGlob } from '../../../core/watch-root';
 
@@ -100,7 +101,7 @@ beforeEach(() => {
   fs.mkdirSync(path.join(marker, 'sub'), { recursive: true });
   lines = [];
   const log = (line: string): number => lines.push(line);
-  factory = new DesktopFileWatcherFactory(noFolders, log, createInProcessTreeHost(log));
+  factory = new DesktopFileWatcherFactory(noFolders, log, createInProcessTreeHost(log), walkHost());
   H.links.clear();
   H.touched.length = 0;
   H.recursive.length = 0;

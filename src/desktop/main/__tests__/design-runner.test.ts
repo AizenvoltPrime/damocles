@@ -1,15 +1,18 @@
+import * as vm from 'node:vm';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const windows = vi.hoisted(() => [] as { options: Record<string, unknown>; contents: Record<string, unknown> & { handlers: Map<string, (...args: unknown[]) => void> }; destroyed: boolean }[]);
+const windows = vi.hoisted(() => [] as { options: Record<string, unknown>; contents: Record<string, unknown> & { handlers: Map<string, (...args: unknown[]) => void> }; destroyed: boolean; setContentSize: (width: number, height: number) => void }[]);
 const registered = vi.hoisted(() => [] as { contents: unknown; origin: string; loadedAlready: boolean }[]);
 vi.mock('electron', () => ({
   BrowserWindow: class {
     readonly webContents: Record<string, unknown> & { handlers: Map<string, (...args: unknown[]) => void> };
     private destroyed = false;
+    private readonly entry: (typeof windows)[number];
     constructor(options: Record<string, unknown>) {
       const handlers = new Map<string, (...args: unknown[]) => void>();
-      const entry = { options, contents: undefined as never, destroyed: false };
+      const entry = { options, contents: undefined as never, destroyed: false, setContentSize: vi.fn() };
+      this.entry = entry;
       this.webContents = {
         handlers,
         loaded: false,
@@ -25,6 +28,9 @@ vi.mock('electron', () => ({
       Object.defineProperty(entry, 'destroyed', { get: () => this.destroyed });
     }
     on(): void {}
+    setContentSize(width: number, height: number): void {
+      this.entry.setContentSize(width, height);
+    }
     isDestroyed(): boolean {
       return this.destroyed;
     }
@@ -44,7 +50,7 @@ import { MAX_JOURNEY_OUTLINE_CHARS } from '../../../shared/design-journey';
 import { CORE_TO_MAIN } from '../../core-protocol/messages';
 import { INVALID } from '../../core-protocol/schema';
 import type { JourneyCdp } from '../design/design-journey';
-import { DesignRunner, framesOf, MAX_CONCURRENT_RUNS, MAX_PROBE_OUTPUT_CHARS, MAX_QUEUED_RUNS_PER_AUTHORITY, openOffscreenPage, parseOutline, parseProbeOutput, type RenderRequest, type RunnerPage, type RunnerPageEvents, type ShotOptions } from '../design/design-runner';
+import { DesignRunner, framesOf, MAX_CONCURRENT_RUNS, MAX_PROBE_OUTPUT_CHARS, MAX_QUEUED_RUNS_PER_AUTHORITY, openOffscreenPage, parseOutline, parseProbeOutput, parseSweep, SWEEP_WIDTH_FRAMES, sweepPage, sweepWidths, type RenderRequest, type RunnerPage, type RunnerPageEvents, type ShotOptions } from '../design/design-runner';
 import type { JourneyStep } from '../../../shared/types/design';
 import { contactsPage, type FakeJourneyPage } from './fake-journey-page';
 import contacts from '../../../../e2e/fixtures/design-app/static/contacts.preview-journey.json' with { type: 'json' };
@@ -71,6 +77,8 @@ interface FakePage extends RunnerPage {
   readonly kind: string;
   readonly state: unknown;
   closed: number;
+  // the runner's sweep calls, each one call through the design renderer process
+  sweeps: number;
   release(): void;
   releaseMedia(): void;
 }
@@ -105,6 +113,10 @@ interface HarnessOptions {
   settle?: () => Promise<unknown>;
   // the accessibility scan's answer
   axe?: () => Promise<unknown>;
+  // the frames a swept width's measure reports it waited
+  sweepFrames?: (width: number) => number;
+  // a swept width's measure that answers only once its promise settles
+  sweepMeasure?: (width: number) => Promise<unknown> | undefined;
 }
 
 /** Pages whose load waits for `release` when `hold` is set; the content is `contentHeight` tall and `scrollWidth` wide per width. */
@@ -112,8 +124,9 @@ function harness(options: HarnessOptions = {}) {
   const pages: FakePage[] = [];
   const evaluated: string[] = [];
   const sheets: string[] = [];
+  const logged: string[] = [];
   const runner = new DesignRunner({
-    log: () => undefined,
+    log: (line) => logged.push(line),
     stableMs: 50,
     checkSettleMs: 0,
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
@@ -134,6 +147,7 @@ function harness(options: HarnessOptions = {}) {
         shotOptions: [],
         media: [],
         closed: 0,
+        sweeps: 0,
         release: () => release(),
         releaseMedia: () => releaseMedia(),
         load: () => held,
@@ -148,12 +162,17 @@ function harness(options: HarnessOptions = {}) {
           evaluated.push(code);
           const scrollWidth = options.scrollWidth?.(size[0]) ?? size[0];
           if (code.startsWith('[')) return [options.contentHeightAt?.(size[1]) ?? options.contentHeight ?? 1500, scrollWidth, size[0]];
+          if (code.includes('innerWidth !==')) return options.sweepMeasure?.(size[0]) ?? [scrollWidth, size[0], size[0], options.sweepFrames?.(size[0]) ?? 0];
           if (code.includes('getAnimations')) return options.settle ? options.settle() : true;
           if (code.startsWith('new Promise')) return true;
           if (code.includes('scrollIntoView({ block')) return options.selectorBox ?? [0, 0, size[0], 100, 0];
           if (code.includes('lines.push')) return options.outline ?? `body
   button "Add contact" at ${size[0]}`;
           return JSON.stringify({ h: options.contentHeight ?? 1500, sw: scrollWidth, cw: size[0], els: [['td', null, null, null, 'Contact.name', 0, 10, 100, 20, size[0] >= 640]], over: scrollWidth > size[0] ? [['div', null, 'wide', 'Table', 812]] : [] });
+        },
+        sweep: (widths, height) => {
+          page.sweeps++;
+          return sweepPage(page, widths, height);
         },
         screenshot: async (w, h, scale, shot) => {
           page.shots.push([w, h, scale]);
@@ -182,7 +201,7 @@ function harness(options: HarnessOptions = {}) {
       return page;
     },
   });
-  return { runner, pages, evaluated, sheets };
+  return { runner, pages, evaluated, sheets, logged };
 }
 
 const capture = { relPath: 'screens/S1-contacts.html', width: 390, state: null, scale: 2 };
@@ -336,6 +355,123 @@ describe('DesignRunner', () => {
     const sweep = pages[0]!.sizes.slice(3 * 2);
     expect(sweep).toHaveLength((1536 - 320) / 8 + 1);
     expect(sweep.every(([width, height], index) => width === 320 + index * 8 && height === 900)).toBe(true);
+    expect(pages[0]!.sweeps).toBe(1);
+  });
+
+  // `to` on an 8 px step and off one; the page is wider than the viewport from 1100 to 1150 px
+  it.each([1536, 1500])('finds the overflows up to %i px that an independent reference loop finds', async (to) => {
+    const { runner, pages } = harness({ scrollWidth: (width) => (width >= 1100 && width <= 1150 ? 1200 : width) });
+    const probe = await runner.probe(target, { relPath: capture.relPath, widths: [640, 1280], state: null, sweepTo: to }, new AbortController().signal);
+    const page = pages[0]!;
+    const probed = page.sizes.length;
+    // the reference loop: one resize and one MEASURE a width, over the same page
+    const before: { width: number; scrollWidth: number }[] = [];
+    for (let width = 320; width <= to; width = width === to ? width + 1 : Math.min(width + 8, to)) {
+      await page.resize(width, 900);
+      const [, scrollWidth, clientWidth] = await page.evaluate('[measure]') as [number, number, number];
+      if (scrollWidth > clientWidth) before.push({ width, scrollWidth });
+    }
+    expect(probe.sweep!.overflowAt).toEqual(before);
+    const swept = sweepWidths(to).length;
+    expect(page.sizes.slice(probed - swept, probed)).toEqual(page.sizes.slice(probed));
+    expect(page.sweeps).toBe(1);
+  });
+
+  it("measures a swept width only once the page has it, a frame at a time, and fails at a width the page never takes", async () => {
+    // a window whose resize reaches the page at its next frame, as Chromium's visual properties do
+    const sweepIn = (takes: (width: number) => number, widths: number[]): Promise<unknown[]> => {
+      let applied = widths[0]!;
+      let pending = applied;
+      const context = vm.createContext({
+        get innerWidth() {
+          return applied;
+        },
+        document: { documentElement: { get scrollWidth() { return applied < 330 ? 714 : applied; }, get clientWidth() { return applied; } } },
+        requestAnimationFrame: (callback: () => void) => setImmediate(() => {
+          applied = takes(pending);
+          callback();
+        }),
+        setTimeout: (callback: () => void, ms: number) => setTimeout(callback, ms).unref(),
+      });
+      return sweepPage({
+        resize: async (width) => {
+          pending = width;
+        },
+        evaluate: async (code) => vm.runInContext(code, context) as unknown,
+      }, widths, 900);
+    };
+    const taken = await sweepIn((width) => width, [320, 328, 336]);
+    expect(taken.map((answer) => [...(answer as number[])])).toEqual([[714, 320, 320, 0], [714, 328, 328, 1], [336, 336, 336, 1]]);
+    expect(parseSweep(taken, [320, 328, 336])).toEqual({ overflowAt: [{ width: 320, scrollWidth: 714 }, { width: 328, scrollWidth: 714 }], frames: 2 });
+    const refused = await sweepIn((width) => (width === 336 ? 335 : width), [320, 336, 344]);
+    expect(refused).toHaveLength(2);
+    expect((refused[1] as number[])[3]).toBe(SWEEP_WIDTH_FRAMES);
+    expect(() => parseSweep(refused, [320, 336, 344])).toThrow("The page did not take the sweep's width of 336 px (it measured 335 px)");
+  });
+
+  it('stops the sweep exactly where parseSweep finds a width the page did not take, comparing the rounded innerWidth', async () => {
+    const measured = (offset: number) => sweepPage({ resize: async () => undefined, evaluate: async (code) => { const width = Number(/innerWidth !== (\d+)/.exec(code)![1]); return [width, width, width + offset, 0]; } }, [320, 328], 900);
+    const rounded = await measured(0.4);
+    expect(rounded).toHaveLength(2);
+    expect(parseSweep(rounded, [320, 328])).toEqual({ overflowAt: [], frames: 0 });
+    const off = await measured(0.6);
+    expect(off).toHaveLength(1);
+    expect(() => parseSweep(off, [320, 328])).toThrow("The page did not take the sweep's width of 320 px (it measured 321 px)");
+  });
+
+  it('parses a sweep answer as hostile', () => {
+    expect(() => parseSweep('[]', [320])).toThrow('malformed sweep');
+    expect(() => parseSweep([[320, 320, 320, 0], [328, 328, 328, 0]], [320])).toThrow('malformed sweep');
+    expect(() => parseSweep([[320, 320, 320]], [320])).toThrow('malformed sweep');
+    expect(() => parseSweep([['320', 320, 320, 0]], [320])).toThrow('malformed sweep');
+    expect(() => parseSweep([[320, 320, 320, 0]], [320, 328])).toThrow('malformed sweep');
+    // a structured clone keeps holes, which no width's answer may be
+    expect(() => parseSweep(new Array(1), [320])).toThrow('malformed sweep');
+    // eslint-disable-next-line no-sparse-arrays
+    expect(() => parseSweep([[320, 320, 320, 0], , [336, 336, 336, 0]], [320, 328, 336])).toThrow('malformed sweep');
+    // eslint-disable-next-line no-sparse-arrays
+    expect(() => parseSweep([[320, , 320, 0]], [320])).toThrow('malformed sweep');
+    for (const frames of [-1, 0.5, SWEEP_WIDTH_FRAMES + 1]) expect(() => parseSweep([[320, 320, 320, frames]], [320]), String(frames)).toThrow('malformed sweep');
+    expect(parseSweep([[1e12, 320, 320, SWEEP_WIDTH_FRAMES]], [320])).toEqual({ overflowAt: [{ width: 320, scrollWidth: 1_000_000 }], frames: SWEEP_WIDTH_FRAMES });
+  });
+
+  it('logs a sweep that waited for any frame, with its frames and time, and stays silent for one that waited none', async () => {
+    const waited = harness({ sweepFrames: (width) => (width === 320 ? 2 : width === 1280 ? 1 : 0) });
+    await waited.runner.probe(target, { relPath: capture.relPath, widths: [640], state: null, sweepTo: 1536 }, new AbortController().signal);
+    expect(waited.logged).toEqual([expect.stringMatching(/^\[design\] the overflow sweep of 153 widths waited 3 frames \(\d+ ms\)$/)]);
+    const prompt = harness();
+    await prompt.runner.probe(target, { relPath: capture.relPath, widths: [640], state: null, sweepTo: 1536 }, new AbortController().signal);
+    expect(prompt.logged).toEqual([]);
+  });
+
+  it('ends a probe aborted in the middle of its sweep and closes its window', async () => {
+    let held = (): void => undefined;
+    const { runner, pages } = harness({ sweepMeasure: (width) => (width === 400 ? new Promise((resolve) => (held = () => resolve([width, width, width, 0]))) : undefined) });
+    const stop = new AbortController();
+    const result = runner.probe(target, { relPath: capture.relPath, widths: [640], state: null, sweepTo: 1536 }, stop.signal);
+    await vi.waitFor(() => expect(pages[0]?.sizes.at(-1)).toEqual([400, 900]));
+    stop.abort(new Error('Stop'));
+    await expect(result).rejects.toThrow('Stop');
+    expect(pages[0]!.closed).toBe(1);
+    held();
+  });
+
+  it('sends no sweep once the probe was aborted after its last width', async () => {
+    const { runner, pages } = harness({ hold: true });
+    const stop = new AbortController();
+    const result = runner.probe(target, { relPath: capture.relPath, widths: [640], state: null, sweepTo: 1536 }, stop.signal);
+    await flush();
+    const page = pages[0]!;
+    const evaluate = page.evaluate.bind(page);
+    page.evaluate = (code) => {
+      const answer = evaluate(code);
+      // the abort lands after the run took the probe's answer and before its continuation sends the sweep
+      if (code.startsWith('(() =>')) queueMicrotask(() => queueMicrotask(() => stop.abort(new Error('Stop'))));
+      return answer;
+    };
+    page.release();
+    await expect(result).rejects.toThrow('Stop');
+    expect(page.sweeps).toBe(0);
   });
 
   it('reads content height without the viewport floor and splits class names on whitespace, in its own world', async () => {
@@ -557,6 +693,7 @@ describe('openOffscreenPage', () => {
       show: false,
       skipTaskbar: true,
       focusable: false,
+      enableLargerThanScreen: true,
       webPreferences: {
         partition: 'design-preview',
         offscreen: { deviceScaleFactor: 1 },
@@ -575,11 +712,35 @@ describe('openOffscreenPage', () => {
     expect(window!.contents['setWebRTCIPHandlingPolicy']).toHaveBeenCalledWith('disable_non_proxied_udp');
     const prevent = vi.fn();
     window!.contents.handlers.get('will-prevent-unload')!({ preventDefault: prevent });
-    expect(prevent).toHaveBeenCalled();
+    expect(prevent).toHaveBeenCalledTimes(1);
+    // the page's own resizeTo and moveTo, which would otherwise size the window the run measures
+    window!.contents.handlers.get('content-bounds-updated')!({ preventDefault: prevent }, { x: 0, y: 0, width: 1280, height: 900 });
+    expect(prevent).toHaveBeenCalledTimes(2);
     await page.load('damocles-design://abc/screens/S1.html');
     page.close();
     page.close();
     expect(window!.destroyed).toBe(true);
+  });
+
+  it("sweeps its own window: each width's content size, then its measure in the runner's world", async () => {
+    windows.length = 0;
+    const page = openOffscreenPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined }, 'design');
+    const window = windows[0]!;
+    let width = 390;
+    const setContentSize = window.setContentSize as ReturnType<typeof vi.fn>;
+    setContentSize.mockImplementation((w: number) => {
+      width = w;
+    });
+    const measure = vi.fn(async () => [width, width, width, 0]);
+    window.contents['executeJavaScriptInIsolatedWorld'] = measure;
+    expect(await page.sweep([320, 328, 330], 900)).toEqual([[320, 320, 320, 0], [328, 328, 328, 0], [330, 330, 330, 0]]);
+    expect(setContentSize.mock.calls).toEqual([[320, 900], [328, 900], [330, 900]]);
+    const calls = measure.mock.calls as unknown as [number, { code: string }[]][];
+    expect(calls.map(([world]) => world)).toEqual([1002, 1002, 1002]);
+    expect(calls.map(([, [script]]) => /innerWidth !== (\d+)/.exec(script!.code)![1])).toEqual(['320', '328', '330']);
+    const order = [...setContentSize.mock.invocationCallOrder.map((at) => [at, 'resize']), ...measure.mock.invocationCallOrder.map((at) => [at, 'measure'])].sort(([a], [b]) => Number(a) - Number(b)).map(([, call]) => call);
+    expect(order).toEqual(['resize', 'measure', 'resize', 'measure', 'resize', 'measure']);
+    page.close();
   });
 
   it('drives CDP through the debugger of its own window, attached once', async () => {
@@ -640,6 +801,7 @@ describe('the runner\'s answers at every producer bound', () => {
             if (code.includes('scrollIntoView({ block')) return [-5, -5, 1e12, 1e12, 1e12];
             return MAXIMAL_PROBE;
           },
+          sweep: async (widths) => widths.map((width) => [1e12, width, width, SWEEP_WIDTH_FRAMES]),
           screenshot: async (w, h, scale, shot) => (shot?.format === 'jpeg' ? jpeg(Math.round(w * scale), Math.round(h * scale)) : png(Math.round(w * scale), Math.round(h * scale))),
           pdf: async () => new Uint8Array(),
           axe: async () => [],
@@ -761,6 +923,7 @@ describe('the artifact target', () => {
           resize: async () => undefined,
           insertCss: async () => undefined,
           evaluate: async () => true,
+          sweep: async () => [],
           screenshot: async (w, h, scale) => png(Math.round(w * scale), Math.round(h * scale)),
           pdf: async () => new Uint8Array(),
           cdp: async () => ({}),

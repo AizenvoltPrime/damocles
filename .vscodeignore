@@ -57,6 +57,11 @@ node_modules/**
 !node_modules/@google/genai/**/LICENSE
 !node_modules/@isaacs/nonrecursive-glob-match/**
 !node_modules/@koromix/koffi-*/**
+!node_modules/@parcel/watcher-*/**
+!node_modules/@parcel/watcher/LICENSE
+!node_modules/@parcel/watcher/index.js
+!node_modules/@parcel/watcher/package.json
+!node_modules/@parcel/watcher/wrapper.js
 !node_modules/@protobufjs/**
 !node_modules/@smithy/**
 !node_modules/@stablelib/base64/**
@@ -72,6 +77,7 @@ node_modules/**
 !node_modules/cross-spawn/**
 !node_modules/data-uri-to-buffer/**
 !node_modules/debug/**
+!node_modules/detect-libc/**
 !node_modules/diff/**
 !node_modules/ecdsa-sig-formatter/**
 !node_modules/extend/**
@@ -85,6 +91,8 @@ node_modules/**
 !node_modules/google-logging-utils/**
 !node_modules/graceful-fs/**
 !node_modules/https-proxy-agent/**
+!node_modules/is-extglob/**
+!node_modules/is-glob/**
 !node_modules/isexe/**
 !node_modules/jiti/**
 !node_modules/json-bigint/**
@@ -124,6 +132,7 @@ node_modules/**
 !node_modules/patchright/**/esmLoader.js.LICENSE
 !node_modules/patchright/**/expect.js.LICENSE
 !node_modules/path-key/**
+!node_modules/picomatch/**
 !node_modules/proper-lockfile/**
 !node_modules/protobufjs/**
 !node_modules/proxy-agent-negotiate/**

@@ -2,6 +2,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FsWatchTreeHost } from '../../watch-worker/fs-watch-tree';
+import { walkHost } from '../../../core/search-walk';
 
 const H = vi.hoisted(() => ({ watched: [] as string[] }));
 
@@ -34,7 +35,7 @@ describe.skipIf(process.platform !== 'linux')('the watcher factory on a polled r
 
   it('polls every root on WSL 1, holding no fs.watch, and still reports changes', { timeout: 20_000 }, async () => {
     const logs: string[] = [];
-    const factory = new DesktopFileWatcherFactory(folders, (line) => logs.push(line), noWindowsTree, {
+    const factory = new DesktopFileWatcherFactory(folders, (line) => logs.push(line), noWindowsTree, walkHost(), {
       osrelease: () => '4.4.0-26100-Microsoft',
       mountinfo: () => '2 2 0:2 / / rw - lxfs rootfs rw',
       realpath: (target) => target,
@@ -58,7 +59,7 @@ describe.skipIf(process.platform !== 'linux')('the watcher factory on a polled r
 
   it('ends a polled root whose first snapshot cannot be taken as a watch that could not start, logged', async () => {
     const logs: string[] = [];
-    const factory = new DesktopFileWatcherFactory(folders, (line) => logs.push(line), noWindowsTree, {
+    const factory = new DesktopFileWatcherFactory(folders, (line) => logs.push(line), noWindowsTree, walkHost(), {
       osrelease: () => '4.4.0-26100-Microsoft',
       mountinfo: () => '2 2 0:2 / / rw - lxfs rootfs rw',
       realpath: (target) => target,
@@ -83,7 +84,7 @@ describe.skipIf(process.platform !== 'linux')('the watcher factory on a polled r
   it('waits for a missing polled root by a check every 5 s, holding no fs.watch on an ancestor, and polls it once it is there', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
-      const factory = new DesktopFileWatcherFactory(folders, () => undefined, noWindowsTree, {
+      const factory = new DesktopFileWatcherFactory(folders, () => undefined, noWindowsTree, walkHost(), {
         osrelease: () => '4.4.0-26100-Microsoft',
         mountinfo: () => '2 2 0:2 / / rw - lxfs rootfs rw',
         realpath: (target) => target,
@@ -114,7 +115,7 @@ describe.skipIf(process.platform !== 'linux')('the watcher factory on a polled r
   });
 
   it('keeps the inotify tree for a root on the distro\'s own file system', async () => {
-    const factory = new DesktopFileWatcherFactory(folders, () => undefined, noWindowsTree, {
+    const factory = new DesktopFileWatcherFactory(folders, () => undefined, noWindowsTree, walkHost(), {
       osrelease: () => '6.18.54.1-microsoft-standard-WSL2',
       mountinfo: () => '67 59 8:48 / / rw,relatime - ext4 /dev/sdd rw',
       realpath: (target) => target,

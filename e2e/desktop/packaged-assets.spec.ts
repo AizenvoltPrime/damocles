@@ -60,7 +60,7 @@ function missingShellFiles(): string[] {
 }
 
 // The only Damocles files userData may hold: window and tab state, the trust store, the project list, encrypted secrets and logs.
-const USER_DATA_JSON = new Set(['panels.json', 'projects.json', 'trusted-folders.json', 'secrets.json']);
+const USER_DATA_JSON = new Set(['panels.json', 'window-layout.json', 'projects.json', 'trusted-folders.json', 'secrets.json']);
 const USER_DATA_STATE = new Set(['global.json', 'workspace.json']);
 const execFileAsync = promisify(execFile);
 

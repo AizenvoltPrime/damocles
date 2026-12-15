@@ -142,11 +142,13 @@ describe('the module scope of a server package dist/', () => {
 describe('the terminal host of a server package', () => {
   const entry = (path: string, text = 'bundle') => ({ path, data: Buffer.from(text, 'utf8') });
 
-  it('needs dist/terminal-host.js, and no pty host, which only the desktop app forks', () => {
-    expect(terminalHostProblems([entry('dist/terminal-host.js')])).toEqual([]);
-    expect(terminalHostProblems([entry('dist/daemon.js')])).toEqual(['no dist/terminal-host.js']);
-    expect(terminalHostProblems([entry('dist/terminal-host.js', '')])).toEqual(['no dist/terminal-host.js']);
-    expect(terminalHostProblems([entry('dist/terminal-host.js'), entry('dist/pty-host.js')])).toEqual(['dist/pty-host.js ships, which no daemon runs']);
+  it('needs dist/terminal-host.js and the console helper it forks, and no pty host, which only the desktop app forks', () => {
+    const helper = entry('dist/console-helper.js');
+    expect(terminalHostProblems([entry('dist/terminal-host.js'), helper])).toEqual([]);
+    expect(terminalHostProblems([entry('dist/daemon.js'), helper])).toEqual(['no dist/terminal-host.js']);
+    expect(terminalHostProblems([entry('dist/terminal-host.js', ''), helper])).toEqual(['no dist/terminal-host.js']);
+    expect(terminalHostProblems([entry('dist/terminal-host.js')])).toEqual(['no dist/console-helper.js']);
+    expect(terminalHostProblems([entry('dist/terminal-host.js'), helper, entry('dist/pty-host.js')])).toEqual(['dist/pty-host.js ships, which no daemon runs']);
   });
 });
 

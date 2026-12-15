@@ -7,6 +7,7 @@ import { initPiLoader } from '../pi-loader';
 import { PI_AGENT_DIR } from '../agent-dir';
 import { installFakePlatform } from '../../../__mocks__/fake-platform';
 import { platform } from '../../platform-host';
+import { subscribeTree } from '../../fsevents-hub';
 import { linkIndexFor, nodeTreeWatchers } from '../../link-index';
 import { TOOL_BASH, TOOL_POWERSHELL } from '../../../shared/tool-names';
 import { gitBashInstall } from './git-bash-fixture';
@@ -86,7 +87,7 @@ describe('a program that follows links in a project whose links lead into a larg
     const walked = await shell('npx tsc -p .', project);
     expect(blockKind(walked)).toBe('undecided');
     expect(walked !== undefined && 'reason' in walked ? walked.reason : undefined).toContain(fs.realpathSync.native(big));
-    installFakePlatform({ treeWatchers: nodeTreeWatchers(() => undefined) });
+    installFakePlatform({ treeWatchers: nodeTreeWatchers(() => undefined, { subscribe: subscribeTree }) });
     const tracked = linkIndexFor(platform()).track(project);
     try {
       listings.below = store;
@@ -103,7 +104,7 @@ describe('a program that follows links in a project whose links lead into a larg
   });
 
   it('runs ordinary commands that name a folder beside the project larger than the cap, walking it once at most', async () => {
-    installFakePlatform({ treeWatchers: nodeTreeWatchers(() => undefined) });
+    installFakePlatform({ treeWatchers: nodeTreeWatchers(() => undefined, { subscribe: subscribeTree }) });
     const project = tmp('dam-cfo-proj-');
     write(path.join(project, 'a.txt'));
     const other = tmp('dam-cfo-other-');
@@ -135,7 +136,7 @@ describe('a program that follows links in a project whose links lead into a larg
   });
 
   it('blocks a link into a credential inside the kept tree, and follows the tree\'s watch as such a link comes and goes', async () => {
-    installFakePlatform({ treeWatchers: nodeTreeWatchers(() => undefined) });
+    installFakePlatform({ treeWatchers: nodeTreeWatchers(() => undefined, { subscribe: subscribeTree }) });
     const { big, small, project } = subpackage();
     link(PI_AGENT_DIR, path.join(big, 'd0', 'creds'));
     const tracked = linkIndexFor(platform()).track(project);

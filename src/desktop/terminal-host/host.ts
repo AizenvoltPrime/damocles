@@ -47,8 +47,9 @@ export const MAX_AUTHENTICATING = 16;
 const REFUSAL_LOG_MS = 60_000;
 // an empty host with no daemon exits only this long after it serves, so the daemon that started it has time to attach
 export const EMPTY_CHECK_MS = 30_000;
-// a pty still connecting on Windows holds the sessions' shutdown; the host exits without it after this
-const SHUTDOWN_TIMEOUT_MS = 2000;
+// ending each Windows pty's console (waiting for its shell's pid, the console helper's read, then late attachers) holds the
+// sessions' shutdown; the host exits without it after this
+export const SHUTDOWN_TIMEOUT_MS = 2000;
 const DAY_MS: number = 24 * 60 * 60 * 1000;
 // setTimeout's longest delay
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -60,6 +61,7 @@ export interface TerminalHostDeps {
   readonly screen: PtySessionsDeps['screen'];
   readonly throttleConpty: boolean;
   readonly readProcessName: boolean;
+  readonly console?: PtySessionsDeps['console'];
   // once: the host holds no terminal and no daemon is attached, or a daemon asked it to shut down
   readonly exit: (reason: string) => void;
   readonly now?: () => number;
@@ -510,7 +512,7 @@ export function createTerminalHost(deps: TerminalHostDeps): TerminalHost {
     }
   };
 
-  const sessions = createPtySessions({ spawn: deps.spawn, post: receive, throttleConpty: deps.throttleConpty, readProcessName: deps.readProcessName, screen: deps.screen, selfAcknowledge: true, log });
+  const sessions = createPtySessions({ spawn: deps.spawn, post: receive, throttleConpty: deps.throttleConpty, readProcessName: deps.readProcessName, screen: deps.screen, selfAcknowledge: true, ...(deps.console ? { console: deps.console } : {}), log });
 
   const hosted = (): HostedTerminal[] => [...terminals].map(([id, terminal]) => ({
     id,
@@ -542,7 +544,7 @@ export function createTerminalHost(deps: TerminalHostDeps): TerminalHost {
       log(`[terminal-host] killing the ptys failed: ${errorText(err)}`);
       return false;
     });
-    if (await Promise.race([killed, timedOut])) log(`[terminal-host] a pty was still connecting after ${SHUTDOWN_TIMEOUT_MS} ms; its shell ends with this process`);
+    if (await Promise.race([killed, timedOut])) log(`[terminal-host] the ptys' consoles were not all ended after ${SHUTDOWN_TIMEOUT_MS} ms`);
     clearTimeout(timer);
     for (const id of [...terminals.keys()]) drop(id, 1);
   };

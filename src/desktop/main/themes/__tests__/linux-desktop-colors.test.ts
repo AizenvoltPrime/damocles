@@ -8,6 +8,7 @@ import { LIBADWAITA_SEEDS } from '../../../../shared/themes/schemes';
 import { systemTheme } from '../../../../shared/themes/system-theme';
 import { DesktopFileWatcherFactory } from '../../../local-services/file-watcher-factory';
 import { createInProcessTreeHost } from '../../../watch-worker/fs-watch-tree';
+import { walkHost } from '../../../../core/search-walk/walk-host';
 import { configHome, LinuxDesktopColors, linuxTier, readLinuxColors } from '../linux-desktop-colors';
 import { SystemColorSource } from '../system-colors';
 
@@ -466,7 +467,7 @@ describe('LinuxDesktopColors', () => {
     const file = path.join(d.config, 'kdeglobals');
     write(file, kdeScheme('30,32,40'));
     const log = (): undefined => undefined;
-    const watchers = new DesktopFileWatcherFactory({ folders: () => [], onDidChange: () => ({ dispose: () => undefined }) }, log, createInProcessTreeHost(log));
+    const watchers = new DesktopFileWatcherFactory({ folders: () => [], onDidChange: () => ({ dispose: () => undefined }) }, log, createInProcessTreeHost(log), walkHost());
     const colors = new LinuxDesktopColors({ env: d.env, home: d.home, watch: (base, glob) => watchers.watch(base, glob), log });
     try {
       await colors.load();

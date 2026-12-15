@@ -189,6 +189,9 @@ function scriptedWalks(): { readonly host: WalkHost; readonly walks: ScriptedWal
     tree: () => {
       throw new Error('quick open lists no tree');
     },
+    stamps: () => {
+      throw new Error('quick open lists no stamps');
+    },
     walk: (spec, signal) => {
       const batches: Array<readonly string[]> = [];
       const errors: string[] = [];

@@ -224,6 +224,9 @@ describe("a panel's @ list", () => {
       tree: () => {
         throw new Error('the @ list lists no tree');
       },
+      stamps: () => {
+        throw new Error('the @ list lists no stamps');
+      },
       close: async () => undefined,
     };
     const previous = installWalkHost(hung);
@@ -277,6 +280,9 @@ describe("a panel's @ list", () => {
       } }),
       tree: () => {
         throw new Error('the @ list lists no tree');
+      },
+      stamps: () => {
+        throw new Error('the @ list lists no stamps');
       },
       close: async () => undefined,
     };
@@ -363,6 +369,9 @@ describe("a panel's @ list", () => {
       },
       tree: () => {
         throw new Error('the @ list lists no tree');
+      },
+      stamps: () => {
+        throw new Error('the @ list lists no stamps');
       },
       close: async () => undefined,
     };

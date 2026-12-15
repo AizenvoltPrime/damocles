@@ -80,7 +80,8 @@ for (const viewport of JOURNEY_VIEWPORTS) {
 
     await test.step('a history row opens its commit\'s details card with the message; Close commit details closes it', async () => {
       await graph.getByRole('treeitem', { name: SUBJECT }).click();
-      const card = (await readyOverlay(app)).getByRole('dialog', { name: SUBJECT });
+      const overlay = await readyOverlay(app);
+      const card = overlay.getByTestId('commit-flyout').and(overlay.getByRole('dialog', { name: SUBJECT }));
       await expect(card).toBeVisible();
       await expect(card).toContainText('Fixes #57');
       await card.getByRole('button', { name: 'Close commit details', exact: true }).click();

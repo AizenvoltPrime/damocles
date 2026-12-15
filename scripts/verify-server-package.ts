@@ -14,7 +14,8 @@
  * - on Alpine, Node, node-pty and the watcher link against musl;
  * - on x64 Linux and Alpine, no executable ELF file has a PT_LOAD aligned past 4 KiB, which WSL 1 refuses to run (readelf);
  * - dist/package.json declares type commonjs, the bundles' format;
- * - dist/terminal-host.js is there and dist/pty-host.js, the desktop app's forked pty host, is not;
+ * - dist/terminal-host.js and dist/console-helper.js, which it forks on Windows, are there, and dist/pty-host.js, the desktop
+ *   app's forked pty host, is not;
  * - dist/git-credential/ holds the git credential relay helpers, the .sh with LF line ends and the .cmd with CRLF;
  * - dist/cli-remote.js, bin/remote-cli/damocles and bin/helpers/browser.sh (LF sh scripts), and on Windows bin/remote-cli/damocles.cmd
  *   (CRLF, delayed expansion off) and bin/helpers/browser.exe, a PE executable for the target's architecture;
@@ -94,10 +95,10 @@ export function distScopeProblems(entries: readonly PackageFile[]): string[] {
   return type === 'commonjs' ? [] : [`dist/package.json declares type ${type ?? 'none'}, not commonjs`];
 }
 
-/** Problems with the terminal host's bundle: a daemon starts its terminals in dist/terminal-host.js and forks no pty host. */
+/** Problems with the terminal host's bundles: a daemon starts its terminals in dist/terminal-host.js, which forks dist/console-helper.js, and forks no pty host. */
 export function terminalHostProblems(entries: readonly PackageFile[]): string[] {
-  const host = entries.find((entry) => entry.path === 'dist/terminal-host.js');
-  return [...(host && host.data.length > 0 ? [] : ['no dist/terminal-host.js']), ...(entries.some((entry) => entry.path === 'dist/pty-host.js') ? ['dist/pty-host.js ships, which no daemon runs'] : [])];
+  const missing = ['dist/terminal-host.js', 'dist/console-helper.js'].filter((file) => !entries.some((entry) => entry.path === file && entry.data.length > 0));
+  return [...missing.map((file) => `no ${file}`), ...(entries.some((entry) => entry.path === 'dist/pty-host.js') ? ['dist/pty-host.js ships, which no daemon runs'] : [])];
 }
 
 /** Problems with the git credential relay helpers a daemon's core gives git (src/core/scm/askpass/credential-relay.ts). */

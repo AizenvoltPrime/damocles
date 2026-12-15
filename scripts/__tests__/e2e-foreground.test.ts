@@ -5,9 +5,10 @@ import * as ts from 'typescript';
 
 /**
  * The OS gives keyboard focus and the pointer's hover to one window at a time, and the desktop e2e suite runs workers in
- * parallel, so a test that reads native focus, relies on hover or presses keys through `pressKeys` holds the `foreground`
- * fixture (e2e/desktop/support/foreground.ts), or the `clipboard` fixture, which holds the foreground too. This fails on
- * such a test that takes neither first, and on a test that takes both.
+ * parallel, so a test that reads native focus, relies on hover, presses keys through `pressKeys` or holds the commit card open
+ * holds the `foreground` fixture (e2e/desktop/support/foreground.ts), or the `clipboard` fixture, which holds the foreground
+ * too. This fails on such a test that takes neither first, and on a test that takes both. The commit card is recognised by
+ * its test id, named in the test, in a function of its file or in a support helper.
  */
 
 const ROOT = join(__dirname, '..', '..');
@@ -17,9 +18,20 @@ const HOVER = ['hover', 'hoverTerminalText', 'holdToast'];
 // Chromium runs an application-menu accelerator only while its window is active (View::CanHandleAccelerators), so a key
 // pressKeys sends is lost when another worker's app takes the foreground before main dispatches it.
 const KEY_PRESS = 'pressKeys';
+// The commit card closes when main's activation restore focuses another view of the window (focusClosesCommitFlyout), which
+// another worker's window closing triggers, so a test holding it open needs the foreground.
+const COMMIT_CARD_TEST_ID = /\bcommit-flyout\b/;
 
-const supportFiles = (): ts.SourceFile[] => globSync('e2e/desktop/support/**/*.ts', { cwd: ROOT })
-  .map((file) => ts.createSourceFile(file, readFileSync(join(ROOT, file), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS));
+const literalText = (node: ts.Node): string | undefined =>
+  ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) ? node.text : undefined;
+const namesCommitCard = (node: ts.Node): boolean =>
+  COMMIT_CARD_TEST_ID.test(literalText(node) ?? '') || (ts.forEachChild(node, (child) => namesCommitCard(child) || undefined) ?? false);
+
+let supportHelperList: [string, ts.Node][] | undefined;
+// every named function of the support files, parsed once
+const supportHelpers = (): [string, ts.Node][] => (supportHelperList ??= globSync('e2e/desktop/support/**/*.ts', { cwd: ROOT })
+  .map((file) => ts.createSourceFile(file, readFileSync(join(ROOT, file), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS))
+  .flatMap((file) => [...namedFunctions(file)]));
 // The fields support helpers fill from webContents.isFocused() or BrowserWindow.isFocused().
 const FOCUS_FIELDS = new Set(['focused', 'pageFocused']);
 
@@ -50,7 +62,10 @@ function needOf(node: ts.Node, readers: ReadonlySet<string>): string | undefined
     if (name !== undefined && readers.has(name)) return `needs the foreground through ${name}`;
     if (name !== undefined && hoverCalls().has(name)) return `relies on hover through ${name}`;
     if (name !== undefined && keyCalls().has(name)) return `presses keys through ${name}`;
+    if (name !== undefined && commitCardCalls().has(name)) return `holds the commit card open through ${name}`;
   }
+  const text = literalText(node);
+  if (text !== undefined && COMMIT_CARD_TEST_ID.test(text)) return `holds the commit card open (${text})`;
   if (ts.isPropertyAccessExpression(node) && FOCUS_FIELDS.has(node.name.text) && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) return `reads native focus through .${node.name.text}`;
   return undefined;
 }
@@ -79,7 +94,7 @@ const callsAny = (node: ts.Node, names: ReadonlySet<string>): boolean =>
 
 // `seeds` and every support helper that calls one, directly or through another.
 function supportCallersOf(seeds: readonly string[]): ReadonlySet<string> {
-  const helpers = supportFiles().flatMap((file) => [...namedFunctions(file)]);
+  const helpers = supportHelpers();
   const names = new Set(seeds);
   for (let grew = true; grew;) {
     grew = false;
@@ -96,6 +111,10 @@ let keyCallNames: ReadonlySet<string> | undefined;
 const keyCalls = (): ReadonlySet<string> => (keyCallNames ??= supportCallersOf([KEY_PRESS]));
 let hoverCallNames: ReadonlySet<string> | undefined;
 const hoverCalls = (): ReadonlySet<string> => (hoverCallNames ??= supportCallersOf(HOVER));
+let commitCardCallNames: ReadonlySet<string> | undefined;
+const commitCardCalls = (): ReadonlySet<string> => (commitCardCallNames ??= supportCallersOf(
+  supportHelpers().filter(([, body]) => namesCommitCard(body)).map(([name]) => name),
+));
 
 // The file's functions that need the foreground, directly or through each other.
 function readersOf(file: ts.SourceFile): Set<string> {
@@ -147,13 +166,18 @@ function foregroundFindings(fileName: string, source: string): string[] {
 }
 
 describe('e2e foreground', () => {
-  it('is held by every desktop e2e test that reads native focus, relies on hover or presses keys through pressKeys', () => {
+  it('is held by every desktop e2e test that reads native focus, relies on hover, presses keys through pressKeys or holds the commit card open', () => {
     const files = globSync('e2e/desktop/**/*.ts', { cwd: ROOT })
       .map((file) => file.replaceAll('\\', '/'))
       .filter((file) => !file.includes('/node_modules/') && !file.includes('/support/'));
     expect(files.length).toBeGreaterThan(50);
     const findings = files.flatMap((file) => foregroundFindings(file, readFileSync(join(ROOT, file), 'utf8')).map((finding) => `${file}:${finding}`));
     expect(findings).toEqual([]);
+  });
+
+  // the journey tests reach the card only through these helpers, so a helper that stops naming its test id must fail here
+  it('finds the support helpers that hold the commit card open', () => {
+    expect([...commitCardCalls()]).toEqual(expect.arrayContaining(['headCard', 'openHeadCard']));
   });
 
   it('flags each way a test needs the foreground without it', () => {
@@ -172,6 +196,13 @@ describe('e2e foreground', () => {
       "test('t', async ({ launch }) => { await clickSectionAction(shell, 'new-chat'); });",
       "async function moreActions(shell) { await (await sectionAction(shell, 'scm-more-actions')).click(); }\ntest('t', async ({ launch }) => { await moreActions(shell); });",
       "test('t', async ({ foreground: _foreground, clipboard, launch }) => { await launch(); });",
+      "test('t', async ({ launch }) => { const card = await openHeadCard(app, shell); });",
+      "test('t', async ({ launch }) => { await expect(overlay.getByTestId('commit-flyout')).toBeVisible(); });",
+      "test('t', async ({ launch }) => { details.locator(`[data-testid=\"commit-flyout-file\"][data-path=\"${path}\"]`); });",
+      "test('t', async ({ launch }) => { overlay.locator(`${scope} [data-testid=\"commit-flyout\"]`); });",
+      "test('t', async ({ launch }) => { overlay.locator(`${scope} ${inner} [data-testid=\"commit-flyout\"] ${tail}`); });",
+      "test('t', async ({ launch }) => { overlay.locator(`[data-testid=\"commit-flyout\"]`); });",
+      "const flyout = (o) => o.getByTestId('commit-flyout');\ntest('t', async ({ launch }) => { await flyout(overlay); });",
       "test.describe('d', () => { test('t', async ({ launch }) => { await row.hover(); }); });",
       "test.describe.serial('d', () => { test('t', async ({ launch }) => { await row.hover(); }); });",
     ];
@@ -191,6 +222,9 @@ describe('e2e foreground', () => {
       "test('t', async ({ launch }) => { await expect(chatInput(tab)).toBeFocused(); });",
       "test('t', async ({ launch }) => { await app.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; win.isFocused = () => true; }); });",
       "test('t', async ({ launch }) => { expect({ focused: true }).toEqual({ focused: true }); });",
+      "test('t', async ({ foreground: _foreground, launch }) => { const card = await openHeadCard(app, shell); });",
+      "test('t', async ({ launch }) => { await expect(shell.getByTestId('commit-flyouts')).toBeVisible(); });",
+      "test('t', async ({ launch }) => {\n  // the commit-flyout stays closed here\n  await launch();\n});",
     ];
     for (const sample of clean) expect(foregroundFindings('sample.spec.ts', sample), sample).toEqual([]);
   });

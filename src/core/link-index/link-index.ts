@@ -735,9 +735,13 @@ export class LinkIndex {
     return root.links.below(key, shallow);
   }
 
-  /** Checks that each watched folder whose links are current is still the folder at its path, one `lstat` each, so `linksNow` may answer from it. */
+  /**
+   * Checks that each watched folder whose links are current or that is unwatched is still the folder at its path, so `linksNow` may
+   * answer from it: an `lstat` each, and on Windows and macOS a `realpath` for each unwatched one (`checkRoot`).
+   */
   async checkRoots(): Promise<void> {
-    await Promise.all([...this.roots.values()].filter(isCurrent).map((root) => this.checkRoot(root)));
+    const watched = (root: Root): boolean => isCurrent(root) || (root.state === 'unwatched' && !root.polled && !root.relayed);
+    await Promise.all([...this.roots.values()].filter(watched).map((root) => this.checkRoot(root)));
   }
 
   /**
@@ -783,13 +787,19 @@ export class LinkIndex {
   private async checkRoot(root: Root): Promise<void> {
     const started = performance.now();
     const real = root.real;
-    const stats = real === undefined ? undefined : await fs.lstat(real, { bigint: true }).catch(() => undefined);
+    // A rename in case only keeps the inode, and macOS's hub keeps such a tree unwatched until its root is spelled as asked again.
+    // realpath gives each name as the volume spells it on Windows and macOS; a WSL drive mount gives the spelling asked.
+    const respelled = CASELESS && root.state === 'unwatched';
+    const [stats, spelled] = real === undefined ? [] : await Promise.all([
+      fs.lstat(real, { bigint: true }).catch(() => undefined),
+      respelled ? fs.realpath(real).catch(() => undefined) : real,
+    ]);
     if (root.disposed || root.real !== real) return;
-    if (isSameFolder(root.identity, stats)) {
+    if (isSameFolder(root.identity, stats) && spelled === real) {
       root.checkedAt = Math.max(root.checkedAt, started);
       return;
     }
-    if (root.state !== 'ready') return;
+    if (root.state !== 'ready' && root.state !== 'unwatched') return;
     this.log(`[link-index] ${root.folder} is no longer the folder watched; indexing it anew`);
     root.watch?.dispose();
     root.watch = undefined;

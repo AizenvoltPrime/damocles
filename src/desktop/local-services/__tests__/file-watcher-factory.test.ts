@@ -8,6 +8,8 @@ const H = vi.hoisted(() => ({
   openWatches: new Set<object>(),
   // An fs.promises.readdir of this path, compared by realpath, waits for opened; entered is set once it began.
   held: undefined as { readonly path: string; readonly opened: Promise<void>; entered: boolean } | undefined,
+  // the paths lstatSync was called on, while a test records them
+  syncStats: undefined as string[] | undefined,
 }));
 
 // Pass-through, except for the paths a test marks (one existsSync that answers false, a replay listing that fails); fs.watch handles are counted.
@@ -15,6 +17,10 @@ vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
     ...actual,
+    lstatSync: ((...args: Parameters<typeof actual.lstatSync>) => {
+      H.syncStats?.push(String(args[0]));
+      return actual.lstatSync(...args);
+    }) as typeof actual.lstatSync,
     existsSync: (p: import('node:fs').PathLike) => {
       if (H.hiddenOnce.delete(String(p))) return false;
       return actual.existsSync(p);
@@ -54,11 +60,14 @@ import type { OpenFolder, WorkspaceFolders } from '../../../platform/workspace-f
 import type { FileWatcher, FileWatcherFactory } from '../../../platform/file-watcher';
 import { artifactFolderOf } from '../../../core/artifacts/artifact-paths';
 import { ArtifactWatches, type ArtifactChange } from '../../../core/artifacts/artifact-watch';
-import { createInProcessTreeHost, SHALLOW_COALESCE_MS } from '../../watch-worker/fs-watch-tree';
+import { createInProcessTreeHost, RECURSIVE_IGNORE, SHALLOW_COALESCE_MS } from '../../watch-worker/fs-watch-tree';
+import { walkHost, type StampEntry, type StampSpec, type WalkHost } from '../../../core/search-walk';
 import picomatch from 'picomatch';
 import { isShallowGlob, literalGlob, watchRoot } from '../../../core/watch-root';
 import type { SubscribeCallback } from '@parcel/watcher';
-import { DesktopFileWatcherFactory, PARCEL_ROOT_GONE_MS, startInotifyTree, startParcel } from '../file-watcher-factory';
+import { DesktopFileWatcherFactory, LISTING_POLL_FACTOR, LISTING_SILENCE_MS, PARCEL_ROOT_GONE_MS, REPLAY_LIMIT, startInotifyTree, startParcel, TIMESTAMP_SLACK_MS } from '../file-watcher-factory';
+import { POLL_INTERVAL_MS } from '../polling-watcher';
+import { createFsEventsHub, FSEVENTS_STREAM_BUDGET, type FsEventsConsumer, type FsEventsHub } from '../../../core/fsevents-hub';
 
 let dir: string;
 let factory: DesktopFileWatcherFactory;
@@ -71,11 +80,12 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'damocles-watch-'));
   lines = [];
   const log = (line: string): number => lines.push(line);
-  factory = new DesktopFileWatcherFactory(noFolders, log, createInProcessTreeHost(log));
+  factory = new DesktopFileWatcherFactory(noFolders, log, createInProcessTreeHost(log), walkHost());
   H.hiddenOnce.clear();
   H.unlistable.clear();
   H.openWatches.clear();
   H.held = undefined;
+  H.syncStats = undefined;
 });
 
 // Whether ready has settled once the microtasks and I/O callbacks already due have run.
@@ -397,13 +407,15 @@ describe('DesktopFileWatcherFactory', { timeout: 20_000 }, () => {
     watcher.dispose();
   });
 
-  it('settles ready at once for a shallow watch, one waiting for a missing root, one that could not start and one disposed', async () => {
+  it('settles ready at once for a shallow watch off macOS, one waiting for a missing root, one that could not start and one disposed', async () => {
     const shallow = factory.watch(dir, 'a.json');
     const waiting = factory.watch(path.join(dir, 'missing', 'deeper'), 'a.json');
     const file = path.join(dir, 'plain');
     fs.writeFileSync(file, 'not a directory');
     const failed = factory.watch(file, 'a.json');
-    expect(await settledSoon(shallow.ready)).toBe(true);
+    // on macOS a shallow watch is ready once a stream of the FSEvents hub feeds it
+    if (process.platform === 'darwin') await shallow.ready;
+    else expect(await settledSoon(shallow.ready)).toBe(true);
     expect(await settledSoon(waiting.ready)).toBe(true);
     expect(await settledSoon(failed.ready)).toBe(true);
     for (const watcher of [shallow, waiting, failed]) watcher.dispose();
@@ -413,20 +425,22 @@ describe('DesktopFileWatcherFactory', { timeout: 20_000 }, () => {
     let open!: () => void;
     H.held = { path: held, opened: new Promise((resolve) => (open = resolve)), entered: false };
     const recursive = factory.watch(held, '**');
-    // only Windows and Linux list the root before their watch is ready; macOS waits on @parcel/watcher's subscribe
-    if (process.platform !== 'darwin') expect(await settledSoon(recursive.ready)).toBe(false);
+    // every platform lists the root before its watch is ready, macOS through the walk host once a stream feeds the watch
+    expect(await settledSoon(recursive.ready)).toBe(false);
     recursive.dispose();
     expect(await settledSoon(recursive.ready)).toBe(true);
     open();
   });
 
-  it('shares one native watch per root and closes it with the last watcher', () => {
+  it('shares one native watch per root and closes it with the last watcher, on macOS none of fs.watch', () => {
+    // a macOS shallow watch is a consumer of the FSEvents hub ("macOS watches" below)
+    const open = process.platform === 'darwin' ? 0 : 1;
     const first = factory.watch(dir, 'a.json');
     const second = factory.watch(dir, 'b.json');
-    expect(H.openWatches.size).toBe(1);
+    expect(H.openWatches.size).toBe(open);
 
     first.dispose();
-    expect(H.openWatches.size).toBe(1);
+    expect(H.openWatches.size).toBe(open);
     second.dispose();
     expect(H.openWatches.size).toBe(0);
   });
@@ -449,7 +463,7 @@ describe('DesktopFileWatcherFactory', { timeout: 20_000 }, () => {
     const beta = path.join(dir, 'beta');
     for (const project of [alpha, beta]) fs.mkdirSync(path.join(project, '.damocles'), { recursive: true });
     const log = (line: string): number => lines.push(line);
-    const workspaceFactory = new DesktopFileWatcherFactory(folders, log, createInProcessTreeHost(log));
+    const workspaceFactory = new DesktopFileWatcherFactory(folders, log, createInProcessTreeHost(log), walkHost());
     const watcher = workspaceFactory.watchWorkspace('.damocles/settings.json');
     const events: string[] = [];
     watcher.onDidCreate((p) => events.push(`create ${p}`));
@@ -532,13 +546,11 @@ describe('startParcel', () => {
     const emitted: string[] = [];
     // as watchWhileExists does
     const lost = vi.fn(() => watch.dispose());
-    const parcel = () => Promise.resolve({
-      subscribe: (_dir: string, fn: SubscribeCallback) => {
-        deliver = fn;
-        return Promise.resolve({ unsubscribe: () => Promise.resolve() });
-      },
+    const hub = createFsEventsHub((_dir, fn) => {
+      deliver = fn;
+      return Promise.resolve({ unsubscribe: () => Promise.resolve() });
     });
-    const watch = startParcel(root, (type, fsPath) => emitted.push(`${type} ${path.relative(root, fsPath)}`), lost, (line) => lines.push(line), (work) => work, parcel);
+    const watch = startParcel(root, (type, fsPath) => emitted.push(`${type} ${path.relative(root, fsPath)}`), lost, (line) => lines.push(line), hub, walkHost());
     await watch.ready;
     return { deliver: deliver!, emitted, lost };
   }
@@ -622,7 +634,7 @@ describe('startParcel', () => {
         Object.defineProperty(process, 'platform', platform);
       }
       const log = (line: string): number => lines.push(line);
-      const mac = new loaded.DesktopFileWatcherFactory(noFolders, log, createInProcessTreeHost(log));
+      const mac = new loaded.DesktopFileWatcherFactory(noFolders, log, createInProcessTreeHost(log), walkHost());
       macFactory = mac;
       const watchers: FileWatcher[] = [];
       const fileWatchers: FileWatcherFactory = {
@@ -671,5 +683,509 @@ describe('startParcel', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// A hub whose one consumer the test feeds, leaves down and hands events, as a stream that is replaced, fails or reopens would.
+describe('startParcel while its stream goes down and comes back', () => {
+  async function onHub(root: string): Promise<{ readonly consumer: FsEventsConsumer; readonly emitted: string[]; readonly lost: () => void; readonly watch: ReturnType<typeof startParcel> }> {
+    let attached: FsEventsConsumer | undefined;
+    const hub: FsEventsHub = {
+      attach: (consumer) => {
+        attached = consumer;
+        return { dispose: () => undefined };
+      },
+      idle: () => Promise.resolve(),
+    };
+    const emitted: string[] = [];
+    const lost = vi.fn();
+    const watch = startParcel(root, (type, fsPath) => emitted.push(`${type} ${path.relative(root, fsPath)}`), lost, (line) => lines.push(line), hub, walkHost());
+    attached!.fed(false);
+    await watch.ready;
+    return { consumer: attached!, emitted, lost, watch };
+  }
+
+  function tree(): { readonly root: string; readonly real: string } {
+    const root = path.join(dir, 'tree');
+    fs.mkdirSync(path.join(root, 'sub'), { recursive: true });
+    for (const name of ['a.txt', 'b.txt', path.join('sub', 'c.txt')]) fs.writeFileSync(path.join(root, name), '1');
+    return { root, real: fs.realpathSync.native(root) };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('lists its tree again off the turn that fed it again, reporting what was made, removed or written meanwhile', async () => {
+    const { root } = tree();
+    const { consumer, emitted, watch } = await onHub(root);
+    consumer.down();
+    fs.writeFileSync(path.join(root, 'n.txt'), '1');
+    fs.writeFileSync(path.join(root, 'a.txt'), '22');
+    fs.rmSync(path.join(root, 'sub', 'c.txt'));
+    consumer.fed(true);
+    expect(emitted).toEqual([]);
+    await vi.waitFor(() => expect(emitted).toEqual(expect.arrayContaining(['create n.txt', 'change a.txt', `delete ${path.join('sub', 'c.txt')}`])), WAIT);
+    expect(emitted.filter((line) => line.startsWith('delete'))).toEqual([`delete ${path.join('sub', 'c.txt')}`]);
+    watch.dispose();
+  });
+
+  it('lists its tree about every 5 s while no stream feeds it, each wait drawn around that', async () => {
+    const { root } = tree();
+    // a first listing that took no time, so the polls keep POLL_INTERVAL_MS rather than LISTING_POLL_FACTOR times its duration
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { consumer, emitted, watch } = await onHub(root);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    consumer.down();
+    fs.writeFileSync(path.join(root, 'n.txt'), '1');
+    await vi.advanceTimersByTimeAsync(2499);
+    expect(emitted).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(emitted).toContain('create n.txt'), WAIT);
+    watch.dispose();
+  });
+
+  it('lists nothing for an event at its root whose folder is the one it watched', async () => {
+    const { root, real } = tree();
+    const { consumer, emitted, watch } = await onHub(root);
+    H.syncStats = [];
+    H.held = { path: root, opened: new Promise(() => undefined), entered: false };
+    consumer.events([{ type: 'update', path: real }]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(H.syncStats.filter((stat) => stat.startsWith(real) && stat !== real)).toEqual([]);
+    expect(H.held.entered).toBe(false);
+    expect(emitted).toEqual(['change ']);
+    watch.dispose();
+  });
+
+  it('reports a path an event names while its tree is listed again once, and drops none for it', async () => {
+    const { root, real } = tree();
+    const { consumer, emitted, watch } = await onHub(root);
+    let open: () => void = () => undefined;
+    H.held = { path: root, opened: new Promise((resolve) => (open = resolve)), entered: false };
+    consumer.down();
+    consumer.fed(true);
+    await vi.waitFor(() => expect(H.held?.entered).toBe(true), WAIT);
+    fs.writeFileSync(path.join(root, 'n.txt'), '1');
+    consumer.events([{ type: 'create', path: path.join(real, 'n.txt') }, { type: 'create', path: path.join(real, 'ghost.txt') }]);
+    open();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(emitted.filter((line) => line.includes('n.txt') || line.includes('ghost.txt'))).toEqual(['create n.txt', 'create ghost.txt']);
+    watch.dispose();
+  });
+});
+
+// A share that stops answering must hold only the walk process's libuv pool (docs/invariants.md "Grep of a folder and Glob walk
+// the folder themselves").
+describe('startParcel\'s listings', () => {
+  interface Listing {
+    readonly spec: StampSpec;
+    readonly signal: AbortSignal | undefined;
+    answer(entries: readonly StampEntry[], errors?: readonly string[]): void;
+    fail(err: Error): void;
+  }
+
+  /** A walk host whose stamp listings the test answers; each waits for its answer, failure or abort. */
+  function scriptedStamps(): { readonly host: WalkHost; readonly listings: Listing[] } {
+    const listings: Listing[] = [];
+    const unused = (): never => {
+      throw new Error('a watch only lists stamps');
+    };
+    const host: WalkHost = {
+      walk: unused,
+      tree: unused,
+      close: async () => undefined,
+      stamps: (spec, signal) => {
+        const errors: string[] = [];
+        let settle: (outcome: { readonly entries: readonly StampEntry[] } | { readonly error: Error }) => void = () => undefined;
+        const outcome = new Promise<{ readonly entries: readonly StampEntry[] } | { readonly error: Error }>((resolve) => (settle = resolve));
+        signal?.addEventListener('abort', () => settle({ error: new Error('Operation aborted') }), { once: true });
+        listings.push({
+          spec,
+          signal,
+          answer: (entries, more = []) => {
+            errors.push(...more);
+            settle({ entries });
+          },
+          fail: (error) => settle({ error }),
+        });
+        async function* batches(): AsyncGenerator<readonly StampEntry[], void, undefined> {
+          const settled = await outcome;
+          if ('error' in settled) throw settled.error;
+          yield settled.entries;
+        }
+        const iterator = batches();
+        return { [Symbol.asyncIterator]: () => iterator, errors };
+      },
+    };
+    return { host, listings };
+  }
+
+  const file = (rel: string, mtimeMs = 0): StampEntry => ({ path: rel, mtimeMs, ctimeMs: mtimeMs, folder: false });
+  const folder = (rel: string): StampEntry => ({ path: rel, mtimeMs: 0, ctimeMs: 0, folder: true });
+
+  interface Started {
+    readonly root: string;
+    readonly consumer: FsEventsConsumer;
+    readonly emitted: string[];
+    readonly listings: Listing[];
+    readonly watch: ReturnType<typeof startParcel>;
+  }
+
+  // A watch whose stream fed it, with its first listing asked for and not yet answered.
+  async function started(): Promise<Started> {
+    const root = path.join(dir, 'tree');
+    fs.mkdirSync(root);
+    // a listing of the root in this process through fs.promises.readdir would enter it
+    H.held = { path: root, opened: new Promise(() => undefined), entered: false };
+    let attached: FsEventsConsumer | undefined;
+    const hub: FsEventsHub = {
+      attach: (consumer) => {
+        attached = consumer;
+        return { dispose: () => undefined };
+      },
+      idle: () => Promise.resolve(),
+    };
+    const { host, listings } = scriptedStamps();
+    const emitted: string[] = [];
+    const watch = startParcel(root, (type, fsPath) => emitted.push(`${type} ${path.relative(root, fsPath).split(path.sep).join('/')}`), () => undefined, (line) => lines.push(line), hub, host);
+    attached!.fed(false);
+    await vi.waitFor(() => expect(listings).toHaveLength(1), WAIT);
+    expect(listings[0]!.spec).toEqual({ root: fs.realpathSync.native(root), ignore: RECURSIVE_IGNORE, maxEntries: REPLAY_LIMIT + 1 });
+    return { root, consumer: attached!, emitted, listings, watch };
+  }
+
+  async function listed(first: readonly StampEntry[] = [file('a.txt'), file('b.txt'), folder('sub'), file('sub/c.txt')]): Promise<Started> {
+    const watch = await started();
+    watch.listings[0]!.answer(first);
+    await watch.watch.ready;
+    return watch;
+  }
+
+  // the gap a stream left: no stream, then one feeding the watch again
+  async function relisted(consumer: FsEventsConsumer, listings: Listing[]): Promise<Listing> {
+    const count = listings.length;
+    consumer.down();
+    consumer.fed(true);
+    await vi.waitFor(() => expect(listings).toHaveLength(count + 1), WAIT);
+    return listings[count]!;
+  }
+
+  afterEach(() => {
+    H.held = undefined;
+  });
+
+  it('catches up after a gap from the walk host\'s listing, never listing its tree in this process', async () => {
+    const { consumer, emitted, listings, watch } = await listed();
+    (await relisted(consumer, listings)).answer([file('a.txt', Date.now()), file('b.txt'), folder('sub'), file('ghost.txt')]);
+    await vi.waitFor(() => expect(emitted.sort()).toEqual(['change a.txt', 'create ghost.txt', 'delete sub/c.txt']), WAIT);
+    expect(H.held?.entered).toBe(false);
+    watch.dispose();
+  });
+
+  it('reports no path deleted from a listing that failed, could not read part of the tree or reached its limit', async () => {
+    const { consumer, emitted, listings, watch } = await listed();
+    (await relisted(consumer, listings)).fail(new Error('The walk process exited with code 1'));
+    await vi.waitFor(() => expect(lines.some((line) => line.includes('could not list') && line.includes('The walk process exited with code 1'))).toBe(true), WAIT);
+    (await relisted(consumer, listings)).answer([file('n.txt')], ['EACCES: permission denied, scandir \'sub\'']);
+    await vi.waitFor(() => expect(emitted).toEqual(['create n.txt']), WAIT);
+    const full = Array.from({ length: REPLAY_LIMIT + 1 }, (_, index) => file(`f${index}`));
+    (await relisted(consumer, listings)).answer(full);
+    await vi.waitFor(() => expect(emitted).toHaveLength(REPLAY_LIMIT + 2), WAIT);
+    expect(emitted.filter((line) => line.startsWith('delete'))).toEqual([]);
+    watch.dispose();
+  });
+
+  it('prunes after a listing of exactly REPLAY_LIMIT paths, which is the whole tree', async () => {
+    const { consumer, emitted, listings, watch } = await listed([file('a.txt'), ...Array.from({ length: REPLAY_LIMIT - 1 }, (_, index) => file(`f${index}`))]);
+    (await relisted(consumer, listings)).answer(Array.from({ length: REPLAY_LIMIT }, (_, index) => file(`f${index}`)));
+    await vi.waitFor(() => expect(emitted).toEqual([`create f${REPLAY_LIMIT - 1}`, 'delete a.txt']), WAIT);
+    watch.dispose();
+  });
+
+  it('records its tree silently from the first listing that succeeds after its first failed, then reports a path made later', async () => {
+    const { root, consumer, emitted, listings, watch } = await started();
+    listings[0]!.fail(new Error('The walk process exited with code 1'));
+    await watch.ready;
+    const tree = [file('a.txt'), file('b.txt'), folder('sub'), file('sub/c.txt')];
+    (await relisted(consumer, listings)).answer(tree);
+    (await relisted(consumer, listings)).answer([...tree, file('n.txt', Date.now())]);
+    await vi.waitFor(() => expect(emitted).toEqual(['create n.txt']), WAIT);
+    expect(lines.filter((line) => line.includes('could not list'))).toEqual([`[watcher] could not list ${root} to watch it: The walk process exited with code 1`]);
+    watch.dispose();
+  });
+
+  it('reports a path made in a tree past REPLAY_LIMIT once, by its ctime, and none that only came into the listing\'s reach', async () => {
+    const old = Array.from({ length: REPLAY_LIMIT + 1 }, (_, index) => file(`f${index}`));
+    const { root, consumer, emitted, listings, watch } = await listed(old);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const madeAt = Date.now();
+      vi.setSystemTime(madeAt + 2 * TIMESTAMP_SLACK_MS);
+      // f0's delete lets a listing cut at its limit reach f10000, which the record never held
+      consumer.events([{ type: 'delete', path: path.join(fs.realpathSync.native(root), 'f0') }]);
+      const now = [...old.slice(1), { ...file('new.txt'), ctimeMs: madeAt }];
+      (await relisted(consumer, listings)).answer(now);
+      (await relisted(consumer, listings)).answer(now);
+      // asked only once the one before was reconciled
+      await relisted(consumer, listings);
+      expect(emitted).toEqual(['delete f0', 'create new.txt']);
+    } finally {
+      vi.useRealTimers();
+    }
+    watch.dispose();
+  });
+
+  it('logs a failing listing once until a listing succeeds', async () => {
+    const { root, consumer, listings, watch } = await listed();
+    for (let attempt = 0; attempt < 3; attempt++) (await relisted(consumer, listings)).fail(new Error('The walk process failed 5 times within 5 minutes'));
+    (await relisted(consumer, listings)).answer([file('a.txt'), file('b.txt'), folder('sub'), file('sub/c.txt')]);
+    (await relisted(consumer, listings)).fail(new Error('The walk process exited with code 1'));
+    const failed = (reason: string): string => `[watcher] could not list ${root} again: ${reason}`;
+    await vi.waitFor(() => expect(lines.filter((line) => line.includes('could not list'))).toEqual([failed('The walk process failed 5 times within 5 minutes'), failed('The walk process exited with code 1')]), WAIT);
+    watch.dispose();
+  });
+
+  describe('while no stream feeds it', () => {
+    // every timer callback and promise job due, run
+    const advance = async (ms: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    const tree = [file('a.txt'), file('b.txt'), folder('sub'), file('sub/c.txt')];
+
+    beforeEach(() => {
+      vi.spyOn(Math, 'random').mockReturnValue(0);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it('waits LISTING_POLL_FACTOR times its last listing\'s duration between polls once that passes POLL_INTERVAL_MS', async () => {
+      const { consumer, listings, watch } = await listed();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      consumer.down();
+      await advance(POLL_INTERVAL_MS / 2);
+      expect(listings).toHaveLength(2);
+      const took = 1000;
+      await advance(took);
+      listings[1]!.answer(tree);
+      await advance(0);
+      // each wait is drawn from half to one and a half of the interval, here the half
+      await advance((took * LISTING_POLL_FACTOR) / 2 - 1);
+      expect(listings).toHaveLength(2);
+      await advance(1);
+      expect(listings).toHaveLength(3);
+      watch.dispose();
+    });
+
+    it('cancels a listing that sends nothing for LISTING_SILENCE_MS, logged once, and lists again at the next poll', async () => {
+      const { root, consumer, emitted, listings, watch } = await listed();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      const failures = (): string[] => lines.filter((line) => line.includes('could not list'));
+      consumer.down();
+      await advance(POLL_INTERVAL_MS / 2);
+      expect(listings).toHaveLength(2);
+      await advance(LISTING_SILENCE_MS - 1);
+      expect(listings[1]!.signal?.aborted).toBe(false);
+      await advance(1);
+      expect(listings[1]!.signal?.aborted).toBe(true);
+      expect(failures()).toEqual([`[watcher] could not list ${root} again: the walk process sent nothing of it for ${LISTING_SILENCE_MS / 1000} s, so it was cancelled`]);
+      await advance((LISTING_SILENCE_MS * LISTING_POLL_FACTOR) / 2);
+      expect(listings).toHaveLength(3);
+      await advance(LISTING_SILENCE_MS);
+      expect(listings[2]!.signal?.aborted).toBe(true);
+      await advance((LISTING_SILENCE_MS * LISTING_POLL_FACTOR) / 2);
+      expect(listings).toHaveLength(4);
+      listings[3]!.answer([...tree, file('n.txt', Date.now())]);
+      await advance(0);
+      expect(emitted).toEqual(['create n.txt']);
+      expect(failures()).toHaveLength(1);
+      watch.dispose();
+    });
+  });
+
+  it('cancels its running listing when disposed', async () => {
+    const { consumer, listings, watch } = await listed();
+    const running = await relisted(consumer, listings);
+    watch.dispose();
+    expect(running.signal?.aborted).toBe(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(lines.filter((line) => line.includes('could not list'))).toEqual([]);
+  });
+});
+
+// libuv serves every directory fs.watch of a process from one FSEventStream and recreates it from "now" whenever any of them starts
+// or closes (src/unix/fsevents.c uv__fsevents_reschedule), dropping the events in flight for all of them; fseventsd refuses a
+// 513th stream of one process.
+describe('macOS watches', { timeout: 20_000 }, () => {
+  interface Subscription {
+    readonly dir: string;
+    readonly deliver: SubscribeCallback;
+    unsubscribed: boolean;
+  }
+  let subscriptions: Subscription[] = [];
+  let live: () => void = () => undefined;
+  let mac: DesktopFileWatcherFactory | undefined;
+
+  // The factory loaded as on macOS, over a parcel whose subscribes all settle once live() runs.
+  async function macFactory(): Promise<DesktopFileWatcherFactory> {
+    subscriptions = [];
+    const opened = new Promise<void>((resolve) => (live = resolve));
+    vi.resetModules();
+    vi.doMock('@parcel/watcher', () => ({
+      subscribe: async (watched: string, fn: SubscribeCallback) => {
+        const subscription: Subscription = { dir: watched, deliver: fn, unsubscribed: false };
+        subscriptions.push(subscription);
+        await opened;
+        return {
+          unsubscribe: () => {
+            subscription.unsubscribed = true;
+            return Promise.resolve();
+          },
+        };
+      },
+    }));
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    // the backend is chosen when the module loads
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+    let loaded: typeof import('../file-watcher-factory');
+    try {
+      loaded = await import('../file-watcher-factory');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+    const log = (line: string): number => lines.push(line);
+    mac = new loaded.DesktopFileWatcherFactory(noFolders, log, createInProcessTreeHost(log), walkHost());
+    return mac;
+  }
+
+  afterEach(async () => {
+    await mac?.close();
+    mac = undefined;
+    vi.doUnmock('@parcel/watcher');
+  });
+
+  it('waits for a missing root and watches it on the FSEvents hub, never fs.watch', async () => {
+    const watchers = await macFactory();
+    const real = fs.realpathSync.native(dir);
+    const agentDir = path.join(dir, 'pi', 'agent');
+    const watcher = watchers.watch(agentDir, 'auth.json');
+    const created = vi.fn();
+    watcher.onDidCreate(created);
+    live();
+    await vi.waitFor(() => expect(subscriptions.map((each) => each.dir)).toEqual([real]), WAIT);
+
+    fs.mkdirSync(agentDir, { recursive: true });
+    subscriptions[0]!.deliver(null, [{ type: 'create', path: path.join(real, 'pi') }]);
+    await vi.waitFor(() => expect(subscriptions.map((each) => each.dir)).toEqual([real, path.join(real, 'pi', 'agent')]), WAIT);
+    await vi.waitFor(() => expect(subscriptions[0]!.unsubscribed).toBe(true), WAIT);
+    await watcher.ready;
+
+    fs.writeFileSync(path.join(agentDir, 'auth.json'), '{}');
+    subscriptions[1]!.deliver(null, [{ type: 'create', path: path.join(real, 'pi', 'agent', 'auth.json') }]);
+    await vi.waitFor(() => expect(created).toHaveBeenCalledWith(path.join(agentDir, 'auth.json')), WAIT);
+    expect(H.openWatches.size).toBe(0);
+    watcher.dispose();
+  });
+
+  it('watches folders inside a recursively watched root on its stream, opening none of their own', async () => {
+    const watchers = await macFactory();
+    const real = fs.realpathSync.native(dir);
+    const folders = ['a', 'b', 'c'].map((name) => path.join(dir, name));
+    for (const folder of folders) fs.mkdirSync(folder);
+    const tree = watchers.watch(dir, '**');
+    const shallow = folders.map((folder) => watchers.watch(folder, '*'));
+    live();
+    await Promise.all([tree.ready, ...shallow.map((watcher) => watcher.ready)]);
+    expect(subscriptions.map((each) => each.dir)).toEqual([real]);
+
+    const created = vi.fn();
+    shallow[1]!.onDidCreate(created);
+    fs.writeFileSync(path.join(folders[1]!, 'x.txt'), '1');
+    subscriptions[0]!.deliver(null, [{ type: 'create', path: path.join(real, 'b', 'x.txt') }]);
+    await vi.waitFor(() => expect(created).toHaveBeenCalledWith(path.join(folders[1]!, 'x.txt')), WAIT);
+    for (const watcher of [tree, ...shallow]) watcher.dispose();
+    await vi.waitFor(() => expect(subscriptions[0]!.unsubscribed).toBe(true), WAIT);
+  });
+
+  it('keeps the shallow watches of many folders within the process\'s stream budget, each still told of its changes', async () => {
+    const watchers = await macFactory();
+    const real = fs.realpathSync.native(dir);
+    const folders = ['p0', 'p1', 'p2'].flatMap((parent) => Array.from({ length: 40 }, (_unused, index) => path.join(parent, `f${index}`)));
+    for (const folder of folders) fs.mkdirSync(path.join(dir, folder), { recursive: true });
+    const watched = folders.map((folder) => watchers.watch(path.join(dir, folder), '*'));
+    live();
+    await Promise.all(watched.map((watcher) => watcher.ready));
+    const open = subscriptions.filter((each) => !each.unsubscribed);
+    expect(open.length).toBeLessThanOrEqual(FSEVENTS_STREAM_BUDGET);
+    expect(lines.filter((line) => line.includes('FSEvents streams this process takes are in use'))).toHaveLength(1);
+
+    for (const index of [0, 50, 119]) {
+      const created = vi.fn();
+      watched[index]!.onDidCreate(created);
+      const file = path.join(dir, folders[index]!, 'new.txt');
+      fs.writeFileSync(file, '1');
+      const event = path.join(real, folders[index]!, 'new.txt');
+      for (const each of open.filter((subscription) => event.startsWith(`${subscription.dir}${path.sep}`))) each.deliver(null, [{ type: 'create', path: event }]);
+      await vi.waitFor(() => expect(created).toHaveBeenCalledWith(file), WAIT);
+    }
+    for (const watcher of watched) watcher.dispose();
+    await vi.waitFor(() => expect(subscriptions.every((each) => each.unsubscribed)).toBe(true), WAIT);
+  });
+
+  it('reports what changed before its stream was live and while FSEvents dropped events, and leaves an untouched file alone', async () => {
+    const watchers = await macFactory();
+    const real = fs.realpathSync.native(dir);
+    const [a, b, c] = ['a.json', 'b.json', 'c.json'].map((name) => path.join(dir, name)) as [string, string, string];
+    fs.writeFileSync(a, '1');
+    fs.writeFileSync(b, '1');
+    // a child written within TIMESTAMP_SLACK_MS before the watch counts as changed
+    await new Promise((resolve) => setTimeout(resolve, TIMESTAMP_SLACK_MS + 100));
+    const watcher = watchers.watch(dir, '*.json');
+    const created = vi.fn();
+    const changed = vi.fn();
+    watcher.onDidCreate(created);
+    watcher.onDidChange(changed);
+    fs.writeFileSync(a, '22');
+    live();
+    await watcher.ready;
+    await vi.waitFor(() => expect(changed.mock.calls).toEqual([[a]]), WAIT);
+
+    // a write parcel reports names its file
+    fs.writeFileSync(b, '22');
+    subscriptions[0]!.deliver(null, [{ type: 'update', path: path.join(real, 'b.json') }]);
+    await vi.waitFor(() => expect(changed.mock.calls).toEqual([[a], [b]]), WAIT);
+
+    // parcel reports FSEvents' dropped events (MustScanSubDirs) as an error, with no event for what changed
+    fs.writeFileSync(a, '333');
+    fs.writeFileSync(c, '1');
+    subscriptions[0]!.deliver(new Error('Events were dropped by the kernel. File system must be re-scanned.'), []);
+    await vi.waitFor(() => expect(created.mock.calls).toEqual([[c]]), WAIT);
+    await new Promise((resolve) => setTimeout(resolve, SHALLOW_COALESCE_MS * 2));
+    expect(changed.mock.calls).toEqual([[a], [b], [a]]);
+    expect(H.openWatches.size).toBe(0);
+    watcher.dispose();
+  });
+
+  it('reads no child of a folder on the event loop, neither as it watches it nor as it reads it again', async () => {
+    const watchers = await macFactory();
+    const children = Array.from({ length: 20 }, (_unused, index) => path.join(dir, `f${index}.txt`));
+    for (const child of children) fs.writeFileSync(child, '1');
+    H.syncStats = [];
+    const watcher = watchers.watch(dir, '*');
+    const changed = vi.fn();
+    watcher.onDidChange(changed);
+    live();
+    await watcher.ready;
+    // each child was written within TIMESTAMP_SLACK_MS before the watch, so the re-read once a stream fed it reports each changed
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(children.length), WAIT);
+    expect(H.syncStats.filter((stat) => children.includes(stat))).toEqual([]);
+    watcher.dispose();
   });
 });

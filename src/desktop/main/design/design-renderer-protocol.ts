@@ -7,7 +7,7 @@ export const DESIGN_RENDERER_SWITCH = '--damocles-design-renderer';
 export const DESIGN_RENDERER_DATA_SWITCH = '--damocles-design-renderer-data=';
 export const DESIGN_RENDERER_DATA_PREFIX = 'damocles-design-renderer-';
 
-export type PageOp = 'load' | 'resize' | 'insertCss' | 'evaluate' | 'screenshot' | 'pdf' | 'cdp' | 'axe' | 'close';
+export type PageOp = 'load' | 'resize' | 'insertCss' | 'evaluate' | 'sweep' | 'screenshot' | 'pdf' | 'cdp' | 'axe' | 'close';
 
 /** design: a design screen on the design-preview partition; artifact: an artifact page on the artifact-preview partition with its preload in check mode. */
 export type PageKind = 'design' | 'artifact';

@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { portWalkChannel, stdioWalkChannel } from '../walk-channels';
 import { serveWalks } from '../walk-serve';
-import { lineReader, walkLine, WALK_FLUSH_MS, type WalkReply, type WalkRequest } from '../walk-protocol';
+import { lineReader, walkLine, WALK_BATCH_FILES, WALK_FLUSH_MS, type WalkReply, type WalkRequest } from '../walk-protocol';
 import type { WalkOptions } from '../walk';
 
 // Each test sets the walk walkFiles gives the process and reads the options it was called with.
@@ -37,6 +37,22 @@ vi.mock('../tree-listing', async (importOriginal) => ({
     errors: [],
     modified: new Map(),
     kinds: treeStub.kinds,
+    readsAhead: () => 0,
+    readsSettled: () => Promise.resolve(),
+  }),
+}));
+
+// The listing listStamps gives a stamps request, whose stamps map the test reads after the listing.
+const stampStub = vi.hoisted(() => ({ stamps: new Map<string, readonly [number, number, 0 | 1]>(), files: [] as string[][] }));
+vi.mock('../stamp-listing', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../stamp-listing')>()),
+  listStamps: () => ({
+    files: (async function* () {
+      yield* stampStub.files;
+    })(),
+    errors: [],
+    modified: new Map(),
+    stamps: stampStub.stamps,
     readsAhead: () => 0,
     readsSettled: () => Promise.resolve(),
   }),
@@ -199,6 +215,28 @@ describe('serveWalks', () => {
     await vi.waitFor(() => expect(replies.at(-1)?.kind).toBe('end'));
     expect(replies).toEqual([{ kind: 'files', id: 1, files: ['a.ts', 'ln', 'x.log'], kinds: 'fli' }, { kind: 'end', id: 1, errors: [] }]);
     expect(treeStub.kinds.size).toBe(0);
+  });
+
+  it('sends each listed path\'s stamp with its batch, aligned with its files where a folder splits across WALK_BATCH_FILES, and keeps none once sent', async () => {
+    // a folder of one and a half batches, then one of half a batch; listStamps names paths natively
+    const listed = [
+      ...Array.from({ length: WALK_BATCH_FILES + WALK_BATCH_FILES / 2 }, (_, index) => path.join('d', `f${index}`)),
+      ...Array.from({ length: WALK_BATCH_FILES / 2 }, (_, index) => path.join('e', `g${index}`)),
+    ];
+    stampStub.files = [listed.slice(0, WALK_BATCH_FILES + WALK_BATCH_FILES / 2), listed.slice(WALK_BATCH_FILES + WALK_BATCH_FILES / 2)];
+    const stampAt = (index: number): readonly [number, number, 0 | 1] => [index, index + 0.5, index % 2 === 0 ? 0 : 1];
+    for (const [index, file] of listed.entries()) stampStub.stamps.set(file, stampAt(index));
+    const { receive, replies } = serve();
+    receive({ kind: 'stamps', id: 1, root: '/r', ignore: [], maxEntries: 10_000 });
+    await vi.waitFor(() => expect(replies.at(-1)?.kind).toBe('end'));
+    const batches = replies.filter((reply) => reply.kind === 'files');
+    expect(batches[0]!.files).toHaveLength(WALK_BATCH_FILES);
+    expect(batches.flatMap((reply) => reply.files)).toEqual(listed.map((file) => file.split(path.sep).join('/')));
+    for (const reply of batches) {
+      expect(reply.stamps).toHaveLength(reply.files.length);
+      for (const [at, file] of reply.files.entries()) expect(reply.stamps![at]).toEqual(stampAt(listed.indexOf(file.split('/').join(path.sep))));
+    }
+    expect(stampStub.stamps.size).toBe(0);
   });
 
   it('passes the timed rule and skipRealUnder to the walk, and sends each timed file\'s time with its batch', async () => {

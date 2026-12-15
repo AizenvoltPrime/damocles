@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { createRequire } from 'module';
-import { allowPatterns, platformFamilyGlob, desktopOnlyIn, DESKTOP_ONLY_PACKAGES, DESKTOP_EXCLUDE_RULES, vsixExclusionProblems, forbiddenVsixEntries, isBuildToolPackage, requiredVsixEntries, vsixScopeProblems, distNegations } from '../sync-vscodeignore.ts';
+import { createRequire, isBuiltin } from 'module';
+import { allowPatterns, platformFamilyGlob, desktopOnlyIn, DESKTOP_ONLY_PACKAGES, DESKTOP_EXCLUDE_RULES, vsixExclusionProblems, forbiddenVsixEntries, isBuildToolPackage, requiredVsixEntries, vsixScopeProblems, distNegations, productionClosure, BUILD_ONLY_DEPENDENCIES } from '../sync-vscodeignore.ts';
 import { EXTENSION_BUNDLE_FILES, WEBVIEW_DIST_FOLDER } from '../extension-bundles.ts';
 import { readZip, zip, zipEntryNames } from '../server-archive.ts';
 
@@ -17,8 +17,17 @@ import { readZip, zip, zipEntryNames } from '../server-archive.ts';
 const PLATFORM_TOKENS = [
   'win32', 'darwin', 'linux', 'freebsd', 'openbsd', 'netbsd', 'android', 'sunos', 'aix',
   'x64', 'arm64', 'arm', 'ia32', 'x86', 'ppc64', 'ppc', 's390x', 'riscv64', 'loong64', 'mips64el', 'mips64', 'universal',
-  'musl', 'gnu', 'gnueabihf', 'eabi', 'msvc',
+  'musl', 'glibc', 'gnu', 'gnueabihf', 'eabi', 'msvc',
 ];
+
+const root = join(__dirname, '..', '..');
+const ignoreText = readFileSync(join(root, '.vscodeignore'), 'utf8');
+// vsce's own matcher and rule (@vscode/vsce out/package.js): a file is kept unless an ignore line matches it and no negation does.
+const { minimatch } = createRequire(join(root, 'node_modules', '@vscode', 'vsce', 'package.json'))('minimatch') as typeof import('minimatch');
+const ignoreLines = ignoreText.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('#'));
+const ignores = ignoreLines.filter((line) => !line.startsWith('!'));
+const negations = ignoreLines.filter((line) => line.startsWith('!')).map((line) => line.slice(1));
+const ships = (file: string): boolean => !ignores.some((rule) => minimatch(file, rule, { dot: true })) || negations.some((rule) => minimatch(file, rule, { dot: true }));
 
 describe('platformFamilyGlob', () => {
   it('collapses two platforms of the same package to one glob', () => {
@@ -46,7 +55,7 @@ describe('platformFamilyGlob', () => {
 });
 
 describe('the generated .vscodeignore allowlist', () => {
-  const block = readFileSync(join(__dirname, '..', '..', '.vscodeignore'), 'utf8')
+  const block = ignoreText
     .split(/\r?\n/)
     .filter((line) => line.startsWith('!node_modules/'));
 
@@ -82,10 +91,41 @@ describe('the generated .vscodeignore allowlist', () => {
     expect(block.filter((line) => /^!node_modules\/@earendil-works\/pi-[^/]+\/\*\*$/.test(line))).toEqual([]);
   });
 
+  // The extension's link index watches macOS trees on parcel subscriptions (src/core/fsevents-hub.ts subscribeTree).
+  it('re-includes @parcel/watcher\'s loader and its prebuild family, and none of its source build', () => {
+    for (const file of ['index.js', 'wrapper.js', 'package.json', 'LICENSE']) expect(ships(`node_modules/@parcel/watcher/${file}`), file).toBe(true);
+    expect(ships('node_modules/@parcel/watcher-darwin-arm64/watcher.node')).toBe(true);
+    for (const file of ['@parcel/watcher/binding.gyp', '@parcel/watcher/src/macos/FSEventsBackend.cc', '@parcel/watcher/scripts/build-from-source.js', '@parcel/watcher/README.md', 'node-addon-api/napi.h']) {
+      expect(ships(`node_modules/${file}`), file).toBe(false);
+    }
+  });
+
+  // A parcel bump that moves its loader into another file must fail here, not in a macOS VSIX that cannot load parcel.
+  it('ships every file and package parcel\'s loader requires', () => {
+    const shipped = allowPatterns('@parcel/watcher');
+    for (const file of ['index.js', 'wrapper.js']) {
+      const source = readFileSync(join(root, 'node_modules', '@parcel', 'watcher', file), 'utf8');
+      const requires = [...source.matchAll(/require\('([^']+)'\)/g)].map((match) => match[1]!);
+      // ./build/ is a source build's output, which no VSIX holds; the prebuild is required by a computed name.
+      for (const path of requires.filter((path) => path.startsWith('./') && !path.startsWith('./build/'))) {
+        expect(shipped).toContain(`@parcel/watcher/${path.slice(2).replace(/(?<!\.js)$/, '.js')}`);
+      }
+      for (const name of requires.filter((path) => !path.startsWith('.') && !isBuiltin(path))) expect(block).toContain(`!node_modules/${name}/**`);
+    }
+  });
+
+  // The server packages share the closure walk and still ship node-addon-api.
+  it('leaves parcel\'s build-only node-addon-api out of the VSIX closure alone', () => {
+    expect(BUILD_ONLY_DEPENDENCIES.get('@parcel/watcher')).toEqual(new Set(['node-addon-api']));
+    expect(productionClosure(['@parcel/watcher'], 'test', BUILD_ONLY_DEPENDENCIES).packages).not.toContain('node-addon-api');
+    expect(productionClosure(['@parcel/watcher'], 'test').packages).toContain('node-addon-api');
+    expect(block.filter((line) => line.startsWith('!node_modules/node-addon-api/'))).toEqual([]);
+  });
+
   // The desktop app's runtime and its editor, fonts, test and packaging tooling never ship in the VSIX.
   it('carries no desktop-only package', () => {
     expect(DESKTOP_ONLY_PACKAGES).toEqual(expect.arrayContaining([
-      'electron', '@parcel/watcher', 'electron-updater', 'node-pty', 'monaco-editor', '@playwright/test', 'electron-builder', '@electron/fuses',
+      'electron', 'electron-updater', 'node-pty', 'monaco-editor', '@playwright/test', 'electron-builder', '@electron/fuses',
       '@fontsource-variable/geist', '@fontsource-variable/geist-mono', '@fontsource-variable/inter', '@devcontainers/cli',
     ]));
     const shipped = block.map((line) => line.slice('!node_modules/'.length).replace(/\/\*\*$/, ''));
@@ -106,7 +146,7 @@ describe('vsixExclusionProblems', () => {
   const allRules = DESKTOP_EXCLUDE_RULES.join('\n');
 
   it('passes the committed .vscodeignore', () => {
-    expect(vsixExclusionProblems(readFileSync(join(__dirname, '..', '..', '.vscodeignore'), 'utf8'))).toEqual([]);
+    expect(vsixExclusionProblems(ignoreText)).toEqual([]);
   });
 
   it('names every desktop-only category', () => {
@@ -133,15 +173,6 @@ describe('vsixExclusionProblems', () => {
 
 // A file left in dist/ (a probe, screenshots, a trace) must never ship; only the extension's own build output does.
 describe('the dist allowlist', () => {
-  const root = join(__dirname, '..', '..');
-  const ignoreText = readFileSync(join(root, '.vscodeignore'), 'utf8');
-  // vsce's own matcher and rule (@vscode/vsce out/package.js): a file is kept unless an ignore line matches it and no negation does.
-  const { minimatch } = createRequire(join(root, 'node_modules', '@vscode', 'vsce', 'package.json'))('minimatch') as typeof import('minimatch');
-  const lines = ignoreText.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('#'));
-  const ignores = lines.filter((line) => !line.startsWith('!'));
-  const negations = lines.filter((line) => line.startsWith('!')).map((line) => line.slice(1));
-  const ships = (file: string): boolean => !ignores.some((rule) => minimatch(file, rule, { dot: true })) || negations.some((rule) => minimatch(file, rule, { dot: true }));
-
   it('ships the extension bundles, dist/package.json and the webview build, and nothing else of dist/', () => {
     for (const file of ['dist/package.json', ...Object.values(EXTENSION_BUNDLE_FILES), 'dist/webview/index.html', 'dist/webview/assets/index-abc.js']) expect(ships(file), file).toBe(true);
     for (const file of ['dist/probe/trace-0.zip', 'dist/review/crop.png', 'dist/touched.txt', 'dist/cli.js', 'dist/bin/damocles', 'dist/server-bin/remote-cli', 'dist/desktop/main.js', 'dist/core-host.js', 'dist/webview/assets/monaco-editor.js', 'dist/extension.cjs.map', 'dist/.hidden']) {
@@ -197,7 +228,6 @@ describe('forbiddenVsixEntries', () => {
       'extension/resources/themes/damocles-paper/theme.json',
       'extension/schemas/theme.schema.json',
       ...DESKTOP_ONLY_PACKAGES.map((name: string) => `extension/node_modules/${name}/package.json`),
-      'extension/node_modules/@parcel/watcher-win32-x64/watcher.node',
       'extension/node_modules/@electron/asar/package.json',
       'extension/node_modules/node-pty/prebuilds/win32-x64/conpty.node',
       'extension/node_modules/@xterm/xterm/lib/xterm.js',
@@ -224,6 +254,8 @@ describe('forbiddenVsixEntries', () => {
       'extension/resources/icon.png',
       'extension/python/damocles_voice_sidecar/pyproject.toml',
       'extension/node_modules/@vscode/ripgrep-win32-x64/bin/rg.exe',
+      'extension/node_modules/@parcel/watcher/index.js',
+      'extension/node_modules/@parcel/watcher-darwin-arm64/watcher.node',
       'extension/node_modules/@earendil-works/pi-coding-agent/node_modules/node-pty/package.json',
       'extension/node_modules/undici/index.js',
       'extension/node_modules/debug/src/index.js',
@@ -231,6 +263,7 @@ describe('forbiddenVsixEntries', () => {
       'extension/l10n/bundle.l10n.json',
     ];
     expect(forbiddenVsixEntries(allowed)).toEqual([]);
+    expect(desktopOnlyIn(['@parcel/watcher', '@parcel/watcher-darwin-arm64'])).toEqual([]);
   });
 });
 

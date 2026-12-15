@@ -74,6 +74,8 @@ export interface RunnerPage {
   insertCss(css: string): Promise<void>;
   /** Runs `code` in the runner's isolated world and returns its completion value. */
   evaluate(code: string): Promise<unknown>;
+  /** The overflow sweep (`sweepPage`) run where the page lives, so a width costs no round trip through main. */
+  sweep(widths: readonly number[], height: number): Promise<unknown>;
   /** An image of the clip, `scale` device px per CSS px; a PNG of the top left unless `options` says otherwise. */
   screenshot(width: number, height: number, scale: number, options?: ShotOptions): Promise<Uint8Array>;
   /** The page printed by Chromium (webContents.printToPDF) with its print styles and backgrounds. */
@@ -278,6 +280,15 @@ const SETTLE_SCRIPT = `(async () => {
 })()`;
 // one animation frame, or 100 ms when the window paints none
 const NEXT_FRAME = 'new Promise((resolve) => { requestAnimationFrame(() => resolve(true)); setTimeout(() => resolve(false), 100); })';
+// A resize reaches the page apart from the evaluate after it, so a width's measure waits a frame at a time, at most
+// SWEEP_WIDTH_FRAMES, until the page has the width; the answer's innerWidth says whether it did, its last entry how many
+// frames it waited.
+export const SWEEP_WIDTH_FRAMES = 10;
+const sweepMeasure = (width: number): string => `(async () => {
+  let frames = 0;
+  for (; innerWidth !== ${width} && frames < ${SWEEP_WIDTH_FRAMES}; frames++) await ${NEXT_FRAME};
+  return [document.documentElement.scrollWidth, document.documentElement.clientWidth, innerWidth, frames];
+})()`;
 // the stable-frame comparison's frames, a quarter of a CSS px each, enough to see a moving pixel block and cheap to compare
 const STABLE_SCALE = 0.25;
 // the settle script's own bound, plus what its last frames and the IPC round trip may add
@@ -432,6 +443,59 @@ export function parseProbeOutput(raw: unknown, width: number): DesignProbeWidth 
 function parseMeasure(raw: unknown): { height: number; scrollWidth: number; clientWidth: number } {
   if (!Array.isArray(raw) || raw.length !== 3) throw new Error('The page returned a malformed measure');
   return { height: clampNumber(raw[0], 0, MAX_PROBE_PX), scrollWidth: clampNumber(raw[1], 0, MAX_PROBE_PX), clientWidth: clampNumber(raw[2], 0, MAX_PROBE_PX) };
+}
+
+/** The sweep's widths: SWEEP_FROM to `to` in SWEEP_STEP steps, `to` itself last. */
+export function sweepWidths(to: number): number[] {
+  const widths: number[] = [];
+  for (let width = SWEEP_FROM; width <= to; width = width === to ? width + 1 : Math.min(width + SWEEP_STEP, to)) widths.push(width);
+  return widths;
+}
+
+// A width's answer `[scrollWidth, clientWidth, innerWidth, frames]` as parseSweep reads it; undefined unless four finite
+// numbers. sweepPage stops on this same innerWidth, so the sweep ends exactly where the parse fails.
+const sweepAnswer = (answer: unknown): readonly [number, number, number, number] | undefined => {
+  const values: unknown[] = Array.isArray(answer) && answer.length === 4 ? Array.from(answer as unknown[]) : [];
+  if (values.length !== 4 || !values.every((value) => typeof value === 'number' && Number.isFinite(value))) return undefined;
+  const [scrollWidth, clientWidth, innerWidth, frames] = values as [number, number, number, number];
+  return [clampNumber(scrollWidth, 0, MAX_PROBE_PX), clampNumber(clientWidth, 0, MAX_PROBE_PX), clampNumber(innerWidth, 0, MAX_PROBE_PX), frames];
+};
+
+/**
+ * The overflow sweep: each width in turn, the window resized to it at `height` and measured in the runner's world,
+ * `[scrollWidth, clientWidth, innerWidth, frames]`; it stops after a width the page did not take.
+ */
+export async function sweepPage(page: Pick<RunnerPage, 'resize' | 'evaluate'>, widths: readonly number[], height: number): Promise<unknown[]> {
+  const answers: unknown[] = [];
+  for (const width of widths) {
+    await page.resize(width, height);
+    const answer = await page.evaluate(sweepMeasure(width));
+    answers.push(answer);
+    if (sweepAnswer(answer)?.[2] !== width) break;
+  }
+  return answers;
+}
+
+/**
+ * The sweep's answer, parsed as hostile: the widths at which the page scrolls sideways and how wide it is there, and the
+ * frames its measures waited in all.
+ */
+export function parseSweep(raw: unknown, widths: readonly number[]): { overflowAt: { width: number; scrollWidth: number }[]; frames: number } {
+  if (!Array.isArray(raw) || raw.length > widths.length) throw new Error('The page returned a malformed sweep');
+  const overflowAt: { width: number; scrollWidth: number }[] = [];
+  let frames = 0;
+  // an index loop, since forEach skips the holes a structured clone keeps
+  for (let index = 0; index < raw.length; index++) {
+    const answer = sweepAnswer(raw[index]);
+    if (!answer || !Number.isInteger(answer[3]) || answer[3] < 0 || answer[3] > SWEEP_WIDTH_FRAMES) throw new Error('The page returned a malformed sweep');
+    const [scrollWidth, clientWidth, innerWidth, waited] = answer;
+    const width = widths[index]!;
+    if (innerWidth !== width) throw new Error(`The page did not take the sweep's width of ${width} px (it measured ${innerWidth} px)`);
+    if (scrollWidth > clientWidth) overflowAt.push({ width, scrollWidth });
+    frames += waited;
+  }
+  if (raw.length !== widths.length) throw new Error('The page returned a malformed sweep');
+  return { overflowAt, frames };
 }
 
 const MAX_SHRINKS = 3;
@@ -629,14 +693,13 @@ export class DesignRunner {
         measured.push(parseProbeOutput(await untilAborted(page.evaluate(PROBE_SCRIPT), abort), width));
       }
       if (request.sweepTo === undefined) return { widths: measured, consoleErrors };
-      const overflowAt: { width: number; scrollWidth: number }[] = [];
-      // one resize a width: scrollWidth needs no fit to the content's height
-      for (let width = SWEEP_FROM; width <= request.sweepTo; width = width === request.sweepTo ? width + 1 : Math.min(width + SWEEP_STEP, request.sweepTo)) {
-        abort.throwIfAborted();
-        await untilAborted(page.resize(width, RENDER_FRAME_HEIGHT), abort);
-        const { scrollWidth, clientWidth } = parseMeasure(await untilAborted(page.evaluate(MEASURE), abort));
-        if (scrollWidth > clientWidth) overflowAt.push({ width, scrollWidth });
-      }
+      // one resize a width at the frame's height (scrollWidth needs no fit to the content's height), all in one page call
+      const swept = sweepWidths(request.sweepTo);
+      abort.throwIfAborted();
+      const started = performance.now();
+      const { overflowAt, frames } = parseSweep(await untilAborted(page.sweep(swept, RENDER_FRAME_HEIGHT), abort), swept);
+      // measured on Windows, every resize reached the page before its measure (D85 "Capture."), so any wait is logged
+      if (frames > 0) this.deps.log(`[design] the overflow sweep of ${swept.length} widths waited ${frames} frames (${Math.round(performance.now() - started)} ms)`);
       return { widths: measured, consoleErrors, sweep: { from: SWEEP_FROM, to: request.sweepTo, step: SWEEP_STEP, overflowAt } };
     }, (text) => {
       if (consoleErrors.length < MAX_CONSOLE_ERRORS) consoleErrors.push(visibleText(text.slice(0, MAX_PROBE_LINE_CHARS)).slice(0, MAX_PROBE_LINE_CHARS));
@@ -848,6 +911,8 @@ export function openOffscreenPage(origin: string, width: number, events: RunnerP
     useContentSize: true,
     skipTaskbar: true,
     focusable: false,
+    // only macOS keeps a window within the screen by default, and a run sizes it up to MAX_RENDER_WIDTH × MAX_RENDER_HEIGHT
+    enableLargerThanScreen: true,
     webPreferences: {
       partition: kind === 'artifact' ? ARTIFACT_PARTITION : DESIGN_PARTITION,
       ...(kind === 'artifact' ? { preload: path.join(__dirname, 'preload-artifact.js'), additionalArguments: [ARTIFACT_CHECK_SWITCH] } : {}),
@@ -872,6 +937,8 @@ export function openOffscreenPage(origin: string, width: number, events: RunnerP
   // WebRTC's sockets bypass webRequest and CSP; with UDP only through the session's refusing proxy, ICE reaches no host.
   contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
   contents.on('will-prevent-unload', (event) => event.preventDefault());
+  // the page's resizeTo and moveTo; only the run sizes the window it measures
+  contents.on('content-bounds-updated', (event) => event.preventDefault());
   contents.on('console-message', (event) => {
     if (event.level === 'error') events.consoleError(event.message);
   });
@@ -885,7 +952,7 @@ export function openOffscreenPage(origin: string, width: number, events: RunnerP
   // loads commits about:blank first; what it sets (the media emulation) holds across the design's navigation.
   let committed: Promise<void> | undefined;
   const commit = (): Promise<void> => (committed ??= contents.loadURL('about:blank'));
-  return {
+  const page: RunnerPage = {
     load: async (url) => {
       committed ??= Promise.resolve();
       await contents.loadURL(url);
@@ -898,6 +965,7 @@ export function openOffscreenPage(origin: string, width: number, events: RunnerP
       await contents.insertCSS(css, { cssOrigin: 'user' });
     },
     evaluate: (code) => contents.executeJavaScriptInIsolatedWorld(RUNNER_WORLD_ID, [{ code }]),
+    sweep: (widths, height) => sweepPage(page, widths, height),
     screenshot: async (w, h, scale, options = {}) => {
       if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
       const format = options.format === 'jpeg' ? 'jpeg' : 'png';
@@ -917,4 +985,5 @@ export function openOffscreenPage(origin: string, width: number, events: RunnerP
       if (!window.isDestroyed()) window.destroy();
     },
   };
+  return page;
 }

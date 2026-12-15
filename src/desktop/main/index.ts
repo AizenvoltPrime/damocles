@@ -7,7 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { app, BrowserWindow, clipboard, crashReporter, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, screen, session, shell as electronShell, systemPreferences, webContents, WebContentsView, type WebContents } from 'electron';
 import { installLogSink, log, showLog } from '../../core/logger';
 import { processProfiler, StallMonitor } from '../local-services/stall-monitor';
-import type { WalkHost } from '../../core/search-walk/walk-host';
+import type { WalkHost } from '../../core/search-walk';
 import { locateSettingsFile, saveSettingsFileText } from '../../core/chat-panel/settings-file-editor';
 import { installPlatform } from '../../core/platform-host';
 import { l, verbatim } from '../../core/l10n';
@@ -1922,6 +1922,8 @@ class DesktopApp {
         return project && this.remoteTrustTarget(project);
       },
     });
+    const walks = mainWalkHost(appPaths.workerEntry('walkChild'), (line) => log(line));
+    this.walks = walks;
     this.platform = createDesktopPlatform({
       userDataDir: this.userDataDir,
       layout,
@@ -1962,6 +1964,7 @@ class DesktopApp {
       revealRefused: (absolutePath, reason) => void this.notifications.warn(reason === 'name'
         ? localization.t('Damocles does not show {0} in File Explorer, because part of this path would be read differently than it is written, such as \'..\', a stream or a reserved device name.', visibleText(absolutePath))
         : localization.t('Damocles does not show {0} in File Explorer, because it is on a network share or a device outside your projects.', visibleText(absolutePath))),
+      walks,
       log: bootLog,
     });
     installPlatform(this.platform);
@@ -1971,11 +1974,10 @@ class DesktopApp {
     this.authorities = this.startAuthorities(this.platform);
     this.startRemoteHosts(this.hostStore);
     this.startReconnects();
-    this.walks = mainWalkHost(appPaths.workerEntry('walkChild'), (line) => log(line));
     this.workspaces = createWorkspaces(createLocalWorkspace({
       paths: this.platform.paths,
       watchers: this.platform.fileWatchers,
-      walks: this.walks,
+      walks,
       trash: (absolutePath) => this.trashEntry(absolutePath),
       remove: (absolutePath) => this.removeEntry(absolutePath),
       zshDotDir: path.join(this.userDataDir, 'shell-integration', 'zsh'),

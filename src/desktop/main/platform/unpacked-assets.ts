@@ -17,6 +17,8 @@ export const ASAR_UNPACK: readonly string[] = [
   // Main forks these from app.asar.unpacked, though a utility process can load its entry from app.asar (dist/core-host.js does).
   'dist/formatter-host.js',
   'dist/pty-host.js',
+  // The pty host forks it as a file beside its own bundle.
+  'dist/console-helper.js',
   'dist/quick-open-worker.js',
   'dist/watch-worker.js',
   // git and ssh execute the askpass scripts, which run the helper under the app's binary as Node.
@@ -34,7 +36,7 @@ export const ASAR_UNPACK: readonly string[] = [
   'node_modules/web-tree-sitter/**',
   // child_process.spawn cannot execute a file inside app.asar.
   'node_modules/@vscode/ripgrep-*/**',
-  // The process launcher worker runs from app.asar.unpacked/dist, so koffi's loader resolves only from the unpacked node_modules.
+  // The process launcher worker, the pty host and the console helper run from app.asar.unpacked/dist, so koffi's loader resolves only from the unpacked node_modules.
   'node_modules/koffi/**',
   // Native Node-API prebuilds; the @parcel/watcher JS loader stays inside the asar.
   'node_modules/@koromix/koffi-*/**',
