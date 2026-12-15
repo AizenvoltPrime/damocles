@@ -34,7 +34,7 @@ const leavePage = useSettingsLeaveScope();
 
 const router = computed(() => llamaRouters.value[props.provider.id]);
 const status = computed(() => router.value?.status ?? 'loading');
-const SUMMARY_TONE = { ok: 'text-(--d-success-text)', off: 'text-(--d-faint-text)', warn: 'text-(--d-warning-text)' } as const;
+const SUMMARY_TONE = { ok: 'd-tone-success', off: 'd-tone-faint', warn: 'd-tone-warning' } as const;
 
 // What was sent and not yet answered, with what its subject looked like then: a poll's publish about something else leaves it
 // busy, and core answers each request with a publish even when nothing changed, which a publish equal to the last one is.
@@ -203,7 +203,7 @@ const hf = ref<InstanceType<typeof LlamaHuggingFace> | null>(null);
           />
           <span
             v-else
-            class="size-1.75 rounded-9 bg-current"
+            class="size-1.75 rounded-9 bg-(--tone)"
             aria-hidden="true"
           />
           {{ rt(router.summary.text) }}

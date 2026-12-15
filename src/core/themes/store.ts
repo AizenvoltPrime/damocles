@@ -11,7 +11,7 @@ import { eachLimited } from '../../shared/each-limited';
 import { READ_CONCURRENCY, USER_THEME_ID } from '../../shared/themes/limits';
 import { checkSchemaVersion, pointerSegments, validateTheme, type Origin, type ThemeFile, themeErrorText } from '../../shared/themes/schema';
 import { parseStoredJson } from '../../shared/themes/stored-json';
-import { sanitizeThemeCss, themeCssFamilies } from '../../shared/themes/css-sanitizer';
+import { checkThemeCss, themeCssFamilies } from '../../shared/themes/css-sanitizer';
 import type { LookKind } from '../../shared/themes/tokens';
 import { LocalizedError, type LocalizedText } from '../../shared/localized-text';
 import type { Disposable } from '../../platform/disposable';
@@ -281,7 +281,7 @@ export function createThemeStore(options: ThemeStoreOptions): ThemeStore {
   const write = async (id: string, name: string, raw: Record<string, unknown>): Promise<void> => {
     const result = validateTheme(raw, { folder: id });
     if (!result.ok) throw new LocalizedError(l('The theme {0} was not saved: {1}', name, themeErrorText(result.errors)));
-    const { kept } = sanitizeThemeCss(result.theme.css ?? {}, { families: themeCssFamilies(result.theme) });
+    const { kept } = checkThemeCss(result.theme.css ?? {}, { families: themeCssFamilies(result.theme) });
     // a region this version does not know is a newer Damocles' CSS, which only that version applies, after its own sanitizer
     const newer = Object.fromEntries(result.unknownKeys.map(pointerSegments).flatMap((keys) =>
       (keys.length === 2 && keys[0] === 'css' ? [[keys[1]!, (raw['css'] as Record<string, unknown>)[keys[1]!]]] : [])));

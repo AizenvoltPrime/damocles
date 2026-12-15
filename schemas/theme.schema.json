@@ -612,6 +612,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },
@@ -657,6 +662,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },
@@ -702,6 +712,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },
@@ -790,6 +805,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },
@@ -809,6 +829,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },
@@ -828,6 +853,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },
@@ -1452,6 +1482,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },
@@ -1497,6 +1532,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },
@@ -1542,6 +1582,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },
@@ -1630,6 +1675,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },
@@ -1649,6 +1699,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },
@@ -1668,6 +1723,11 @@
                             "type": "number",
                             "minimum": 0,
                             "maximum": 24
+                          },
+                          "headerDim": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.9
                           }
                         }
                       },

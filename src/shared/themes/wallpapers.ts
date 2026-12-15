@@ -2,11 +2,11 @@
 // the readability of text over a dimmed image. Pure: core, main and the renderers import it.
 import { colorMix, formatHex, fromLinear, over, parseHex, TRANSPARENT, withAlpha, type Rgba } from './color';
 import { AA, contrast, luminance, STATUS_STRIP_TINT } from './contrast';
-import { LOOK_SEEDS, PANELS, type AssetKind, type AssetMeta, type Fit, type Look, type LookColors, type Panel, type WallpaperSet } from './schema';
-import { MAX_BLUR_PX, MAX_VIDEO_MS, SURFACE_OPACITY_RANGE } from './limits';
+import { LOOK_SEEDS, PANELS, type AssetKind, type AssetMeta, type Fit, type Look, type LookColors, type Panel, type PanelLook, type WallpaperSet } from './schema';
+import { DEFAULT_PANEL_LOOK, isHeaderPanel, MAX_BLUR_PX, MAX_MOVING_BLUR_PX, MAX_VIDEO_MS, SURFACE_OPACITY_RANGE, type HeaderPanel } from './limits';
 import { fillToken, HEADER_TOKENS, PANE_TOKENS, STRIP_ALPHA_TOKEN, SURFACE_ALPHA_TOKEN, toneTextToken, type TokenName } from './tokens';
 
-export { DIM_RANGE, MAX_ANIMATION_FRAMES, MAX_BLUR_PX, MAX_MOVING_BYTES, MAX_VIDEO_MS, MAX_WALLPAPER_SETS, SURFACE_OPACITY_RANGE } from './limits';
+export { DEFAULT_PANEL_LOOK, DIM_RANGE, MAX_ANIMATION_FRAMES, MAX_BLUR_PX, MAX_MOVING_BLUR_PX, MAX_MOVING_BYTES, MAX_VIDEO_MS, MAX_WALLPAPER_SETS, SURFACE_OPACITY_RANGE } from './limits';
 
 // A still wallpaper's caps, checked from its header before anything decodes it.
 export const MAX_WALLPAPER_BYTES: number = 20 * 1024 * 1024;
@@ -14,8 +14,6 @@ export const MAX_WALLPAPER_SIDE = 8192;
 export const MAX_WALLPAPER_PIXELS = 40_000_000;
 // Trusted cards keep at least this background alpha over a wallpaper.
 export const TRUSTED_SURFACE_FLOOR = 0.92;
-// What a panel the editor or the agent gives an image starts at.
-export const DEFAULT_PANEL_LOOK = { dim: 0.55, blur: 4 } as const;
 // The side of the thumbnail the theme renderer writes, in px.
 export const THUMB_SIDE = 480;
 // The WebP quality of that thumbnail, and of the store validator's smaller one.
@@ -36,9 +34,6 @@ export const VIDEO_DURATION_TOLERANCE_MS = 500;
 export function decodedDurationRefused(decodedMs: number, declaredMs: number | undefined): boolean {
   return decodedMs > MAX_VIDEO_MS + VIDEO_DURATION_TOLERANCE_MS || (declaredMs !== undefined && decodedMs > declaredMs + VIDEO_DURATION_TOLERANCE_MS);
 }
-
-// Blurring every frame costs battery, so a moving wallpaper blurs at most this much, in px.
-export const MAX_MOVING_BLUR_PX = 8;
 
 export type WallpaperFormat = 'png' | 'jpeg' | 'webp' | 'avif';
 export const WALLPAPER_MIME: Readonly<Record<WallpaperFormat, string>> = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif' };
@@ -68,11 +63,13 @@ export interface PanelWallpaper {
   readonly fit: Fit;
   readonly dim: number;
   readonly blur: number;
+  readonly headerDim?: number;
   readonly span?: readonly Panel[];
 }
 
 /**
  * A panel's wallpaper as the shell draws it: the image's URL and natural size, and the dim it shows at (raised for readability).
+ * `headerDim` is the header's shown total dim, present only while its layer shows over that dim (headerAlpha).
  * A moving one carries its still frame, shown while it may not play, and whether its flash check lets it play at all.
  * `trustedBackdrop`, on the title bar's region only: the alpha of the trusted --d-pane-titlebar under the window controls
  * (protectionAlpha); without it they paint it opaque.
@@ -91,18 +88,32 @@ export const shownSet = (look: Pick<Look, 'wallpapers'> | undefined, index = 0):
   return sets.length === 0 ? undefined : sets[((index % sets.length) + sets.length) % sets.length];
 };
 
+// A panel without a header draws no header dim, whatever its look holds.
+const headerOf = (panel: Panel, look: PanelLook): Pick<PanelWallpaper, 'headerDim'> => (isHeaderPanel(panel) && look.headerDim !== undefined ? { headerDim: look.headerDim } : {});
+
 /** Each panel's wallpaper in a set: a panel's own image wins over the spanning one. */
 export function panelWallpapers(set: WallpaperSet | undefined): PanelWallpaper[] {
   if (!set) return [];
   return PANELS.flatMap((panel): PanelWallpaper[] => {
     const own = set.panels?.[panel];
-    if (own) return [{ panel, asset: own.asset, fit: own.fit, dim: own.dim, blur: own.blur }];
+    if (own) return [{ panel, asset: own.asset, fit: own.fit, dim: own.dim, blur: own.blur, ...headerOf(panel, own) }];
     const span = set.span;
     if (!span?.panels.includes(panel)) return [];
     const look = set.spanLook?.[panel] ?? DEFAULT_PANEL_LOOK;
     const panels = span.panels.filter((candidate) => !set.panels?.[candidate]);
-    return [{ panel, asset: span.asset, fit: span.fit, dim: look.dim, blur: look.blur, span: panels }];
+    return [{ panel, asset: span.asset, fit: span.fit, dim: look.dim, blur: look.blur, ...headerOf(panel, look), span: panels }];
   });
+}
+
+/**
+ * `set` in the one form ThemeRead returns and ThemeSet writes: each spanned panel listed once, in order, with its look
+ * (DEFAULT_PANEL_LOOK when it has none), and no look for a panel the span skips or for a set without a span.
+ */
+export function canonicalWallpaperSet(set: WallpaperSet): WallpaperSet {
+  const { span, spanLook, ...rest } = set;
+  if (!span) return rest;
+  const panels = [...new Set(span.panels)];
+  return { ...rest, span: { ...span, panels }, spanLook: Object.fromEntries(panels.map((panel) => [panel, spanLook?.[panel] ?? { ...DEFAULT_PANEL_LOOK }])) };
 }
 
 /** Every image a look's sets name, each once. */
@@ -123,20 +134,33 @@ const decimal = (value: number): string => String(Math.round(value * 1000) / 100
 export const surfaceOpacityOf = (look: Pick<Look, 'surfaceOpacity'> | undefined): number => clamp(look?.surfaceOpacity ?? 1, SURFACE_OPACITY_RANGE.min, SURFACE_OPACITY_RANGE.max);
 
 /**
- * The tokens a page paints while wallpapers show: each wallpapered panel's pane and header tokens at alpha 00 of their own
- * color, the surface alpha and the strip alpha (stripAlpha). `palette` holds the opaque pane tokens deriveLook gives.
+ * The alpha of a header's layer in its own color over its panel's `dim`, which together cover the image by `headerDim` (docs/themes.md
+ * "Header dim"): 0 at or below the dim. Rounded up to the next 1/255, the step of a #rrggbbaa token, so the drawn total is never less.
  */
-export function wallpaperTokens(palette: Readonly<Record<TokenName, string>>, panels: Iterable<Panel>, surfaceAlpha: number, stripAlpha: number): Record<TokenName, string> {
+export function headerAlpha(headerDim: number, dim: number): number {
+  if (dim >= 1 || headerDim <= dim) return 0;
+  // an exact step (0.2 * 255) must not round up a byte through float noise
+  return Math.min(255, Math.ceil(((headerDim - dim) / (1 - dim)) * 255 - 1e-9)) / 255;
+}
+
+const alphaByte = (alpha: number): string => Math.round(alpha * 255).toString(16).padStart(2, '0');
+
+/**
+ * The tokens a page paints while wallpapers show: each region's pane token at alpha 00 of its own color, its header token in its
+ * own color at its header dim's layer (headerAlpha), the surface alpha and the strip alpha (stripAlpha). `palette` holds the
+ * opaque pane tokens deriveLook gives.
+ */
+export function wallpaperTokens(palette: Readonly<Record<TokenName, string>>, regions: Iterable<Pick<PanelWallpaper, 'panel' | 'dim' | 'headerDim'>>, surfaceAlpha: number, stripAlpha: number): Record<TokenName, string> {
   const out: Record<TokenName, string> = {
     [SURFACE_ALPHA_TOKEN]: decimal(clamp(surfaceAlpha, SURFACE_OPACITY_RANGE.min, 1)),
     [STRIP_ALPHA_TOKEN]: decimal(clamp(stripAlpha, SURFACE_OPACITY_RANGE.min, 1)),
   };
-  for (const panel of panels) {
-    const header = HEADER_TOKENS[panel];
-    for (const token of header ? [PANE_TOKENS[panel], header] : [PANE_TOKENS[panel]]) {
-      const color = palette[token];
-      if (color !== undefined) out[token] = `${color.slice(0, 7)}00`;
-    }
+  for (const { panel, dim, headerDim } of regions) {
+    const pane = palette[PANE_TOKENS[panel]];
+    if (pane !== undefined) out[PANE_TOKENS[panel]] = `${pane.slice(0, 7)}00`;
+    if (!isHeaderPanel(panel)) continue;
+    const header = palette[HEADER_TOKENS[panel]];
+    if (header !== undefined) out[HEADER_TOKENS[panel]] = `${header.slice(0, 7)}${alphaByte(headerDim === undefined ? 0 : headerAlpha(headerDim, dim))}`;
   }
   return out;
 }
@@ -260,8 +284,8 @@ export function dimmedBackdrop(dimColor: string, dim: number, y: number): Rgba {
  * The lowest contrast of `color` over every ground between `dark` and `light`: 1 when they lie on both sides of its luminance,
  * since a ground between them matches it.
  */
-function contrastOverRange(color: string, dark: Rgba, light: Rgba): number {
-  const y = luminance(parseHex(color) ?? [0, 0, 0, 1]);
+export function contrastOverRange(color: Rgba | string, dark: Rgba, light: Rgba): number {
+  const y = luminance(typeof color === 'string' ? parseHex(color) ?? [0, 0, 0, 1] : color);
   if ((luminance(dark) < y) !== (luminance(light) < y)) return 1;
   return Math.min(contrast(color, dark), contrast(color, light));
 }
@@ -280,15 +304,16 @@ const DIM_STEP = 0.01;
  * color, which paneTexts' colors reach, so the search always ends.
  */
 export function readableDim(texts: readonly string[], dimColor: string, dim: number, stats: ImageStats, min: number = AA): number {
-  for (let step = Math.round(clamp(dim, 0, 1) / DIM_STEP); step * DIM_STEP <= 1 + 1e-9; step++) {
+  if (contrastOverImage(texts, dimColor, dim, stats) >= min) return dim;
+  for (let step = Math.ceil(clamp(dim, 0, 1) / DIM_STEP - 1e-9); step * DIM_STEP <= 1 + 1e-9; step++) {
     const candidate = Math.round(step * DIM_STEP * 100) / 100;
     if (contrastOverImage(texts, dimColor, candidate, stats) >= min) return candidate;
   }
   return 1;
 }
 
-// The plain text each panel draws straight on its pane, which its wallpaper's dim keeps at AA. Colored text (links, tones, the
-// status strip's cache rate) is held to AA on the plain surface only (contrastPairs).
+// The plain text each panel draws straight on its pane, which its wallpaper's dim keeps at AA. Faint and colored text adapt in
+// color instead (wallpaper-text.ts, D124).
 const PLAIN_TEXT: readonly TokenName[] = ['--d-text', '--d-muted'];
 export const PANE_TEXT: Readonly<Record<Panel, readonly TokenName[]>> = {
   titlebar: PLAIN_TEXT,
@@ -309,6 +334,54 @@ export function paneTexts(palette: Readonly<Record<TokenName, string>>, panel: P
   const pane = paneColor(palette, panel);
   return PANE_TEXT[panel].map((token) => palette[token]!).filter((color) => contrast(color, pane) >= AA);
 }
+
+/** A header's layer in its opaque `color`, over its panel's dim overlay in `dimColor` at the `dim` the panel shows. */
+export interface HeaderLayer {
+  readonly color: string;
+  readonly dimColor: string;
+  readonly dim: number;
+}
+
+/** The color a header's text sits on over an image pixel of luminance `y`: its layer at headerAlpha over the panel's dimmed image. */
+export function headerBackdrop(layer: HeaderLayer, headerDim: number, y: number): Rgba {
+  const top = withAlpha(parseHex(layer.color) ?? [0, 0, 0, 1], 1);
+  return over(colorMix(top, headerAlpha(headerDim, layer.dim), TRANSPARENT), dimmedBackdrop(layer.dimColor, layer.dim, y));
+}
+
+/** The lowest contrast of any of `texts` over a header at `headerDim`, between the image's darker and its lighter percentile. */
+export function contrastOverHeader(texts: readonly string[], layer: HeaderLayer, headerDim: number, stats: ImageStats): number {
+  const [dark, light] = [headerBackdrop(layer, headerDim, stats.p10), headerBackdrop(layer, headerDim, stats.p90)];
+  return Math.min(...texts.map((text) => contrastOverRange(text, dark, light)));
+}
+
+/**
+ * The least header dim from `headerDim` up that keeps every one of `texts` at `min` over the image; at 1 the header is its own
+ * color, which headerTexts' colors reach, so the search always ends.
+ */
+export function readableHeaderDim(texts: readonly string[], layer: HeaderLayer, headerDim: number, stats: ImageStats, min: number = AA): number {
+  if (contrastOverHeader(texts, layer, headerDim, stats) >= min) return headerDim;
+  for (let step = Math.ceil(clamp(headerDim, 0, 1) / DIM_STEP - 1e-9); step * DIM_STEP <= 1 + 1e-9; step++) {
+    const candidate = Math.round(step * DIM_STEP * 100) / 100;
+    if (contrastOverHeader(texts, layer, candidate, stats) >= min) return candidate;
+  }
+  return 1;
+}
+
+// The plain text a pane's header draws on its header token.
+export const HEADER_TEXT: readonly TokenName[] = PLAIN_TEXT;
+
+/** The opaque color of `panel`'s header in a palette deriveLook gives: its layer's color and the ground of its plain text. */
+export const headerColor = (palette: Readonly<Record<TokenName, string>>, panel: HeaderPanel): string => palette[HEADER_TOKENS[panel]]!.slice(0, 7);
+
+/** The colors of HEADER_TEXT that read at AA on `panel`'s plain header; one below is the palette's contrast error, as in paneTexts. */
+export function headerTexts(palette: Readonly<Record<TokenName, string>>, panel: HeaderPanel): string[] {
+  const header = headerColor(palette, panel);
+  return HEADER_TEXT.map((token) => palette[token]!).filter((color) => contrast(color, header) >= AA);
+}
+
+// damocles.desktop.themes.wallpaperContrast: raise the dim until the pane's plain text reads at AA and then the header dim until
+// the header's does, or keep both and say so
+export type WallpaperContrast = 'raiseDim' | 'warn';
 
 /** A color drawn on `fill`, which lies over the `dimColor` overlay at `dim` on a wallpaper. */
 export interface ProtectedColor {

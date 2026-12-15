@@ -51,6 +51,15 @@ describe('desktop palette contrast', () => {
     it.each(['text', 'on-fill', 'tint-text', 'row-text', 'hover-text', 'menu-hint', 'design-strip', 'switch-knob', 'ansi', 'safety', 'fill'] as const)('checks the %s rule', (rule) => {
       expect(contrastPairs(kind).some((pair) => pair.rule === rule)).toBe(true);
     });
+
+    // The avatar rule sweeps every hue's letter on its tint rather than a token pair.
+    it('checks the avatar rule: a project letter forced toward the ground fails as an error, and a malformed one as a format error', () => {
+      const forced = { ...palette, '--d-avatar-l': kind === 'dark' ? '0.5' : '0.7' };
+      const avatar = checkPalette(forced, kind).filter((issue) => issue.rule === 'avatar');
+      expect(avatar.length).toBeGreaterThan(0);
+      expect(avatar.every((issue) => issue.severity === 'error' && issue.fg === '--d-avatar-l' && issue.ratio < AA)).toBe(true);
+      expect(checkPalette({ ...palette, '--d-avatar-c': 'red' }, kind).map((issue) => `${issue.rule} ${issue.fg}`)).toEqual(['format --d-avatar-c']);
+    });
   });
 
   // The built-in examples ship as packed files; each look derives from its colors alone and passes every rule.

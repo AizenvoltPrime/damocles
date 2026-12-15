@@ -313,11 +313,13 @@ describe('deferredToolNames / initialActiveToolNames — the deferral algebra', 
     expect(nestedLoadableToolNames(loadableToolNames(deferred, local, false))).toEqual([nth(BROWSER_PI_TOOL_NAMES, 0)]);
   });
 
-  it('theme-tool-specs.ts imports only typebox, types and the leaf tool-names module, never the tool bodies', async () => {
+  it('theme-tool-specs.ts imports only typebox, types and the import-free leaves tool-names and themes/limits, never the tool bodies', async () => {
     const { readFile } = await import('fs/promises');
     const source = await readFile(new URL('../tools/theme-tool-specs.ts', import.meta.url), 'utf8');
     const runtime = [...source.matchAll(/^import (?!type )[^;]*?from\s+['"]([^'"]+)['"]/gm)].map((m) => m[1]!);
-    expect(runtime.sort()).toEqual(['../../../shared/tool-names', 'typebox']);
+    expect(runtime.sort()).toEqual(['../../../shared/themes/limits', '../../../shared/tool-names', 'typebox']);
+    const limits = await readFile(new URL('../../../shared/themes/limits.ts', import.meta.url), 'utf8');
+    expect(limits).not.toMatch(/^\s*(import|export\s[^;]*?\sfrom)\s/m);
   });
 
   it('defers the resource tools only when the caller passes them, since an Always-loaded resource server makes them direct', () => {

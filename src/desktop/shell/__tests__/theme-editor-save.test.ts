@@ -417,6 +417,35 @@ describe('what a session keeps across its section tabs', () => {
     expect(e.wrapper.get('[data-testid="theme-editor-wallpapers"] [role="alert"]').text()).toBe('This image is larger than 20 MB.');
     expect(e.wrapper.get('[data-testid="wallpaper-choose"]').attributes('disabled')).toBeUndefined();
   });
+
+  it('offers Undo of Apply to all panels after another tab was shown, until an edit made in another tab', async () => {
+    const spanLook = { sidebar: { dim: 0.2, blur: 2 }, chat: { dim: 0.6, blur: 10 } };
+    const spanned: ThemeFile = { ...THEME, looks: { dark: { colors: { ...DARK }, wallpapers: [{ span: { asset: SHA(8), panels: ['sidebar', 'chat'], fit: 'fill' }, spanLook }] } }, assets: { [SHA(8)]: image } };
+    const e = await editor(session(spanned));
+    const status = (): string => e.wrapper.get('[data-testid="wallpaper-apply-undo"]').text();
+    const applyAll = async (panel: string): Promise<void> => {
+      await e.wrapper.get(`[data-testid="wallpaper-look-row"][data-panel="${panel}"] [data-testid="wallpaper-apply-all"]`).trigger('click');
+      await flushPromises();
+    };
+    await e.tab('Wallpapers');
+    await applyAll('chat');
+    expect(status()).toBe('Applied the Chat look to every spanned panel. Undo');
+
+    await e.tab('Colors');
+    await e.tab('Wallpapers');
+    expect(status()).toBe('Applied the Chat look to every spanned panel. Undo');
+    await e.press('Undo');
+    expect(status()).toBe('The spanned panels\' looks are back.');
+    await e.save();
+    expect(e.sent().theme.looks.dark!.wallpapers![0]!.spanLook).toEqual(spanLook);
+
+    await applyAll('sidebar');
+    expect(status()).toBe('Applied the Sidebar look to every spanned panel. Undo');
+    await e.tab('Colors');
+    await e.hex('accent').setValue('#123456');
+    await e.tab('Wallpapers');
+    expect(status()).toBe('');
+  });
 });
 
 describe('the character set', () => {

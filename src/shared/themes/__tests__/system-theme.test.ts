@@ -214,6 +214,17 @@ describe('systemTheme', () => {
     expect(failures(theme, 'dark')).toEqual([]);
   });
 
+  it('drops an override that leaves the project letters no lightness reading on every ground they sit on', () => {
+    // a light input in a dark look: input text passes, but no letter reads on both it and the dark surfaces
+    const tokens: Partial<Record<TokenName, string>> = { '--d-input': '#f2f2f2', '--d-muted': '#a0a8b0' };
+    const premise = checkPalette(deriveLook(BUILTIN_THEME.looks.dark!.colors, 'dark', tokens), 'dark').filter((issue) => issue.severity === 'error');
+    expect(premise.length).toBeGreaterThan(0);
+    expect(premise.every((issue) => issue.rule === 'avatar')).toBe(true);
+    const theme = systemTheme({ palettes: { dark: { kind: 'dark', seeds: {}, tokens } } });
+    expect(look(theme, 'dark').tokens).toEqual({ '--d-muted': '#a0a8b0' });
+    expect(failures(theme, 'dark')).toEqual([]);
+  });
+
   it('has no contrast error and no fill below 3:1 whatever the computer gives', () => {
     const next = seeded(20261123);
     const hex = (): string => formatHex([next(), next(), next(), next() < 0.3 ? next() : 1]);

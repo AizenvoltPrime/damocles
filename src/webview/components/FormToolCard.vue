@@ -125,7 +125,7 @@ const headerText = computed(() => {
         />
         <span
           v-else
-          class="size-1.5 rounded-full bg-(--d-faint)"
+          class="size-1.5 rounded-full bg-(--d-faint-fill)"
           aria-hidden="true"
         />
       </span>

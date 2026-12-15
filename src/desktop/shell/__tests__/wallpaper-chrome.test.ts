@@ -89,6 +89,13 @@ describe('pane chrome over a wallpaper', () => {
     expect(missing).toEqual([]);
   });
 
+  // the terminal list's root paints the header token, whose alpha is the header dim's layer: a second coat would compound it
+  it('tints a drop on the terminal list over its root\'s header token, never with that token again', () => {
+    const rule = /\.terminal-list\[data-drop\]\s*\{[^}]*background-color:\s*([^;]+);/.exec(source('desktop/shell/style.css'));
+    expect(rule?.[1]).toBe('color-mix(in srgb, var(--d-accent-fill) 8%, transparent)');
+    expect(tagOf(source('desktop/shell/terminal/TerminalList.vue'), 'data-testid="terminal-list"')).toContain('bg-(--d-pane-terminal-header)');
+  });
+
   it('fills every status banner tone with its strip, at the tint and alpha main checks its text over', () => {
     for (const [tone, classes] of Object.entries(BANNER_TONE)) {
       expect(classes).toContain(`bg-(--strip-${tone})`);

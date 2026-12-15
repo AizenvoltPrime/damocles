@@ -316,11 +316,11 @@ function keepFocus(vnode: VNode): void {
 const { rt } = useLocalizedText();
 type RouterState = NonNullable<ModelInfo['routerState']>['state'];
 const ROUTER_TONE: Readonly<Record<RouterState, string>> = {
-  unloaded: 'text-(--d-faint-text)',
-  loading: 'text-(--d-accent-text)',
-  loaded: 'text-(--d-success-text)',
-  sleeping: 'text-(--d-info-text)',
-  failed: 'text-(--d-danger-text)',
+  unloaded: 'd-tone-faint',
+  loading: 'd-tone-accent',
+  loaded: 'd-tone-success',
+  sleeping: 'd-tone-info',
+  failed: 'd-tone-danger',
 };
 
 // Models that turned Loaded while the menu was open pop their dot once.
@@ -571,7 +571,7 @@ function routerDetails(model: ModelInfo): void {
                       />
                       <span
                         v-else
-                        class="size-1.75 shrink-0 rounded-9 bg-current"
+                        class="size-1.75 shrink-0 rounded-9 bg-(--tone)"
                         :class="[model.routerState.state === 'loading' && 'd-pulsing', arrived.has(model.value) && 'd-badge-pop']"
                         aria-hidden="true"
                       />

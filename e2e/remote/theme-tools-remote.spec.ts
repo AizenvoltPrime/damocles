@@ -102,7 +102,7 @@ test('theme tools in a remote chat change this computer\'s app through the relay
 
     // the target reads its file, and its 40 MB cross in 4 MiB chunks to this computer's core, which checks and then refuses
     // them as no wallpaper; the connection stays up
-    await turn(tab, openai, 'Use the huge picture.', call('ThemeSet', { name: 'Huge', look: 'dark', asset: { name: 'huge', from: { file: 'huge.png' } }, wallpapers: [{ panels: { chat: { image: 'huge' } } }] }));
+    await turn(tab, openai, 'Use the huge picture.', call('ThemeSet', { name: 'Huge', look: 'dark', asset: { name: 'huge', from: { file: 'huge.png' } }, wallpapers: [{ panels: { chat: { asset: 'huge' } } }] }));
     expect(toolResults(openai).at(-1)).toContain('The image was not used:');
     await expect.poll(() => mainLog(home), CHECKED).toContain(`[remote] user.theme.uploadChunk for ssh+${hostId}: complete, ${ASSET_BYTES} bytes`);
     expect(mainLog(home)).not.toContain('held frames over the bound');

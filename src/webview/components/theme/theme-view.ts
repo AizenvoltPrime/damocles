@@ -3,9 +3,10 @@
 import { BUILTIN_PALETTES, BUILTIN_THEME_ID } from '@shared/themes/builtin';
 import { deriveLook } from '@shared/themes/derive';
 import { fontStack } from '@shared/themes/fonts';
+import type { HeaderPanel } from '@shared/themes/limits';
 import { LOOK_SEEDS, type Fit, type Look, type Panel, type ThemeFile } from '@shared/themes/schema';
 import { DEFAULT_CHAT_COLUMN, type ThemeStyle } from '@shared/themes/style';
-import { panelWallpapers, shownSet, stillUrl, surfaceOpacityOf, themeBlobUrl, thumbUrl } from '@shared/themes/wallpapers';
+import { headerAlpha, panelWallpapers, shownSet, stillUrl, surfaceOpacityOf, themeBlobUrl, thumbUrl } from '@shared/themes/wallpapers';
 import type { LookKind, ThemePalette, TokenName } from '@shared/themes/tokens';
 
 export type MiniatureMode = 'dark' | 'light' | 'split';
@@ -169,7 +170,7 @@ const MINI_PANES: Readonly<Record<Panel, readonly [number, number, number, numbe
   titlebar: [0, 0, 320, 12], sidebar: [0, 12, 64, 188], chat: [64, 12, 144, 188], editor: [208, 12, 112, 112], terminal: [208, 124, 112, 76],
 };
 // The header strip at the top of a panel that has one, x y width height; it paints its header token (FILL[`${panel}-header`]).
-const MINI_HEADERS: Readonly<Partial<Record<Panel, readonly [number, number, number, number]>>> = {
+const MINI_HEADERS: Readonly<Record<HeaderPanel, readonly [number, number, number, number]>> = {
   chat: [64, 12, 144, 10], editor: [208, 12, 112, 10], terminal: [208, 124, 112, 10],
 };
 // The miniature draws a 1280 px window 320 units wide, so a blur's px are a quarter of its units.
@@ -181,6 +182,8 @@ export interface MiniWall {
   readonly under: readonly MiniNode[];
   // a wallpapered pane's own fill takes its dim as opacity over the image, which is the window's dim overlay in the pane's color
   readonly dims: Partial<Record<Panel, number>>;
+  // a wallpapered pane's header strip, drawn only while its header dim lays a layer, at that layer's alpha (headerAlpha)
+  readonly headers: Partial<Record<HeaderPanel, number>>;
   readonly surface: number;
 }
 
@@ -218,7 +221,11 @@ export function miniWall(look: Look, id: string, thumbs: MiniThumbs = thumbUrl):
     ];
   });
   // only a panel that draws its image is dimmed and see-through
-  return { under, dims: Object.fromEntries(wallpapers.map((wallpaper) => [wallpaper.panel, wallpaper.dim])), surface: surfaceOpacityOf(look) };
+  const headers = wallpapers.flatMap(({ panel, dim, headerDim }) => {
+    const alpha = headerDim === undefined ? 0 : headerAlpha(headerDim, dim);
+    return alpha > 0 ? [[panel, alpha] as const] : [];
+  });
+  return { under, dims: Object.fromEntries(wallpapers.map((wallpaper) => [wallpaper.panel, wallpaper.dim])), headers: Object.fromEntries(headers), surface: surfaceOpacityOf(look) };
 }
 
 /** A character's idle frame as the miniature draws it: one frame of `frames` side by side in the image at `href`. */
@@ -259,11 +266,12 @@ export function windowNodes(radius: number, column: number = CHAT_DEFAULT, wall?
     const dim = wall?.dims[panel];
     return rect(x, y, width, height, FILL[panel]!, dim === undefined ? {} : { 'fill-opacity': dim });
   };
-  // a header is see-through while its panel shows a wallpaper, as wallpaperTokens makes it in the window
-  const header = (panel: Panel): MiniNode[] => {
+  // over its panel's wallpaper a header shows only its header dim's layer, as wallpaperTokens paints it in the window
+  const header = (panel: HeaderPanel): MiniNode[] => {
     const box = MINI_HEADERS[panel];
-    if (!box || wall?.dims[panel] !== undefined) return [];
-    return [rect(box[0], box[1], box[2], box[3], FILL[`${panel}-header`]!)];
+    if (wall?.dims[panel] === undefined) return [rect(box[0], box[1], box[2], box[3], FILL[`${panel}-header`]!)];
+    const alpha = wall.headers[panel];
+    return alpha === undefined ? [] : [rect(box[0], box[1], box[2], box[3], FILL[`${panel}-header`]!, { 'fill-opacity': alpha })];
   };
   // bubbles, cards, code blocks and the composer let the wallpaper through at the look's surface opacity
   const surface = wall && wall.surface < 1 ? { 'fill-opacity': wall.surface } : {};

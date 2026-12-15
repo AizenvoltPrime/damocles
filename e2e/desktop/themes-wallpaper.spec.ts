@@ -7,12 +7,14 @@ import { writeUserSettings, type HermeticHome } from './support/hermetic';
 import { onMainWindow, selectedProjectKey, shellPage, shellState } from './support/shell';
 import { openProjectChat, settled } from './support/screenshots';
 import { setContentSize } from './support/settings';
-import { openInEditor, toggleTerminal } from './support/editor';
+import { editorShows, openInEditor, toggleTerminal } from './support/editor';
 import { answerOpenDialog, clickMenu } from './support/ui';
+import { activeTerminal, openTerminal, TEST_PROFILE } from './support/terminal';
 import { splitTool, toolPane } from './support/dock';
-import { alpha, cssToken, HOOKS, openThemeEditor, pinNativeTheme, skipWithoutGpuCompositing, storeBlob, themeDir, windowShowsWallpapers, writeTheme } from './support/themes';
+import { alpha, cssToken, HOOKS, openThemeEditor, pinNativeTheme, readTheme, skipWithoutGpuCompositing, storeBlob, THEME_EDITOR_URL, themeDir, themeDockView, trustedToken, windowShowsWallpapers, writeTheme } from './support/themes';
 import { png } from '../../src/shared/themes/testing/image-fixtures';
-import { contrastOverImage, PANE_TEXT, type ImageStats } from '../../src/shared/themes/wallpapers';
+import { contrastOverImage, headerAlpha, PANE_TEXT, readableDim, type ImageStats } from '../../src/shared/themes/wallpapers';
+import { TEXT_SIZE_RANGE } from '../../src/shared/themes/style';
 
 // Still wallpapers (docs/invariants.md "Desktop themes"): one layer under the shell's panes, regions measured from the panes in
 // the frame they change, a see-through chat view only while the chat panel has a wallpaper, transparent Monaco and xterm only
@@ -64,12 +66,7 @@ const bodyAlpha = async (page: Page): Promise<number> => alpha(await background(
 
 /** An opaque background as `#rrggbb`, read from a pixel, since a relative color and a hex one serialize apart. */
 async function opaqueBackground(page: Page, selector: string): Promise<string> {
-  return page.locator(selector).first().evaluate((element) => {
-    const context = document.createElement('canvas').getContext('2d')!;
-    context.fillStyle = getComputedStyle(element).backgroundColor;
-    context.fillRect(0, 0, 1, 1);
-    return `#${[...context.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
-  });
+  return hexOf(page, await background(page, selector));
 }
 
 /**
@@ -293,6 +290,144 @@ test('Monaco and xterm are transparent only while their panes show a wallpaper, 
   await expect.poll(async () => alpha(await viewport.evaluate((element) => getComputedStyle(element).backgroundColor))).toBe(1);
 });
 
+test('the editor draws comments, line numbers and JSON keys in its panel\'s colors over a wallpaper, and the theme\'s without one', async ({ home, launch }) => {
+  fs.writeFileSync(path.join(home.project, 'notes.ts'), 'export const a = 1;\n// note\n');
+  fs.writeFileSync(path.join(home.project, 'data.json'), '{\n  "key": 1\n}\n');
+  const image = DAWN();
+  // Raise dim holds text at 4.5:1, past what the theme's comment color reads at over this image
+  useWallpaper(home, image, { panels: { editor: { asset: image.sha, fit: 'fill', dim: 0.3, blur: 0 } } }, {}, { 'damocles.desktop.themes.wallpaperContrast': 'raiseDim' });
+  const { app } = await launch(HOOKS);
+  await skipWithoutGpuCompositing(app);
+  await pinNativeTheme(app, HOST_NEUTRAL);
+  await openProjectChat(app, home.project);
+  const shell = await shellPage(app);
+  const projectKey = await selectedProjectKey(app);
+  await expect.poll(() => regions(app)).toBe(1);
+  // what Chromium paints and what a token computes, both as #rrggbb through a canvas
+  const painted = (selector: string, text: RegExp): Promise<string> => shell.locator(selector, { hasText: text }).first().evaluate((element) => getComputedStyle(element).color).then((color) => hexOf(shell, color));
+  const rootColor = async (token: string): Promise<string> => hexOf(shell, await cssToken(shell, token));
+  const comment = (): Promise<string> => painted('[data-testid="code-editor"] .view-line span span', /^\/\/\snote$/);
+  const lineNumber = (): Promise<string> => painted('[data-testid="code-editor"] .line-numbers:not(.active-line-number)', /^\d+$/);
+
+  expect(await openInEditor(app, { projectKey, relativePath: 'notes.ts' })).toMatchObject({ ok: true });
+  await editorShows(shell, 'note');
+  // text adapts once the image's stats exist
+  const statsFile = path.join(home.damoclesDir, 'themes', 'cache', image.sha, 'stats.json');
+  await expect.poll(() => fs.existsSync(statsFile), { timeout: 60_000 }).toBe(true);
+  // the panel's adapted values differ from the theme's, so a theme read on the page root would show here
+  await expect.poll(async () => (await probeColor(shell, 'editor', {}, '--s-com')) !== (await rootColor('--s-com')), { timeout: 15_000 }).toBe(true);
+  const [panelComment, panelFaint] = [await probeColor(shell, 'editor', {}, '--s-com'), await probeColor(shell, 'editor', {}, '--d-faint')];
+  expect(panelFaint).not.toBe(await rootColor('--d-faint'));
+  await expect.poll(comment).toBe(panelComment);
+  await expect.poll(lineNumber).toBe(panelFaint);
+
+  expect(await openInEditor(app, { projectKey, relativePath: 'data.json' })).toMatchObject({ ok: true });
+  await editorShows(shell, 'key');
+  await expect.poll(() => painted('[data-testid="code-editor"] .view-line span span', /^"key"$/)).toBe(await probeColor(shell, 'editor', {}, '--s-fn'));
+
+  await clickMenu(app, 'damocles.themes.toggleWallpapers');
+  await expect.poll(() => regions(app)).toBe(0);
+  await expect.poll(lineNumber).toBe(await rootColor('--d-faint'));
+});
+
+// A CSS color as #rrggbb, through a canvas.
+// The terminal's editor tab, which hosts its view, arrives in a later push than its placement, so the view reads its theme late.
+test('a terminal moved into the editor area takes the editor panel\'s colors over its wallpaper, and the terminal panel\'s back in the panel', async ({ home, launch }) => {
+  const image = DAWN();
+  useWallpaper(home, image, { panels: { editor: { asset: image.sha, fit: 'fill', dim: 0.3, blur: 0 } } }, {}, {
+    'damocles.desktop.themes.wallpaperContrast': 'raiseDim', 'damocles.desktop.terminal.defaultProfile': TEST_PROFILE, 'damocles.desktop.terminal.confirmOnKill': 'never',
+  });
+  const { app } = await launch(HOOKS);
+  await skipWithoutGpuCompositing(app);
+  await pinNativeTheme(app, HOST_NEUTRAL);
+  await openProjectChat(app, home.project);
+  const shell = await openTerminal(app);
+  await expect.poll(() => regions(app)).toBe(1);
+  const statsFile = path.join(home.damoclesDir, 'themes', 'cache', image.sha, 'stats.json');
+  await expect.poll(() => fs.existsSync(statsFile), { timeout: 60_000 }).toBe(true);
+  const rootRed = async (): Promise<string> => hexOf(shell, await cssToken(shell, '--d-ansi-1'));
+  const editorRed = (): Promise<string> => probeColor(shell, 'editor', {}, '--d-ansi-1');
+  // the editor panel's adapted red differs from the theme's, so a theme read outside that panel would show
+  await expect.poll(async () => (await editorRed()) !== (await rootRed()), { timeout: 15_000 }).toBe(true);
+  // the red xterm's DOM renderer gives its own class
+  const xtermRed = (): Promise<string> => activeTerminal(shell).locator('.xterm-rows').evaluate((rows) => {
+    const cell = rows.appendChild(document.createElement('span'));
+    cell.className = 'xterm-fg-1';
+    const color = getComputedStyle(cell).color;
+    cell.remove();
+    return color;
+  }).then((color) => hexOf(shell, color));
+  const placement = async (): Promise<string | undefined> => (await shell.evaluate(() => window.damoclesShell!.terminal.getState())).terminals[0]?.placement;
+  await expect.poll(xtermRed).toBe(await rootRed());
+
+  await clickMenu(app, 'damocles.terminal.moveToEditor');
+  await expect.poll(placement).toBe('editor');
+  await expect.poll(xtermRed).toBe(await editorRed());
+
+  await clickMenu(app, 'damocles.terminal.moveToPanel');
+  await expect.poll(placement).toBe('panel');
+  await expect.poll(xtermRed).toBe(await rootRed());
+});
+
+async function hexOf(page: Page, color: string): Promise<string> {
+  return page.evaluate((value) => {
+    const context = document.createElement('canvas').getContext('2d')!;
+    context.fillStyle = value;
+    context.fillRect(0, 0, 1, 1);
+    return `#${[...context.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
+  }, color);
+}
+
+/**
+ * Every element `page` paints in a header token's color at a non-zero alpha, and those of them inside another such element,
+ * whose alphas would compound past the header dim's layer.
+ */
+async function headerCoats(page: Page): Promise<{ readonly painted: number; readonly nested: readonly string[] }> {
+  return page.evaluate((tokens) => {
+    const probe = document.body.appendChild(document.createElement('div'));
+    const coats = new Set(tokens.map((token) => {
+      probe.style.backgroundColor = `var(${token})`;
+      return getComputedStyle(probe).backgroundColor;
+    }).filter((color) => !/^rgba\(.*,\s*0\)$/.test(color) && color !== 'transparent'));
+    probe.remove();
+    const coated = (element: Element): boolean => coats.has(getComputedStyle(element).backgroundColor);
+    const painted = [...document.querySelectorAll('*')].filter(coated);
+    const nested = painted.filter((element) => {
+      for (let up = element.parentElement; up; up = up.parentElement) if (coated(up)) return true;
+      return false;
+    });
+    return { painted: painted.length, nested: nested.map((element) => `<${element.tagName.toLowerCase()} data-testid="${element.getAttribute('data-testid') ?? ''}" class="${element.getAttribute('class') ?? ''}">`) };
+  }, ['--d-pane-chat-header', '--d-pane-editor-header', '--d-pane-terminal-header']);
+}
+
+test('a header dim lays the header\'s color over its panel\'s dim, to the total dim set, without compounding', async ({ home, launch }) => {
+  fs.writeFileSync(path.join(home.project, 'notes.ts'), 'export const answer = 42;\n');
+  const image = NIGHT();
+  const spanLook = { titlebar: { dim: 0.85, blur: 0 }, sidebar: { dim: 0.85, blur: 0 }, chat: { dim: 0, blur: 0, headerDim: 0.85 }, editor: { dim: 0.4, blur: 0 }, terminal: { dim: 0.4, blur: 0, headerDim: 0.7 } };
+  useWallpaper(home, image, { span: { asset: image.sha, panels: PANELS, fit: 'fill' }, spanLook }, {}, { 'damocles.desktop.themes.wallpaperContrast': 'warn' });
+  const { app } = await launch(HOOKS);
+  await skipWithoutGpuCompositing(app);
+  await pinNativeTheme(app, HOST_NEUTRAL);
+  const chat = await openProjectChat(app, home.project);
+  const shell = await shellPage(app);
+  expect(await openInEditor(app, { projectKey: await selectedProjectKey(app), relativePath: 'notes.ts' })).toMatchObject({ ok: true });
+  await toggleTerminal(app);
+  await expect.poll(() => regions(app)).toBe(5);
+  // warn keeps every dim as set, and a region carries the header dim its layer shows
+  const shown = Object.fromEntries((await shellState(app)).wallpapers!.map((region) => [region.panel, [region.dim, region.headerDim]]));
+  expect(shown).toEqual({ titlebar: [0.85, undefined], sidebar: [0.85, undefined], chat: [0, 0.85], editor: [0.4, undefined], terminal: [0.4, 0.7] });
+  await expect.poll(async () => alpha(await background(chat, '[data-testid="chat-header"]'))).toBeCloseTo(headerAlpha(0.85, 0), 2);
+  expect(alpha(await background(chat, 'body'))).toBe(0);
+  // the editor sets no header dim, so its header shows its panel's dim alone; the terminal's lays its own layer
+  await expect.poll(async () => alpha(await background(shell, '[data-testid="editor-pane"] > header'))).toBe(0);
+  await expect.poll(async () => alpha(await background(shell, '[data-testid="terminal-header"]'))).toBeCloseTo(headerAlpha(0.7, 0.4), 2);
+  for (const page of [chat, shell]) {
+    const { painted, nested } = await headerCoats(page);
+    expect(painted, page.url()).toBeGreaterThan(0);
+    expect(nested, page.url()).toEqual([]);
+  }
+});
+
 test('pane headers and toolbars show the wallpaper, and active tabs keep the surface opacity', async ({ home, launch }, testInfo) => {
   fs.writeFileSync(path.join(home.project, 'notes.ts'), 'export const answer = 42;\n');
   const image = NIGHT();
@@ -391,6 +526,133 @@ test('raiseDim dims the image until the chat\'s plain text reads at 4.5:1 over i
 
   writeUserSettings(home, { 'damocles.desktop.theme': 'dark', 'damocles.desktop.themes.dark': ID, 'damocles.desktop.themes.wallpaperContrast': 'warn' });
   await expect.poll(async () => (await shellState(app)).wallpapers?.find((region) => region.panel === 'chat')?.dim).toBe(0);
+});
+
+// A probe's computed background (`read` 'background') or custom property inside `panel`, as #rrggbb (hexOf).
+async function probeColor(page: Page, panel: string, attributes: Record<string, string>, read: string): Promise<string> {
+  const color = await page.evaluate(([selector, attrs, property]) => {
+    const probe = document.querySelector(selector)!.appendChild(document.createElement('div'));
+    for (const [name, value] of Object.entries(attrs)) probe.setAttribute(name, value);
+    const style = getComputedStyle(probe);
+    const value = property === 'background' ? style.backgroundColor : style.getPropertyValue(property).trim();
+    probe.remove();
+    return value;
+  }, [`[data-wallpaper-panel="${panel}"]`, attributes, read] as const);
+  return hexOf(page, color);
+}
+
+test('faint text and project letters adapt per wallpapered panel at the dim plain text sets, toggle tracks and trusted UI keep the theme\'s colors, and Toggle Wallpapers restores them', async ({ home, launch }) => {
+  const image = DAWN();
+  const looks = { sidebar: { dim: 0.6, blur: 0 }, chat: { dim: 0.6, blur: 0 } };
+  useWallpaper(home, image, { span: { asset: image.sha, panels: ['sidebar', 'chat'], fit: 'fill' }, spanLook: looks }, {}, { 'damocles.desktop.themes.wallpaperContrast': 'warn' });
+  const { app } = await launch(HOOKS);
+  await skipWithoutGpuCompositing(app);
+  await pinNativeTheme(app, HOST_NEUTRAL);
+  const chat = await activeChat(app);
+  const shell = await shellPage(app);
+  const statsFile = path.join(home.damoclesDir, 'themes', 'cache', image.sha, 'stats.json');
+  await expect.poll(() => fs.existsSync(statsFile), { timeout: 60_000 }).toBe(true);
+  const stats = JSON.parse(fs.readFileSync(statsFile, 'utf8')) as ImageStats;
+  await expect.poll(() => regions(app)).toBe(2);
+  const pages = { sidebar: shell, chat } as const;
+  const selectorOf = (panel: string): string => `[data-wallpaper-panel="${panel}"]`;
+
+  for (const contrast of ['warn', 'raiseDim'] as const) {
+    writeUserSettings(home, { 'damocles.desktop.theme': 'dark', 'damocles.desktop.themes.dark': ID, 'damocles.desktop.themes.wallpaperContrast': contrast });
+    for (const panel of ['sidebar', 'chat'] as const) {
+      const page = pages[panel];
+      const plain = await Promise.all(PANE_TEXT[panel].map((token) => cssToken(page, token)));
+      const pane = (await cssToken(page, `--d-pane-${panel}`)).slice(0, 7);
+      // the dim stays the one plain text sets: as given under warn, raised for plain text alone under raiseDim
+      const dim = contrast === 'warn' ? 0.6 : readableDim(plain, pane, 0.6, stats);
+      await expect.poll(async () => (await shellState(app)).wallpapers?.find((region) => region.panel === panel)?.dim, { timeout: 15_000, message: `${contrast} ${panel} dim` }).toBe(dim);
+      // the panel's --d-faint differs from the theme's and reads at least as well as plain text over the image, at the dim plain text set
+      const target = Math.min(4.5, contrastOverImage(plain, pane, dim, stats));
+      await expect.poll(async () => {
+        const [faint, theirs] = await Promise.all([cssToken(page, '--d-faint', selectorOf(panel)), cssToken(page, '--d-faint')]);
+        if (faint === theirs) return `${panel} faint ${faint} is the theme's`;
+        const reached = contrastOverImage([faint], pane, dim, stats);
+        return reached >= target ? 'reads' : `${panel} faint ${faint} reads at ${reached}, below ${target}`;
+      }, { message: `${contrast} ${panel}` }).toBe('reads');
+    }
+    // under raiseDim the project letters adapt over the bright sidebar image (under warn they already read at plain text's
+    // ratio there), and a trusted region keeps the trusted palette's
+    if (contrast === 'raiseDim') {
+      await expect.poll(async () => (await cssToken(shell, '--d-avatar-l', selectorOf('sidebar'))) !== (await cssToken(shell, '--d-avatar-l')), { message: `${contrast} avatar` }).toBe(true);
+    }
+    expect(await shell.locator(selectorOf('sidebar')).evaluate((panel) => {
+      const probe = panel.appendChild(document.createElement('div'));
+      probe.setAttribute('data-trusted', '');
+      const value = getComputedStyle(probe).getPropertyValue('--d-avatar-l').trim();
+      probe.remove();
+      return value;
+    })).toBe(await trustedToken(shell, '--d-avatar-l'));
+    // a toggle track inside a wallpapered panel paints the theme's faint fill, and a trusted region there the trusted palette's faint
+    expect(await probeColor(shell, 'sidebar', { class: 'bg-(--d-faint-fill)' }, 'background')).toBe(await hexOf(shell, await cssToken(shell, '--d-faint-fill')));
+    expect(await probeColor(shell, 'sidebar', { 'data-trusted': '' }, '--d-faint')).toBe(await hexOf(shell, await trustedToken(shell, '--d-faint')));
+    expect(await probeColor(chat, 'chat', { 'data-trusted': '' }, '--d-faint')).toBe(await hexOf(chat, await trustedToken(chat, '--d-faint')));
+  }
+
+  await clickMenu(app, 'damocles.themes.toggleWallpapers');
+  await expect.poll(() => regions(app)).toBe(0);
+  for (const panel of ['sidebar', 'chat'] as const) {
+    const page = pages[panel];
+    await expect.poll(async () => cssToken(page, '--d-faint', selectorOf(panel)), { message: panel }).toBe(await cssToken(page, '--d-faint'));
+  }
+  await expect.poll(async () => cssToken(shell, '--d-avatar-l', selectorOf('sidebar'))).toBe(await cssToken(shell, '--d-avatar-l'));
+});
+
+// The computed color of `selector` in `markup` laid into the chat page's first transcript scope root.
+async function transcriptColor(page: Page, markup: string, selector: string): Promise<string> {
+  const color = await page.locator('[data-theme-scope~="transcript"]').first().evaluate((root, [html, target]) => {
+    const holder = root.appendChild(document.createElement('div'));
+    holder.innerHTML = html;
+    const value = getComputedStyle(holder.querySelector(target)!).color;
+    holder.remove();
+    return value;
+  }, [markup, selector] as const);
+  return hexOf(page, color);
+}
+
+test('a literal color in the theme\'s custom CSS reads over the chat\'s wallpaper in the page only, a rule with its own background keeps it, and Toggle Wallpapers restores it', async ({ home, launch }) => {
+  const image = DAWN();
+  const css = { transcript: '.markdown h2 { color: #5a6a7a } .markdown h3 { background-color: #10172a; color: #5a6a7a }' };
+  const heading = '<div class="markdown"><h2>Heading</h2><h3>Paired</h3></div>';
+  storeBlob(home, image.bytes);
+  writeTheme(home, ID, {
+    schemaVersion: 1, id: ID, name: 'Walled', origin: { kind: 'created', installedAt: 1 },
+    looks: { dark: { colors: COLORS, wallpapers: [{ span: { asset: image.sha, panels: ['chat'], fit: 'fill' }, spanLook: { chat: { dim: 0.2, blur: 0 } } }] } },
+    assets: { [image.sha]: image.asset },
+    css,
+  });
+  writeUserSettings(home, { 'damocles.desktop.theme': 'dark', 'damocles.desktop.themes.dark': ID });
+  const { app } = await launch(HOOKS);
+  await skipWithoutGpuCompositing(app);
+  await pinNativeTheme(app, HOST_NEUTRAL);
+  const chat = await activeChat(app);
+  const statsFile = path.join(home.damoclesDir, 'themes', 'cache', image.sha, 'stats.json');
+  await expect.poll(() => fs.existsSync(statsFile), { timeout: 60_000 }).toBe(true);
+  const stats = JSON.parse(fs.readFileSync(statsFile, 'utf8')) as ImageStats;
+  await expect.poll(() => regions(app)).toBe(1);
+  await expect(chat.locator('[data-theme-scope~="transcript"]').first()).toBeAttached();
+  const plain = await Promise.all(PANE_TEXT.chat.map((token) => cssToken(chat, token)));
+  const pane = (await cssToken(chat, '--d-pane-chat')).slice(0, 7);
+  const dim = readableDim(plain, pane, 0.2, stats);
+  await expect.poll(async () => (await shellState(app)).wallpapers?.find((region) => region.panel === 'chat')?.dim, { timeout: 15_000 }).toBe(dim);
+  const target = Math.min(4.5, contrastOverImage(plain, pane, dim, stats));
+  await expect.poll(async () => {
+    const shown = await transcriptColor(chat, heading, 'h2');
+    if (shown === '#5a6a7a') return `the heading keeps the theme's ${shown}`;
+    const reached = contrastOverImage([shown], pane, dim, stats);
+    return reached >= target ? 'reads' : `the heading's ${shown} reads at ${reached}, below ${target}`;
+  }).toBe('reads');
+  expect(await transcriptColor(chat, heading, 'h3')).toBe('#5a6a7a');
+  // the adapted color lives in the page alone: the stored theme keeps the theme's
+  expect(readTheme(home, ID)['css']).toEqual(css);
+
+  await clickMenu(app, 'damocles.themes.toggleWallpapers');
+  await expect.poll(() => regions(app)).toBe(0);
+  await expect.poll(() => transcriptColor(chat, heading, 'h2')).toBe('#5a6a7a');
 });
 
 test('forced colors and GPU compositing off show no wallpaper; reduced transparency keeps surfaces opaque', async ({ home, launch }) => {
@@ -503,4 +765,106 @@ test('the editor refuses an image over 8192 pixels a side or 40 megapixels befor
   else test.info().annotations.push({ type: 'partly skipped', description: 'no GPU compositing here, so the window shows no wallpaper' });
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => fs.existsSync(path.join(themeDir(home, ID), 'theme.json')) && (JSON.parse(fs.readFileSync(path.join(themeDir(home, ID), 'theme.json'), 'utf8')) as { looks: { dark: { wallpapers?: unknown[] } } }).looks.dark.wallpapers?.length).toBe(1);
+});
+
+/** What the editor's Panel look section lays past its own box sideways, where nothing between clips it, and whether the page scrolls. */
+async function looksOverflow(editor: Page): Promise<string[]> {
+  return editor.getByTestId('wallpaper-looks').evaluate((section) => {
+    const found: string[] = [];
+    const root = document.documentElement;
+    if (root.scrollWidth > root.clientWidth) found.push(`page scrolls sideways (${root.scrollWidth} > ${root.clientWidth})`);
+    const box = section.getBoundingClientRect();
+    for (const el of section.querySelectorAll<HTMLElement>('*')) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 1 || rect.height <= 1 || (rect.left >= box.left - 0.5 && rect.right <= box.right + 0.5)) continue;
+      let clipped = false;
+      for (let up = el.parentElement; up && up !== section; up = up.parentElement) if (getComputedStyle(up).overflowX !== 'visible') clipped = true;
+      if (!clipped) found.push(`${el.tagName.toLowerCase()}.${[...el.classList].slice(0, 3).join('.')} spans ${Math.round(rect.left)}..${Math.round(rect.right)} in ${Math.round(box.left)}..${Math.round(box.right)}`);
+    }
+    return found;
+  });
+}
+
+// The dock is 22rem and the window at least 900 px, so 22rem is the narrowest the rows get; a zoomed dock covers the window.
+test('the Panel look rows fit the docked editor\'s 22rem without scrolling sideways at the largest text size, also at 200% zoom', async ({ home, launch }, testInfo) => {
+  const image = DAWN();
+  const looks = Object.fromEntries(PANELS.map((panel) => [panel, { dim: 0.4, blur: 2, ...(panel === 'chat' ? { headerDim: 0.85 } : {}) }]));
+  // warn keeps the chat's dim under its header dim, so the header layer and its line stay over a bright image
+  useWallpaper(home, image, { span: { asset: image.sha, panels: PANELS, fit: 'fill' }, spanLook: looks }, {}, { 'damocles.desktop.textSize': TEXT_SIZE_RANGE.max, 'damocles.desktop.themes.wallpaperContrast': 'warn' });
+  const { app } = await launch(HOOKS);
+  await pinNativeTheme(app, HOST_NEUTRAL);
+  await activeChat(app);
+  // the readability lines, the longest text a row holds, need the image's stats, which the editor takes as it opens
+  const statsFile = path.join(home.damoclesDir, 'themes', 'cache', image.sha, 'stats.json');
+  await expect.poll(() => fs.existsSync(statsFile), { timeout: 60_000 }).toBe(true);
+  const editor = await openThemeEditor(app, 'Walled', { tab: 'Wallpapers', width: 1280 });
+  const rows = editor.getByTestId('wallpaper-look-row');
+  await expect(rows).toHaveCount(PANELS.length);
+  await expect(editor.getByTestId('wallpaper-header-readability')).toBeVisible();
+  // docked, not covering the window: the narrowest the rows get
+  const dock = (await themeDockView(app))!;
+  expect(dock.bounds.width).toBeLessThan(dock.content.width);
+  expect(await editor.evaluate(() => window.innerWidth)).toBe(dock.bounds.width);
+  const scale = await editor.evaluate(() => window.devicePixelRatio);
+  for (const zoom of [1, 2]) {
+    // taller at 200%, so a row shows below the editor's header; the width stays
+    if (zoom === 2) await setContentSize(app, 1280, 1600);
+    await app.evaluate(({ webContents }, [url, factor]) => {
+      webContents.getAllWebContents().find((contents) => contents.getURL() === url)!.setZoomFactor(factor);
+    }, [THEME_EDITOR_URL, zoom] as const);
+    await expect.poll(() => editor.evaluate(() => window.devicePixelRatio)).toBeCloseTo(scale * zoom, 2);
+    await settled(editor);
+    // the chat row holds every control and line a row can show
+    await editor.locator('[data-testid="wallpaper-look-row"][data-panel="chat"]').scrollIntoViewIfNeeded();
+    // what the view paints, which Playwright's capture of a zoomed Electron view does not follow
+    const painted = await app.evaluate(async ({ webContents }, url) => (await webContents.getAllWebContents().find((contents) => contents.getURL() === url)!.capturePage()).toPNG().toString('base64'), THEME_EDITOR_URL);
+    fs.writeFileSync(testInfo.outputPath(`panel-look-zoom-${zoom}.png`), Buffer.from(painted, 'base64'));
+    expect(await looksOverflow(editor), `zoom ${zoom}`).toEqual([]);
+  }
+});
+
+test('Apply to all panels\' Undo outlasts a switch to another tab and back, and puts each spanned panel\'s look back', async ({ home, launch }) => {
+  const image = DAWN();
+  const spanLook = { chat: { dim: 0.3, blur: 2 }, editor: { dim: 0.6, blur: 4 } };
+  useWallpaper(home, image, { span: { asset: image.sha, panels: ['chat', 'editor'], fit: 'fill' }, spanLook });
+  const { app } = await launch(HOOKS);
+  await pinNativeTheme(app, HOST_NEUTRAL);
+  await activeChat(app);
+  const editor = await openThemeEditor(app, 'Walled', { tab: 'Wallpapers', width: 1280 });
+  const line = editor.getByTestId('wallpaper-apply-undo');
+  await editor.locator('[data-testid="wallpaper-look-row"][data-panel="chat"]').getByRole('button', { name: 'Apply to all panels', exact: true }).click();
+  await expect(editor.getByRole('slider', { name: 'Editor dim', exact: true })).toHaveValue('0.3');
+  await expect(line).toHaveText(/^Applied the Chat look to every spanned panel\.\s+Undo$/);
+
+  // the section unmounts while another tab shows
+  await editor.getByRole('tab', { name: 'CSS', exact: true }).click();
+  await expect(line).toHaveCount(0);
+  await editor.getByRole('tab', { name: 'Wallpapers', exact: true }).click();
+  await line.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(line).toHaveText('The spanned panels\' looks are back.');
+  await expect(editor.getByRole('slider', { name: 'Editor dim', exact: true })).toHaveValue('0.6');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect.poll(() => (readTheme(home, ID) as { looks: { dark: { wallpapers: { spanLook: unknown }[] } } }).looks.dark.wallpapers[0]!.spanLook).toEqual(spanLook);
+});
+
+test('the CSS section names a region whose background color it cannot read, and its status line takes no room while it has nothing to say', async ({ home, launch }) => {
+  const image = DAWN();
+  useWallpaper(home, image, span(image.sha, 0.4));
+  const { app } = await launch(HOOKS);
+  await pinNativeTheme(app, HOST_NEUTRAL);
+  await activeChat(app);
+  const editor = await openThemeEditor(app, 'Walled', { tab: 'CSS', width: 1280 });
+  const status = editor.getByTestId('theme-editor-css-literal-colors');
+  const empty = (): Promise<boolean> => status.evaluate((element) => element.matches(':empty'));
+  await expect(status).toBeAttached();
+  expect(await empty()).toBe(true);
+
+  const source = editor.getByTestId('theme-editor-css-source-transcript');
+  // an inset shadow with no color paints the text's own color, which no background check can hold
+  await source.fill('.card { box-shadow: inset 0 0 0 1rem } .note { color: #5a6470 }');
+  await expect(editor.getByTestId('theme-editor-css-unadapted-transcript')).toHaveText(/^Transcript: a background this region's CSS paints has a color Damocles cannot read/);
+  // an outset shadow paints outside the box, under none of its text
+  await source.fill('.card { box-shadow: 0 0 0 2px } .note { color: #5a6470 }');
+  await expect(editor.getByTestId('theme-editor-css-unadapted-transcript')).toHaveCount(0);
+  expect(await empty()).toBe(true);
 });

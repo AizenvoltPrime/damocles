@@ -449,7 +449,7 @@
     color: var(--d-muted);
   }
   .d-tone-faint {
-    --tone: var(--d-faint);
+    --tone: var(--d-faint-fill);
     color: var(--d-faint-text);
   }
 }

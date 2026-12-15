@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import { BUILTIN_PALETTES } from '../builtin';
 import { colorMix, deltaE, formatHex, fromOklch, parseHex, toOklch } from '../color';
-import { backdropColor, checkPalette, contrast, contrastPairs, describeIssue, kindOfBackground, type ColorReader } from '../contrast';
+import {
+  AVATAR_GROUNDS, backdropColor, backdropLabel, backdropTokens, checkPalette, contrast, contrastPairs, describeIssue, issueBackdrop, kindOfBackground, type ColorReader, type ContrastIssue,
+} from '../contrast';
 import { LOOK_KINDS, type ThemePalette, type TokenName } from '../tokens';
 
 describe('color', () => {
@@ -65,6 +67,12 @@ describe.each(LOOK_KINDS)('checkPalette on the %s palette', (kind) => {
     const rest = Object.fromEntries(Object.entries(builtin).filter(([token]) => token !== '--d-muted'));
     const issues = checkPalette({ ...rest, '--d-faint': '#7f8b9980', '--d-text': 'white' } as ThemePalette, kind);
     expect(issues.filter((issue) => issue.rule === 'format').map((issue) => issue.fg).sort()).toEqual(['--d-faint', '--d-muted', '--d-text']);
+  });
+
+  it('checks the switch knob on its track, --d-faint-fill, and never on faint text', () => {
+    const knob = (palette: ThemePalette): string[] => checkPalette(palette, kind).filter((issue) => issue.rule === 'switch-knob').map((issue) => issue.bg);
+    expect(knob({ ...builtin, '--d-faint-fill': builtin['--d-on-accent']! })).toEqual(['--d-faint-fill']);
+    expect(knob({ ...builtin, '--d-faint': builtin['--d-on-accent']! })).toEqual([]);
   });
 
   it('composites a tint over its surface as CSS does', () => {
@@ -139,6 +147,24 @@ describe.each(LOOK_KINDS)('checkPalette on the %s palette', (kind) => {
   it('reports a translucent pane or header override as a format error, as a translucent card', () => {
     const issues = checkPalette({ ...builtin, '--d-pane-sidebar': `${builtin['--d-panel']}80`, '--d-pane-terminal-header': `${builtin['--d-panel']}80` }, kind);
     expect(issues.filter((issue) => issue.rule === 'format').map((issue) => issue.fg).sort()).toEqual(['--d-pane-sidebar', '--d-pane-terminal-header']);
+  });
+
+  it('names a failing project letter\'s ground, a pane showing its surface as that surface, once per ground color', () => {
+    const forced: ThemePalette = { ...builtin, '--d-avatar-l': kind === 'dark' ? '0.5' : '0.7' };
+    const avatar = (palette: ThemePalette): ContrastIssue[] => checkPalette(palette, kind).filter((issue) => issue.rule === 'avatar');
+    const grounds = [...AVATAR_GROUNDS.map(backdropLabel), '--d-panel'];
+    const named = avatar(forced).map((issue) => issue.bg);
+    expect(named.length).toBeGreaterThan(1);
+    expect(named.filter((bg) => !grounds.includes(bg))).toEqual([]);
+    // the sidebar and title bar show --d-panel, so their letters fail there once
+    expect(named).toContain('--d-panel');
+    expect(named.filter((bg) => bg.startsWith('--d-pane-'))).toEqual([]);
+    for (const issue of avatar(forced)) expect(issueBackdrop(issue, kind), issue.bg).toEqual(backdropTokens(AVATAR_GROUNDS.find((ground) => backdropLabel(ground) === issue.bg) ?? { token: '--d-panel' }));
+    // an overridden pane is named as itself; one showing another ground's color is reported once, as the first ground
+    const sidebar = avatar({ ...forced, '--d-pane-sidebar': kind === 'dark' ? '#202020' : '#f0f0f0', '--d-pane-titlebar': builtin['--d-card']! }).map((issue) => issue.bg);
+    expect(sidebar).toEqual(expect.arrayContaining(['--d-pane-sidebar', '--d-pane-titlebar']));
+    expect(sidebar).not.toContain('--d-card');
+    expect(sidebar).not.toContain('--d-panel');
   });
 
   it('describes an issue with its ratio and need', () => {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_THEME } from '@shared/themes/builtin';
-import { AA, checkPalette, contrast, NON_TEXT } from '@shared/themes/contrast';
+import { AA, checkPalette, contrast, issueBackdrop, NON_TEXT } from '@shared/themes/contrast';
 import { deriveLook } from '@shared/themes/derive';
-import { colorWarnings, floorRatio, issueBackdrop, lightnessFix, paletteFailures } from '../overlay/theme-editor/colors';
+import { colorWarnings, floorRatio, lightnessFix, paletteFailures, TOKEN_GROUPS } from '../overlay/theme-editor/colors';
 import { durationParts, stableStringify } from '../overlay/theme-editor/format';
 
 // The theme editor's pure parts: the contrast warnings on a look's 8 colors and their lightness fix, which surfaces a
@@ -81,6 +81,11 @@ describe('issueBackdrop', () => {
     expect(format).toMatchObject({ fg: '--d-card' });
     expect(issueBackdrop(format!, 'dark')).toEqual([]);
   });
+
+  it('names the ground a project letter fails on, since the letter\'s own tokens cannot be overridden', () => {
+    const issues = checkPalette({ ...deriveLook(DARK, 'dark'), '--d-input': '#f2f2f2' }, 'dark').filter((issue) => issue.rule === 'avatar');
+    expect(issues.map((issue) => issueBackdrop(issue, 'dark'))).toEqual(expect.arrayContaining([['--d-input'], ['--d-accent-soft', '--d-input']]));
+  });
 });
 
 describe('paletteFailures', () => {
@@ -92,6 +97,16 @@ describe('paletteFailures', () => {
     expect([...failures.overrides.keys()]).toEqual(['--d-muted']);
     expect(failures.overrides.get('--d-muted')).toMatchObject({ error: true, issue: { fg: '--d-muted' } });
     expect(failures.derived.size).toBe(0);
+  });
+
+  it('puts a project letter\'s failure on the ground override behind it, a row of the Advanced table', () => {
+    const overrides = { '--d-input': '#f2f2f2' } as const;
+    const issues = checkPalette(deriveLook(DARK, 'dark', overrides), 'dark');
+    expect(issues.some((issue) => issue.rule === 'avatar' && issue.bg === '--d-input')).toBe(true);
+    const failures = paletteFailures(issues, overrides, [], 'dark');
+    expect([...failures.overrides.keys()]).toEqual(['--d-input']);
+    expect(failures.overrides.get('--d-input')).toMatchObject({ error: true, issue: { rule: 'avatar', fg: '--d-avatar-l', bg: '--d-input' } });
+    expect(TOKEN_GROUPS.some(([, tokens]) => tokens.includes('--d-input'))).toBe(true);
   });
 
   it('leaves out a tone fill that a seed warning reports, and keeps it where none does', () => {

@@ -92,6 +92,50 @@ describe('shownAppearance', () => {
     expect(window.trustedCss.match(pane)?.[1]).toBe('#151a20');
   });
 
+  it('paints each wallpapered panel\'s adapted text in the page CSS after :root, never in trusted CSS, and the drawn preview carries it', async () => {
+    await showTheme();
+    const window = currentTheme();
+    for (const panel of ['sidebar', 'chat']) expect(window.css, panel).toMatch(new RegExp(`\\n\\[data-wallpaper-panel="${panel}"\\] \\{ [^}]*--d-faint: #[0-9a-f]{6};`));
+    expect(window.css).not.toContain('[data-wallpaper-panel="editor"]');
+    expect(window.css.indexOf('[data-wallpaper-panel=')).toBeGreaterThan(window.css.lastIndexOf(':root {'));
+    for (const scope of ['region', 'root'] as const) expect(currentTheme(scope).trustedCss, scope).not.toContain('data-wallpaper-panel');
+    const { appearance } = await renderAppearance(THEME, 'dark', DEFAULT_SHELL_LAYOUT);
+    expect(appearance.css).toBe(window.css);
+    expect(appearance.trustedCss).not.toContain('data-wallpaper-panel');
+  });
+
+  it('paints no panel rules while Show wallpapers is off', async () => {
+    await showTheme({ 'damocles.desktop.themes.showWallpapers': false });
+    expect(currentTheme().css).not.toContain('data-wallpaper-panel');
+  });
+
+  it('adapts a literal color of the theme\'s CSS over its wallpapered panel in the window and the drawn preview, and keeps it without wallpapers', async () => {
+    await showTheme();
+    const shell = currentTheme('region', 'shell').customCss!;
+    expect(shell).not.toContain('color:#ff0000');
+    expect(shell).toMatch(/\[data-project-row\]\{color:#[0-9a-f]{6}\}/);
+    const { appearance } = await renderAppearance(THEME, 'dark', DEFAULT_SHELL_LAYOUT);
+    expect(appearance.shellCss).toBe(shell);
+    for (const disposal of disposals) disposal.dispose();
+    disposals = [];
+    await showTheme({ 'damocles.desktop.themes.showWallpapers': false });
+    expect(currentTheme('region', 'shell').customCss).toContain('[data-project-row]{color:#ff0000}');
+  });
+
+  it('reads a token background of the theme\'s CSS from the shown palette, holding a literal color to one it reads on', async () => {
+    await showTheme();
+    const rowColor = async (css: string): Promise<string> => {
+      const { appearance } = await renderAppearance({ ...THEME, css: { sidebar: css } }, 'dark', DEFAULT_SHELL_LAYOUT);
+      return /\[data-project-row\]\{color:(#[0-9a-f]{6})\}/.exec(appearance.shellCss!)![1]!;
+    };
+    const free = await rowColor('[data-project-row] { color: #ff0000 }');
+    expect(free).not.toBe('#ff0000');
+    // the dark ground lies on the far side, and the see-through pane paints nothing
+    expect(await rowColor('.card { background: var(--d-bg) } .pane { background: var(--d-pane-sidebar) } [data-project-row] { color: #ff0000 }')).toBe(free);
+    // red starts below AA on the light text color, so it keeps the contrast it starts at there
+    expect(await rowColor('.card { background: var(--d-text) } [data-project-row] { color: #ff0000 }')).toBe('#ff0000');
+  });
+
   it('serves only what the preview draws: the still image, the video\'s still frame, the still sprite and only the animated one\'s still frame', async () => {
     await showTheme();
     const { appearance, served } = await renderAppearance(THEME, 'dark', DEFAULT_SHELL_LAYOUT);

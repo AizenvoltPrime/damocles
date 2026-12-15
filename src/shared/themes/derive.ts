@@ -1,9 +1,10 @@
+import { AVATAR_REFERENCE, avatarChroma, type AvatarLook } from './avatar';
 import { BUILTIN_PALETTES } from './builtin';
 import { BLACK, colorMix, formatHex, fromOklch, parseHex, quantize, toOklch, WHITE, withAlpha, type Oklch, type Rgba } from './color';
-import { AA, BACKGROUND_ANSI, backdropColor, backdropTokens, contrast, contrastPairs, NON_TEXT, type ColorReader, type ContrastPair } from './contrast';
+import { AA, AVATAR_GROUNDS, avatarReads, BACKGROUND_ANSI, backdropColor, backdropTokens, contrast, contrastPairs, NON_TEXT, type ColorReader, type ContrastPair } from './contrast';
 import type { LookColors } from './schema';
 import {
-  ANSI_TOKENS, DANGER_PRESS_TOKEN, fillToken, FOLLOWING_TOKENS, FONT_TOKENS, HUE_DERIVED_TOKENS, HUES, hueTextToken, hueToken, isValidTokenValue, onHueToken, onToken, OPACITY_TOKEN, OVERRIDABLE_TOKENS,
+  ANSI_TOKENS, DANGER_PRESS_TOKEN, FAINT_FILL_TOKEN, fillToken, FOLLOWING_TOKENS, FONT_TOKENS, HUE_DERIVED_TOKENS, HUES, hueTextToken, hueToken, isColorToken, isValidTokenValue, onHueToken, onToken, OPACITY_TOKEN, OVERRIDABLE_TOKENS,
   PANE_SOURCES, SAFETY_TOKENS, SEED_TONES, SHADOW_TOKEN, STRIP_ALPHA_TOKEN, STYLE_TOKENS, SURFACE_ALPHA_TOKEN, SYNTAX_TOKENS, TONES, toneTextToken, toneToken, type FollowingToken,
   type Hue, type LookKind, type SeedTone, type ThemePalette, type Tone, type TokenName,
 } from './tokens';
@@ -16,9 +17,9 @@ const DERIVED_SURFACES = ['--d-card', '--d-hover', '--d-border', '--d-border2', 
 const SURFACE_CHROMA_CAP = 0.1;
 // The danger fill's share in the close button's press shade over the title bar, before its lightness moves.
 const DANGER_PRESS_SHARE = 0.8;
-// Lightness steps of the search for the first passing value, in OKLCH L.
-const L_STEP = 0.001;
-const MIX_STEP = 0.005;
+// The search steps: OKLCH lightness, and a share in a mix (wallpaper-text.ts searches in the same steps).
+export const L_STEP = 0.001;
+export const MIX_STEP = 0.005;
 
 const builtinColor = (kind: LookKind, token: TokenName): Rgba => parseHex(BUILTIN_PALETTES[kind][token]!)!;
 const alphaOf = (kind: LookKind, token: TokenName): number => builtinColor(kind, token)[3];
@@ -71,7 +72,7 @@ function reference(kind: LookKind): Reference {
 
 const REFERENCES: Readonly<Record<LookKind, Reference>> = { dark: reference('dark'), light: reference('light') };
 
-interface Constraint { readonly against: Rgba; readonly min: number }
+export interface Constraint { readonly against: Rgba; readonly min: number }
 
 const passes = (c: Rgba, constraints: readonly Constraint[]): boolean => constraints.every(({ against, min }) => contrast(c, against) >= min);
 const worst = (c: Rgba, constraints: readonly Constraint[]): number => Math.min(...constraints.map(({ against, min }) => contrast(c, against) / min));
@@ -124,8 +125,16 @@ function labeledFill(seed: Rgba, labels: readonly Rgba[], constraints: readonly 
 
 type Palette = Map<TokenName, Rgba>;
 
+/** Every color token of `palette` whose value parses, as `Rgba`. */
+export function rgbaPalette(palette: Readonly<Partial<Record<TokenName, string>>>): Palette {
+  return new Map(Object.entries(palette).flatMap(([token, value]): Array<[TokenName, Rgba]> => {
+    const c = isColorToken(token) && value !== undefined ? parseHex(value) : undefined;
+    return c ? [[token as TokenName, c]] : [];
+  }));
+}
+
 /** What `token` must contrast with, given the tokens derived so far: the pairs it is the text of, and the knob pair it is the track of. */
-function constraintsOf(token: TokenName, pairs: readonly ContrastPair[], palette: Palette): Constraint[] {
+export function constraintsOf(token: TokenName, pairs: readonly ContrastPair[], palette: ReadonlyMap<TokenName, Rgba>): Constraint[] {
   const read: ColorReader = (name, opaque) => {
     const c = palette.get(name);
     return c && (!opaque || c[3] === 1) ? c : undefined;
@@ -187,14 +196,15 @@ function deriveColors(colors: LookColors, kind: LookKind, pairs: readonly Contra
   set('--d-add', withAlpha(palette.get('--d-success-fill')!, alphaOf(kind, '--d-add')));
   set('--d-del', withAlpha(palette.get('--d-danger-fill')!, alphaOf(kind, '--d-del')));
 
-  // Every text token falls back to --d-text, so --d-text meets all their constraints but the switch knob's.
+  // Every text token falls back to --d-text, so --d-text meets all their constraints.
   const textFamily: readonly TokenName[] = ['--d-text', '--d-muted', '--d-faint', '--d-faint-text', ...TONES.map(toneTextToken)];
-  const textPairs = pairs.filter((pair) => pair.rule !== 'switch-knob');
-  const text = set('--d-text', adjustLightness(seedColor(colors.text), textFamily.flatMap((token) => constraintsOf(token, textPairs, palette))));
+  const text = set('--d-text', adjustLightness(seedColor(colors.text), textFamily.flatMap((token) => constraintsOf(token, pairs, palette))));
 
   for (const tone of TONES) set(toneToken(tone), adjustLightness(palette.get(fillToken(tone))!, constraintsOf(toneToken(tone), pairs, palette)));
   set('--d-muted', mixUntil(panel, text, ref.muted, constraintsOf('--d-muted', pairs, palette)));
-  const faint = set('--d-faint', mixUntil(panel, text, ref.faint, constraintsOf('--d-faint', pairs, palette)));
+  // faint is the switch track's color too, so it meets its fill's knob pair as well
+  const faint = set('--d-faint', mixUntil(panel, text, ref.faint, [...constraintsOf('--d-faint', pairs, palette), ...constraintsOf(FAINT_FILL_TOKEN, pairs, palette)]));
+  set(FAINT_FILL_TOKEN, faint);
   for (const tone of SEED_TONES) set(toneTextToken(tone), mixUntil(palette.get(toneToken(tone))!, text, 0, constraintsOf(toneTextToken(tone), pairs, palette)));
   // No seed names the design tone, so its text shade, like its fill, is the built-in one moved in lightness.
   set(toneTextToken('design'), adjustLightness(builtinColor(kind, toneTextToken('design')), constraintsOf(toneTextToken('design'), pairs, palette)));
@@ -285,10 +295,7 @@ const distinct = (constraints: readonly Constraint[]): Constraint[] =>
  * the mark at 3:1 on them with a label at AA, and the text at AA on its tints, each moved in lightness only, its hue kept in range.
  */
 function deriveHues(out: Record<TokenName, string>, kind: LookKind, seeds: ReadonlyMap<TokenName, Rgba>, pairs: readonly ContrastPair[]): void {
-  const palette: Palette = new Map(Object.entries(out).flatMap(([token, value]): Array<[TokenName, Rgba]> => {
-    const c = parseHex(value);
-    return c ? [[token as TokenName, c]] : [];
-  }));
+  const palette = rgbaPalette(out);
   const read: ColorReader = (name, opaque) => {
     const c = palette.get(name);
     return c && (!opaque || c[3] === 1) ? c : undefined;
@@ -343,7 +350,7 @@ export interface LookDerivation {
 
 /**
  * What a following token shows in `palette` while no override sets it: its source's value, opaque for a pane or header, which
- * turns see-through only while it shows a wallpaper (wallpaperTokens).
+ * wallpaperTokens makes see-through only while its panel shows a wallpaper, a header down to its header dim's layer.
  */
 export function followedValue(palette: Readonly<Partial<Record<TokenName, string>>>, token: FollowingToken): string | undefined {
   const source = palette[FOLLOWING_TOKENS[token]];
@@ -354,6 +361,72 @@ export function followedValue(palette: Readonly<Partial<Record<TokenName, string
 function dangerPress(palette: Readonly<Record<TokenName, string>>): string {
   const [fill, titlebar] = [parseHex(palette[fillToken('danger')]!.slice(0, 7))!, parseHex(paneColor(palette, 'titlebar'))!];
   return formatHex(adjustLightness(colorMix(fill, DANGER_PRESS_SHARE, titlebar), [{ against: parseHex(palette[onToken('danger')]!)!, min: AA }]));
+}
+
+// The search step of a project letter's lightness.
+export const AVATAR_L_STEP = 0.005;
+
+const thousandths = (v: number): number => Math.round(v * 1000) / 1000;
+
+/** The AVATAR_GROUNDS grounds of `palette` that resolve to a color. */
+export function avatarGrounds(palette: Readonly<Partial<Record<TokenName, string>>>): Rgba[] {
+  const colors = rgbaPalette(palette);
+  const read: ColorReader = (name, opaque) => {
+    const c = colors.get(name);
+    return c && (!opaque || c[3] === 1) ? c : undefined;
+  };
+  return AVATAR_GROUNDS.flatMap((ground) => {
+    const c = backdropColor(ground, read);
+    return c ? [c] : [];
+  });
+}
+
+const avatarAt = (l: number, kind: LookKind): AvatarLook => ({ l, c: avatarChroma(l, kind) });
+
+export interface AvatarSearch {
+  // the kind's reference lightness by default
+  readonly from?: number;
+  // only steps that way from `from`; both ways, up first at each distance, by default
+  readonly direction?: 1 | -1;
+  readonly ok?: (look: AvatarLook) => boolean;
+}
+
+/**
+ * A project letter's lightness and chroma: the nearest lightness step from `from` at which every hue's letter reads at AA on its
+ * tint over every AVATAR_GROUNDS ground of `palette` and `ok` accepts, at the chroma the gamut allows there; undefined when none does.
+ */
+export function avatarLook(palette: Readonly<Partial<Record<TokenName, string>>>, kind: LookKind, options: AvatarSearch = {}): AvatarLook | undefined {
+  const grounds = avatarGrounds(palette);
+  const from = thousandths(options.from ?? AVATAR_REFERENCE[kind].l);
+  const directions = options.direction === undefined ? [1, -1] : [options.direction];
+  for (let step = 0; step * AVATAR_L_STEP <= 1; step++) {
+    for (const l of step === 0 ? [from] : directions.map((direction) => thousandths(from + direction * step * AVATAR_L_STEP))) {
+      if (l < 0 || l > 1) continue;
+      const look = avatarAt(l, kind);
+      if ((options.ok?.(look) ?? true) && avatarReads(look, kind, grounds, AA)) return look;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The furthest lightness step from `start` in `direction`, at the chroma the gamut allows there, that keeps every AVATAR_GROUNDS
+ * ground of `palette` on which `start` reads at AA at every hue; `start` when the first step loses one. Binary, as the text
+ * searches of D124 are.
+ */
+export function furthestAvatarLook(palette: Readonly<Partial<Record<TokenName, string>>>, kind: LookKind, start: AvatarLook, direction: 1 | -1): AvatarLook {
+  const held = avatarGrounds(palette).filter((ground) => avatarReads(start, kind, [ground], AA));
+  const steps = Math.floor((direction === 1 ? 1 - start.l : start.l) / AVATAR_L_STEP + 1e-9);
+  const at = (step: number): AvatarLook => (step === 0 ? start : avatarAt(thousandths(start.l + direction * step * AVATAR_L_STEP), kind));
+  const keeps = (step: number): boolean => avatarReads(at(step), kind, held, AA);
+  if (keeps(steps)) return at(steps);
+  let [lo, hi] = [0, steps];
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (keeps(mid)) lo = mid;
+    else hi = mid;
+  }
+  return at(lo);
 }
 
 /** deriveLook's palette with the palette before overrides and the seed colors it moved. */
@@ -392,6 +465,10 @@ export function deriveLookDetails(colors: LookColors, kind: LookKind, tokens?: R
     out[SURFACE_ALPHA_TOKEN] = '1';
     out[STRIP_ALPHA_TOKEN] = '1';
     out[DANGER_PRESS_TOKEN] = dangerPress(out);
+    out[FAINT_FILL_TOKEN] = out['--d-faint']!;
+    const avatar = avatarLook(out, kind) ?? avatarAt(AVATAR_REFERENCE[kind].l, kind);
+    out['--d-avatar-l'] = String(avatar.l);
+    out['--d-avatar-c'] = String(avatar.c);
   }
 
   const moved = SEED_TONES.flatMap((tone) => {

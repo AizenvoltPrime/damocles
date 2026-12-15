@@ -1,7 +1,8 @@
+import { AVATAR_HUES, avatarColors, type AvatarLook } from './avatar';
 import { colorMix, over, parseHex, toLinear, TRANSPARENT, type Rgba } from './color';
 import {
-  DANGER_PRESS_TOKEN, fillToken, HUES, hueTextToken, hueToken, onHueToken, onToken, PANE_SOURCES, RUN_TOKENS, SAFETY_HUES, safetyOnToken, safetyToken, STATUS_TOKENS, SYNTAX_TOKENS,
-  THINKING_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type ThemePalette, type TokenName,
+  AVATAR_TOKENS, DANGER_PRESS_TOKEN, FAINT_FILL_TOKEN, fillToken, HUES, hueTextToken, hueToken, isValidTokenValue, onHueToken, onToken, PANE_SOURCES, RUN_TOKENS, SAFETY_HUES, safetyOnToken, safetyToken,
+  STATUS_TOKENS, SYNTAX_TOKENS, THINKING_TOKENS, TONES, toneTextToken, toneToken, type LookKind, type ThemePalette, type TokenName,
 } from './tokens';
 
 export { colorMix, over, TRANSPARENT, type Rgba } from './color';
@@ -55,6 +56,8 @@ export const BACKGROUND_ANSI: Readonly<Record<LookKind, TokenName>> = { dark: '-
 
 export type ContrastRule =
   | 'text' | 'on-fill' | 'tint-text' | 'row-text' | 'hover-text' | 'menu-hint' | 'design-strip' | 'ansi' | 'safety'
+  // a project letter on its tint at every hue (avatarContrast), which no token pair can state
+  | 'avatar'
   // Non-text contrast (WCAG 1.4.11), warnings: a tone's fill below 3:1 on bg or panel, which the editor warns about and an
   // unfixed seed is saved with, a hue below 3:1 on a surface or pane, which derivation meets wherever some lightness does, and
   // the switch knob, which derivation always meets and only an override can fail.
@@ -122,7 +125,7 @@ function surfacePairs(kind: LookKind): ContrastPair[] {
     ...each('menu-hint', ['--d-faint-text'], [opaque('--d-card')]),
     ...each('design-strip', ROW_TEXT, [layered(fillToken('design'), '--d-bg', DESIGN_STRIP_TINT)]),
     // ToggleSwitch's knob on its off track (WCAG 1.4.11 non-text contrast).
-    ...each('switch-knob', ['--d-on-accent'], [opaque('--d-faint')], NON_TEXT),
+    ...each('switch-knob', ['--d-on-accent'], [opaque(FAINT_FILL_TOKEN)], NON_TEXT),
     ...each('ansi', ansi, ['--d-bg', '--d-panel', '--d-card'].map((token) => opaque(token as TokenName))),
     ...SAFETY_HUES.flatMap((hue) => each('safety', [safetyOnToken(hue)], [opaque(safetyToken(hue))])),
     ...TONES.flatMap((tone) => each('fill', [fillToken(tone)], [opaque('--d-bg'), opaque('--d-panel')], NON_TEXT)),
@@ -177,6 +180,87 @@ export function backdropColor(bg: Backdrop, color: ColorReader): Rgba | undefine
   return over(bg.alpha === undefined ? layer : colorMix(layer, bg.alpha, TRANSPARENT), base);
 }
 
+// What a project letter's tint lies over: the rail and the title bar's chip, Quick Open and notification rows, at rest and selected.
+export const AVATAR_GROUNDS: readonly Backdrop[] = [
+  ...(['--d-pane-sidebar', '--d-pane-titlebar', '--d-bg', '--d-card', '--d-hover', '--d-input'] as const).map(opaque),
+  layered('--d-accent-soft', '--d-card'),
+  layered('--d-accent-soft', '--d-input'),
+];
+
+/** A ground under a letter's tint: one opaque color, or every color between two, read as contrastOverRange reads them. */
+export type AvatarGround = Rgba | readonly [Rgba, Rgba];
+
+const ratioOfLuminances = (a: number, b: number): number => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+
+/** luminance(over(tint, ground)) without the arrays, for the sweeps' inner loop. */
+function tintedLuminance(tint: Rgba, ground: Rgba): number {
+  const a = tint[3];
+  const b = 1 - a;
+  return 0.2126 * toLinear(a * tint[0] + b * ground[0]) + 0.7152 * toLinear(a * tint[1] + b * ground[1]) + 0.0722 * toLinear(a * tint[2] + b * ground[2]);
+}
+
+/** The contrast of a letter of luminance `y` on `tint` over `ground`. */
+function onTint(y: number, tint: Rgba, ground: AvatarGround): number {
+  if (ground.length === 4) return ratioOfLuminances(y, tintedLuminance(tint, ground));
+  const [dark, light] = [tintedLuminance(tint, ground[0]), tintedLuminance(tint, ground[1])];
+  return (dark < y) !== (light < y) ? 1 : Math.min(ratioOfLuminances(y, dark), ratioOfLuminances(y, light));
+}
+
+interface ShownHue { readonly y: number; readonly tint: Rgba }
+// Each look's letters and tints by hue, filled as the sweeps read them; a search revisits a look for each set of grounds.
+const SHOWN = new Map<string, Array<ShownHue | undefined>>();
+const MAX_SHOWN = 512;
+
+function shownHues(look: AvatarLook, kind: LookKind): (hue: number) => ShownHue {
+  const key = `${kind} ${look.l} ${look.c}`;
+  let hues = SHOWN.get(key);
+  if (!hues) {
+    if (SHOWN.size >= MAX_SHOWN) SHOWN.clear();
+    SHOWN.set(key, (hues = new Array<ShownHue | undefined>(AVATAR_HUES.length)));
+  }
+  const known = hues;
+  return (hue) => {
+    let shown = known[hue];
+    if (!shown) {
+      const { letter, tint } = avatarColors(look, kind, hue);
+      known[hue] = shown = { y: luminance(letter), tint };
+    }
+    return shown;
+  };
+}
+
+/** Each ground's lowest contrast of a letter on its tint, at every hue, and the hue where it falls. */
+export function avatarContrast(look: AvatarLook, kind: LookKind, grounds: readonly AvatarGround[]): Array<{ readonly ratio: number; readonly hue: number }> {
+  const at = shownHues(look, kind);
+  const worst = grounds.map(() => ({ ratio: Infinity, hue: 0 }));
+  for (const hue of AVATAR_HUES) {
+    const { y, tint } = at(hue);
+    grounds.forEach((ground, i) => {
+      const ratio = onTint(y, tint, ground);
+      if (ratio < worst[i]!.ratio) worst[i] = { ratio, hue };
+    });
+  }
+  return worst;
+}
+
+// The hue that last fell short, tried first: a search's failing candidates then mostly cost one hue.
+let hardHue = 0;
+
+/** Whether every hue's letter reaches `min` on its tint over every one of `grounds`. */
+export function avatarReads(look: AvatarLook, kind: LookKind, grounds: readonly AvatarGround[], min: number): boolean {
+  const at = shownHues(look, kind);
+  for (let i = 0; i < AVATAR_HUES.length; i++) {
+    const hue = AVATAR_HUES[(hardHue + i) % AVATAR_HUES.length]!;
+    const { y, tint } = at(hue);
+    for (const ground of grounds) {
+      if (onTint(y, tint, ground) >= min) continue;
+      hardHue = hue;
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Every contrast rule a palette fails, plus a `format` error per unreadable token; only the non-text rules are warnings. */
 export function checkPalette(palette: ThemePalette, kind: LookKind): ContrastIssue[] {
   const unreadable = new Set<TokenName>();
@@ -209,8 +293,50 @@ export function checkPalette(palette: ThemePalette, kind: LookKind): ContrastIss
     const ratio = contrast(fg, bg);
     return ratio >= pair.min ? [] : [{ rule: pair.rule, severity: WARNING_RULES.has(pair.rule) ? 'warning' : 'error', fg: pair.fg, bg: backdropLabel(pair.bg), ratio, min: pair.min }];
   });
+  const avatar = avatarIssues(palette, kind, color);
   const format = [...unreadable].map((fg): ContrastIssue => ({ rule: 'format', severity: 'error', fg, bg: 'missing, or not the #rrggbb color it must be', ratio: 0, min: 0 }));
-  return [...format, ...issues];
+  return [...format, ...avatar, ...issues];
+}
+
+const paneSource = (bg: Backdrop): TokenName | undefined => ('token' in bg && Object.hasOwn(PANE_SOURCES, bg.token) ? PANE_SOURCES[bg.token as keyof typeof PANE_SOURCES] : undefined);
+// Each ground an avatar issue can name, a pane's surface included, by its label.
+const AVATAR_BACKDROPS: ReadonlyMap<string, readonly TokenName[]> = new Map(AVATAR_GROUNDS.flatMap((bg): Backdrop[] => {
+  const source = paneSource(bg);
+  return source === undefined ? [bg] : [bg, { token: source }];
+}).map((bg) => [backdropLabel(bg), backdropTokens(bg)]));
+
+/**
+ * A format error per unreadable avatar token, else the avatar rule over each ground at its worst hue, its `bg` the ground's label.
+ * A pane showing its surface's color is named as that surface, as checkPalette names a pane's pair, and a ground showing an
+ * earlier ground's color is reported once, on the earlier one.
+ */
+function avatarIssues(palette: ThemePalette, kind: LookKind, color: ColorReader): ContrastIssue[] {
+  const malformed = AVATAR_TOKENS.filter((token) => !isValidTokenValue(token, palette[token] ?? ''));
+  if (malformed.length > 0) return malformed.map((fg): ContrastIssue => ({ rule: 'format', severity: 'error', fg, bg: 'missing, or not the number from 0 to 1 it must be', ratio: 0, min: 0 }));
+  const look = { l: Number(palette['--d-avatar-l']), c: Number(palette['--d-avatar-c']) };
+  const byColor = new Map<string, { readonly bg: Backdrop; readonly ground: Rgba }>();
+  for (const given of AVATAR_GROUNDS) {
+    const ground = backdropColor(given, color);
+    const key = ground?.join(' ');
+    if (!ground || key === undefined || byColor.has(key)) continue;
+    const source = paneSource(given);
+    const shown = source !== undefined && 'token' in given && palette[given.token] === palette[source]?.slice(0, 7);
+    byColor.set(key, { bg: shown ? { token: source } : given, ground });
+  }
+  const grounds = [...byColor.values()];
+  return avatarContrast(look, kind, grounds.map(({ ground }) => ground)).flatMap(({ ratio }, i): ContrastIssue[] =>
+    ratio >= AA ? [] : [{ rule: 'avatar', severity: 'error', fg: '--d-avatar-l', bg: backdropLabel(grounds[i]!.bg), ratio, min: AA }]);
+}
+
+const PAIR_BACKDROPS = new Map<LookKind, ReadonlyMap<string, readonly TokenName[]>>();
+const issueKey = (rule: ContrastRule | 'format', fg: TokenName, bg: string): string => `${rule}\n${fg}\n${bg}`;
+
+/** The tokens behind the text of a failing pair or project letter, which an override of any of them can cause; none for a format error. */
+export function issueBackdrop(issue: ContrastIssue, kind: LookKind): readonly TokenName[] {
+  if (issue.rule === 'avatar') return AVATAR_BACKDROPS.get(issue.bg) ?? [];
+  let pairs = PAIR_BACKDROPS.get(kind);
+  if (!pairs) PAIR_BACKDROPS.set(kind, (pairs = new Map(contrastPairs(kind).map((pair) => [issueKey(pair.rule, pair.fg, backdropLabel(pair.bg)), backdropTokens(pair.bg)]))));
+  return pairs.get(issueKey(issue.rule, issue.fg, issue.bg)) ?? [];
 }
 
 /** Whether `palette` fails a text rule, which makes trusted UI take the built-in palette instead (trustedPalette). */

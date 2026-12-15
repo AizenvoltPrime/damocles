@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { shallowRef } from 'vue';
+import { shallowRef, type ShallowRef } from 'vue';
 import type { IBufferRange, ILink, ILinkHandler, ILinkProvider } from '@xterm/xterm';
 import type { ShellHost, ShellPlatform } from '../../preload/shell-channels';
 import { OFFLINE_GRACE_MS } from '@shared/host-connection';
@@ -198,8 +198,9 @@ interface MountOptions {
   placement?: TerminalInfo['placement'];
 }
 
-async function mountView(options: MountOptions = {}): Promise<{ api: FakeShellApi; xterm: FakeXterm | undefined; sinks: TerminalSink[]; requestFocus: ReturnType<typeof vi.fn> }> {
+async function mountView(options: MountOptions = {}): Promise<{ api: FakeShellApi; xterm: FakeXterm | undefined; sinks: TerminalSink[]; requestFocus: ReturnType<typeof vi.fn>; editorHosts: ShallowRef<ReadonlyMap<string, HTMLElement>> }> {
   const api = fakeShellApi();
+  const editorHosts = shallowRef<ReadonlyMap<string, HTMLElement>>(new Map());
   const sinks: TerminalSink[] = [];
   const requestFocus = vi.fn();
   const store = {
@@ -207,6 +208,7 @@ async function mountView(options: MountOptions = {}): Promise<{ api: FakeShellAp
     focusRequest: shallowRef(null),
     pasteRequest: shallowRef(null),
     actionRequest: shallowRef(null),
+    editorHosts,
     requestFocus,
     screenWaits: options.screenWaits ?? (() => false),
     attach: (_id: string, sink: TerminalSink) => {
@@ -230,7 +232,7 @@ async function mountView(options: MountOptions = {}): Promise<{ api: FakeShellAp
     attachTo: document.body,
   });
   await flushPromises();
-  return { api, xterm: xterms.at(-1), sinks, requestFocus };
+  return { api, xterm: xterms.at(-1), sinks, requestFocus, editorHosts };
 }
 
 const key = (code: string, init: KeyboardEventInit = {}): KeyboardEvent => new KeyboardEvent('keydown', { code, key: code, ...init });
@@ -680,22 +682,20 @@ describe('the Find widget', () => {
 
 describe('the pane a terminal paints', () => {
   // docs/invariants.md "Design tokens": a terminal takes the pane token of the panel it sits in, see-through under a wallpaper.
-  const root = document.documentElement;
-  afterEach(() => {
-    root.style.removeProperty('--d-pane-terminal');
-    root.style.removeProperty('--d-pane-editor');
-  });
   const background = (xterm: FakeXterm | undefined): unknown => (xterm!.options.theme as { background: string }).background;
 
   it('takes the terminal panel\'s token in the panel and the editor\'s in the editor area, and repaints when it moves', async () => {
-    root.style.setProperty('--d-pane-terminal', '#10101000');
-    root.style.setProperty('--d-pane-editor', '#202020');
-    const { xterm } = await mountView();
+    // happy-dom computes no inherited custom property, so the view's element is given the tokens it would inherit
+    const tokens: Record<string, string> = { '--d-pane-terminal': '#10101000', '--d-pane-editor': '#202020' };
+    const computed = vi.spyOn(globalThis, 'getComputedStyle').mockImplementation(() => ({ getPropertyValue: (name: string) => tokens[name] ?? '' }) as CSSStyleDeclaration);
+    onTestFinished(() => computed.mockRestore());
+    const { xterm, editorHosts } = await mountView();
     const view = wrapper!.get('.terminal-view');
     expect(view.classes()).toContain('bg-(--d-pane-terminal)');
     expect(view.classes()).not.toContain('terminal-view-editor');
     expect(background(xterm)).toBe('#10101000');
     expect(xterm!.options.allowTransparency).toBe(true);
+    editorHosts.value = new Map([[info.id, document.createElement('div')]]);
     await wrapper!.setProps({ terminal: { ...(wrapper!.props() as { terminal: TerminalInfo }).terminal, placement: 'editor' } });
     await flushPromises();
     expect(view.classes()).toEqual(expect.arrayContaining(['terminal-view-editor', 'bg-(--d-pane-editor)']));

@@ -5,7 +5,7 @@ import { Check, Minus } from 'lucide-vue-next';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { CSS_REGION_LIMIT_BYTES, CSS_TOTAL_LIMIT_BYTES, sanitizeThemeCss, themeCssFamilies, type CssDroppedPart } from '@shared/themes/css-sanitizer';
+import { checkThemeCss, CSS_MAX_HELD_BACKGROUNDS, CSS_MAX_LITERAL_COLORS, CSS_REGION_LIMIT_BYTES, CSS_TOTAL_LIMIT_BYTES, themeCssFamilies, type CssDroppedPart } from '@shared/themes/css-sanitizer';
 import { cssDropReasonArgs } from '@shared/themes/css-types';
 import { CSS_REGIONS, type CssRegion, type ThemeFile } from '@shared/themes/schema';
 
@@ -28,12 +28,19 @@ const encoder = new TextEncoder();
 const bytesOf = (text: string | undefined): number => (text ? encoder.encode(text).length : 0);
 const sourceOf = (id: CssRegion): string => props.draft.css?.[id] ?? '';
 
-const live = computed(() => sanitizeThemeCss(props.draft.css ?? {}, { families: themeCssFamilies(props.draft) }));
+const live = computed(() => checkThemeCss(props.draft.css ?? {}, { families: themeCssFamilies(props.draft) }));
 const dropped = computed<readonly CssDroppedPart[]>(() => props.savedDropped ?? live.value.dropped);
 // the sanitizer lists its first parts only; the rest are counted over all regions
 const more = computed(() => (props.savedDropped !== undefined ? props.savedDroppedMore ?? 0 : live.value.droppedMore));
 const droppedIn = (id: CssRegion): CssDroppedPart[] => dropped.value.filter((part) => part.region === id);
 const shown = computed(() => droppedIn(region.value));
+// past the limit no literal text color adapts over a wallpaper (D124)
+const literalColorsOver = computed(() => live.value.literalColors > CSS_MAX_LITERAL_COLORS);
+// a region whose backgrounds cannot be held adapts none of its literal text colors (D124)
+const unadapted = computed(() => live.value.unadaptedRegions.map(({ region: id, reason }) => ({
+  id,
+  text: t(`themeEditor.css.unadapted.${reason}`, { region: t(`themeEditor.css.regions.${id}`), max: CSS_MAX_HELD_BACKGROUNDS }),
+})));
 
 const regionBytes = computed(() => bytesOf(sourceOf(region.value)));
 const totalBytes = computed(() => CSS_REGIONS.reduce((sum, id) => sum + bytesOf(sourceOf(id)), 0));
@@ -69,6 +76,23 @@ function setSource(id: CssRegion, value: string): void {
     <p class="text-11.5 text-(--d-muted)">
       {{ t('themeEditor.css.note') }}
     </p>
+    <!-- mounted empty so the warning that fills it is announced; the negative margin takes back the gap while it is empty -->
+    <div
+      role="status"
+      class="flex flex-col gap-1 text-11.5 text-(--d-warning-text) empty:-mt-3"
+      data-testid="theme-editor-css-literal-colors"
+    >
+      <p v-if="literalColorsOver">
+        {{ t('themeEditor.css.literalColorsOver', { n: live.literalColors, max: CSS_MAX_LITERAL_COLORS }) }}
+      </p>
+      <p
+        v-for="item in unadapted"
+        :key="item.id"
+        :data-testid="`theme-editor-css-unadapted-${item.id}`"
+      >
+        {{ item.text }}
+      </p>
+    </div>
     <Tabs
       v-model="region"
       class="flex flex-col gap-2"

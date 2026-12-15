@@ -7,17 +7,19 @@ import generate from 'css-tree/generator';
 import { tokenize, tokenTypes } from 'css-tree/tokenizer';
 import type { Atrule, AttributeSelector, CssNode, Declaration, FunctionNode, MediaQuery, PseudoClassSelector, Rule, Selector } from 'css-tree';
 import { isStillDataImage } from './data-image';
+import { formatHex, parseHex, type Rgba } from './color';
 import { bundledFamily } from './fonts';
 import { CSS_REGIONS, type CssRegion, type ThemeFile } from './schema';
 import { CSS_NAMED_COLORS } from './schemes/css-colors';
-import { isColorToken, TRANSLUCENT_TOKENS } from './tokens';
+import { isColorToken, TRANSLUCENT_TOKENS, type TokenName } from './tokens';
 import {
-  CSS_DROPPED_TEXT_CHARS, CSS_MAX_DATA_URL_CHARS, CSS_MAX_RULES, CSS_MAX_SELECTOR_CHARS, CSS_MIN_TEXT_ALPHA, CSS_REGION_LIMIT_BYTES, CSS_TOTAL_LIMIT_BYTES,
-  type CssDropReason, type CssDroppedPart,
+  CSS_DROPPED_TEXT_CHARS, CSS_MAX_DATA_URL_CHARS, CSS_MAX_HELD_BACKGROUNDS, CSS_MAX_LITERAL_COLORS, CSS_MAX_RULES, CSS_MAX_SELECTOR_CHARS, CSS_MIN_TEXT_ALPHA, CSS_REGION_LIMIT_BYTES,
+  CSS_TOTAL_LIMIT_BYTES, type CssBackground, type CssDropReason, type CssDroppedPart, type CssUnadaptedReason, type CssUnadaptedRegion,
 } from './css-types';
 
 export {
-  CSS_DROP_REASONS, CSS_MAX_DATA_URL_CHARS, CSS_MAX_RULES, CSS_MAX_SELECTOR_CHARS, CSS_REGION_LIMIT_BYTES, CSS_TOTAL_LIMIT_BYTES, type CssDropReason, type CssDroppedPart,
+  CSS_DROP_REASONS, CSS_MAX_DATA_URL_CHARS, CSS_MAX_HELD_BACKGROUNDS, CSS_MAX_LITERAL_COLORS, CSS_MAX_RULES, CSS_MAX_SELECTOR_CHARS, CSS_REGION_LIMIT_BYTES, CSS_TOTAL_LIMIT_BYTES,
+  type CssBackground, type CssDropReason, type CssDroppedPart, type CssUnadaptedReason, type CssUnadaptedRegion,
 } from './css-types';
 
 export interface SanitizedThemeCss {
@@ -57,8 +59,36 @@ export function themeCssFamilies(theme: Pick<ThemeFile, 'style'>): string[] {
  * drops nothing and yields the same `scoped`; a region where that would not hold is dropped whole. The limits count `kept`.
  */
 export function sanitizeThemeCss(css: Partial<Record<CssRegion, string | null>>, options: { readonly families: readonly string[] }): SanitizedThemeCss {
+  const checked = checkThemeCss(css, options);
+  return { kept: checked.kept, scoped: scopeThemeCss(checked), dropped: checked.dropped, droppedMore: checked.droppedMore };
+}
+
+/** sanitizeThemeCss without `scoped`: what scopeThemeCss writes a page's CSS from, as often as it is asked, without parsing again. */
+export interface CheckedThemeCss extends Omit<SanitizedThemeCss, 'scoped'> {
+  // the literal colors a recolor may replace, each counted once per region it is in; past CSS_MAX_LITERAL_COLORS none is replaced
+  readonly literalColors: number;
+  // in region order, each region with a literal color a recolor would replace but for its backgrounds, so none of its colors is replaced
+  readonly unadaptedRegions: readonly CssUnadaptedRegion[];
+}
+
+/** A literal text color of `region` as a page paints it; `backgrounds` are every color the region's rules paint as a background. */
+export type CssRecolor = (region: CssRegion, color: Rgba, backgrounds: readonly CssBackground[]) => Rgba;
+
+// What each region of a CheckedThemeCss paints, in region order, and its literal color count, which the limit reads from here
+// alone; only scopeThemeCss reads it.
+const PAINTED = new WeakMap<CheckedThemeCss, { readonly regions: ReadonlyMap<CssRegion, PaintedRegion>; readonly literalColors: number }>();
+
+// A region's blocks and the colors its backgrounds paint, frozen; undefined when one of them cannot be told or there are more than
+// CSS_MAX_HELD_BACKGROUNDS, and then none of its colors is replaced.
+interface PaintedRegion { readonly blocks: readonly PaintedBlock[]; readonly backgrounds: readonly CssBackground[] | undefined }
+
+// One @scope block of a region: its root, the checked rules it paints, and the allowlist they were checked against.
+interface PaintedBlock { readonly root: string; readonly nodes: readonly PaintedNode[]; readonly properties: ReadonlyMap<string, ValueCheck> }
+
+/** The checking half of sanitizeThemeCss, with every check and limit it makes. */
+export function checkThemeCss(css: Partial<Record<CssRegion, string | null>>, options: { readonly families: readonly string[] }): CheckedThemeCss {
   const kept: Partial<Record<CssRegion, string>> = {};
-  const scoped: Partial<Record<CssRegion, string>> = {};
+  const blocks = new Map<CssRegion, readonly PaintedBlock[]>();
   const dropped: CssDroppedPart[] = [];
   let droppedMore = 0;
   const families = new Set(options.families.map(asciiLower));
@@ -67,7 +97,8 @@ export function sanitizeThemeCss(css: Partial<Record<CssRegion, string | null>>,
   for (const region of CSS_REGIONS) {
     const source = css[region];
     if (typeof source !== 'string' || source.trim() === '') continue;
-    const result = sanitizeRegion(source, { families, properties: allowlistOf(region) }, rules, CSS_TOTAL_LIMIT_BYTES - total);
+    const properties = allowlistOf(region);
+    const result = sanitizeRegion(source, { families, properties }, rules, CSS_TOTAL_LIMIT_BYTES - total);
     for (const part of result.drops) {
       if (dropped.length < CSS_MAX_DROPPED) dropped.push({ region, ...part });
       else droppedMore += 1;
@@ -79,22 +110,125 @@ export function sanitizeThemeCss(css: Partial<Record<CssRegion, string | null>>,
     if (result.css === '') continue;
     const root = `[data-theme-scope~="${region}"]`;
     if (!PAINT_ROOT_REGIONS.has(region)) {
-      scoped[region] = `@layer damocles-user { ${scopeBlock(root, result.css)} }`;
+      blocks.set(region, [{ root, nodes: result.nodes, properties }]);
       continue;
     }
     // what a paint-only root paints is checked as a region of its own from the kept text, so it reads back as checked too
     const paint = sanitizeRegion(result.kept, { families, properties: PAINT_ALLOWLIST }, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
-    const paintBlock = paint.kept !== undefined && paint.css !== '' ? ` ${scopeBlock(`${root}${PAINT_ROOT}`, paint.css)}` : '';
-    scoped[region] = `@layer damocles-user { ${scopeBlock(`${root}:not(${PAINT_ROOT})`, result.css)}${paintBlock} }`;
+    blocks.set(region, [
+      { root: `${root}:not(${PAINT_ROOT})`, nodes: result.nodes, properties },
+      ...(paint.kept !== undefined && paint.css !== '' ? [{ root: `${root}${PAINT_ROOT}`, nodes: paint.nodes, properties: PAINT_ALLOWLIST }] : []),
+    ]);
   }
-  return { kept, scoped, dropped, droppedMore };
+  const painted = new Map<CssRegion, PaintedRegion>();
+  const literals = new Set<string>();
+  const unadaptedRegions: CssUnadaptedRegion[] = [];
+  for (const [region, regionBlocks] of blocks) {
+    const backgrounds = backgroundsOf(regionBlocks);
+    const held = typeof backgrounds === 'string' ? undefined : backgrounds;
+    painted.set(region, { blocks: regionBlocks, backgrounds: held });
+    const regionLiterals = new Set<string>();
+    for (const { nodes } of regionBlocks) addLiterals(region, nodes, regionLiterals);
+    if (typeof backgrounds === 'string') {
+      if (regionLiterals.size > 0) unadaptedRegions.push({ region, reason: backgrounds });
+    } else for (const literal of regionLiterals) literals.add(literal);
+  }
+  const checked: CheckedThemeCss = { kept, dropped, droppedMore, literalColors: literals.size, unadaptedRegions };
+  PAINTED.set(checked, { regions: painted, literalColors: literals.size });
+  return checked;
+}
+
+/**
+ * Each region's checked rules in the user layer and its scope: what a page paints. `recolor` may replace a literal `color` of a
+ * rule painting no background, in a region with at most CSS_MAX_HELD_BACKGROUNDS known background colors, once per region and
+ * hex, written only as a hex the color rule keeps; a region with one it refuses is left out whole.
+ */
+export function scopeThemeCss(checked: CheckedThemeCss, recolor?: CssRecolor): Partial<Record<CssRegion, string>> {
+  const painted = PAINTED.get(checked);
+  if (painted === undefined) throw new Error('scopeThemeCss takes only what checkThemeCss returned');
+  const scoped: Partial<Record<CssRegion, string>> = {};
+  for (const [region, { blocks, backgrounds }] of painted.regions) {
+    const recoloring = recolor === undefined || backgrounds === undefined || painted.literalColors > CSS_MAX_LITERAL_COLORS ? undefined
+      : (color: Rgba): Rgba => recolor(region, color, backgrounds);
+    const recolored = new Map<string, string>();
+    const css: string[] = [];
+    for (const { root, nodes, properties } of blocks) {
+      const replaced = new Map<string, string | undefined>();
+      const text = write(nodes, ({ text: declared, important, literal }) => {
+        if (literal === undefined || recoloring === undefined) return declared;
+        let hex = recolored.get(literal.hex);
+        if (hex === undefined) recolored.set(literal.hex, (hex = formatHex(recoloring(literal.color))));
+        if (hex === literal.hex) return declared;
+        const key = important ? `${hex}!` : hex;
+        if (!replaced.has(key)) replaced.set(key, checkedColor(hex, important, properties));
+        return replaced.get(key);
+      });
+      if (text === undefined) break;
+      css.push(scopeBlock(root, text));
+    }
+    if (css.length === blocks.length) scoped[region] = `@layer damocles-user { ${css.join(' ')} }`;
+  }
+  return scoped;
 }
 
 const scopeBlock = (root: string, css: string): string => `@scope (${root}) to (${SCOPE_LIMIT}) { ${css} }`;
 
+/** Every color the blocks' rules paint as a background, each once; else why they cannot be held, an unknown color first. */
+function backgroundsOf(blocks: readonly PaintedBlock[]): readonly CssBackground[] | CssUnadaptedReason {
+  const found = new Map<string, CssBackground>();
+  const known = (nodes: readonly PaintedNode[]): boolean => nodes.every((node) => {
+    if ('at' in node) return known(node.children);
+    return node.declarations.every(({ background }) => {
+      if (background === undefined) return true;
+      for (const color of background.colors ?? []) found.set('token' in color ? color.token : color.color.join(' '), color);
+      return background.colors !== undefined;
+    });
+  });
+  if (!blocks.every(({ nodes }) => known(nodes))) return 'backgroundUnknown';
+  return found.size <= CSS_MAX_HELD_BACKGROUNDS ? Object.freeze([...found.values()]) : 'tooManyBackgrounds';
+}
+
+function addLiterals(region: CssRegion, nodes: readonly PaintedNode[], into: Set<string>): void {
+  for (const node of nodes) {
+    if ('at' in node) addLiterals(region, node.children, into);
+    else for (const { literal } of node.declarations) if (literal !== undefined) into.add(`${region} ${literal.hex}`);
+  }
+}
+
+/** The text of checked rules, each declaration as `text` writes it; undefined once it gives undefined for one. */
+function write(nodes: readonly PaintedNode[], text: (declaration: PaintedDeclaration) => string | undefined): string | undefined {
+  let out = '';
+  for (const node of nodes) {
+    if ('at' in node) {
+      const inner = write(node.children, text);
+      if (inner === undefined) return undefined;
+      out += `${node.at}{${inner}}`;
+      continue;
+    }
+    const declarations: string[] = [];
+    for (const declaration of node.declarations) {
+      const written = text(declaration);
+      if (written === undefined) return undefined;
+      declarations.push(written);
+    }
+    out += `${node.selectors}{${declarations.join(';')}}`;
+  }
+  return out;
+}
+
+/** `color:<hex>` when the region's color rule keeps `hex` as a hash and writes it back as given; else undefined. */
+function checkedColor(hex: string, important: boolean, properties: ReadonlyMap<string, ValueCheck>): string | undefined {
+  const check = properties.get('color');
+  const node: CssNode = { type: 'Hash', value: hex.slice(1) };
+  if (check === undefined || check([node], new Set()) !== undefined || generate(node) !== hex) return undefined;
+  return `color:${hex}${important ? '!important' : ''}`;
+}
+
 interface Drop { readonly reason: CssDropReason; readonly text: string; readonly line?: number }
 interface Edit { readonly start: number; readonly end: number; readonly text: string }
-type RegionResult = { readonly drops: readonly Drop[]; readonly kept?: undefined } | { readonly drops: readonly Drop[]; readonly kept: string; readonly css: string; readonly rules: number };
+type RegionResult =
+  | { readonly drops: readonly Drop[]; readonly kept?: undefined }
+  | { readonly drops: readonly Drop[]; readonly kept: string; readonly css: string; readonly nodes: readonly PaintedNode[]; readonly rules: number };
 
 function sanitizeRegion(source: string, allowed: Allowed, rules: number, room: number): RegionResult {
   const whole = (reason: CssDropReason): RegionResult => ({ drops: [{ reason, text: excerpt(source) }] });
@@ -112,8 +246,9 @@ function sanitizeRegion(source: string, allowed: Allowed, rules: number, room: n
     // The painted text must read back as the checked nodes and can never close its style element.
     const painted = analyze(second.plain, allowed, Number.POSITIVE_INFINITY);
     const same = painted.drops.length === 0 && painted.edits.length === 0 && painted.plain === second.plain && painted.signature === second.signature;
-    if (!same || painted.scoped.includes('</')) return whole('parseError');
-    return { drops: first.drops, kept: cleaned, css: painted.scoped, rules: second.rules };
+    const css = write(painted.nodes, (declaration) => declaration.text)!;
+    if (!same || css.includes('</')) return whole('parseError');
+    return { drops: first.drops, kept: cleaned, css, nodes: painted.nodes, rules: second.rules };
   } catch {
     return whole('parseError');
   }
@@ -140,10 +275,23 @@ function tooDeep(source: string): boolean {
   return deep;
 }
 
-// What a kept part paints: its text, the same with every selector made a descendant of the scope root, and the nodes it was
+// What a kept part paints: its text, its rules with every selector made a descendant of the scope root, and the nodes it was
 // checked as, which the painted text must read back as.
-interface Painted { readonly plain: string; readonly scoped: string; readonly signature: unknown }
-interface Analysis { readonly drops: Drop[]; readonly edits: Edit[]; readonly plain: string; readonly scoped: string; readonly signature: string; readonly rules: number }
+interface Painted { readonly plain: string; readonly nodes: readonly PaintedNode[]; readonly signature: unknown }
+interface Analysis { readonly drops: Drop[]; readonly edits: Edit[]; readonly plain: string; readonly nodes: readonly PaintedNode[]; readonly signature: string; readonly rules: number }
+
+// A checked style rule or at-rule as a page gets it, every name already written from its decoded value.
+type PaintedNode =
+  | { readonly selectors: string; readonly declarations: readonly PaintedDeclaration[] }
+  | { readonly at: string; readonly children: readonly PaintedNode[] };
+// `literal` is the literal text color a recolor may replace, with its hex: set only in a rule that paints no background of its own.
+// `background` is what a background or box-shadow declaration paints under its element's content.
+interface PaintedDeclaration {
+  readonly text: string;
+  readonly important: boolean;
+  readonly literal?: { readonly color: Rgba; readonly hex: string };
+  readonly background?: BackgroundPaint;
+}
 
 // The theme's font families and the region's property allowlist.
 interface Allowed { readonly families: ReadonlySet<string>; readonly properties: ReadonlyMap<string, ValueCheck> }
@@ -152,8 +300,8 @@ function analyze(source: string, allowed: Allowed, budget: number): Analysis {
   // css-tree does not throw on bad input: it keeps what it could not read as Raw nodes, which are dropped
   const ast = parse(source, { positions: true, parseCustomProperty: false });
   const ctx: Ctx = { source, ...allowed, rulesLeft: budget, rules: 0, drops: [], edits: [] };
-  const out = ast.type === 'StyleSheet' ? block(ctx, ast.children.toArray(), undefined) : { plain: '', scoped: '', signature: [] };
-  return { drops: ctx.drops, edits: ctx.edits, plain: out.plain, scoped: out.scoped, signature: JSON.stringify(out.signature), rules: ctx.rules };
+  const out = ast.type === 'StyleSheet' ? block(ctx, ast.children.toArray(), undefined) : { plain: '', nodes: [], signature: [] };
+  return { drops: ctx.drops, edits: ctx.edits, plain: out.plain, nodes: out.nodes, signature: JSON.stringify(out.signature), rules: ctx.rules };
 }
 
 interface Ctx extends Allowed {
@@ -182,7 +330,7 @@ function cut(ctx: Ctx, node: CssNode, to: number): void {
 /** What a list of top-level or at-rule block children paints; `end` is the block's closing brace. */
 function block(ctx: Ctx, children: CssNode[], end: number | undefined): Painted {
   let plain = '';
-  let scoped = '';
+  const nodes: PaintedNode[] = [];
   const signature: unknown[] = [];
   children.forEach((child, i) => {
     const next = children[i + 1];
@@ -206,10 +354,10 @@ function block(ctx: Ctx, children: CssNode[], end: number | undefined): Painted 
       return;
     }
     plain += out.plain;
-    scoped += out.scoped;
+    nodes.push(...out.nodes);
     signature.push(out.signature);
   });
-  return { plain, scoped, signature };
+  return { plain, nodes, signature };
 }
 
 const blockEnd = (ctx: Ctx, node: CssNode): number => {
@@ -255,21 +403,30 @@ function rule(ctx: Ctx, node: Rule): Painted | undefined {
     return [{ child, to: next ? span(next).start : blockEnd(ctx, node.block), checked: child.type === 'Declaration' ? declaration(ctx, child) : undefined }];
   });
   const hiding = focus ? focusHiders(parts.flatMap(({ checked }) => (checked !== undefined && 'kept' in checked ? [checked] : []))) : new Set<Checked>();
-  const declarations: Canonical[] = [];
+  const declarations: KeptDeclaration[] = [];
   for (const { child, to, checked } of parts) {
     if (checked !== undefined && 'kept' in checked && !hiding.has(checked)) {
-      declarations.push(checked.kept);
+      declarations.push(checked);
       continue;
     }
     if (checked === undefined) drop(ctx, child, child.type === 'Raw' && !child.value.includes('{') ? 'parseError' : 'nestedRule');
     else drop(ctx, child, 'kept' in checked ? 'hidesFocus' : checked.reason);
     cut(ctx, child, to);
   }
-  const body = `{${declarations.map((item) => item.text).join(';')}}`;
+  // a rule that paints its own background pairs its color with it, which is the author's to keep
+  const ownBackground = declarations.some(({ background }) => background?.paints === true);
   return {
-    plain: `${keptItems.map((item) => item.text).join(',')}${body}`,
-    scoped: `${keptItems.map((item) => `${SCOPE_DESCENDANT}${item.text}`).join(',')}${body}`,
-    signature: ['rule', keptItems.map((item) => item.signature), declarations.map((item) => item.signature)],
+    plain: `${keptItems.map((item) => item.text).join(',')}{${declarations.map((item) => item.kept.text).join(';')}}`,
+    nodes: [{
+      selectors: keptItems.map((item) => `${SCOPE_DESCENDANT}${item.text}`).join(','),
+      declarations: declarations.map(({ kept, important, literal, background }) => ({
+        text: kept.text,
+        important,
+        ...(literal === undefined || ownBackground ? {} : { literal: { color: literal, hex: formatHex(literal) } }),
+        ...(background === undefined ? {} : { background }),
+      })),
+    }],
+    signature: ['rule', keptItems.map((item) => item.signature), declarations.map((item) => item.kept.signature)],
   };
 }
 
@@ -290,7 +447,7 @@ function atrule(ctx: Ctx, node: Atrule): Painted | undefined {
   const inner = block(ctx, node.block.children.toArray(), blockEnd(ctx, node.block));
   return {
     plain: `@${name} ${written.text}{${inner.plain}}`,
-    scoped: `@${name} ${written.text}{${inner.scoped}}`,
+    nodes: [{ at: `@${name} ${written.text}`, children: inner.nodes }],
     signature: ['at', name, written.signature, inner.signature],
   };
 }
@@ -526,7 +683,16 @@ function showsFocus(selector: Selector): boolean {
   });
 }
 
-type Checked = { readonly reason: CssDropReason } | { readonly kept: Canonical; readonly important: boolean; readonly focus: FocusEffects | undefined };
+interface KeptDeclaration {
+  readonly property: string;
+  readonly kept: Canonical;
+  readonly important: boolean;
+  readonly focus: FocusEffects | undefined;
+  // a `color` value's literal color (literalColor)
+  readonly literal: Rgba | undefined;
+  readonly background: BackgroundPaint | undefined;
+}
+type Checked = { readonly reason: CssDropReason } | KeptDeclaration;
 
 function declaration(ctx: Ctx, node: Declaration): Checked {
   const property = asciiLower(decodeCssEscapes(node.property));
@@ -541,11 +707,133 @@ function declaration(ctx: Ctx, node: Declaration): Checked {
   else reason = check(nodes, ctx.families);
   // read before canonical() rewrites the names
   const focus = reason === undefined ? focusEffects(property, nodes) : undefined;
+  const literal = reason === undefined && property === 'color' ? literalColor(nodes) : undefined;
+  const background = reason === undefined ? backgroundOf(property, nodes) : undefined;
   const written = reason === undefined ? canonical(node.value) : undefined;
   if (written === undefined) return { reason: reason ?? 'parseError' };
   // !important is kept: a theme rule needs it against inline styles, and it still loses to an earlier layer's `!important`, the protected layer's first
   const kept = { text: `${property}:${written.text}${important ? '!important' : ''}`, signature: ['declaration', property, important, written.signature] };
-  return { kept, important, focus };
+  return { property, kept, important, focus, literal, background };
+}
+
+// The properties besides box-shadow (insetShadowPaint) that paint a color text may sit on.
+const BACKGROUND_PROPERTIES: ReadonlySet<string> = new Set(['background', 'background-color', 'background-image']);
+// The background shorthand's and the gradients' own keywords, which name no color.
+const NO_COLOR_KEYWORDS: ReadonlySet<string> = new Set([
+  'none', 'repeat', 'repeat-x', 'repeat-y', 'no-repeat', 'space', 'round', 'scroll', 'fixed', 'local', 'border-box', 'padding-box', 'content-box', 'text',
+  'left', 'right', 'top', 'bottom', 'center', 'auto', 'cover', 'contain', 'to', 'at', 'circle', 'ellipse', 'closest-side', 'closest-corner', 'farthest-side',
+  'farthest-corner', 'from', 'in', 'srgb', 'srgb-linear', 'display-p3', 'a98-rgb', 'prophoto-rgb', 'rec2020', 'lab', 'oklab', 'xyz', 'xyz-d50', 'xyz-d65',
+  'hsl', 'hwb', 'lch', 'oklch', 'shorter', 'longer', 'increasing', 'decreasing', 'hue',
+]);
+
+// What a background or box-shadow declaration paints: whether it paints at all (a color with alpha, a gradient, an image or an
+// inset shadow), and the colors text may sit on, each gradient stop and inset shadow included; `colors` is undefined when one
+// cannot be told, so nothing is assumed of it.
+interface BackgroundPaint { readonly paints: boolean; readonly colors: readonly CssBackground[] | undefined }
+const PAINTS_NOTHING: BackgroundPaint = { paints: false, colors: [] };
+const UNKNOWN_PAINT: BackgroundPaint = { paints: true, colors: undefined };
+// a blend mode paints a color no background declares, so its region's colors cannot be told
+const BLENDED: BackgroundPaint = { paints: false, colors: undefined };
+const NO_BLEND: ReadonlySet<string> = new Set(['normal', 'initial', 'unset']);
+
+function backgroundOf(property: string, nodes: readonly CssNode[]): BackgroundPaint | undefined {
+  if (BACKGROUND_PROPERTIES.has(property)) return wide(nodes) ? widePaint(nodes) : backgroundPaint(nodes);
+  if (property === 'box-shadow') return wide(nodes) ? widePaint(nodes) : insetShadowPaint(nodes);
+  if (property !== 'background-blend-mode') return undefined;
+  return nodes.every((node) => isOperator(node, ',') || NO_BLEND.has(ident(node) ?? '')) ? PAINTS_NOTHING : BLENDED;
+}
+
+const widePaint = (nodes: readonly CssNode[]): BackgroundPaint => (ident(nodes[0]) === 'initial' ? PAINTS_NOTHING : UNKNOWN_PAINT);
+
+// An inset shadow paints inside the padding box, over the background and under the content (CSS Backgrounds 3), so text may sit
+// on it; an outer one paints outside the border box. A layer with no color paints currentcolor, which cannot be told.
+function insetShadowPaint(nodes: readonly CssNode[]): BackgroundPaint {
+  const colors: CssBackground[] = [];
+  for (const layer of splitCommas(nodes)) {
+    const shape = shadowShape(layer);
+    if (!shape.inset) continue;
+    if (!shape.shaped) return UNKNOWN_PAINT;
+    if (!shape.reaches) continue;
+    const color = shape.colors.length === 0 ? 'unknown' : backgroundColor(shape.colors[0]!);
+    if (color === 'unknown') return UNKNOWN_PAINT;
+    if (color !== 'nothing') colors.push(color);
+  }
+  return { paints: colors.length > 0, colors };
+}
+
+function backgroundPaint(nodes: readonly CssNode[]): BackgroundPaint {
+  const colors: CssBackground[] = [];
+  let paints = false;
+  for (const node of nodes) {
+    // a data: image's colors cannot be told
+    if (node.type === 'Url') return UNKNOWN_PAINT;
+    const gradient = node.type === 'Function' && GRADIENTS.has(fnName(node));
+    for (const part of gradient ? node.children.toArray() : [node]) {
+      const color = backgroundColor(part);
+      if (color === 'unknown') return UNKNOWN_PAINT;
+      if (color !== 'nothing') colors.push(color);
+    }
+    paints ||= gradient || colors.length > 0;
+  }
+  return { paints, colors };
+}
+
+/** The color a part of a background value paints, frozen; `nothing` for a part that paints none, `unknown` where it cannot be told. */
+function backgroundColor(node: CssNode): CssBackground | 'nothing' | 'unknown' {
+  switch (node.type) {
+    case 'WhiteSpace':
+    case 'Number':
+    case 'Dimension':
+    case 'Percentage':
+    case 'Operator':
+      return 'nothing';
+    case 'Identifier':
+      if (NO_COLOR_KEYWORDS.has(ident(node)!)) return 'nothing';
+      break;
+    case 'Function': {
+      const [name] = node.children.toArray().filter((child) => child.type !== 'WhiteSpace');
+      if (fnName(node) === 'var') return tokenVar(node) && name?.type === 'Identifier' ? Object.freeze({ token: decodeCssEscapes(name.name) as TokenName }) : 'unknown';
+      break;
+    }
+    default:
+  }
+  // currentcolor, a system color, a color function other than plain rgb() or hsl(), and anything else unread are unknown
+  const color = literalColor([node]);
+  if (color === undefined) return 'unknown';
+  return color[3] === 0 ? 'nothing' : Object.freeze({ color: Object.freeze(color) });
+}
+
+/** The sRGB color a value names as written: a hex, a named color, or rgb() or hsl() as provenColor reads them; else undefined. */
+function literalColor(nodes: readonly CssNode[]): Rgba | undefined {
+  const node = nodes.length === 1 ? nodes[0]! : undefined;
+  if (node?.type === 'Hash') {
+    if (!HEX_COLOR.test(node.value)) return undefined;
+    const digits = node.value.length <= 4 ? [...node.value].map((digit) => digit + digit).join('') : node.value;
+    return parseHex(`#${digits}`);
+  }
+  const name = ident(node);
+  if (name !== undefined) {
+    const hex = CSS_NAMED_COLORS.get(name);
+    return hex === undefined ? undefined : parseHex(hex);
+  }
+  if (node?.type !== 'Function' || !PLAIN_COLOR_FUNCTIONS.has(fnName(node)) || !plainColorFunction(node)) return undefined;
+  const args = node.children.toArray().filter((child) => child.type !== 'WhiteSpace');
+  const values = args.some((child) => isOperator(child, ',')) ? splitCommas(args).map((group) => group[0]!) : args.filter((child) => !isOperator(child, '/'));
+  const [a, b, c, alphaNode] = values as [CssNode, CssNode, CssNode, CssNode | undefined];
+  const alpha = alphaNode === undefined ? 1 : alphaValue(alphaNode, undefined)!;
+  const unit = (value: CssNode, scale: number): number => Math.min(1, Math.max(0, num((value as { readonly value: string }).value) / (value.type === 'Percentage' ? 100 : scale)));
+  if (!fnName(node).startsWith('hsl')) return [unit(a, 255), unit(b, 255), unit(c, 255), alpha];
+  // CSS Color 4 hsl-to-rgb
+  const degrees = a.type === 'Dimension' ? num(a.value) * ANGLE_DEG[asciiLower(decodeCssEscapes(a.unit))]! : num((a as { readonly value: string }).value);
+  const hue = ((degrees % 360) + 360) % 360;
+  const [s, l] = [unit(b, 100), unit(c, 100)];
+  const channel = (n: number): number => {
+    const k = (n + hue / 30) % 12;
+    return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+  };
+  const color: Rgba = [channel(0), channel(8), channel(4), alpha];
+  // a hue past the largest double reads as Infinity, which leaves every channel NaN
+  return color.every(Number.isFinite) ? color : undefined;
 }
 
 interface Canonical { readonly text: string; readonly signature: unknown }
@@ -962,10 +1250,14 @@ function outlineEffects(nodes: readonly CssNode[]): FocusEffects {
   return new Map(read ? effects : effects.map(([longhand, effect]) => [longhand, effect === 'paints' ? 'restyles' : effect]));
 }
 
-// A layer paints when its color shows and its shadow reaches past the box that clips it (CSS Backgrounds 3, box-shadow): an
-// outer one outside the border box, where a negative spread may shrink the shadow to nothing on a small box; an inset one
-// inside the padding box, where a negative spread grows the hole past the box unless the offset outreaches it.
-function shadowLayer(layer: readonly CssNode[]): { readonly paints: boolean; readonly read: boolean; readonly color: FocusEffect } {
+// A shadow layer as written: whether it is inset, its color nodes (none for currentcolor), whether its shadow reaches past the
+// box that clips it, and whether its lengths, keyword and color are each one Chromium reads in that shape.
+interface ShadowShape { readonly inset: boolean; readonly colors: readonly CssNode[]; readonly reaches: boolean; readonly shaped: boolean }
+
+// A shadow reaches past its clip (CSS Backgrounds 3, box-shadow): an outer one outside the border box, where a negative spread
+// may shrink the shadow to nothing on a small box; an inset one inside the padding box, where a negative spread grows the hole
+// past the box unless the offset outreaches it.
+function shadowShape(layer: readonly CssNode[]): ShadowShape {
   const lengths = layer.flatMap((node, at) => (lengthPx(node) === undefined ? [] : [{ px: lengthPx(node)!, at }]));
   const insets = layer.filter((node) => ident(node) === 'inset');
   const colors = layer.filter((node) => lengthPx(node) === undefined && ident(node) !== 'inset');
@@ -973,9 +1265,15 @@ function shadowLayer(layer: readonly CssNode[]): { readonly paints: boolean; rea
   const offset = Math.max(Math.abs(x), Math.abs(y));
   const reaches = blur >= 0 && ((spread >= 0 && offset + blur + spread > 0) || (insets.length > 0 && offset + spread > 0));
   const contiguous = lengths.every((length, i) => i === 0 || length.at === lengths[i - 1]!.at + 1);
-  const read = lengths.length >= 2 && lengths.length <= 4 && contiguous && insets.length <= 1 && colors.length <= 1 && colors.every(provenColor);
+  const shaped = lengths.length >= 2 && lengths.length <= 4 && contiguous && insets.length <= 1 && colors.length <= 1;
+  return { inset: insets.length > 0, colors, reaches, shaped };
+}
+
+// A layer paints a focus ring when its color shows and its shadow reaches past its clip.
+function shadowLayer(layer: readonly CssNode[]): { readonly paints: boolean; readonly read: boolean; readonly color: FocusEffect } {
+  const { colors, reaches, shaped } = shadowShape(layer);
   const color = weakest(colors.map(colorEffect));
-  return { paints: reaches && color !== 'hides', read, color };
+  return { paints: reaches && color !== 'hides', read: shaped && colors.every(provenColor), color };
 }
 
 function shadowEffect(nodes: readonly CssNode[]): FocusEffect {

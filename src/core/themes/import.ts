@@ -3,7 +3,7 @@
 // any flash allowance are never kept: the caller gives the theme a new id and core writes its origin. Pure: nothing here writes a file.
 import * as path from 'node:path';
 import { LocalizedError, type LocalizedText } from '../../shared/localized-text';
-import { sanitizeThemeCss, themeCssFamilies, type CssDroppedPart } from '../../shared/themes/css-sanitizer';
+import { checkThemeCss, themeCssFamilies, type CssDroppedPart } from '../../shared/themes/css-sanitizer';
 import { reservedFontName } from '../../shared/themes/fonts';
 import { MAX_THEME_NAME_CHARS } from '../../shared/themes/limits';
 import { checkSchemaVersion, themeErrorText, validateTheme, type AssetMeta, type ThemeFile } from '../../shared/themes/schema';
@@ -129,7 +129,7 @@ function themeUnder(json: unknown, id: string, warnings: LocalizedText[]): Theme
 /** The theme with its custom CSS as the sanitizer keeps it, and what it dropped. */
 function sanitized(theme: ThemeFile): { readonly theme: ThemeFile; readonly dropped: readonly CssDroppedPart[]; readonly droppedMore: number } {
   if (theme.css === undefined) return { theme, dropped: [], droppedMore: 0 };
-  const { kept, dropped, droppedMore } = sanitizeThemeCss(theme.css, { families: themeCssFamilies(theme) });
+  const { kept, dropped, droppedMore } = checkThemeCss(theme.css, { families: themeCssFamilies(theme) });
   const { css: _css, ...rest } = theme;
   return { theme: Object.keys(kept).length > 0 ? { ...rest, css: kept } : rest, dropped, droppedMore };
 }

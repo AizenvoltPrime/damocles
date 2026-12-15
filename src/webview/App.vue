@@ -1025,8 +1025,12 @@ provideSendPrompt(handleSuggestion);
 
 <template>
   <!-- Scrolls when the dock outgrows the page: a dock card is at most 70dvh, so each one can always be brought whole into view.
-       Its scrollbar takes no room: the narrowest host panel (170px) has no width to give one. -->
-  <div class="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-(--d-pane-chat) text-(--d-text) [scrollbar-width:none]">
+       Its scrollbar takes no room: the narrowest host panel (170px) has no width to give one. The panel marker takes the chat
+       panel's adapted text over a desktop wallpaper (D124). -->
+  <div
+    class="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-(--d-pane-chat) text-(--d-text) [scrollbar-width:none]"
+    data-wallpaper-panel="chat"
+  >
     <ArtifactBundleDrop
       v-if="bundleDrop"
       :bridge="bundleDrop"

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BUILTIN_PALETTES, BUILTIN_THEME } from '@shared/themes/builtin';
 import { BUILTIN_UI_STACK } from '@shared/themes/fonts';
 import type { ThemeFile } from '@shared/themes/schema';
-import { thumbUrl } from '@shared/themes/wallpapers';
+import { headerAlpha, thumbUrl } from '@shared/themes/wallpapers';
 import { isHexColor, lookPalette, miniatureNodes, miniatureStyle, miniCharacters, shownKinds, type MiniNode } from '../theme-view';
 
 // The miniature draws a theme's characters in place of the sample projects' letters, each its idle state's first frame.
@@ -114,12 +114,21 @@ describe('the miniature\'s panes and headers', () => {
     expect(style['--m-editor-header']).toBe(palette['--d-panel']!.slice(0, 7));
   });
 
-  it('draws no header over its panel\'s wallpaper, which the window shows through it', () => {
+  it('draws no header over its panel\'s wallpaper without a header dim, which the window shows through it', () => {
     const walled: ThemeFile = { ...own, looks: { dark: { ...own.looks.dark!, wallpapers: [{ panels: { chat: { asset: SHA(3), fit: 'fill', dim: 0.4, blur: 0 } } }] } } };
     const drawn = fills(miniatureNodes(walled, 'dark', 'm1'));
     expect(drawn).not.toContain('fill-(--m-chat-header)');
     expect(drawn).toContain('fill-(--m-editor-header)');
     expect(drawn).toContain('fill-(--m-terminal-header)');
+  });
+
+  it('draws a header over its panel\'s wallpaper at the alpha of its header dim\'s layer, and none at or below the panel\'s dim', () => {
+    const walled = (headerDim: number): ThemeFile => ({ ...own, looks: { dark: { ...own.looks.dark!, wallpapers: [{ panels: { chat: { asset: SHA(3), fit: 'fill', dim: 0.4, blur: 0, headerDim } } }] } } });
+    const chatHeader = (theme: ThemeFile): MiniNode[] => all(miniatureNodes(theme, 'dark', 'm1')).filter((n) => n.tag === 'rect' && n.attrs['class'] === 'fill-(--m-chat-header)');
+    const [strip, ...more] = chatHeader(walled(0.85));
+    expect(more).toEqual([]);
+    expect(strip!.attrs['fill-opacity']).toBe(headerAlpha(0.85, 0.4));
+    expect(chatHeader(walled(0.4))).toEqual([]);
   });
 });
 

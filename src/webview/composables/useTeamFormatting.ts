@@ -12,7 +12,7 @@ const AGENT_COLORS = [
   { border: 'border-(--d-danger-fill)', dot: 'bg-(--d-danger-fill)', text: 'text-(--d-danger)', avatar: 'd-tone-danger', stripe: 'bg-(--d-danger-fill)' },
 ];
 
-const UNKNOWN_COLOR = { border: 'border-(--d-border2)', dot: 'bg-(--d-faint)', text: 'text-(--d-faint)', avatar: 'd-tone-faint', stripe: 'bg-(--d-border2)' };
+const UNKNOWN_COLOR = { border: 'border-(--d-border2)', dot: 'bg-(--d-faint-fill)', text: 'text-(--d-faint)', avatar: 'd-tone-faint', stripe: 'bg-(--d-border2)' };
 
 export function getAgentColor(index: number) {
   if (index < 0) return UNKNOWN_COLOR;

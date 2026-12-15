@@ -45,6 +45,9 @@
   --d-pane-terminal-header: var(--d-panel);
   --d-surface-alpha: 1;
   --d-strip-alpha: 1;
+  /* A desktop project letter's OKLCH lightness and chroma; VS Code draws no project avatar. */
+  --d-avatar-l: 0.77;
+  --d-avatar-c: 0.116;
   /* Black or white by WCAG luminance against 0.179, where both reach the same ratio (4.58:1) on the fill. */
   --d-on-danger: color(from var(--d-danger) srgb-linear clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) / 1);
   --d-on-warning: color(from var(--d-warning) srgb-linear clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1) / 1);
@@ -61,6 +64,8 @@
   --d-design-fill: var(--d-design);
   /* Desktop's pressed window close button; VS Code draws none, and --d-on-danger is picked against this fill. */
   --d-danger-press: var(--d-danger-fill);
+  /* Toggle tracks and status dots; faint text alone adapts over a desktop wallpaper. */
+  --d-faint-fill: var(--d-faint);
   /* Tag and host hues: VS Code's chart colors keep their hue in every theme, which its link, status and error colors need not. */
   --d-hue-blue: var(--vscode-charts-blue, #3794ff);
   --d-hue-green: var(--vscode-charts-green, #89d185);

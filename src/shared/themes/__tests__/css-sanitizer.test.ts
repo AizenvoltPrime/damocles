@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { CSS_REGIONS, type CssRegion } from '../schema';
 import {
   ALLOWED_CSS_PROPERTIES, ALLOWED_CSS_PSEUDO_CLASSES, CSS_MAX_DATA_URL_CHARS, CSS_MAX_DROPPED, CSS_MAX_LAYERS, CSS_MAX_NESTING, CSS_MAX_RULES, CSS_REGION_LIMIT_BYTES, CSS_TOTAL_LIMIT_BYTES,
-  decodeCssEscapes, PAINT_CSS_PROPERTIES, sanitizeThemeCss, themeCssFamilies,
-  type CssDropReason, type SanitizedThemeCss,
+  checkThemeCss, CSS_MAX_HELD_BACKGROUNDS, CSS_MAX_LITERAL_COLORS, decodeCssEscapes, PAINT_CSS_PROPERTIES, sanitizeThemeCss, scopeThemeCss, themeCssFamilies,
+  type CssBackground, type CssDropReason, type CssRecolor, type SanitizedThemeCss,
 } from '../css-sanitizer';
+import type { Rgba } from '../color';
 import { avif, gif, jpeg, png, webpExtended, webpLossy } from '../testing/image-fixtures';
 
 const FAMILIES = ['My Font', 'dt-0123abcd-Fira Code'];
@@ -1013,7 +1014,8 @@ describe('sanitizeThemeCss: text color and families', () => {
     ['color: rgb(from transparent r g b)', 'colorAlpha'], ['color: rgb(from red r g b / 0)', 'colorAlpha'], ['color: rgb(var(--d-text) / 0.1)', 'colorAlpha'],
     ['color: rgb(0 0 0 / var(--d-alpha))', 'function'], ['color: rgb(0 0 0 / var(--d-opacity-disabled))', 'function'], ['color: rgb(0 0 0 / calc(1))', 'function'], ['color: var(--d-text, transparent)', 'function'],
     ['color: red blue', 'valueOutOfRange'], ['color: 0', 'valueOutOfRange'],
-    // a pane token or its header is alpha 00 under a wallpaper, and the tints, scrims and shadows are translucent in every palette
+    // a pane token is alpha 00 under a wallpaper and its header at its header dim's layer, and the tints, scrims and shadows are
+    // translucent in every palette
     ['color: var(--d-pane-chat)', 'colorAlpha'], ['color: var(--d-pane-chat-header)', 'colorAlpha'], ['color: var(--d-pane-editor-header)', 'colorAlpha'],
     ['color: var(--d-pane-terminal-header)', 'colorAlpha'], ['color: var(--d-accent-soft)', 'colorAlpha'], ['color: var(--d-scrim)', 'colorAlpha'],
     ['color: color-mix(in srgb, var(--d-add) 90%, red)', 'colorAlpha'], ['background-color: var(--d-pane-chat)', undefined],
@@ -1064,6 +1066,310 @@ describe('sanitizeThemeCss: the adversarial theme', () => {
       'selector', 'selector', 'property', 'property', 'property', 'property', 'pseudoElement', 'url', 'atRule', 'atRule', 'selector',
       'property', 'selector', 'selector', 'selector', 'selector', 'selector', 'selector', 'fontFamily', 'atRule', 'atRule',
     ]);
+  });
+});
+
+describe('checkThemeCss and scopeThemeCss: sanitizeThemeCss in two steps', () => {
+  const CORPUS: ReadonlyArray<Partial<Record<CssRegion, string>>> = [
+    { transcript: 'p { color: #5a6a7a; background: url(https://evil.example/x.png) } @media (hover: hover) { a { color: red !important } }' },
+    Object.fromEntries(CSS_REGIONS.map((region) => [region, '* { margin: 4rem; color: rgb(255, 0, 255) !important } a:focus-visible { outline: none }'])),
+    { transcript: 'p { background: a\\</b }', sidebar: 'p { color: red }' },
+    { chatChrome: 'a { padding: 1rem; color: hsl(30 80% 60%) }', sidebar: 'a { padding: 1rem } @media (hover: hover) { b { line-height: 2 } }' },
+    { transcript: '[data-trusted] { color: red } .xterm p { color: red } p { color: red } /* only a comment */', titlebar: '/* only a comment */' },
+  ];
+
+  it.each(CORPUS)('checks and paints what sanitizeThemeCss does: %j', (css) => {
+    const whole = sanitizeThemeCss(css, { families: FAMILIES });
+    const result = checkThemeCss(css, { families: FAMILIES });
+    expect({ kept: result.kept, dropped: result.dropped, droppedMore: result.droppedMore }).toEqual({ kept: whole.kept, dropped: whole.dropped, droppedMore: whole.droppedMore });
+    expect(scopeThemeCss(result)).toEqual(whole.scoped);
+  });
+});
+
+describe('scopeThemeCss: a recolor reaches only literal text colors, and only in what a page paints', () => {
+  const WHITE: Rgba = [1, 1, 1, 1];
+  const toWhite = (_region: CssRegion, color: Rgba): Rgba => [1, 1, 1, color[3]];
+  const inner = (scoped: string | undefined): string | undefined => scoped?.slice(WRAP_START.length, scoped.length - WRAP_END.length).replaceAll(SCOPED, '');
+  const recolored = (css: string, recolor: CssRecolor = toWhite): string | undefined => inner(scopeThemeCss(checkThemeCss({ transcript: css }, { families: [] }), recolor).transcript);
+
+  it('replaces a literal color in scoped and leaves kept the source, and the checked CSS paints as before', () => {
+    const css = '.markdown h2 { color: #5a6a7a }';
+    const result = checkThemeCss({ transcript: css }, { families: [] });
+    const calls: Array<[CssRegion, Rgba]> = [];
+    const scoped = scopeThemeCss(result, (region, color) => {
+      calls.push([region, color]);
+      return WHITE;
+    });
+    expect(inner(scoped.transcript)).toBe('.markdown h2{color:#ffffff}');
+    expect(calls).toEqual([['transcript', [0x5a / 255, 0x6a / 255, 0x7a / 255, 1]]]);
+    expect(result.kept).toEqual({ transcript: css });
+    expect(scopeThemeCss(result)).toEqual(sanitizeThemeCss({ transcript: css }, { families: [] }).scoped);
+  });
+
+  it('leaves the color of a rule whose own background paints, which is the author\'s pair, and adapts one whose background paints nothing', () => {
+    // a background the allowlist drops paints nothing, so its rule's color pairs with nothing
+    expect(recolored('h1 { background-color: #000; color: #5a6a7a } h2 { BACKGROUND-COLOR: var(--d-bg); color: #5a6a7a } h3 { background-image: linear-gradient(#fff, #fff); color: #5a6a7a } '
+      + 'h4 { background: rgb(0 0 0 / 0.1); color: #5a6a7a } h5 { color: #5a6a7a; background: none } h6 { background-color: transparent; color: #5a6a7a } '
+      + 'p { background-image: none; color: #5a6a7a } q { background: #0000; color: #5a6a7a } s { background-color: initial; color: #5a6a7a } '
+      + 'u { background: url(https://evil.example/x.png); color: #5a6a7a }'))
+      .toBe('h1{background-color:#000;color:#5a6a7a}h2{background-color:var(--d-bg);color:#5a6a7a}h3{background-image:linear-gradient(#fff,#fff);color:#5a6a7a}'
+        + 'h4{background:rgb(0 0 0/0.1);color:#5a6a7a}h5{color:#ffffff;background:none}h6{background-color:transparent;color:#ffffff}'
+        + 'p{background-image:none;color:#ffffff}q{background:#0000;color:#ffffff}s{background-color:initial;color:#ffffff}u{color:#ffffff}');
+  });
+
+  it('hands the recolor every color its region paints as a background, from every rule, at-rule and gradient stop, each once', () => {
+    const css = {
+      transcript: '.card { background: #fff } @media (hover: hover) { a:hover { background-color: rgb(0 0 0 / 50%) } } '
+        + '@supports (color: red) { b { background-image: linear-gradient(to right, #fff 10%, var(--d-card), transparent) } } '
+        + '@container (min-width: 1px) { i { background: var(--d-bg) no-repeat center / cover } } q { background: none } s { background-color: transparent } '
+        + 'u { background: initial } p { color: #5a6a7a }',
+      sidebar: '.card { background: hsl(0 0% 100% / 0.5) } p { color: #5a6a7a; padding: 1px }',
+      chatChrome: 'p { color: #5a6a7a }',
+    };
+    const calls: Array<[CssRegion, Rgba, readonly CssBackground[]]> = [];
+    scopeThemeCss(checkThemeCss(css, { families: [] }), (region, color, backgrounds) => {
+      calls.push([region, color, backgrounds]);
+      return color;
+    });
+    const gray: Rgba = [0x5a / 255, 0x6a / 255, 0x7a / 255, 1];
+    expect(calls).toEqual([
+      ['transcript', gray, [{ color: [1, 1, 1, 1] }, { color: [0, 0, 0, 0.5] }, { token: '--d-card' }, { token: '--d-bg' }]],
+      ['sidebar', gray, [{ color: [1, 1, 1, 0.5] }]],
+      ['chatChrome', gray, []],
+    ]);
+    expect(Object.isFrozen(calls[0]![2])).toBe(true);
+    expect(calls[0]![2].every((background) => Object.isFrozen(background) && ('token' in background || Object.isFrozen(background.color)))).toBe(true);
+  });
+
+  it.each([
+    `url(${PNG})`, `linear-gradient(#fff, #fff), url(${PNG})`, 'currentColor', 'inherit', 'unset', 'revert', 'revert-layer', 'CanvasText', 'oklch(0.7 0.1 200)',
+    'color-mix(in srgb, red, blue)', 'light-dark(#000, #fff)', 'rgb(from red r g b)', 'hsl(1e999 50% 50%)', 'linear-gradient(currentColor, #fff)',
+    'linear-gradient(oklch(0.5 0.1 200), #fff)', 'not-a-color',
+  ])('replaces no color of a region with a background of %s, whose color cannot be told, and counts none of them', (value) => {
+    const css = { transcript: `@media (hover: hover) { .card { background: ${value} } } p { color: #5a6a7a } q { color: red }`, sidebar: 'p { color: #5a6a7a }' };
+    const result = checkThemeCss(css, { families: [] });
+    expect(result.kept).toEqual(css);
+    expect(result.literalColors).toBe(1);
+    const regions: CssRegion[] = [];
+    const scoped = scopeThemeCss(result, (region, color) => {
+      regions.push(region);
+      return toWhite(region, color);
+    });
+    expect(regions).toEqual(['sidebar']);
+    expect(scoped.transcript).toBe(scopeThemeCss(result).transcript);
+  });
+
+  it.each([
+    'currentColor', 'inherit', 'unset', 'CanvasText', 'var(--d-text)', 'var(--s-str)', 'light-dark(#000, #fff)', 'color-mix(in srgb, red 60%, blue)', 'rgb(from red r g b)',
+    'rgb(none 0 0)', 'oklch(0.7 0.1 200)', 'hwb(0 0% 0%)', 'color(srgb 1 0 0)',
+  ])('leaves color: %s as written', (value) => {
+    const css = { transcript: `p { color: ${value} }` };
+    const calls: Rgba[] = [];
+    const scoped = scopeThemeCss(checkThemeCss(css, { families: [] }), (_region, color) => {
+      calls.push(color);
+      return WHITE;
+    });
+    expect(scoped).toEqual(sanitizeThemeCss(css, { families: [] }).scoped);
+    expect(calls).toEqual([]);
+  });
+
+  // a hue past the largest double reads as Infinity, which would make every channel NaN
+  it.each(['hsl(1e999 50% 50%)', 'hsl(1e308turn 50% 50%)', 'hsla(-1e999, 50%, 50%, 1)'])('keeps color: %s as written, neither read nor counted as a literal color', (value) => {
+    const css = { transcript: `p { color: ${value} }` };
+    const result = checkThemeCss(css, { families: [] });
+    expect(result.kept).toEqual(css);
+    expect(result.literalColors).toBe(0);
+    const calls: Rgba[] = [];
+    const scoped = scopeThemeCss(result, (_region, color) => {
+      calls.push(color);
+      return WHITE;
+    });
+    expect(inner(scoped.transcript)).toBe(`p{color:${value.replace(/,\s*/g, ',')}}`);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['red', [1, 0, 0, 1]], ['RED', [1, 0, 0, 1]], ['r\\65 d', [1, 0, 0, 1]], ['#abc', [0xaa / 255, 0xbb / 255, 0xcc / 255, 1]], ['#ABCD', [0xaa / 255, 0xbb / 255, 0xcc / 255, 0xdd / 255]],
+    ['#aabbcc80', [0xaa / 255, 0xbb / 255, 0xcc / 255, 0x80 / 255]], ['rgb(255 0 0)', [1, 0, 0, 1]], ['rgb(100% 0% 0% / 50%)', [1, 0, 0, 0.5]], ['rgba(255, 0, 0, 0.5)', [1, 0, 0, 0.5]],
+    ['rgb(300 -5 0 / 2)', [1, 0, 0, 1]], ['\\72gb(0 0 0)', [0, 0, 0, 1]], ['hsl(120 100% 25%)', [0, 0.5, 0, 1]], ['hsla(120deg, 100%, 25%, 0.4)', [0, 0.5, 0, 0.4]],
+    ['hsl(0.5turn 100% 50%)', [0, 1, 1, 1]], ['hsl(-120 100% 50%)', [0, 0, 1, 1]],
+  ] as const)('reads color: %s as the literal color %j', (value, rgba) => {
+    let seen: Rgba | undefined;
+    expect(recolored(`p { color: ${value} }`, (_region, color) => {
+      seen = color;
+      return WHITE;
+    })).toBe('p{color:#ffffff}');
+    expect(seen).toHaveLength(4);
+    seen!.forEach((channel, i) => expect(channel, `channel ${i}`).toBeCloseTo(rgba[i]!, 9));
+  });
+
+  it('hands the recolor the declared alpha and writes the color it gives back as lowercase hex, with alpha only below 1', () => {
+    expect(recolored('a { color: #5a6a7a80 } b { color: rgb(90 106 122 / 0.5) } i { color: #5a6a7a !important }')).toBe('a{color:#ffffff80}b{color:#ffffff80}i{color:#ffffff!important}');
+    expect(recolored('a { color: #5a6a7a }', () => [0xab / 255, 0xcd / 255, 0xef / 255, 1])).toBe('a{color:#abcdef}');
+  });
+
+  it('keeps the declaration as written where the recolor gives back the same color', () => {
+    const css = { transcript: 'p { color: red } q { color: rgb(90 106 122 / 0.5) } @media (hover: hover) { a { color: #ABC } }' };
+    expect(scopeThemeCss(checkThemeCss(css, { families: [] }), (_region, color) => color)).toEqual(sanitizeThemeCss(css, { families: [] }).scoped);
+  });
+
+  it.each([
+    ['below the least text alpha', [1, 1, 1, 0.1]], ['transparent', [1, 1, 1, 0]], ['no color', [Number.NaN, 0, 0, 1]],
+  ] as const)('drops the whole region when the color rule refuses the replacement (%s), as a regeneration mismatch does', (_name, replacement) => {
+    const css = { transcript: 'p { color: #5a6a7a } q { color: var(--d-text) }', sidebar: 'p { color: #5a6a7a }' };
+    const result = checkThemeCss(css, { families: [] });
+    const scoped = scopeThemeCss(result, (region, color) => (region === 'transcript' ? replacement : color));
+    expect(Object.keys(scoped)).toEqual(['sidebar']);
+    expect(scoped.sidebar).toBe(sanitizeThemeCss(css, { families: [] }).scoped.sidebar);
+    expect(result.kept).toEqual(css);
+    expect(result.dropped).toEqual([]);
+  });
+
+  it.each([['multiply', 0], ['screen, normal', 0], ['normal', 1], ['normal, NORMAL', 1], ['initial', 1], ['unset', 1]] as const)(
+    'reads a background-blend-mode of %s as a color no background declares unless it blends nothing',
+    (mode, adapted) => {
+      const css = { transcript: `.card { background: linear-gradient(#f00, #f00), #0f0; background-blend-mode: ${mode} } p { color: #5a6a7a }` };
+      const result = checkThemeCss(css, { families: [] });
+      expect(result.literalColors).toBe(adapted);
+      const calls: Rgba[] = [];
+      scopeThemeCss(result, (_region, color) => {
+        calls.push(color);
+        return color;
+      });
+      expect(calls).toHaveLength(adapted);
+    },
+  );
+
+  it(`adapts the colors of a region painting ${CSS_MAX_HELD_BACKGROUNDS} background colors and none of one painting more`, () => {
+    const stops = (count: number): string => `.card { background-image: linear-gradient(${Array.from({ length: count }, (_, i) => `#${i.toString(16).padStart(6, '0')}80`).join(', ')}) }`;
+    const css = (count: number) => ({ transcript: `${stops(count)} p { color: #5a6a7a }`, sidebar: 'p { color: #5a6a7a }' });
+    const asked = (count: number): Array<[CssRegion, number]> => {
+      const calls: Array<[CssRegion, number]> = [];
+      scopeThemeCss(checkThemeCss(css(count), { families: [] }), (region, color, backgrounds) => {
+        calls.push([region, backgrounds.length]);
+        return color;
+      });
+      return calls;
+    };
+    expect(checkThemeCss(css(CSS_MAX_HELD_BACKGROUNDS), { families: [] }).literalColors).toBe(2);
+    expect(asked(CSS_MAX_HELD_BACKGROUNDS)).toEqual([['transcript', CSS_MAX_HELD_BACKGROUNDS], ['sidebar', 0]]);
+    expect(checkThemeCss(css(CSS_MAX_HELD_BACKGROUNDS + 1), { families: [] }).literalColors).toBe(1);
+    expect(asked(CSS_MAX_HELD_BACKGROUNDS + 1)).toEqual([['sidebar', 0]]);
+  });
+
+  it('names each region whose literal colors none adapts and why, only where a literal color would otherwise adapt', () => {
+    const stops = (count: number): string => `.card { background-image: linear-gradient(${Array.from({ length: count }, (_, i) => `#${i.toString(16).padStart(6, '0')}80`).join(', ')}) }`;
+    const css = {
+      transcript: '@media (hover: hover) { .card { background: currentColor } } p { color: #5a6a7a }',
+      sidebar: `${stops(CSS_MAX_HELD_BACKGROUNDS + 1)} p { color: #5a6a7a; padding: 1px }`,
+      // no literal color here would adapt: a token color, and one in a rule painting its own background
+      editorChrome: `.card { background: url(${PNG}) } p { color: var(--d-text) } q { background: #fff; color: red }`,
+      terminalChrome: `${stops(CSS_MAX_HELD_BACKGROUNDS)} p { color: #5a6a7a }`,
+      // an unknown color is named first: fewer background colors would not let it adapt
+      titlebar: `${stops(CSS_MAX_HELD_BACKGROUNDS + 1)} .bar { background: CanvasText } p { color: red }`,
+      chatChrome: '.card { background-blend-mode: multiply } p { color: hsl(0 0% 40%) }',
+    };
+    const result = checkThemeCss(css, { families: [] });
+    expect(result.unadaptedRegions).toEqual([
+      { region: 'transcript', reason: 'backgroundUnknown' },
+      { region: 'sidebar', reason: 'tooManyBackgrounds' },
+      { region: 'titlebar', reason: 'backgroundUnknown' },
+      { region: 'chatChrome', reason: 'backgroundUnknown' },
+    ]);
+    expect(result.literalColors).toBe(1);
+    expect(checkThemeCss({ transcript: 'p { color: #5a6a7a }' }, { families: [] }).unadaptedRegions).toEqual([]);
+  });
+
+  it.each([
+    ['inset 0 0 0 1rem #fff', [{ color: [1, 1, 1, 1] }]],
+    ['0 1px 2px #000, inset 0 0 8px rgb(0 0 0 / 50%)', [{ color: [0, 0, 0, 0.5] }]],
+    ['inset 0 0 0 1px var(--d-card), inset 2px 0 #ffffff', [{ token: '--d-card' }, { color: [1, 1, 1, 1] }]],
+    ['INSET 0 0 4px red', [{ color: [1, 0, 0, 1] }]],
+  ] as const)('holds the color of each inset shadow of box-shadow: %s that paints, in every root of the region', (value, held) => {
+    const rule = `.card { box-shadow: ${value} } p { color: #5a6a7a }`;
+    const calls: Array<[CssRegion, readonly CssBackground[]]> = [];
+    const result = checkThemeCss({ transcript: rule, sidebar: rule, chatChrome: rule }, { families: [] });
+    scopeThemeCss(result, (region, color, backgrounds) => {
+      calls.push([region, backgrounds]);
+      return color;
+    });
+    expect(calls).toEqual([['transcript', held], ['sidebar', held], ['chatChrome', held]]);
+    expect(result.unadaptedRegions).toEqual([]);
+  });
+
+  it.each([
+    '0 0 8px #fff', '0 0 0 2px #fff', '0 0 4px currentColor', '0 0 4px', 'none', 'initial', 'inset 0 0 0 0 #fff', 'inset 0 0 4px transparent', 'inset 0 0 4px #fff0',
+    'inset 4px 4px 0 -8px #fff',
+  ])('holds nothing of box-shadow: %s, which paints nothing under its element\'s content', (value) => {
+    const calls: Array<readonly CssBackground[]> = [];
+    expect(recolored(`.card { box-shadow: ${value} } p { color: #5a6a7a }`, (_region, color, backgrounds) => {
+      calls.push(backgrounds);
+      return toWhite(_region, color);
+    })).toContain('p{color:#ffffff}');
+    expect(calls).toEqual([[]]);
+  });
+
+  it.each(['inset 0 0 4px', 'inset 0 0 4px currentColor', 'inset 0 0 4px oklch(0.5 0.1 200)', 'inset 0 0 4px CanvasText', 'inherit', 'unset', 'revert-layer'])(
+    'replaces no color of a region with box-shadow: %s, whose color under the content cannot be told, and names the region',
+    (value) => {
+      const css = { transcript: `.card { box-shadow: ${value} } p { color: #5a6a7a }` };
+      const result = checkThemeCss(css, { families: [] });
+      expect(result.kept).toEqual(css);
+      expect(result.literalColors).toBe(0);
+      expect(result.unadaptedRegions).toEqual([{ region: 'transcript', reason: 'backgroundUnknown' }]);
+      expect(scopeThemeCss(result, () => {
+        throw new Error('recolored');
+      })).toEqual(scopeThemeCss(result));
+    },
+  );
+
+  it('keeps the color of a rule painting an inset shadow, and adapts one whose shadow paints outside its box only', () => {
+    expect(recolored('h5 { box-shadow: inset 0 0 0 24px #fff; color: #333 } h6 { box-shadow: 0 0 4px #000; color: #5a6a7a } p { box-shadow: inset 0 0 0 0 #fff; color: #5a6a7a }'))
+      .toBe('h5{box-shadow:inset 0 0 0 24px #fff;color:#333}h6{box-shadow:0 0 4px #000;color:#ffffff}p{box-shadow:inset 0 0 0 0#fff;color:#ffffff}');
+  });
+
+  it('counts each literal color a recolor may replace once per region it is in', () => {
+    const css = {
+      transcript: 'a { color: #5a6a7a } b { color: rgb(90 106 122) } i { color: red !important } q { background: none; color: blue } r { background: #fff; color: green } '
+        + 's { color: var(--d-text) }',
+      sidebar: 'a { color: #5a6a7a; padding: 1px }',
+      chatChrome: '@media (hover: hover) { a { color: #5a6a7a } }',
+    };
+    expect(checkThemeCss(css, { families: [] }).literalColors).toBe(5);
+  });
+
+  it(`adapts every literal color at ${CSS_MAX_LITERAL_COLORS} of them and none past it, painting then as without a recolor`, () => {
+    const hex = (i: number): string => `#${i.toString(16).padStart(6, '0')}`;
+    const colors = (count: number): string => Array.from({ length: count }, (_, i) => `p${i} { color: ${hex(i)} }`).join(' ');
+    const at = checkThemeCss({ transcript: colors(CSS_MAX_LITERAL_COLORS) }, { families: [] });
+    expect(at.literalColors).toBe(CSS_MAX_LITERAL_COLORS);
+    expect(scopeThemeCss(at, toWhite).transcript).not.toMatch(/#0000/);
+    // the sidebar's color is the transcript's first, counted again in its own region
+    const over = checkThemeCss({ transcript: colors(CSS_MAX_LITERAL_COLORS), sidebar: `p { color: ${hex(0)} }` }, { families: [] });
+    expect(over.literalColors).toBe(CSS_MAX_LITERAL_COLORS + 1);
+    const asked: Rgba[] = [];
+    expect(scopeThemeCss(over, (_region, color) => {
+      asked.push(color);
+      return WHITE;
+    })).toEqual(scopeThemeCss(over));
+    expect(asked).toEqual([]);
+  });
+
+  it('paints each replacement only inside its region\'s scope, which stops at trusted UI, a theme stop, Monaco and xterm', () => {
+    const css = Object.fromEntries(CSS_REGIONS.map((region) => [region, 'a { color: #5a6a7a !important } @media (hover: hover) { b { color: #5a6a7a } }']));
+    const plain = sanitizeThemeCss(css, { families: [] }).scoped;
+    const regions: CssRegion[] = [];
+    const scoped = scopeThemeCss(checkThemeCss(css, { families: [] }), (region, color) => {
+      regions.push(region);
+      return toWhite(region, color);
+    });
+    for (const region of CSS_REGIONS) expect(scoped[region], region).toBe(plain[region]!.replaceAll('#5a6a7a', '#ffffff'));
+    // asked once per region and color, the sidebar's paint-only roots included
+    expect(regions).toEqual(CSS_REGIONS);
+    const stopped = '[data-trusted] p { color: red } [data-trusted-mark] p { color: red } [data-theme-stop] p { color: red } .xterm p { color: red } .monaco-editor p { color: red }';
+    expect(scopeThemeCss(checkThemeCss({ transcript: stopped }, { families: [] }), () => {
+      throw new Error('a stopped scope was recolored');
+    })).toEqual({});
   });
 });
 

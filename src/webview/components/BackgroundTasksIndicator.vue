@@ -30,7 +30,7 @@ defineEmits<{
   >
     <span
       class="size-1.5 rounded-full"
-      :class="activeCount > 0 ? 'bg-(--d-accent-fill) d-pulsing' : 'bg-(--d-faint)'"
+      :class="activeCount > 0 ? 'bg-(--d-accent-fill) d-pulsing' : 'bg-(--d-faint-fill)'"
       aria-hidden="true"
     />
     <span class="tabular-nums @max-[43rem]:sr-only">{{ label }}</span>

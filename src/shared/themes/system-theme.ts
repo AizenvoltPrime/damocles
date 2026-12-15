@@ -2,7 +2,7 @@
 // Pure: main reads the OS and core takes the looks from main, so both build the same file from them.
 import { BUILTIN_THEME, SYSTEM_THEME_ID } from './builtin';
 import { parseHex } from './color';
-import { backdropLabel, backdropTokens, checkPalette, contrastPairs, hasContrastError, kindOfBackground, type ContrastIssue } from './contrast';
+import { checkPalette, hasContrastError, issueBackdrop, kindOfBackground } from './contrast';
 import { deriveLook, deriveLookDetails } from './derive';
 import { themeErrorEnglish, validateTheme, type Look, type LookColors, type ThemeFile } from './schema';
 import { lookFromRoles, opaqueOver, type PaletteRoles } from './schemes/palette';
@@ -56,19 +56,12 @@ function sound(colors: LookColors, kind: LookKind): boolean {
   return !hasContrastError(palette, kind) && checkPalette(palette, kind).every((issue) => issue.rule !== 'fill');
 }
 
-// The tokens each contrast pair reads, by the rule, text and backdrop label its issue carries.
-function namedBy(kind: LookKind): (issue: ContrastIssue) => readonly string[] {
-  const pairs = new Map(contrastPairs(kind).map((pair) => [`${pair.rule}\n${pair.fg}\n${backdropLabel(pair.bg)}`, [pair.fg, ...backdropTokens(pair.bg)]]));
-  return (issue) => pairs.get(`${issue.rule}\n${issue.fg}\n${issue.bg}`) ?? [issue.fg];
-}
-
-/** The overrides no contrast issue of the look names: the derivation holds the seeds at AA, and an override is exact. */
+/** The overrides no contrast issue of the look names, as its text or behind it: the derivation holds the seeds at AA, and an override is exact. */
 function keptOverrides(colors: LookColors, kind: LookKind, tokens: Tokens): Tokens {
   let kept = Object.entries(tokens).filter(([token, value]) => OVERRIDABLE.has(token) && value !== undefined && isValidTokenValue(token as TokenName, value));
   if (kept.length === 0) return {};
-  const names = namedBy(kind);
   for (;;) {
-    const named = new Set(checkPalette(deriveLook(colors, kind, Object.fromEntries(kept)), kind).flatMap(names));
+    const named = new Set<string>(checkPalette(deriveLook(colors, kind, Object.fromEntries(kept)), kind).flatMap((issue) => [issue.fg, ...issueBackdrop(issue, kind)]));
     const next = kept.filter(([token]) => !named.has(token));
     if (next.length === kept.length) return Object.fromEntries(kept);
     kept = next;

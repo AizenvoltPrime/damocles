@@ -35,7 +35,7 @@ import { stableStringify, useEditorFormat } from './format';
 import { forgetInstalledFonts } from './installed-fonts';
 import TokenTable from './TokenTable.vue';
 import TypeSection from './TypeSection.vue';
-import WallpapersSection from './WallpapersSection.vue';
+import WallpapersSection, { type AppliedLooks } from './WallpapersSection.vue';
 import CssSection from './CssSection.vue';
 import CharactersSection from './CharactersSection.vue';
 import { pinChoices, pinEdits, validPins, type PinChoice } from './pins';
@@ -76,6 +76,8 @@ const savedDropped = shallowRef<{ readonly parts: readonly CssDroppedPart[]; rea
 const advancedOpen = ref(false);
 // The character set a pick of another set, or of none, replaced, until the set is edited again.
 const replacedSet = shallowRef<{ readonly held: HeldSet; readonly text: string } | { readonly text: string } | null>(null);
+// The panel looks the Wallpapers section's Apply to all panels replaced, for its Undo.
+const appliedLooks = shallowRef<AppliedLooks | null>(null);
 // The window arrangement the file holds, and the one the draft held when its switch went off, which on puts back.
 const storedLayout = shallowRef<Arrangement>();
 const heldLayout = shallowRef<Arrangement>();
@@ -129,6 +131,7 @@ function load(next: ThemeEditorSession): void {
   fix.value = null;
   savedDropped.value = undefined;
   replacedSet.value = null;
+  appliedLooks.value = null;
   asking.value = undefined;
   outside.value = undefined;
   refused.value = null;
@@ -721,7 +724,7 @@ const arrangementFacts = computed(() => {
         >
           <span
             class="size-1.5 flex-none rounded-full"
-            :class="previewing ? 'bg-(--d-accent-fill)' : 'bg-(--d-faint)'"
+            :class="previewing ? 'bg-(--d-accent-fill)' : 'bg-(--d-faint-fill)'"
             aria-hidden="true"
           />
           <span
@@ -1028,6 +1031,7 @@ const arrangementFacts = computed(() => {
           <TabsContent value="wallpapers">
             <WallpapersSection
               v-model:set-index="wallpaperSet"
+              v-model:applied="appliedLooks"
               :draft="draft"
               :kind="look"
               :read-only="readOnly"

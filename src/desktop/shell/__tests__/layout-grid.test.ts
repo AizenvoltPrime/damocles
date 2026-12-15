@@ -7,6 +7,7 @@ import type { OverlayAnswer } from '../../preload/overlay-channels';
 import { LAYOUT_SETTLED_EVENT } from '../content-bounds';
 import { GRID_CONTEXT, type GridContext } from '../layout/grid-context';
 import LayoutGrid from '../layout/LayoutGrid.vue';
+import { editorPaneElement } from '../editor/editor-pane-element';
 import Sash from '../layout/Sash.vue';
 import { shellI18n } from '../i18n';
 import { STATE, fakeShellApi } from './fakes';
@@ -373,5 +374,16 @@ describe('layout grid Starred tabs', () => {
     wrapper!.unmount();
     mountGrid({ ...WITH_TERMINAL, starred: [] });
     expect(wrapper!.find('[data-testid="starred-tabs"]').exists()).toBe(false);
+  });
+});
+
+describe('the editor pane element', () => {
+  // Monaco reads its theme on this element, never on the first editor marker a document query finds.
+  it('hands its editor pane to the editor theme, and takes it back when it unmounts', () => {
+    mountGrid();
+    expect(editorPaneElement()).toBe(wrapper!.get('[data-testid="grid-pane-editor"]').element);
+    wrapper!.unmount();
+    wrapper = undefined;
+    expect(editorPaneElement()).toBeNull();
   });
 });

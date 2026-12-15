@@ -54,16 +54,16 @@
   --avatar-mark: oklch(0.58 0.14 var(--avatar-hue));
 }
 
-/* --avatar-hue comes from project-avatar.ts; the light palette needs a darker initial to keep AA contrast. */
+/* --avatar-hue comes from project-avatar.ts. The tint's lightness and alphas are AVATAR_TINT (src/shared/themes/avatar.ts), which
+   the palette's --d-avatar-l and --d-avatar-c are derived against (avatar-letter.test.ts). */
 .project-avatar {
-  background-color: oklch(0.72 0.13 var(--avatar-hue) / 0.2);
-  color: oklch(0.72 0.14 var(--avatar-hue));
+  background-color: oklch(0.72 var(--d-avatar-c) var(--avatar-hue) / 0.2);
+  color: oklch(var(--d-avatar-l) var(--d-avatar-c) var(--avatar-hue));
   transition: box-shadow 0.2s var(--ease-out);
 }
 
 .vscode-light .project-avatar {
-  background-color: oklch(0.72 0.13 var(--avatar-hue) / 0.25);
-  color: oklch(0.46 0.14 var(--avatar-hue));
+  background-color: oklch(0.72 var(--d-avatar-c) var(--avatar-hue) / 0.25);
 }
 
 /* The selected project's letter gets a ring around its box; its character gets an outline that follows its opaque pixels. */
@@ -774,8 +774,16 @@
 
 .terminal-header[data-drop],
 .terminal-list[data-drop] {
-  background-color: color-mix(in srgb, var(--d-accent-fill) 8%, var(--d-pane-terminal-header));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--d-accent-fill) 60%, transparent);
+}
+
+.terminal-header[data-drop] {
+  background-color: color-mix(in srgb, var(--d-accent-fill) 8%, var(--d-pane-terminal-header));
+}
+
+/* The list's root paints the header token already: a second coat would compound its alpha (a header dim's layer). */
+.terminal-list[data-drop] {
+  background-color: color-mix(in srgb, var(--d-accent-fill) 8%, transparent);
 }
 
 .terminal-header::after {
@@ -910,8 +918,10 @@
 /*
  * Change Color...'s tints, --terminal-tint-<i> for TERMINAL_COLORS[i]: the bright ANSI hue on dark and the normal one on
  * light, the variants that keep 3:1 against the panels (the dark palette's normal black is near its background).
+ * A wallpapered panel adapts its ANSI tokens (D124), and a custom property inherits already resolved, so it resolves them again.
  */
-:root {
+:root,
+[data-wallpaper-panel] {
   --terminal-tint-0: var(--d-ansi-8);
   --terminal-tint-1: var(--d-ansi-9);
   --terminal-tint-2: var(--d-ansi-10);
@@ -922,7 +932,8 @@
   --terminal-tint-7: var(--d-ansi-15);
 }
 
-.vscode-light {
+.vscode-light,
+.vscode-light [data-wallpaper-panel] {
   --terminal-tint-0: var(--d-ansi-0);
   --terminal-tint-1: var(--d-ansi-1);
   --terminal-tint-2: var(--d-ansi-2);
@@ -1043,7 +1054,7 @@
   overflow: hidden;
   border-block: 1px solid var(--d-border2);
   border-inline-start: 2px solid var(--qd-peek-color, var(--d-info-fill));
-  /* Over a see-through editor it keeps the floor of Monaco's floating grounds (FLOATING in useMonaco.ts). */
+  /* Over a see-through editor it keeps the floor of Monaco's floating grounds (FLOATING in monaco-theme.ts). */
   background: rgb(from var(--d-pane-editor) r g b / max(0.92, var(--d-surface-alpha, 1)));
   box-shadow: var(--d-shadow);
   transform-origin: top;

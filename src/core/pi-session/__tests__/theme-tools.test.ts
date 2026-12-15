@@ -2,17 +2,21 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TSchema } from 'typebox';
 import { Value } from 'typebox/value';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { SettingsStore } from '../../../platform/settings-store';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import { KEEP_CHANGES_MS, SCREENSHOT_ANSWER_MS, type ThemeScreenshotChoice, type ThemeShowEndReason, type ThemeShowRefusal, type ThemeToolDetails } from '../../../shared/themes/agent';
 import { THEME_IMAGE_ASPECTS } from '../../../shared/themes/asset-source';
-import { CHAT_COLUMN_RANGE, DENSITY_RANGE, DIM_RANGE, LINE_HEIGHT_RANGE, MAX_BLUR_PX, MAX_WALLPAPER_SETS, RADIUS_RANGE, SURFACE_OPACITY_RANGE } from '../../../shared/themes/limits';
+import { CHAT_COLUMN_RANGE, DENSITY_RANGE, LINE_HEIGHT_RANGE, RADIUS_RANGE, SURFACE_OPACITY_RANGE } from '../../../shared/themes/limits';
 import { MAX_SCHEDULE_RULES, MINUTES_PER_DAY } from '../../../shared/themes/schedule';
-import { CHARACTER_SELECTIONS, CSS_REGIONS, FITS, LOOK_SEEDS, PANELS, validateTheme, type LookColors } from '../../../shared/themes/schema';
+import { CHARACTER_SELECTIONS, CSS_REGIONS, LOOK_SEEDS, themeSchema, validateTheme, type LookColors, type WallpaperSet } from '../../../shared/themes/schema';
+import { panelWallpapers } from '../../../shared/themes/wallpapers';
 import { CSS_HOOKS } from '../../../shared/themes/css-hooks';
+import { CSS_MAX_HELD_BACKGROUNDS, CSS_MAX_LITERAL_COLORS } from '../../../shared/themes/css-types';
 import { systemTheme } from '../../../shared/themes/system-theme';
 import { createThemeService, createThemeStore, MAX_DRAFT_SPRITES, MAX_DRAFTS, MAX_DRAFTS_PER_CHAT, SPRITE_NAME, WEEKDAYS, type ThemeService } from '../../themes';
 import { CHARACTER_STATES, characterAssets, MAX_PINNED_PROJECTS } from '../../../shared/themes/characters';
@@ -24,6 +28,7 @@ import { PermissionHandler } from '../../permission-handler';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { png } from '../../../shared/themes/testing/image-fixtures';
 import { getPiCodingAgent } from '../pi-loader';
+import { piCheckedArguments } from '../tool-arguments';
 import {
   attachedImagesOf, boundedJson, buildThemeTools, buildThemeToolsOn, createLocalThemeBackend, describeChange, describeEntry, MAX_CALL_CHARACTERS, MAX_READ_CHARS, MAX_SPRITE_BATCH, MAX_STAGES, MAX_STAGES_PER_CHAT, MAX_UPLOADS,
   MAX_UPLOADS_PER_CHAT, THEMES_APPLY_MODE_SETTING, ThemeStages, type ThemeHostPort, type ThemeImageGenerator, type ThemeToolsDeps,
@@ -172,6 +177,8 @@ async function run(c: Chat, tool: string, input: Record<string, unknown>, toolCa
 }
 
 const text = (result: Run): string => result.content.filter((part) => part.type === 'text').map((part) => part.text).join('\n');
+
+const specProperty = (tool: string, name: string): TSchema => (THEME_TOOL_SPECS.find((spec) => spec.name === tool)!.parameters as unknown as { properties: Record<string, TSchema> }).properties[name]!;
 
 // this app among those that share the themes folder: a start after its crash is a start of the same app
 const OWNER = 'a'.repeat(32);
@@ -1023,6 +1030,32 @@ describe('ThemeSet', () => {
     expect(text(result)).toContain('}], and 30 more parts that are not listed');
   });
 
+  it(`css: tells the model when more than ${CSS_MAX_LITERAL_COLORS} literal text colors leave every one unadapted over a wallpaper`, async () => {
+    const { themes, settings } = setup();
+    const c = chat(themes, settings, 'chat-a');
+    const colors = (n: number): string => Array.from({ length: n }, (_, i) => `.c${i} { color: #${(i + 16).toString(16).padStart(6, '0')} }`).join(' ');
+    const at = await run(c, 'ThemeSet', { name: 'At', look: 'dark', stage: true, css: { transcript: colors(CSS_MAX_LITERAL_COLORS) } });
+    expect(text(at)).not.toContain('literal text colors');
+    const over = await run(c, 'ThemeSet', { name: 'Over', look: 'dark', stage: true, css: { transcript: colors(CSS_MAX_LITERAL_COLORS + 1) } });
+    expect(text(over)).toContain(`Custom CSS sets ${CSS_MAX_LITERAL_COLORS + 1} literal text colors, past the ${CSS_MAX_LITERAL_COLORS} that adapt over a wallpaper, so none adapts`);
+  });
+
+  it('css: names each region whose literal text colors none adapts over a wallpaper, why, and the fix', async () => {
+    const { themes, settings } = setup();
+    const c = chat(themes, settings, 'chat-a');
+    const stops = (n: number): string => `.card { background-image: linear-gradient(${Array.from({ length: n }, (_, i) => `#${i.toString(16).padStart(6, '0')}80`).join(', ')}) }`;
+    const held = await run(c, 'ThemeSet', {
+      name: 'Held', look: 'dark', stage: true,
+      css: { transcript: '.card { background: currentColor } p { color: #5a6a7a }', sidebar: `${stops(CSS_MAX_HELD_BACKGROUNDS + 1)} li { color: red }`, titlebar: '.card { box-shadow: inset 0 0 4px } p { color: red }', editorChrome: '.card { background: currentColor }' },
+    });
+    expect(text(held)).toContain('\nCustom CSS literal text colors in transcript, titlebar do not adapt over a wallpaper: each of those regions paints a background whose color cannot be known');
+    expect(text(held)).toContain(`\nCustom CSS literal text colors in sidebar do not adapt over a wallpaper: each of those regions paints more than ${CSS_MAX_HELD_BACKGROUNDS} background colors`);
+    expect(text(held)).toContain('Use color tokens such as var(--d-text) for that text, or fewer background colors.');
+    expect(text(held)).not.toContain('editorChrome');
+    const plain = await run(c, 'ThemeSet', { name: 'Plain', look: 'dark', stage: true, css: { transcript: 'p { color: #5a6a7a }' } });
+    expect(text(plain)).not.toContain('do not adapt over a wallpaper');
+  });
+
   it('css: null removes a region, and a font change re-checks the families the CSS names', async () => {
     writeTheme(OWN, { name: 'Mine', style: { fonts: { ui: { installed: 'Fira Sans' } } }, css: { transcript: "p { font-family: 'Fira Sans' }", sidebar: 'li { color: red }' }, origin: { kind: 'created', installedAt: 1 } });
     const { themes, settings } = setup();
@@ -1351,17 +1384,80 @@ describe('ThemeSet wallpapers', () => {
     expect(readJson(settingsFile)).not.toHaveProperty('damocles.desktop.themes.showWallpapers');
   });
 
-  it('sets the look\'s wallpapers from an image the theme has, with defaults, and the surface opacity, through the card', async () => {
+  it('sets the look\'s wallpapers from an image the theme has, a look per spanned panel over the defaults, and the surface opacity, through the card', async () => {
     themeWithImage();
     const { themes, settings } = setup();
     const c = chat(themes, settings, 'chat-a');
     c.answers.push('apply');
-    const result = await run(c, 'ThemeSet', { theme: OWN, wallpapers: [{ span: { image: SHA, panels: ['sidebar', 'chat'] } }], surfaceOpacity: 0.8 });
+    const span = { asset: SHA, panels: ['sidebar', 'titlebar', 'chat', 'editor', 'terminal'] };
+    const result = await run(c, 'ThemeSet', { theme: OWN, wallpapers: [{ span, spanLook: { sidebar: { dim: 0.85 }, titlebar: { dim: 0.85 }, chat: { dim: 0, headerDim: 0.85 } } }], surfaceOpacity: 0.8 });
     expect(result.details.outcome).toBe('applied');
-    expect(result.details.changes).toEqual([{ kind: 'wallpapers', look: 'dark', panels: 2 }, { kind: 'surfaceOpacity', look: 'dark', value: 0.8 }, { kind: 'pick', looks: ['dark'] }]);
+    expect(result.details.changes).toEqual([{ kind: 'wallpapers', look: 'dark', panels: 5 }, { kind: 'surfaceOpacity', look: 'dark', value: 0.8 }, { kind: 'pick', looks: ['dark'] }]);
     const look = (readJson(path.join(root, 'themes', OWN, 'theme.json'))['looks'] as Record<string, Record<string, unknown>>)['dark']!;
-    expect(look['wallpapers']).toEqual([{ span: { asset: SHA, panels: ['sidebar', 'chat'], fit: 'fill' }, spanLook: { sidebar: { dim: 0.55, blur: 4 }, chat: { dim: 0.55, blur: 4 } } }]);
+    const spanLook = { sidebar: { dim: 0.85, blur: 4 }, titlebar: { dim: 0.85, blur: 4 }, chat: { dim: 0, blur: 4, headerDim: 0.85 }, editor: { dim: 0.55, blur: 4 }, terminal: { dim: 0.55, blur: 4 } };
+    expect(look['wallpapers']).toEqual([{ span: { ...span, fit: 'fill' }, spanLook }]);
+    expect(panelWallpapers((look['wallpapers'] as WallpaperSet[])[0]).map(({ panel, dim, headerDim }) => [panel, dim, headerDim])).toEqual([['sidebar', 0.85, undefined], ['chat', 0, 0.85], ['editor', 0.55, undefined], ['terminal', 0.55, undefined], ['titlebar', 0.85, undefined]]);
     expect(look['surfaceOpacity']).toBe(0.8);
+  });
+
+  it('saves a header dim set through ThemeSet on the panel it names, on its own image too', async () => {
+    themeWithImage();
+    const { themes, settings } = setup();
+    const c = chat(themes, settings, 'chat-a');
+    c.answers.push('apply');
+    const result = await run(c, 'ThemeSet', { theme: OWN, wallpapers: [{ span: { asset: SHA, panels: ['chat', 'terminal'] }, spanLook: { terminal: { headerDim: 0.7 } }, panels: { editor: { asset: SHA, dim: 0.2, headerDim: 0.6 } } }] });
+    expect(result.details.outcome).toBe('applied');
+    const look = (readJson(path.join(root, 'themes', OWN, 'theme.json'))['looks'] as Record<string, Record<string, unknown>>)['dark']!;
+    expect(look['wallpapers']).toEqual([{
+      span: { asset: SHA, panels: ['chat', 'terminal'], fit: 'fill' },
+      spanLook: { chat: { dim: 0.55, blur: 4 }, terminal: { dim: 0.55, blur: 4, headerDim: 0.7 } },
+      panels: { editor: { asset: SHA, fit: 'fill', dim: 0.2, blur: 4, headerDim: 0.6 } },
+    }]);
+  });
+
+  it("tells the model which header dims lay no layer, being at or below their panel's dim", async () => {
+    themeWithImage();
+    const { themes, settings } = setup();
+    const c = chat(themes, settings, 'chat-a');
+    const staged = await run(c, 'ThemeSet', { theme: OWN, stage: true, wallpapers: [{ span: { asset: SHA, panels: ['chat', 'terminal'] }, spanLook: { chat: { headerDim: 0.5 }, terminal: { dim: 0.2, headerDim: 0.7 } }, panels: { editor: { asset: SHA, dim: 0.6, headerDim: 0.6 } } }] });
+    expect(text(staged)).toContain("\nThese header dims are at or below their panel's dim, so their header lays no layer and shows the panel's dim: dark wallpapers[0].spanLook.chat (headerDim 0.5, dim 0.55), dark wallpapers[0].panels.editor (headerDim 0.6, dim 0.6). Raise headerDim above dim, or leave it out.");
+    const fine = await run(c, 'ThemeSet', { theme: OWN, stage: true, wallpapers: [{ span: { asset: SHA, panels: ['chat'] }, spanLook: { chat: { headerDim: 0.85 } } }] });
+    expect(text(fine)).not.toContain('header dims');
+  });
+
+  it('takes back unchanged the wallpapers, cycle and surface opacity ThemeRead returns, and the read sets hold up as the spec', async () => {
+    const wallpapers = [{
+      name: 'Dunes',
+      span: { asset: SHA, panels: ['sidebar', 'titlebar', 'chat', 'editor', 'terminal'], fit: 'fit' },
+      panels: { editor: { asset: SHA, fit: 'tile', dim: 0.3, blur: 0, headerDim: 0.6 } },
+      spanLook: { sidebar: { dim: 0.85, blur: 2 }, titlebar: { dim: 0.85, blur: 6 }, chat: { dim: 0, blur: 0, headerDim: 0.85 }, editor: { dim: 0.5, blur: 4 }, terminal: { dim: 0.7, blur: 12, headerDim: 0.9 } },
+    }];
+    writeTheme(OWN, {
+      name: 'Walled', origin: { kind: 'created', installedAt: 1 },
+      assets: { [SHA]: { kind: 'image', mime: 'image/png', bytes: 30, width: 1600, height: 1000, license: {} } },
+      looks: { dark: { colors: COLORS, wallpapers, cycle: { minutes: 30 }, surfaceOpacity: 0.7 } },
+    });
+    const { themes, settings } = setup();
+    const c = chat(themes, settings, 'chat-a');
+    const read = (JSON.parse(text(await run(c, 'ThemeRead', { about: 'theme', theme: OWN }))) as { looks: { dark: { wallpapers: unknown[]; cycle: unknown; surfaceOpacity: number } } }).looks.dark;
+    expect(Value.Check(specProperty('ThemeSet', 'wallpapers'), read.wallpapers)).toBe(true);
+    c.answers.push('apply');
+    const saved = await run(c, 'ThemeSet', { theme: OWN, saveAs: 'new', name: 'Walled again', wallpapers: read.wallpapers, cycle: read.cycle, surfaceOpacity: read.surfaceOpacity });
+    expect(saved.details.outcome).toBe('applied');
+    const copy = (await themes.list()).find((entry) => entry.status === 'ok' && entry.name === 'Walled again');
+    expect(copy?.status === 'ok' && copy.theme.looks.dark).toEqual({ colors: COLORS, wallpapers, cycle: { minutes: 30 }, surfaceOpacity: 0.7 });
+  });
+
+  // validateTheme already refuses a panel spanned twice, so a stored set can only lack a look or hold a stray one
+  it('reads a stored set back in canonical form: each spanned panel with its own look, and no look for a panel the span skips', async () => {
+    writeTheme(OWN, {
+      name: 'Walled', origin: { kind: 'created', installedAt: 1 },
+      assets: { [SHA]: { kind: 'image', mime: 'image/png', bytes: 30, width: 1600, height: 1000, license: {} } },
+      looks: { dark: { colors: COLORS, wallpapers: [{ span: { asset: SHA, panels: ['chat', 'sidebar'], fit: 'fill' }, spanLook: { chat: { dim: 0.2, blur: 1 }, terminal: { dim: 0.9, blur: 9 } } }] } },
+    });
+    const { themes, settings } = setup();
+    const read = JSON.parse(text(await run(chat(themes, settings, 'chat-a'), 'ThemeRead', { about: 'theme', theme: OWN }))) as { looks: { dark: { wallpapers: unknown[] } } };
+    expect(read.looks.dark.wallpapers).toEqual([{ span: { asset: SHA, panels: ['chat', 'sidebar'], fit: 'fill' }, spanLook: { chat: { dim: 0.2, blur: 1 }, sidebar: { dim: 0.55, blur: 4 } } }]);
   });
 
   it('sets several wallpaper sets and how the look cycles through them, and a later null cycle leaves Next Wallpaper alone', async () => {
@@ -1369,7 +1465,7 @@ describe('ThemeSet wallpapers', () => {
     const { themes, settings } = setup();
     const c = chat(themes, settings, 'chat-a');
     c.answers.push('apply', 'apply');
-    const sets = [{ name: 'One', panels: { chat: { image: SHA } } }, { name: 'Two', span: { image: SHA, panels: ['sidebar', 'editor'] } }];
+    const sets = [{ name: 'One', panels: { chat: { asset: SHA } } }, { name: 'Two', span: { asset: SHA, panels: ['sidebar', 'editor'] } }];
     const result = await run(c, 'ThemeSet', { theme: OWN, wallpapers: sets, cycle: { minutes: 15 } });
     expect(result.details.changes).toEqual([{ kind: 'wallpapers', look: 'dark', panels: 1 }, { kind: 'cycle', look: 'dark', minutes: 15 }, { kind: 'pick', looks: ['dark'] }]);
     const lookOf = (): Record<string, unknown> => (readJson(path.join(root, 'themes', OWN, 'theme.json'))['looks'] as Record<string, Record<string, unknown>>)['dark']!;
@@ -1383,7 +1479,7 @@ describe('ThemeSet wallpapers', () => {
   it('refuses an image that is neither an asset of the call nor one the theme has', async () => {
     themeWithImage();
     const { themes, settings } = setup();
-    const result = await run(chat(themes, settings, 'chat-a'), 'ThemeSet', { theme: OWN, wallpapers: [{ panels: { chat: { image: 'e'.repeat(64) } } }] });
+    const result = await run(chat(themes, settings, 'chat-a'), 'ThemeSet', { theme: OWN, wallpapers: [{ panels: { chat: { asset: 'e'.repeat(64) } } }] });
     expect(result.isError).toBe(true);
     expect(text(result)).toContain('No image');
   });
@@ -1405,7 +1501,7 @@ describe('ThemeSet wallpapers', () => {
     themes.setAnalyzer(async () => ({ thumb: new Uint8Array([1]), stats: { p10: 0.1, p90: 0.6, mean: 0.3 }, palette: PALETTE, width: 1, height: 1 }));
     const attached = [{ data: Buffer.from(PNG_FULL).toString('base64'), mimeType: 'image/png' }];
     const c = chat(themes, settings, 'chat-a', 'Make it warm', attached);
-    const past = await run(c, 'ThemeSet', { name: 'Beach', asset: { name: 'beach', from: { attachment: 2 } }, wallpapers: [{ panels: { chat: { image: 'beach' } } }] });
+    const past = await run(c, 'ThemeSet', { name: 'Beach', asset: { name: 'beach', from: { attachment: 2 } }, wallpapers: [{ panels: { chat: { asset: 'beach' } } }] });
     expect(past.isError).toBe(true);
     expect(text(past)).toContain('attachment 2 is not one of them');
     for (const index of [0, -1, 1.5]) expect(text(await run(c, 'ThemeSet', { name: 'Beach', asset: { name: 'beach', from: { attachment: index } }, paletteFromWallpaper: 'beach' }))).toContain(`attachment ${index} is not one of them`);
@@ -1414,7 +1510,7 @@ describe('ThemeSet wallpapers', () => {
     expect(text(await run(c, 'ThemeSet', { name: 'Beach', asset: { name: 'beach', from: { pixels: { palette: ['#000000'], frames: [['0']] } } }, paletteFromWallpaper: 'beach' }))).toContain('asset.from names exactly one source');
     expect(await themes.history()).toEqual([]);
     c.answers.push('apply');
-    const imported = await run(c, 'ThemeSet', { name: 'Beach', asset: { name: 'beach', from: { attachment: 1 } }, wallpapers: [{ panels: { chat: { image: 'beach', dim: 0.4 } } }] });
+    const imported = await run(c, 'ThemeSet', { name: 'Beach', asset: { name: 'beach', from: { attachment: 1 } }, wallpapers: [{ panels: { chat: { asset: 'beach', dim: 0.4 } } }] });
     expect(imported.details.outcome).toBe('applied');
     const saved = (await themes.list()).find((entry) => entry.status === 'ok' && entry.name === 'Beach');
     const assets = saved?.status === 'ok' ? saved.theme.assets ?? {} : {};
@@ -1443,7 +1539,7 @@ describe('ThemeSet asset sources', () => {
   }
 
   const blobs = (): string[] => (fs.existsSync(path.join(root, 'blobs')) ? fs.readdirSync(path.join(root, 'blobs')) : []);
-  const beach = (from: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ name: 'Beach', look: 'dark', asset: { name: 'beach', from }, wallpapers: [{ panels: { chat: { image: 'beach' } } }], ...extra });
+  const beach = (from: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ name: 'Beach', look: 'dark', asset: { name: 'beach', from }, wallpapers: [{ panels: { chat: { asset: 'beach' } } }], ...extra });
 
   it('stage: true builds the draft from a file the chat names, as Read resolves it, with no card; the result has the draft id and the drawn preview it asked for', async () => {
     const { themes, settings } = analyzed();
@@ -1793,7 +1889,7 @@ describe('ThemeSet target project and ThemeRead about project', () => {
     // the pins stay beside the look
     expect(projectsFile()['pins']).toEqual({ [keyOf()]: { byTheme: { [OWN]: 'Pip' } } });
 
-    const unknown = await run(c, 'ThemeSet', { target: 'project', projectLook: { mode: 'touches', wallpaper: { span: { image: 'a'.repeat(64), panels: ['chat'] } } } });
+    const unknown = await run(c, 'ThemeSet', { target: 'project', projectLook: { mode: 'touches', wallpaper: { span: { asset: 'a'.repeat(64), panels: ['chat'] } } } });
     expect(unknown.isError).toBe(true);
     expect(text(unknown)).toContain("the sha256 of an image the project's look has");
 
@@ -1801,6 +1897,40 @@ describe('ThemeSet target project and ThemeRead about project', () => {
     const off = await run(c, 'ThemeSet', { target: 'project', projectLook: { mode: 'none' } });
     expect(off.details.changes).toEqual([{ kind: 'projectLook', project: 'website', look: 'none' }]);
     expect(projectsFile()['looks']).toEqual({});
+  });
+
+  it("tells the model which header dims of a project look lay no layer, being at or below their panel's dim", async () => {
+    fs.writeFileSync(path.join(root, 'projects.json'), JSON.stringify({
+      version: 1,
+      looks: { [keyOf()]: { mode: 'touches', wallpaper: { span: { asset: WALL, panels: ['chat'], fit: 'fill' } }, assets: { [WALL]: { kind: 'image', mime: 'image/png', bytes: 30, width: 1600, height: 1000, license: {} } } } },
+    }));
+    const { themes, settings } = setup();
+    const c = chat(themes, settings, 'chat-a', 'Make it warm', [], { project });
+    c.answers.push('apply');
+    const touched = await run(c, 'ThemeSet', { target: 'project', projectLook: { mode: 'touches', wallpaper: { span: { asset: WALL, panels: ['chat'] }, spanLook: { chat: { dim: 0.7, headerDim: 0.7 } } } } });
+    expect(text(touched)).toContain("lays no layer and shows the panel's dim: projectLook.wallpaper.spanLook.chat (headerDim 0.7, dim 0.7).");
+  });
+
+
+
+  it('takes back unchanged the wallpaper ThemeRead about project returns, and the read set holds up as the spec', async () => {
+    const wallpaper = {
+      name: 'Dunes',
+      span: { asset: WALL, panels: ['sidebar', 'titlebar', 'chat', 'editor', 'terminal'], fit: 'center' },
+      panels: { editor: { asset: WALL, fit: 'tile', dim: 0.3, blur: 0, headerDim: 0.6 } },
+      spanLook: { sidebar: { dim: 0.85, blur: 2 }, titlebar: { dim: 0.85, blur: 6 }, chat: { dim: 0, blur: 0, headerDim: 0.85 }, editor: { dim: 0.5, blur: 4 }, terminal: { dim: 0.7, blur: 12, headerDim: 0.9 } },
+    };
+    const assets = { [WALL]: { kind: 'image', mime: 'image/png', bytes: 30, width: 1600, height: 1000, license: {} } };
+    fs.writeFileSync(path.join(root, 'projects.json'), JSON.stringify({ version: 1, pins: {}, looks: { [keyOf()]: { mode: 'touches', wallpaper, assets } } }));
+    const { themes, settings } = setup();
+    const c = chat(themes, settings, 'chat-a', 'Make it warm', [], { project });
+    const read = (JSON.parse(text(await run(c, 'ThemeRead', { about: 'project' }))) as { project: { look: { wallpaper: unknown } } }).project.look.wallpaper;
+    const spec = specProperty('ThemeSet', 'projectLook') as unknown as { properties: Record<string, TSchema> };
+    expect(Value.Check(spec.properties['wallpaper']!, read)).toBe(true);
+    c.answers.push('apply');
+    const saved = await run(c, 'ThemeSet', { target: 'project', projectLook: { mode: 'touches', accent: '#3a86ff', wallpaper: read } });
+    expect(saved.details.outcome).toBe('applied');
+    expect((projectsFile()['looks'] as Record<string, Record<string, unknown>>)[keyOf()]).toEqual({ mode: 'touches', accent: '#3a86ff', wallpaper, assets });
   });
 
   it('refuses theme fields beside target project, a projectLook without it, a missing theme and a chat with no project, changing nothing', async () => {
@@ -2078,7 +2208,7 @@ describe('a turn that stops, and a commit that fails', () => {
     const usage = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { input: 0, output: 0.03, cacheRead: 0, cacheWrite: 0, total: 0.03 } };
     const generateImage: ThemeImageGenerator = async () => ({ model: 'google/gemini-image', generation: { ok: true, model: 'google/gemini-image', mimeType: 'image/png', data: Buffer.from(PNG_FULL).toString('base64'), usage } });
     const c = chat(themes, settings, 'chat-a', 'Make it warm', [], { sourceReach: () => ({ webSearch: true, imageGeneration: 'on' }), generateImage });
-    const pending = run(c, 'ThemeSet', { name: 'Beach', look: 'dark', asset: { name: 'beach', from: { generate: { prompt: 'dunes' } } }, wallpapers: [{ panels: { chat: { image: 'beach' } } }] }) as Promise<Run & { usage?: unknown }>;
+    const pending = run(c, 'ThemeSet', { name: 'Beach', look: 'dark', asset: { name: 'beach', from: { generate: { prompt: 'dunes' } } }, wallpapers: [{ panels: { chat: { asset: 'beach' } } }] }) as Promise<Run & { usage?: unknown }>;
     await vi.waitFor(() => expect(fs.existsSync(path.join(root, 'blobs'))).toBe(true));
     c.stop.abort();
     const result = await pending;
@@ -2233,7 +2363,7 @@ describe('ThemeSet input handling', () => {
     const generate = vi.fn<ThemeImageGenerator>();
     const c = chat(themes, settings, 'chat-a', 'Make it warm', [], { sourceReach: () => ({ webSearch: true, imageGeneration: 'on' }), generateImage: generate });
     const refused = await run(c, 'ThemeSet', {
-      name: 'Beach', look: 'dark', asset: { name: 'beach', from: { generate: { prompt: 'dunes' } } }, wallpapers: [{ panels: { chat: { image: 'beach' } } }],
+      name: 'Beach', look: 'dark', asset: { name: 'beach', from: { generate: { prompt: 'dunes' } } }, wallpapers: [{ panels: { chat: { asset: 'beach' } } }],
       characters: { characters: [{ name: 'A', idle: 'a' }] }, characterEdits: [{ name: 'B', remove: true }],
     }) as Run & { usage?: unknown };
     expect(text(refused)).toBe('characters replaces the whole set, so it takes no characterEdits; call again with characters alone, or with characterEdits to keep the other characters. Nothing was changed.');
@@ -2241,12 +2371,64 @@ describe('ThemeSet input handling', () => {
     expect(refused.usage).toBeUndefined();
   });
 
+  it('refuses a panel spanned twice, a spanLook panel the span skips and spanLook without span, naming the set, before an image is generated for the call', async () => {
+    const { themes, settings } = setup();
+    const generate = vi.fn<ThemeImageGenerator>();
+    const c = chat(themes, settings, 'chat-a', 'Make it warm', [], { sourceReach: () => ({ webSearch: true, imageGeneration: 'on' }), generateImage: generate, project: () => ({ key: 'k', name: 'website' }) });
+    const asset = { name: 'beach', from: { generate: { prompt: 'dunes' } } };
+    const span = { asset: 'beach', panels: ['chat', 'sidebar'] };
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ span: { ...span, panels: ['chat', 'sidebar', 'chat'] } }, 'span.panels lists chat twice: list each panel once.'],
+      [{ span, spanLook: { chat: { dim: 0 }, terminal: { dim: 0.2 } } }, 'spanLook names terminal, which span.panels does not list: add it to span.panels or leave it out.'],
+      [{ panels: { chat: { asset: 'beach' } }, spanLook: { chat: { dim: 0 } } }, "spanLook sets the look of a spanning image's panels: give span too, or set each panel's own image in panels."],
+    ];
+    for (const [set, refusal] of cases) {
+      expect(text(await run(c, 'ThemeSet', { name: 'Beach', look: 'dark', asset, wallpapers: [{ panels: { titlebar: { asset: 'beach' } } }, set] }))).toBe(`wallpapers[1].${refusal} Nothing was changed.`);
+      expect(text(await run(c, 'ThemeSet', { target: 'project', asset, projectLook: { mode: 'touches', wallpaper: set } }))).toBe(`projectLook.wallpaper.${refusal} Nothing was changed.`);
+    }
+    expect(generate).not.toHaveBeenCalled();
+    expect(draftFiles()).toEqual([]);
+  });
+
+  it("refuses the image, span.dim and span.blur fields at pi's argument check and the relay's, which both check the spec", async () => {
+    const parameters = THEME_TOOL_SPECS.find((spec) => spec.name === 'ThemeSet')!.parameters;
+    const SHA = 'd'.repeat(64);
+    const checks = async (input: Record<string, unknown>): Promise<boolean[]> => [Value.Check(parameters, input), 'input' in await piCheckedArguments({ name: 'ThemeSet', parameters }, input)];
+    expect(await checks({ wallpapers: [{ span: { asset: SHA, panels: ['chat'] }, spanLook: { chat: { dim: 0.2, blur: 1 } }, panels: { sidebar: { asset: SHA, fit: 'tile', dim: 0, blur: 0 } } }] })).toEqual([true, true]);
+    for (const set of [{ panels: { chat: { image: SHA } } }, { span: { image: SHA, panels: ['chat'] } }, { span: { asset: SHA, panels: ['chat'], dim: 0.2 } }, { span: { asset: SHA, panels: ['chat'], blur: 2 } }]) {
+      expect(await checks({ wallpapers: [set] }), JSON.stringify(set)).toEqual([false, false]);
+      expect(await checks({ target: 'project', projectLook: { mode: 'touches', wallpaper: set } }), JSON.stringify(set)).toEqual([false, false]);
+    }
+  });
+
+  it('takes a header dim on the chat, editor and terminal only, within the dim range, at the spec both checks read', async () => {
+    const parameters = THEME_TOOL_SPECS.find((spec) => spec.name === 'ThemeSet')!.parameters;
+    const SHA = 'd'.repeat(64);
+    const span = { asset: SHA, panels: ['sidebar', 'titlebar', 'chat', 'editor', 'terminal'] };
+    const both = async (input: Record<string, unknown>): Promise<boolean> => {
+      const relay = Value.Check(parameters, input);
+      expect('input' in await piCheckedArguments({ name: 'ThemeSet', parameters }, input), JSON.stringify(input)).toBe(relay);
+      return relay;
+    };
+    const checks = async (set: Record<string, unknown>): Promise<boolean[]> => [await both({ wallpapers: [set] }), await both({ target: 'project', projectLook: { mode: 'touches', wallpaper: set } })];
+    expect(await checks({ span, spanLook: { chat: { headerDim: 0.85 }, editor: { dim: 0.4, headerDim: 0.9 }, terminal: { headerDim: 0 } } })).toEqual([true, true]);
+    expect(await checks({ panels: { chat: { asset: SHA, headerDim: 0.85 }, editor: { asset: SHA, headerDim: 0.5 }, terminal: { asset: SHA, headerDim: 0.9 } } })).toEqual([true, true]);
+    for (const set of [
+      { span, spanLook: { sidebar: { headerDim: 0.85 } } },
+      { span, spanLook: { titlebar: { dim: 0.85, headerDim: 0.9 } } },
+      { panels: { sidebar: { asset: SHA, headerDim: 0.85 } } },
+      { panels: { titlebar: { asset: SHA, headerDim: 0.85 } } },
+      { span, spanLook: { chat: { headerDim: 0.95 } } },
+      { panels: { terminal: { asset: SHA, headerDim: -0.1 } } },
+    ]) expect(await checks(set), JSON.stringify(set)).toEqual([false, false]);
+  });
+
   it('takes no image name that is an Object property for an image of the call', async () => {
     const { themes, settings } = setup();
     const c = chat(themes, settings, 'chat-a', 'Make it warm', [], { project: () => ({ key: 'k', name: 'website' }) });
-    expect(text(await run(c, 'ThemeSet', { name: 'Walls', look: 'dark', wallpapers: [{ panels: { chat: { image: 'constructor' } } }] }))).toBe('No image constructor: name an asset of this call or the sha256 of an image the theme has.');
-    expect(text(await run(c, 'ThemeSet', { target: 'project', projectLook: { mode: 'touches', wallpaper: { span: { image: 'constructor', panels: ['chat'] } } } })))
-      .toBe("No image constructor: name an asset of this call or the sha256 of an image the project's look has. Nothing was changed.");
+    expect(text(await run(c, 'ThemeSet', { name: 'Walls', look: 'dark', wallpapers: [{ panels: { chat: { asset: 'constructor' } } }] }))).toBe("No image constructor: give this call's asset name or the sha256 of an image the theme has.");
+    expect(text(await run(c, 'ThemeSet', { target: 'project', projectLook: { mode: 'touches', wallpaper: { span: { asset: 'constructor', panels: ['chat'] } } } })))
+      .toBe("No image constructor: give this call's asset name or the sha256 of an image the project's look has. Nothing was changed.");
     expect(draftFiles()).toEqual([]);
   });
 
@@ -2265,10 +2447,10 @@ describe('ThemeSet input handling', () => {
     const second = png(2, 2);
     const attached = [PNG_FULL, second].map((bytes) => ({ data: Buffer.from(bytes).toString('base64'), mimeType: 'image/png' }));
     const c = chat(themes, settings, 'chat-a', 'Make it warm', attached);
-    const first = await run(c, 'ThemeSet', { name: 'Two walls', look: 'dark', stage: true, asset: { name: 'one', from: { attachment: 1 } }, wallpapers: [{ panels: { chat: { image: 'one' } } }] });
+    const first = await run(c, 'ThemeSet', { name: 'Two walls', look: 'dark', stage: true, asset: { name: 'one', from: { attachment: 1 } }, wallpapers: [{ panels: { chat: { asset: 'one' } } }] });
     expect(text(first)).toContain(`The image one is ${sha256Of(PNG_FULL)}.`);
     c.answers.push({ change: 'More blur' });
-    const both = await run(c, 'ThemeSet', { draft: first.details.draftId, asset: { name: 'two', from: { attachment: 2 } }, wallpapers: [{ panels: { chat: { image: sha256Of(PNG_FULL) }, sidebar: { image: 'two' } } }] });
+    const both = await run(c, 'ThemeSet', { draft: first.details.draftId, asset: { name: 'two', from: { attachment: 2 } }, wallpapers: [{ panels: { chat: { asset: sha256Of(PNG_FULL) }, sidebar: { asset: 'two' } } }] });
     expect(both.details.outcome).toBe('changesRequested');
     expect(text(both)).toContain(`The image two is ${sha256Of(second)}.`);
     expect(Object.keys((await themes.drafts.get(first.details.draftId!))!.theme.assets ?? {}).sort()).toEqual([sha256Of(PNG_FULL), sha256Of(second)].sort());
@@ -2299,7 +2481,7 @@ describe('ThemeSet input handling', () => {
     const c = chat(themes, settings, 'chat-a', 'Make it warm', [{ data: Buffer.from(PNG_FULL).toString('base64'), mimeType: 'image/png' }]);
     const assetsOf = (): string[] => Object.keys((readJson(path.join(root, 'themes', OWN, 'theme.json'))['assets'] ?? {}) as object);
     c.answers.push('apply', 'apply');
-    await run(c, 'ThemeSet', { theme: OWN, asset: { name: 'new', from: { attachment: 1 } }, wallpapers: [{ panels: { chat: { image: 'new' } } }] });
+    await run(c, 'ThemeSet', { theme: OWN, asset: { name: 'new', from: { attachment: 1 } }, wallpapers: [{ panels: { chat: { asset: 'new' } } }] });
     expect(assetsOf()).toEqual([sha256Of(PNG_FULL)]);
     await run(c, 'ThemeSet', { theme: OWN, wallpapers: null });
     expect(assetsOf()).toEqual([]);
@@ -2559,7 +2741,7 @@ describe('the stages and uploads one core holds', () => {
 });
 
 describe("the tool specs' copies of the theme format", () => {
-  type Schema = { anyOf?: Schema[]; const?: unknown; properties?: Record<string, Schema>; items?: Schema; minimum?: number; maximum?: number; maxItems?: number; maxLength?: number; pattern?: string; description?: string };
+  type Schema = { anyOf?: Schema[]; const?: unknown; properties?: Record<string, Schema>; items?: Schema; minimum?: number; maximum?: number; minItems?: number; maxItems?: number; minLength?: number; maxLength?: number; pattern?: string; description?: string; type?: unknown; required?: string[] };
   const parameters = (name: string): Record<string, Schema> => (THEME_TOOL_SPECS.find((spec) => spec.name === name)!.parameters as unknown as { properties: Record<string, Schema> }).properties;
   const literals = (schema: Schema): unknown[] => schema.anyOf!.map((option) => option.const);
   const range = (schema: Schema): { min: number; max: number } => {
@@ -2573,15 +2755,6 @@ describe("the tool specs' copies of the theme format", () => {
     expect(literals(generate.properties!['aspect']!)).toEqual([...THEME_IMAGE_ASPECTS]);
     expect(Object.keys(set['css']!.properties!)).toEqual([...CSS_REGIONS]);
     expect(Object.keys(set['colors']!.properties!)).toEqual([...LOOK_SEEDS]);
-    const wallpapers = set['wallpapers']!.anyOf!.find((option) => option.items)!;
-    expect(wallpapers.maxItems).toBe(MAX_WALLPAPER_SETS);
-    const span = wallpapers.items!.properties!['span']!.properties!;
-    expect(literals(span['panels']!.items!)).toEqual([...PANELS]);
-    expect(span['panels']!.maxItems).toBe(PANELS.length);
-    expect(Object.keys(wallpapers.items!.properties!['panels']!.properties!)).toEqual([...PANELS]);
-    expect(literals(span['fit']!)).toEqual([...FITS]);
-    expect(range(span['dim']!)).toEqual(DIM_RANGE);
-    expect(range(span['blur']!)).toEqual({ min: 0, max: MAX_BLUR_PX });
     const style = set['style']!.properties!;
     expect(range(style['lineHeight']!)).toEqual(LINE_HEIGHT_RANGE);
     expect(range(style['radius']!)).toEqual(RADIUS_RANGE);
@@ -2622,6 +2795,52 @@ describe("the tool specs' copies of the theme format", () => {
     expect(literals(rules.items!.properties!['days']!.items!)).toEqual([...WEEKDAYS]);
     const words = JSON.stringify(THEME_TOOL_SPECS);
     expect(words).not.toMatch(/Ctrl\+|Cmd\+|\b\d+ s banner/);
+  });
+
+  // A wallpaper set ThemeRead returns must go back through ThemeSet: the spec may only leave fit, dim and blur optional and give
+  // asset a pattern that also takes this call's asset names.
+  const SHAPE_KEYS = ['type', 'const', 'minimum', 'maximum', 'minItems', 'maxItems', 'minLength', 'maxLength', 'pattern'] as const;
+  const OPTIONAL_IN_SPEC = new Set(['fit', 'dim', 'blur']);
+  const objectOf = (schema: Schema): Schema => schema.anyOf?.find((option) => option.type === 'object' || option.type === 'array') ?? schema;
+  function shapeDrift(stored: Schema, spec: Schema, at: string): string[] {
+    const own = SHAPE_KEYS.filter((key) => !(key === 'pattern' && at.endsWith('.asset')) && !isDeepStrictEqual(stored[key], spec[key])).map((key) => `${at}: ${key} ${JSON.stringify(stored[key])} != ${JSON.stringify(spec[key])}`);
+    if (stored.anyOf || spec.anyOf) {
+      const options = (schema: Schema) => (schema.anyOf ?? []).map((option) => option.const);
+      if (!isDeepStrictEqual(options(stored), options(spec))) own.push(`${at}: literals ${JSON.stringify(options(stored))} != ${JSON.stringify(options(spec))}`);
+    }
+    if (stored.type === 'object') {
+      const required = (stored.required ?? []).filter((key) => !OPTIONAL_IN_SPEC.has(key));
+      if (!isDeepStrictEqual(required, spec.required ?? [])) own.push(`${at}: required ${JSON.stringify(required)} != ${JSON.stringify(spec.required ?? [])}`);
+      const keys = Object.keys(stored.properties ?? {});
+      if (!isDeepStrictEqual(keys, Object.keys(spec.properties ?? {}))) own.push(`${at}: properties ${JSON.stringify(keys)} != ${JSON.stringify(Object.keys(spec.properties ?? {}))}`);
+      own.push(...keys.filter((key) => spec.properties?.[key]).flatMap((key) => shapeDrift(stored.properties![key]!, spec.properties![key]!, `${at}.${key}`)));
+    }
+    if (stored.items && spec.items) own.push(...shapeDrift(stored.items, spec.items, `${at}[]`));
+    return own;
+  }
+
+  it("holds the theme format's wallpaper set shape, for a look's wallpapers and a project look's wallpaper", () => {
+    const stored = (themeSchema as Schema).properties!['looks']!.properties!['dark']!.properties!['wallpapers']! as Schema;
+    const set = parameters('ThemeSet');
+    expect(shapeDrift(stored, objectOf(set['wallpapers']!), 'wallpapers')).toEqual([]);
+    expect(shapeDrift(stored.items!, objectOf(set['projectLook']!.properties!['wallpaper']!), 'projectLook.wallpaper')).toEqual([]);
+  });
+
+  it('finds a drift of the wallpaper set shape: a field, a range, a panel or a fit only one side has', () => {
+    const stored = (themeSchema as Schema).properties!['looks']!.properties!['dark']!.properties!['wallpapers']!.items! as Schema;
+    const spec = objectOf(parameters('ThemeSet')['projectLook']!.properties!['wallpaper']!);
+    const changed = (edit: (copy: Schema) => void): Schema => {
+      const copy = structuredClone(stored);
+      edit(copy);
+      return copy;
+    };
+    expect(shapeDrift(changed((copy) => { copy.properties!['spanLook']!.properties!['chat']!.properties!['tint'] = { type: 'number', minimum: 0 }; }), spec, 'set')).not.toEqual([]);
+    expect(shapeDrift(changed((copy) => { copy.properties!['spanLook']!.properties!['chat']!.properties!['dim']!.maximum = 1; }), spec, 'set')).not.toEqual([]);
+    expect(shapeDrift(changed((copy) => { copy.properties!['spanLook']!.properties!['sidebar']!.properties!['headerDim'] = copy.properties!['spanLook']!.properties!['chat']!.properties!['headerDim']!; }), spec, 'set')).not.toEqual([]);
+    expect(shapeDrift(changed((copy) => { delete copy.properties!['panels']!.properties!['terminal']!.properties!['headerDim']; }), spec, 'set')).not.toEqual([]);
+    expect(shapeDrift(changed((copy) => { copy.properties!['panels']!.properties!['dock'] = copy.properties!['panels']!.properties!['chat']!; }), spec, 'set')).not.toEqual([]);
+    expect(shapeDrift(changed((copy) => { copy.properties!['span']!.properties!['fit']!.anyOf!.push({ const: 'stretch' }); }), spec, 'set')).not.toEqual([]);
+    expect(shapeDrift(changed((copy) => { copy.properties!['span']!.properties!['panels']!.items!.anyOf!.pop(); }), spec, 'set')).not.toEqual([]);
   });
 });
 
@@ -2665,7 +2884,7 @@ describe('ThemeSet with an image generated as the turn stops', () => {
     };
     const c = chat(themes, settings, 'chat-a', 'Make it warm', [], { sourceReach: () => ({ webSearch: true, imageGeneration: 'on' }), generateImage });
     stop.abort = () => c.stop.abort();
-    const result = await run(c, 'ThemeSet', { name: 'Beach', look: 'dark', asset: { name: 'beach', from: { generate: { prompt: 'dunes' } } }, wallpapers: [{ panels: { chat: { image: 'beach' } } }] }) as Run & { usage?: unknown };
+    const result = await run(c, 'ThemeSet', { name: 'Beach', look: 'dark', asset: { name: 'beach', from: { generate: { prompt: 'dunes' } } }, wallpapers: [{ panels: { chat: { asset: 'beach' } } }] }) as Run & { usage?: unknown };
     expect(result.isError).toBe(true);
     expect(text(result)).toBe('Image generation was aborted. Nothing was changed.');
     expect(result.usage).toEqual(usage);

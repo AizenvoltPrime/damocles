@@ -9,7 +9,7 @@ import type { Disposable } from '../../../platform/disposable';
 import type { RemoteHost } from '../../../platform/remote-host';
 import type { SettingsStore } from '../../../platform/settings-store';
 import { englishText, LocalizedError } from '../../../shared/localized-text';
-import { DEFAULT_PANEL_LOOK, isWallpaperAsset, panelWallpapers, withoutUnusedWallpapers, type WallpaperImport } from '../../../shared/themes/wallpapers';
+import { canonicalWallpaperSet, DEFAULT_PANEL_LOOK, headerAlpha, isWallpaperAsset, panelWallpapers, withoutUnusedWallpapers, type WallpaperImport } from '../../../shared/themes/wallpapers';
 import { KEEP_CHANGES_MS, miniatureTheme, SCREENSHOT_ANSWER_MS, THEME_APPLY_MODES, type ThemeApplyMode, type ThemeChangeAction, type ThemeChangeItem, type ThemeContrastIssue, type ThemeLaterChange, type ThemeOutcome, type ThemeToolDetails } from '../../../shared/themes/agent';
 import { BUILTIN_THEME, BUILTIN_THEME_ID } from '../../../shared/themes/builtin';
 import { portableBuiltinTheme } from '../../../shared/themes/portable-builtin';
@@ -19,10 +19,10 @@ import { deriveLook } from '../../../shared/themes/derive';
 import { FONT_NAME, reservedFontName } from '../../../shared/themes/fonts';
 import { arrangementApplies } from '../../../shared/themes/arrangement';
 import { CSS_HOOKS } from '../../../shared/themes/css-hooks';
-import { CHARACTER_SELECTIONS, CSS_REGIONS, LOOK_SEEDS, validateTheme, type Arrangement, type AssetMeta, type CharacterSelection, type CharacterSet, type CharFrame, type CssRegion, type Fit, type Look, type Panel, type ThemeFile, type WallpaperPanel, type WallpaperSet, themeErrorEnglish } from '../../../shared/themes/schema';
+import { CHARACTER_SELECTIONS, CSS_REGIONS, LOOK_SEEDS, validateTheme, type Arrangement, type AssetMeta, type CharacterSelection, type CharacterSet, type CharFrame, type CssRegion, type Fit, type Look, type Panel, type PanelLook, type ThemeFile, type WallpaperPanel, type WallpaperSet, themeErrorEnglish } from '../../../shared/themes/schema';
 import { CHARACTER_STATES, characterAssets, frameAsset, spriteFrame, spriteStrip, SVG_MIME, type Character, type CharacterChoiceBy, type CharacterState, type SpriteImport } from '../../../shared/themes/characters';
 import { DEFAULT_PIXEL_FPS, parsePixelSprite, pixelSpriteFromSvg, pixelSpriteSvg, PixelSpriteError, type PixelSprite } from '../../themes/pixel-sprite';
-import { sanitizeThemeCss, themeCssFamilies, type CssDroppedPart } from '../../../shared/themes/css-sanitizer';
+import { checkThemeCss, CSS_MAX_HELD_BACKGROUNDS, CSS_MAX_LITERAL_COLORS, themeCssFamilies, type CssDroppedPart, type CssUnadaptedRegion } from '../../../shared/themes/css-sanitizer';
 import { LOOK_KINDS, OVERRIDABLE_TOKENS, type LookKind, type TokenName } from '../../../shared/themes/tokens';
 import { TOOL_THEME_READ, TOOL_THEME_SCHEDULE, TOOL_THEME_SET } from '../../../shared/tool-names';
 import { DraftConflictError, DraftLimitError, isUserThemeId, MAX_DRAFT_SPRITES, MAX_DRAFTS, MAX_DRAFTS_PER_CHAT, SPRITE_NAME, PREFERRED_LOOK_SETTINGS, SHOW_WALLPAPERS_SETTING, THEME_MODE_SETTING, WEEKDAYS, type AgentActor, type DraftBody, type DraftSprite, type ThemeDraft, type ThemeListEntry, type ThemeScheduleData, type ThemeService, type Weekday } from '../../themes';
@@ -446,7 +446,7 @@ export async function buildProjectLook(
       return sha;
     };
     const set = wallpaperSetOf(given['wallpaper'], resolve);
-    if ('missing' in set) return { error: `No image ${String(set.missing)}: name an asset of this call or the sha256 of an image the project's look has.` };
+    if ('missing' in set) return { error: `No image ${String(set.missing)}: give this call's asset name or the sha256 of an image the project's look has.` };
     next['wallpaper'] = set;
     next['assets'] = assets;
   }
@@ -464,6 +464,10 @@ interface Built {
   readonly droppedCss: readonly CssDroppedPart[];
   // how many more parts it cut than `droppedCss` lists
   readonly droppedCssMore: number;
+  // the kept CSS's literal text colors, which adapt over a wallpaper only up to CSS_MAX_LITERAL_COLORS
+  readonly literalColors: number;
+  // the regions whose literal text colors none adapts over a wallpaper, for their backgrounds
+  readonly unadaptedRegions: readonly CssUnadaptedRegion[];
   // the character states a sprite name given a new sprite moved to it, as "<character>" <state>, or #<index> <state> for a set
   // whose names are not the user's own
   readonly swapped: readonly string[];
@@ -736,29 +740,38 @@ function editCharacters(
   return { set: { name: setName ?? before?.name ?? 'Characters', characters, ...(selection !== undefined ? { selection } : {}) }, added, changed, removed };
 }
 
-/** One wallpaper set of ThemeSet's input, each image resolved to a sha256; `missing` names an image that resolves to none. */
-function wallpaperSetOf(raw: Record<string, unknown>, resolve: (image: unknown) => string | undefined): WallpaperSet | { readonly missing: unknown } {
+/** A panel look of ThemeSet's input over the defaults; the spec takes a headerDim only on a header panel. */
+const panelLookOf = (raw: Record<string, unknown>): PanelLook => ({
+  dim: (raw['dim'] as number | undefined) ?? DEFAULT_PANEL_LOOK.dim,
+  blur: (raw['blur'] as number | undefined) ?? DEFAULT_PANEL_LOOK.blur,
+  ...(typeof raw['headerDim'] === 'number' ? { headerDim: raw['headerDim'] } : {}),
+});
+
+/**
+ * One wallpaper set of ThemeSet's input in canonical form, each asset resolved to a sha256; `missing` names an asset that resolves
+ * to none. wallpaperFieldsRefusal has already refused a set that canonical form would change, other than by its defaults.
+ */
+function wallpaperSetOf(raw: Record<string, unknown>, resolve: (asset: unknown) => string | undefined): WallpaperSet | { readonly missing: unknown } {
   const set: { -readonly [K in keyof WallpaperSet]: WallpaperSet[K] } = {};
   if (typeof raw['name'] === 'string') set.name = raw['name'];
   if (isRecord(raw['span'])) {
     const span = raw['span'];
-    const asset = resolve(span['image']);
-    if (asset === undefined) return { missing: span['image'] };
-    const panels = (span['panels'] as Panel[]).filter((panel, i, all) => all.indexOf(panel) === i);
-    set.span = { asset, panels, fit: (span['fit'] as Fit | undefined) ?? 'fill' };
-    set.spanLook = Object.fromEntries(panels.map((panel) => [panel, { dim: (span['dim'] as number | undefined) ?? DEFAULT_PANEL_LOOK.dim, blur: (span['blur'] as number | undefined) ?? DEFAULT_PANEL_LOOK.blur }]));
+    const asset = resolve(span['asset']);
+    if (asset === undefined) return { missing: span['asset'] };
+    set.span = { asset, panels: span['panels'] as Panel[], fit: (span['fit'] as Fit | undefined) ?? 'fill' };
+    if (isRecord(raw['spanLook'])) set.spanLook = Object.fromEntries(Object.entries(raw['spanLook']).flatMap(([panel, look]) => (isRecord(look) ? [[panel, panelLookOf(look)]] : [])));
   }
   if (isRecord(raw['panels'])) {
     const panels: Partial<Record<Panel, WallpaperPanel>> = {};
     for (const [panel, value] of Object.entries(raw['panels'])) {
       if (!isRecord(value)) continue;
-      const asset = resolve(value['image']);
-      if (asset === undefined) return { missing: value['image'] };
-      panels[panel as Panel] = { asset, fit: (value['fit'] as Fit | undefined) ?? 'fill', dim: (value['dim'] as number | undefined) ?? DEFAULT_PANEL_LOOK.dim, blur: (value['blur'] as number | undefined) ?? DEFAULT_PANEL_LOOK.blur };
+      const asset = resolve(value['asset']);
+      if (asset === undefined) return { missing: value['asset'] };
+      panels[panel as Panel] = { asset, fit: (value['fit'] as Fit | undefined) ?? 'fill', ...panelLookOf(value) };
     }
     set.panels = panels;
   }
-  return set;
+  return canonicalWallpaperSet(set);
 }
 
 /**
@@ -789,7 +802,7 @@ async function applyWallpaperFields(
     }
     return SHA256.test(image) && isWallpaperAsset(assets[image]) ? image : undefined;
   };
-  const unknownImage = (image: unknown): { readonly error: string } => ({ error: `No image ${String(image)}: name an asset of this call or the sha256 of an image the theme has.` });
+  const unknownImage = (image: unknown): { readonly error: string } => ({ error: `No image ${String(image)}: give this call's asset name or the sha256 of an image the theme has.` });
 
   if (typeof input['paletteFromWallpaper'] === 'string') {
     const sha = resolve(input['paletteFromWallpaper']);
@@ -883,7 +896,38 @@ async function sourceBytes(deps: ThemeSourceDeps, source: ThemeAssetSource, sess
 }
 
 const isImageNamed = (set: unknown, name: string): boolean => isRecord(set)
-  && ((isRecord(set['span']) && set['span']['image'] === name) || (isRecord(set['panels']) && Object.values(set['panels']).some((panel) => isRecord(panel) && panel['image'] === name)));
+  && ((isRecord(set['span']) && set['span']['asset'] === name) || (isRecord(set['panels']) && Object.values(set['panels']).some((panel) => isRecord(panel) && panel['asset'] === name)));
+
+/** Why a wallpaper set of ThemeSet's input is not in canonical form, which ThemeSet refuses rather than changes; undefined when it is. */
+function wallpaperSetRefusal(set: unknown, at: string): string | undefined {
+  if (!isRecord(set)) return undefined;
+  const span = isRecord(set['span']) ? set['span'] : undefined;
+  const panels: unknown[] = Array.isArray(span?.['panels']) ? span['panels'] : [];
+  const twice = panels.find((panel, i) => panels.indexOf(panel) !== i);
+  if (twice !== undefined) return `${at}.span.panels lists ${String(twice)} twice: list each panel once.`;
+  if (!isRecord(set['spanLook'])) return undefined;
+  if (!span) return `${at}.spanLook sets the look of a spanning image's panels: give span too, or set each panel's own image in panels.`;
+  const stray = Object.keys(set['spanLook']).find((panel) => !panels.includes(panel));
+  return stray === undefined ? undefined : `${at}.spanLook names ${stray}, which span.panels does not list: add it to span.panels or leave it out.`;
+}
+
+/** The model's note on each header dim of `sets` at or below its panel's dim, where it lays no layer; empty when there is none. */
+function idleHeaderDimsNote(sets: ReadonlyArray<readonly [WallpaperSet | undefined, string]>): string {
+  const idle = sets.flatMap(([set, at]) => panelWallpapers(set).flatMap(({ panel, dim, headerDim }) => {
+    if (headerDim === undefined || headerAlpha(headerDim, dim) > 0) return [];
+    return [`${at}.${set?.panels?.[panel] ? 'panels' : 'spanLook'}.${panel} (headerDim ${headerDim}, dim ${dim})`];
+  }));
+  return idle.length === 0 ? '' : `\nThese header dims are at or below their panel's dim, so their header lays no layer and shows the panel's dim: ${idle.join(', ')}. Raise headerDim above dim, or leave it out.`;
+}
+
+/** Why the wallpaper sets of a ThemeSet input cannot be taken, from the input alone; undefined when they can. */
+function wallpaperFieldsRefusal(input: Readonly<Record<string, unknown>>): string | undefined {
+  const sets: Array<[unknown, string]> = [
+    ...(Array.isArray(input['wallpapers']) ? input['wallpapers'].map((set, i): [unknown, string] => [set, `wallpapers[${i}]`]) : []),
+    ...(isRecord(input['projectLook']) ? [[input['projectLook']['wallpaper'], 'projectLook.wallpaper'] as [unknown, string]] : []),
+  ];
+  return sets.map(([set, at]) => wallpaperSetRefusal(set, at)).find((refused) => refused !== undefined);
+}
 
 /** Why a call's asset cannot be used, from the input alone, before its source is read, fetched or generated; undefined when a field names it. */
 export function unusedAssetRefusal(input: Readonly<Record<string, unknown>>): string | undefined {
@@ -914,7 +958,7 @@ export const sheetFieldRefusal = (input: Readonly<Record<string, unknown>>): str
 export function inputRefusal(input: Readonly<Record<string, unknown>>): string | undefined {
   const { preview, sheetCharacters, ...rest } = input;
   if ((preview !== undefined || sheetCharacters !== undefined) && isPickInput(rest)) return 'A pick takes only theme and look; to see a theme drawn, call ThemeRead with theme and preview.';
-  return (isProjectChange(input) ? projectFieldRefusal(input) : undefined) ?? unusedAssetRefusal(input) ?? characterFieldsRefusal(input) ?? sheetFieldRefusal(input);
+  return (isProjectChange(input) ? projectFieldRefusal(input) : undefined) ?? wallpaperFieldsRefusal(input) ?? unusedAssetRefusal(input) ?? characterFieldsRefusal(input) ?? sheetFieldRefusal(input);
 }
 
 /**
@@ -1199,7 +1243,7 @@ export async function buildDraft(
   if (valid.unknownKeys.length > 0) return { error: `The theme is not valid: the theme format has no ${valid.unknownKeys.slice(0, 5).join(', ')}.` };
   if (!isUserThemeId(valid.theme.id)) return { error: 'A built-in theme cannot be changed; edit a copy.' };
   // sanitized after every change, since a font change alone can make a font-family the CSS names unknown
-  const { kept, dropped, droppedMore } = sanitizeThemeCss(valid.theme.css ?? {}, { families: themeCssFamilies(valid.theme) });
+  const { kept, dropped, droppedMore, literalColors, unadaptedRegions } = checkThemeCss(valid.theme.css ?? {}, { families: themeCssFamilies(valid.theme) });
   const { css: _given, ...rest } = valid.theme;
   const cleaned: ThemeFile = Object.keys(kept).length > 0 ? { ...rest, css: kept } : rest;
   return {
@@ -1211,6 +1255,8 @@ export async function buildDraft(
     changes,
     droppedCss: dropped,
     droppedCssMore: droppedMore,
+    literalColors,
+    unadaptedRegions,
     swapped: characters.swapped,
   };
 }
@@ -1623,7 +1669,7 @@ export function createLocalThemeBackend(agent: ThemeAgentHost, options: { readon
           : {
             mode: 'touches',
             ...(look.accent !== undefined ? { accent: look.accent } : {}),
-            ...(look.wallpaper ? { wallpaper: look.wallpaper, images: Object.entries(look.assets ?? {}).map(([sha256, asset]) => ({ sha256, kind: asset.kind, width: asset.width, height: asset.height })) } : {}),
+            ...(look.wallpaper ? { wallpaper: canonicalWallpaperSet(look.wallpaper), images: Object.entries(look.assets ?? {}).map(([sha256, asset]) => ({ sha256, kind: asset.kind, width: asset.width, height: asset.height })) } : {}),
             ...(look.characterSet !== undefined ? { characterSet: named(look.characterSet) } : {}),
           };
       const character = await untilAborted(host.projectCharacter(project.key, signal), signal);
@@ -1646,7 +1692,8 @@ export function createLocalThemeBackend(agent: ThemeAgentHost, options: { readon
         const looks = Object.fromEntries(kinds.map((kind) => {
           const { colors, cycle, surfaceOpacity } = entry.theme.looks[kind]!;
           // a set's name is outside text unless the theme's own name is the user's
-          const wallpapers = own ? entry.theme.looks[kind]!.wallpapers : entry.theme.looks[kind]!.wallpapers?.map(({ name: _name, ...set }) => set);
+          const sets = entry.theme.looks[kind]!.wallpapers?.map(canonicalWallpaperSet);
+          const wallpapers = own ? sets : sets?.map(({ name: _name, ...set }) => set);
           return [kind, { colors, ...(wallpapers ? { wallpapers } : {}), ...(cycle ? { cycle } : {}), ...(surfaceOpacity !== undefined ? { surfaceOpacity } : {}) }];
         }));
         const tokens = Object.fromEntries(kinds.flatMap((kind) => (entry.theme.looks[kind]!.tokens ? [[kind, entry.theme.looks[kind]!.tokens]] : [])));
@@ -1830,10 +1877,20 @@ export function createLocalThemeBackend(agent: ThemeAgentHost, options: { readon
       // the model reads the removed parts as data; the card words them for the user
       const more = built.droppedCssMore > 0 ? `, and ${built.droppedCssMore} more parts that are not listed` : '';
       const removed = built.droppedCss.length === 0 ? '' : `\nCustom CSS the sanitizer removed (the draft keeps the rest): ${JSON.stringify(built.droppedCss)}${more}`;
+      const unadapted = built.literalColors <= CSS_MAX_LITERAL_COLORS ? ''
+        : `\nCustom CSS sets ${built.literalColors} literal text colors, past the ${CSS_MAX_LITERAL_COLORS} that adapt over a wallpaper, so none adapts: a hex, named, rgb() or hsl() color in a rule that paints no background of its own counts once per region, unless the region paints a background whose color cannot be known or more than ${CSS_MAX_HELD_BACKGROUNDS} background colors. Use color tokens such as var(--d-text), or fewer colors.`;
+      const regionsFor = (reason: CssUnadaptedRegion['reason']): string => built.unadaptedRegions.flatMap((entry) => (entry.reason === reason ? [entry.region] : [])).join(', ');
+      const unknownRegions = regionsFor('backgroundUnknown');
+      const crowdedRegions = regionsFor('tooManyBackgrounds');
+      const unheld = (unknownRegions === '' ? ''
+        : `\nCustom CSS literal text colors in ${unknownRegions} do not adapt over a wallpaper: each of those regions paints a background whose color cannot be known (an image, currentColor, an inset box-shadow without a color, a background-blend-mode, or a color other than a hex, named, rgb(), hsl() or color token). Use color tokens such as var(--d-text) for that text, or a readable background color: a hex, named, rgb() or hsl() color, or a color token.`)
+        + (crowdedRegions === '' ? ''
+          : `\nCustom CSS literal text colors in ${crowdedRegions} do not adapt over a wallpaper: each of those regions paints more than ${CSS_MAX_HELD_BACKGROUNDS} background colors, each gradient stop and inset box-shadow color counting one. Use color tokens such as var(--d-text) for that text, or fewer background colors.`);
       const swapped = built.swapped.length === 0 ? '' : `\nStates that showed a sprite name's earlier sprite now show its new one: ${built.swapped.join(', ')}.`;
       const keptNames = Object.keys(draft.sprites ?? {});
       const named = keptNames.length === 0 ? '' : `\nSprite names the draft keeps: ${keptNames.join(', ')}.`;
-      const summary = `Draft ${draft.id}: ${quoted(draft.theme.name)} (${looksOf(draft.theme).join(' and ')}). Contrast issues: ${contrast.length === 0 ? 'none' : contrast.map((issue) => `${issue.look} ${issue.fg} on ${issue.bg} ${issue.ratio.toFixed(2)} (needs ${issue.min})`).join('; ')}.${removed}${swapped}${named}${drawn.note ? `\n${drawn.note}` : ''}`;
+      const idleHeaderDims = idleHeaderDimsNote(looksOf(draft.theme).flatMap((kind) => (draft.theme.looks[kind]?.wallpapers ?? []).map((set, i) => [set, `${kind} wallpapers[${i}]`] as const)));
+      const summary = `Draft ${draft.id}: ${quoted(draft.theme.name)} (${looksOf(draft.theme).join(' and ')}). Contrast issues: ${contrast.length === 0 ? 'none' : contrast.map((issue) => `${issue.look} ${issue.fg} on ${issue.bg} ${issue.ratio.toFixed(2)} (needs ${issue.min})`).join('; ')}.${removed}${unadapted}${unheld}${idleHeaderDims}${swapped}${named}${drawn.note ? `\n${drawn.note}` : ''}`;
       const base = { tool, themeName: draft.theme.name, looks: looksOf(draft.theme), draftId: draft.id, applyMode, changes: built.changes, contrast, ...droppedCss, ...(mini ? { theme: mini } : {}) } satisfies ThemeToolDetails;
       if (input['stage'] === true) return { ...done(`Staged: nothing was shown to the user yet. Call ThemeSet with this draft id to propose it.\n${summary}`, { ...base, outcome: 'staged' }, false, drawn.pngs), ...notes };
       const pick = input['target'] === 'none' ? [] : looksOf(draft.theme);
@@ -1986,7 +2043,7 @@ export function createLocalThemeBackend(agent: ThemeAgentHost, options: { readon
     }
     const mini = shownTheme ? miniatureTheme(shownTheme) : undefined;
     const base = { tool, themeName: project.name, applyMode, changes: [item], ...(mini ? { theme: mini } : {}) } satisfies ThemeToolDetails;
-    const summary = `Project look of ${quoted(project.name)}: ${look === null ? 'none (the current theme)' : look.mode === 'full' ? `its own theme ${look.themeId} (${look.look})` : `touches: ${touchesOf(look).join(', ')}`}. Stored on this computer only; selecting the project never changes the window arrangement.`;
+    const summary = `Project look of ${quoted(project.name)}: ${look === null ? 'none (the current theme)' : look.mode === 'full' ? `its own theme ${look.themeId} (${look.look})` : `touches: ${touchesOf(look).join(', ')}`}. Stored on this computer only; selecting the project never changes the window arrangement.${look?.mode === 'touches' ? idleHeaderDimsNote([[look.wallpaper, 'projectLook.wallpaper']]) : ''}`;
     return staged(staging, {
       commit: async (commitSignal) => {
         const saved = await themes.setProjectLook(project.key, look, { name: project.name, actor, onTheFly: staging.onTheFly });

@@ -55,6 +55,7 @@ export default defineConfig({
           // scripts/ tests need no host; release-targets.test.ts reports drift between scripts/release-targets.ts and the release workflow matrix.
           include: [...tests(['src/core', 'src/platform', 'src/shared', 'src/remote']), 'scripts/**/*.test.ts'],
           setupFiles: [hermeticHome, fakePlatform],
+          // a bench runs once, in the project whose tree it measures; one run beside another doubles its times
           benchmark: { include: ['src/core/**/*.bench.ts'] },
         },
       },
@@ -69,6 +70,7 @@ export default defineConfig({
           ...sharedTest,
           name: 'vscode',
           include: tests(['src/vscode']),
+          benchmark: { include: ['src/vscode/**/*.bench.ts'] },
           setupFiles: [hermeticHome, fakePlatform],
         },
       },
@@ -87,6 +89,7 @@ export default defineConfig({
           name: 'desktop',
           // Each suite mocks electron with vi.mock; without one, the alias above fails the suite.
           include: ['src/desktop/**/__tests__/**/*.test.ts'],
+          benchmark: { include: ['src/desktop/**/*.bench.ts'] },
           // The shell is a Vue app; its tests run in the webview project.
           exclude: ['src/desktop/shell/**'],
           environment: 'node',

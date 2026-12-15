@@ -14,7 +14,7 @@ import { MAX_THEME_NAME_CHARS, READ_CONCURRENCY, USER_THEME_ID } from '../../../
 import { checkSchemaVersion, validateTheme, type ThemeFile, themeErrorEnglish, themeErrorText } from '../../../shared/themes/schema';
 import { parseStoredJson } from '../../../shared/themes/stored-json';
 import type { ThemeChange, ThemeHistoryChange } from '../../../shared/themes/changes';
-import { sanitizeThemeCss, themeCssFamilies, type CssDroppedPart } from '../../../shared/themes/css-sanitizer';
+import { checkThemeCss, themeCssFamilies, type CssDroppedPart } from '../../../shared/themes/css-sanitizer';
 import { l, type LocalizedText } from '../../../shared/localized-text';
 import type { ThemeListing } from '../../core-protocol';
 import type { OverlayThemeEntry } from '../../preload/overlay-channels';
@@ -42,7 +42,7 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 // 128 UTF-16 units hold at least 64 characters, so a name of megabytes is never spread whole
 const nameOf = (json: unknown): string | undefined => (isRecord(json) && typeof json['name'] === 'string' ? [...json['name'].slice(0, 128)].slice(0, 64).join('') : undefined);
 
-const firstRemoved = (theme: ThemeFile): CssDroppedPart | undefined => (theme.css === undefined ? undefined : sanitizeThemeCss(theme.css, { families: themeCssFamilies(theme) }).dropped[0]);
+const firstRemoved = (theme: ThemeFile): CssDroppedPart | undefined => (theme.css === undefined ? undefined : checkThemeCss(theme.css, { families: themeCssFamilies(theme) }).dropped[0]);
 
 /**
  * Main's own sanitizer pass over a theme's custom CSS: core stores only what the sanitizer kept, so any part it drops now

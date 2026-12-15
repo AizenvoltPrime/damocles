@@ -847,7 +847,7 @@ const judgeWarning = computed(() => {
       >
         <span
           class="mx-0.5 size-2 flex-none rounded-full transition-colors duration-200"
-          :class="scopeHost?.connected() === false ? 'bg-(--d-faint)' : 'bg-(--d-success-fill)'"
+          :class="scopeHost?.connected() === false ? 'bg-(--d-faint-fill)' : 'bg-(--d-success-fill)'"
           aria-hidden="true"
         />{{ rt(userModels.chat.note) }}
       </p>

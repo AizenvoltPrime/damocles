@@ -108,7 +108,7 @@ describe('terminal view pty size', () => {
   // width on the late SIGWINCH and erase the command's output above it.
   it('sends the size on screen before the first keys of input, without waiting for it to settle', async () => {
     const api = fakeShellApi();
-    const store = { state: shallowRef(TERMINAL_STATE), focusRequest: shallowRef(null), pasteRequest: shallowRef(null), actionRequest: shallowRef(null), screenWaits: () => false, attach: () => () => undefined } as unknown as TerminalStore;
+    const store = { state: shallowRef(TERMINAL_STATE), focusRequest: shallowRef(null), pasteRequest: shallowRef(null), actionRequest: shallowRef(null), editorHosts: shallowRef(new Map()), screenWaits: () => false, attach: () => () => undefined } as unknown as TerminalStore;
     wrapper = mount(TerminalView, {
       props: { api, terminal: info, shown: true, settings: TERMINAL_STATE.settings, passKeys: [], platform: 'linux', splitShortcut: 'Ctrl+Shift+5', screenReader: false },
       global: { plugins: [shellI18n], provide: { [TERMINAL_STORE as symbol]: store } },
@@ -126,7 +126,7 @@ describe('terminal view pty size', () => {
   // A pane opening glides from no height, and on a busy renderer two frames can be further apart than the settle time.
   it('sends no size while the grid tracks glide, and the size it settles at once they stop', async () => {
     const api = fakeShellApi();
-    const store = { state: shallowRef(TERMINAL_STATE), focusRequest: shallowRef(null), pasteRequest: shallowRef(null), actionRequest: shallowRef(null), screenWaits: () => false, attach: () => () => undefined } as unknown as TerminalStore;
+    const store = { state: shallowRef(TERMINAL_STATE), focusRequest: shallowRef(null), pasteRequest: shallowRef(null), actionRequest: shallowRef(null), editorHosts: shallowRef(new Map()), screenWaits: () => false, attach: () => () => undefined } as unknown as TerminalStore;
     const gliding = ref(true);
     const grid = { dragging: ref(null), press: () => undefined, takeClick: () => true, openMoveMenu: async () => undefined, gliding } satisfies GridContext;
     wrapper = mount(TerminalView, {
@@ -146,7 +146,7 @@ describe('terminal view pty size', () => {
   it('fits a shown view to its box again after a screen resized it', async () => {
     const api = fakeShellApi();
     const sinks: Array<(batch: unknown) => void> = [];
-    const store = { state: shallowRef(TERMINAL_STATE), focusRequest: shallowRef(null), pasteRequest: shallowRef(null), actionRequest: shallowRef(null), screenWaits: () => false, attach: (_id: string, sink: (batch: unknown) => void) => { sinks.push(sink); return () => undefined; } } as unknown as TerminalStore;
+    const store = { state: shallowRef(TERMINAL_STATE), focusRequest: shallowRef(null), pasteRequest: shallowRef(null), actionRequest: shallowRef(null), editorHosts: shallowRef(new Map()), screenWaits: () => false, attach: (_id: string, sink: (batch: unknown) => void) => { sinks.push(sink); return () => undefined; } } as unknown as TerminalStore;
     wrapper = mount(TerminalView, {
       props: { api, terminal: info, shown: true, settings: TERMINAL_STATE.settings, passKeys: [], platform: 'linux', splitShortcut: 'Ctrl+Shift+5', screenReader: false },
       global: { plugins: [shellI18n], provide: { [TERMINAL_STORE as symbol]: store } },

@@ -1,6 +1,6 @@
 // The theme editor's contrast warnings: on a look's 8 colors with their lightness fixes, and on its whole palette. Pure.
 import { formatHex, fromOklab, parseHex, quantize, toOklab } from '@shared/themes/color';
-import { AA, backdropLabel, backdropTokens, contrast, contrastPairs, NON_TEXT, type ContrastIssue } from '@shared/themes/contrast';
+import { AA, contrast, issueBackdrop, NON_TEXT, type ContrastIssue } from '@shared/themes/contrast';
 import type { LookColors } from '@shared/themes/schema';
 import {
   ANSI_TOKENS, fillToken, FOLLOWING_TOKENS, HEADER_TOKENS, HUES, hueToken, onToken, PANE_TOKENS, RUN_TOKENS, SEED_TONES, SHADOW_TOKEN, STATUS_TOKENS, SURFACE_TOKENS, SYNTAX_TOKENS, THINKING_TOKENS, TONES, toneTextToken, toneToken,
@@ -60,19 +60,6 @@ export function colorWarnings(colors: LookColors): ColorWarning[] {
     const fixed = lightnessFix(value, [background, panel], need);
     return [{ seed, need, ratio, on, ...(fixed !== undefined ? { fixed, fixedRatio: contrast(fixed, surface) } : {}) }];
   });
-}
-
-const pairKey = (rule: string, fg: TokenName, label: string): string => `${rule}\n${fg}\n${label}`;
-const BACKDROPS = new Map<LookKind, ReadonlyMap<string, readonly TokenName[]>>();
-
-/** The tokens behind the text of a failing pair, which an override of any of them can cause. */
-export function issueBackdrop(issue: ContrastIssue, kind: LookKind): readonly TokenName[] {
-  let pairs = BACKDROPS.get(kind);
-  if (!pairs) {
-    pairs = new Map(contrastPairs(kind).map((pair) => [pairKey(pair.rule, pair.fg, backdropLabel(pair.bg)), backdropTokens(pair.bg)]));
-    BACKDROPS.set(kind, pairs);
-  }
-  return pairs.get(pairKey(issue.rule, issue.fg, issue.bg)) ?? [];
 }
 
 /** A token's part in a palette's failures: the first issue it takes part in, and whether any issue it takes part in is an error. */

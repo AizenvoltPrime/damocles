@@ -17,6 +17,7 @@ import PaneGrip from './PaneGrip.vue';
 import TerminalPane from './TerminalPane.vue';
 import StarredTabs from '../components/StarredTabs.vue';
 import { starPlaces } from '../components/star-places';
+import { setEditorPaneElement } from '../editor/editor-pane-element';
 
 // focusOverlay: the editor covers the window, so nothing else in the grid takes focus or pointer input.
 const props = defineProps<{ api: DamoclesShellApi; state: ShellState; focusOverlay: boolean; sidebarSliding: boolean }>();
@@ -103,6 +104,7 @@ const paneElements = new Map<GridPane, HTMLElement>();
 function setPaneElement(pane: GridPane, element: unknown): void {
   if (element instanceof HTMLElement) paneElements.set(pane, element);
   else paneElements.delete(pane);
+  if (pane === 'editor') setEditorPaneElement(paneElements.get('editor') ?? null);
 }
 
 // Once the panes rest in their new slots, the views main lays over them (a browser page) are measured again.

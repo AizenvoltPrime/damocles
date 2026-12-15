@@ -8,8 +8,20 @@ export const DENSITY_RANGE = { min: 0.85, max: 1.15 } as const;
 export const CHAT_COLUMN_RANGE = { min: 36, max: 80 } as const;
 
 // A look's wallpapers.
+export const PANELS = ['sidebar', 'chat', 'editor', 'terminal', 'titlebar'] as const;
+export type Panel = (typeof PANELS)[number];
+// The panels with a header strip; only their looks hold a headerDim.
+export const HEADER_PANELS = ['chat', 'editor', 'terminal'] as const;
+export type HeaderPanel = (typeof HEADER_PANELS)[number];
+export const isHeaderPanel = (panel: Panel): panel is HeaderPanel => (HEADER_PANELS as readonly Panel[]).includes(panel);
+export const FITS = ['fill', 'fit', 'center', 'tile'] as const;
+export type Fit = (typeof FITS)[number];
 export const DIM_RANGE = { min: 0, max: 0.9 } as const;
 export const MAX_BLUR_PX = 24;
+// Blurring every frame costs battery, so a moving wallpaper blurs at most this much, in px.
+export const MAX_MOVING_BLUR_PX = 8;
+// What a panel the editor or the agent gives an image starts at.
+export const DEFAULT_PANEL_LOOK = { dim: 0.55, blur: 4 } as const;
 export const SURFACE_OPACITY_RANGE = { min: 0.6, max: 1 } as const;
 export const MAX_WALLPAPER_SETS = 8;
 

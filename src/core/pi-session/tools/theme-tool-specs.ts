@@ -1,10 +1,12 @@
 import { Type, type TSchema } from 'typebox';
 import type { ToolCatalogEntry } from '@shared/types/tools';
 import { TOOL_THEME_READ, TOOL_THEME_SCHEDULE, TOOL_THEME_SET } from '../../../shared/tool-names';
+import { DEFAULT_PANEL_LOOK, DIM_RANGE, FITS, HEADER_PANELS, isHeaderPanel, MAX_BLUR_PX, MAX_MOVING_BLUR_PX, MAX_THEME_NAME_CHARS, MAX_WALLPAPER_SETS, ONE_LINE_NAME, PANELS, type Panel } from '../../../shared/themes/limits';
 
 /**
  * The desktop theme tools' names, schemas, descriptions and Tools-panel rows, and nothing else: its runtime imports are typebox
- * and the leaf `tool-names`, so `tools/deferred-tools.ts` can compose the names (import discipline in `tool-search.test.ts`).
+ * and the import-free leaves `tool-names` and `themes/limits`, so `tools/deferred-tools.ts` can compose the names (import
+ * discipline in `tool-search.test.ts`).
  */
 
 /** The ToolSearch group line's guidance, the only place the tools are explained to the model. */
@@ -16,9 +18,10 @@ export const DESIGN_CHAT_THEME_REFUSAL = 'A design chat cannot use the theme too
 /** Why a subagent or a team member cannot run them: only the main chat changes the app's look. */
 export const NESTED_THEME_REFUSAL = 'Only the main chat can use the theme tools, not a subagent or a team member.';
 
-// The literal lists and the ranges below repeat the theme format's (src/shared/themes/schema.ts, limits.ts, schedule.ts,
-// asset-source.ts, characters.ts, relay.ts; core/themes/pixel-sprite.ts and drafts.ts; theme-tools.ts), which this module does
-// not import: they must match, and theme-tools.test.ts compares them.
+// The wallpaper sets read limits.ts and take the stored shape ThemeRead returns. The other literal lists and ranges below repeat
+// the theme format's (src/shared/themes/schema.ts, limits.ts, schedule.ts, asset-source.ts, characters.ts, relay.ts;
+// core/themes/pixel-sprite.ts and drafts.ts; theme-tools.ts), which this module does not import: they must match, and
+// theme-tools.test.ts compares them and walks the wallpaper sets against the theme schema.
 const strict = { additionalProperties: false } as const;
 const look = Type.Union([Type.Literal('dark'), Type.Literal('light')]);
 const hex = Type.String({ pattern: '^#[0-9a-fA-F]{6}$' });
@@ -49,16 +52,19 @@ const SELECTION = Type.Union([Type.Literal('outline'), Type.Literal('none')], {
 const ASPECTS = ['16:9', '16:10', '21:9', '3:2', '4:3', '1:1', '9:16'] as const;
 
 const CSS_REGION_NAMES = ['transcript', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar', 'composerStatus', 'chatChrome'] as const;
-const PANEL = Type.Union(['sidebar', 'chat', 'editor', 'terminal', 'titlebar'].map((panel) => Type.Literal(panel)));
-const FIT = Type.Union(['fill', 'fit', 'center', 'tile'].map((fit) => Type.Literal(fit)), { description: 'fill (default) covers the panel, fit shows the whole image, center keeps its size, tile repeats it.' });
-const IMAGE = Type.String({ minLength: 1, maxLength: 64, description: 'An asset name of this call, or the sha256 of an image the theme has.' });
-const DIM = Type.Number({ minimum: 0, maximum: 0.9, description: "Dim overlay in the panel's color, 0 to 0.9; default 0.55. Damocles may raise it so text stays readable." });
-const BLUR = Type.Number({ minimum: 0, maximum: 24, description: 'Blur in px, up to 24 (a moving image shows at most 8); default 4.' });
-const PANEL_IMAGE = Type.Object({ image: IMAGE, fit: Type.Optional(FIT), dim: Type.Optional(DIM), blur: Type.Optional(BLUR) }, strict);
+const PANEL = Type.Union(PANELS.map((panel) => Type.Literal(panel)));
+const FIT = Type.Union(FITS.map((fit) => Type.Literal(fit)), { description: 'fill (default) covers the panel, fit shows the whole image, center keeps its size, tile repeats it.' });
+// A name asset.name's pattern takes, or a sha256: must take every name that pattern does.
+const ASSET = Type.String({ pattern: '^([A-Za-z0-9_-]{1,32}|[0-9a-f]{64})$' });
+const DIM = Type.Number({ minimum: DIM_RANGE.min, maximum: DIM_RANGE.max });
+const BLUR = Type.Number({ minimum: 0, maximum: MAX_BLUR_PX });
+const perPanel = (of: (panel: Panel) => TSchema, description: string) => Type.Object(Object.fromEntries(PANELS.map((panel) => [panel, Type.Optional(of(panel))])), { ...strict, description });
+const lookOf = (panel: Panel) => ({ dim: Type.Optional(DIM), blur: Type.Optional(BLUR), ...(isHeaderPanel(panel) ? { headerDim: Type.Optional(DIM) } : {}) });
 const WALLPAPER_SET = Type.Object({
-  name: Type.Optional(Type.String({ maxLength: 64 })),
-  span: Type.Optional(Type.Object({ image: IMAGE, panels: Type.Array(PANEL, { minItems: 1, maxItems: 5 }), fit: Type.Optional(FIT), dim: Type.Optional(DIM), blur: Type.Optional(BLUR) }, { ...strict, description: 'One image across these panels, lined up as one picture.' })),
-  panels: Type.Optional(Type.Object(Object.fromEntries(['sidebar', 'chat', 'editor', 'terminal', 'titlebar'].map((panel) => [panel, Type.Optional(PANEL_IMAGE)])), { ...strict, description: "A panel's own image, which wins over a spanning one." })),
+  name: Type.Optional(Type.String({ maxLength: MAX_THEME_NAME_CHARS, pattern: ONE_LINE_NAME })),
+  span: Type.Optional(Type.Object({ asset: ASSET, panels: Type.Array(PANEL, { minItems: 1, maxItems: PANELS.length }), fit: Type.Optional(FIT) }, { ...strict, description: 'One image across these panels, each listed once, lined up as one picture.' })),
+  panels: Type.Optional(perPanel((panel) => Type.Object({ asset: ASSET, fit: Type.Optional(FIT), ...lookOf(panel) }, strict), "A panel's own image, which wins over a spanning one; dim, blur and headerDim as in spanLook.")),
+  spanLook: Type.Optional(perPanel((panel) => Type.Object(lookOf(panel), strict), `With span: each spanned panel's look, naming only panels span lists; one left out takes the defaults. dim: overlay in the panel's color, ${DIM_RANGE.min} to ${DIM_RANGE.max}, default ${DEFAULT_PANEL_LOOK.dim}; Damocles may raise it so text stays readable and, in the window only, move faint and colored text toward the text color. blur: px, up to ${MAX_BLUR_PX} (a moving image shows at most ${MAX_MOVING_BLUR_PX}), default ${DEFAULT_PANEL_LOOK.blur}. headerDim, on ${HEADER_PANELS.join(', ')} only: the total dim of the panel's header and its toolbars over the image, in dim's unit; at or below the panel's dim it does nothing, and Damocles may raise it so text stays readable; default none.`)),
 }, strict);
 
 const CHARACTER_STATE = Type.Union(['idle', 'running', 'waiting'].map((state) => Type.Literal(state)));
@@ -111,7 +117,7 @@ const THEME_SET_PARAMETERS = Type.Object({
   look: Type.Optional(Type.Union([look], { description: 'The look colors, tokens, wallpapers, cycle, surfaceOpacity and paletteFromWallpaper apply to; a look the theme lacks is added. Required when the theme has both. Also the look preview draws.' })),
   colors: Type.Optional(SEEDS),
   tokens: Type.Optional(Type.Record(Type.String({ pattern: '^--(d|s)-[a-z0-9-]+$' }), Type.Union([Type.String({ maxLength: 32 }), Type.Null()]), {
-    description: 'Advanced per-token overrides of the look (null removes one). Overrides are not kept readable; prefer colors. A panel\'s own background, which css cannot reach, is --d-pane-titlebar, --d-pane-sidebar, --d-pane-chat, --d-pane-editor or --d-pane-terminal, and its header --d-pane-chat-header, --d-pane-editor-header or --d-pane-terminal-header, each an opaque #rrggbb; over a wallpaper the image still shows, dimmed in the pane color, and the header shows only on a panel without one. The chat tag colors are --d-hue-blue, --d-hue-green, --d-hue-amber, --d-hue-red, --d-hue-indigo, --d-hue-purple and --d-hue-gray, which Damocles keeps readable and in the hue each names.',
+    description: 'Advanced per-token overrides of the look (null removes one). Overrides are not kept readable; prefer colors. A panel\'s own background, which css cannot reach, is --d-pane-titlebar, --d-pane-sidebar, --d-pane-chat, --d-pane-editor or --d-pane-terminal, and its header --d-pane-chat-header, --d-pane-editor-header or --d-pane-terminal-header, each an opaque #rrggbb; over a wallpaper the image still shows, dimmed in the pane color, and the header color shows over it only as far as the panel\'s headerDim dims it. The chat tag colors are --d-hue-blue, --d-hue-green, --d-hue-amber, --d-hue-red, --d-hue-indigo, --d-hue-purple and --d-hue-gray, which Damocles keeps readable and in the hue each names.',
   })),
   style: Type.Optional(Type.Object({
     uiFont: Type.Optional(Type.Union([Type.String({ minLength: 1, maxLength: 64 }), Type.Null()], { description: "An installed font's family name; null: Damocles' own." })),
@@ -143,8 +149,8 @@ const THEME_SET_PARAMETERS = Type.Object({
     ...strict,
     description: 'One new image, which a field of the same call must name: a still PNG, JPEG, WebP or AVIF (at most 20 MB), or a moving GIF, animated WebP or PNG (at most 1000 frames), MP4 or WebM (avc1, av01, vp08 or vp09; at most 60 s and 3840x2160), at most 40 MB; generate makes stills only. Its bytes must be the type its name or source declares. A moving image that flashes more than three times a second is blocked until the user allows it in the theme editor.',
   })),
-  wallpapers: Type.Optional(Type.Union([Type.Array(WALLPAPER_SET, { maxItems: 8 }), Type.Null()], {
-    description: "The look's wallpaper sets, replacing its own; the window shows one at a time, from the first, and moves on with Next Wallpaper or cycle. null removes them. An image is an asset name of this call or the sha256 of an image the theme already has (ThemeRead about: theme lists them).",
+  wallpapers: Type.Optional(Type.Union([Type.Array(WALLPAPER_SET, { maxItems: MAX_WALLPAPER_SETS }), Type.Null()], {
+    description: "The look's wallpaper sets, replacing its own, in the shape ThemeRead about: theme returns them, so sets read come back unchanged; another author's theme reads without set names. The window shows one at a time, from the first, and moves on with Next Wallpaper or cycle. null removes them. asset is an asset name of this call or the sha256 of an image the theme already has (ThemeRead about: theme lists them).",
   })),
   cycle: Type.Optional(Type.Union([Type.Object({ minutes: Type.Union([Type.Number({ minimum: 1, maximum: 1440 }), Type.Null()]) }, strict), Type.Null()], {
     description: "How the look moves through its wallpaper sets: every `minutes`, or with minutes null only on the Next Wallpaper command; null removes it, which is the same as minutes null.",
@@ -215,7 +221,7 @@ const THEME_SET_PARAMETERS = Type.Object({
       description: 'none: the project shows the current theme again; touches: an accent, a wallpaper or characters on top of whatever theme shows; full: a whole theme of its own, which beats the schedule and the mode.',
     }),
     accent: Type.Optional(Type.Union([hex, Type.Null()], { description: 'touches: the accent; its text color is derived for each look so it stays readable. null: the theme\'s own.' })),
-    wallpaper: Type.Optional(Type.Union([WALLPAPER_SET, Type.Null()], { description: "touches: one wallpaper set in place of the theme's; an image is an asset name of this call or the sha256 of an image the project's look already has. null: none." })),
+    wallpaper: Type.Optional(Type.Union([WALLPAPER_SET, Type.Null()], { description: "touches: one wallpaper set in place of the theme's, in the shape ThemeRead about: project returns it; asset is an asset name of this call or the sha256 of an image the project's look already has. null: none." })),
     characterSet: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()], { description: 'touches: the id of a theme whose character set the project shows. null: the shown theme\'s.' })),
     theme: Type.Optional(Type.String({ maxLength: 64, description: 'full: the theme id.' })),
     look: Type.Optional(Type.Union([Type.Literal('dark'), Type.Literal('light'), Type.Literal('auto')], { description: 'full: which look; auto (default) follows the computer.' })),

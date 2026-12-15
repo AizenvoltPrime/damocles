@@ -46,6 +46,11 @@ export function panelTerminals(state: Pick<TerminalState, 'terminals'> | null): 
   return state?.terminals.filter((terminal) => terminal.placement === 'panel') ?? [];
 }
 
+/** The editor pane element the view of `terminal` sits in: null in the panel, and until its editor tab has rendered. */
+export function editorHostOf(store: Pick<TerminalStore, 'editorHosts'>, terminal: Pick<TerminalInfo, 'id' | 'placement'>): HTMLElement | null {
+  return terminal.placement === 'editor' ? store.editorHosts.value.get(terminal.id) ?? null : null;
+}
+
 /** How many panes share the group of terminal `id`. */
 export function groupPanes(state: TerminalState | null, id: string): number {
   return state?.groups.find((group) => group.paneIds.includes(id))?.paneIds.length ?? 0;

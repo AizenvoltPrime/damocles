@@ -169,7 +169,7 @@ image wins over a spanning one.
   {
     "name": "Night",
     "span": { "asset": "<sha256>", "panels": ["titlebar", "sidebar", "chat", "editor", "terminal"], "fit": "fill" },
-    "spanLook": { "chat": { "dim": 0.6, "blur": 2 } },
+    "spanLook": { "chat": { "dim": 0, "blur": 2, "headerDim": 0.85 } },
     "panels": { "sidebar": { "asset": "<sha256>", "fit": "tile", "dim": 0.4, "blur": 0 } }
   }
 ],
@@ -181,12 +181,30 @@ image wins over a spanning one.
 | --- | --- |
 | `wallpapers` | Up to 8 sets; the window shows one at a time, from the first. A set's optional `name` is at most 64 characters on one line, as a theme's name is. |
 | `cycle` | How the window moves through the sets: `{ "minutes": n }` (1 to 1440) moves on every n minutes; `{ "minutes": null }`, or no `cycle`, moves on only with Next Wallpaper (View menu, the command palette, or Ctrl+Alt+Shift+., Cmd+Alt+Shift+. on macOS). The set each look shows is kept on this computer (`theme-state.json` in Damocles' user data folder), so a relaunch shows the same one. |
-| `span` | One image (`asset`) across `panels`, each at most once, laid out with `fit`. `spanLook` gives each spanned panel its `dim` and `blur` (default 0.55 and 4). |
-| `panels.<panel>` | A panel's own image: `asset`, `fit`, `dim` and `blur`. |
+| `span` | One image (`asset`) across `panels`, each at most once, laid out with `fit`. `spanLook` gives each spanned panel its `dim` and `blur` (default 0.55 and 4), and the chat, editor and terminal their `headerDim`. |
+| `panels.<panel>` | A panel's own image: `asset`, `fit`, `dim` and `blur`, and on the chat, editor and terminal `headerDim`. |
 | `fit` | `fill` covers the panel (or the spanned panels' box), `fit` shows the whole image, `center` keeps its size, `tile` repeats it from the corner. |
 | `dim` | 0 to 0.9: an overlay in the panel's own color over the image: its `--d-pane-*` token, the look's override of it included. |
+| `headerDim` | 0 to 0.9, on the chat, editor and terminal only; none by default. The total dim of the panel's header and its toolbars over the image, in `dim`'s unit ("Header dim", below). At or below the panel's `dim` it does nothing. The sidebar and the title bar have no header: there it is a key this version does not know, left out of what the window draws and kept in the file. |
 | `blur` | 0 to 24 px; a moving wallpaper shows at most 8 px, since blurring every frame costs battery. |
 | `surfaceOpacity` | 0.6 to 1 (default 1): how opaque bubbles, the composer, code blocks, quotes, tables and tool cards are over a wallpaper. It is their background's alpha, never an `opacity`. Only the block that touches the wallpaper lets it through: a pane inside one (a tool card's diff or live output) stays opaque, so each block shows exactly the opacity you set. Cards that ask for your answer stay at 0.92 or more, and the title bar's host chip keeps an opaque backdrop of the title bar color (`--d-pane-titlebar`) over its image. Status strips (a connection or update warning, a conflict, a save error) follow this opacity but never drop below the least that keeps their colored text at 4.5:1 over any image. The window controls sit on the title bar color at the least opacity that keeps their glyphs at 3:1 over any image under the title bar's dim: about 72% with no dim, 37% at the default 0.55, nearly clear from 0.7 up with the built-in palettes; opaque while the OS asks for reduced transparency. |
+
+The agent reads and writes wallpaper sets in this same shape. ThemeRead returns each set in canonical form: `span.panels`
+names each panel once, every spanned panel has a `spanLook` entry, and no other panel has one. ThemeSet takes a set as
+ThemeRead returned it, so it saves back unchanged; another author's theme reads without its set names, and since ThemeSet's
+`wallpapers` replaces every set, saving those sets back drops the names. In ThemeSet's input, `asset` may also be the name of an image the same
+call imports, and `fit`, `dim` and `blur` may be left out: they default to `fill`, 0.55 and 4, and a spanned panel with no
+`spanLook` entry takes the defaults. `headerDim` may be left out too, and a set without it dims no header. ThemeSet's spec has no
+`headerDim` on the sidebar or the title bar, so pi's argument check refuses one there. ThemeSet refuses three inputs instead
+of changing them, each refusal naming the set (`wallpapers[1]`, `projectLook.wallpaper`) and the fix:
+
+- `span.panels` names a panel twice;
+- `spanLook` names a panel that `span.panels` does not list;
+- `spanLook` is given without `span`.
+
+A `headerDim` at or below its panel's `dim` lays no layer; ThemeSet's result names each such panel.
+
+A project's own wallpaper (ThemeRead `about: project`, ThemeSet `target: project`) follows the same rules.
 
 A still wallpaper is a PNG, JPEG, WebP or AVIF image of at most 20 MB, 8192 pixels on a side and 40 megapixels. A moving
 wallpaper is a GIF, an animated WebP or an animated PNG of at most 1000 frames, or a muted, looping MP4 (H.264 `avc1` or
@@ -229,22 +247,65 @@ yours alone) decides how: Raise dim (the default) dims an image further, in the 
 over its darkest and lightest tenths; Warn only keeps your dim and the theme editor's Wallpapers section says where text falls
 short. Plain text is text in `--d-text` and `--d-muted`, and in the chat also the status strip's `--d-status-text` and
 `--d-status-value`, the run status row's `--d-run-label` and a thinking block's `--d-thinking-label` and
-`--d-thinking-text`. Colored text (links, status colors, the strip's `--d-status-cache`) is held to 4.5:1 on the plain
-background only, and a color below 4.5:1 on the plain background is the theme's contrast error, which no dim fixes, so it
-raises none. A look that overrides a panel's background (`--d-pane-sidebar` and the rest) keeps its wallpaper showing: the
-override is the color of that panel's dim, so the readability check, the raised dim and the theme editor's Wallpapers section
-all measure text over it. A header or toolbar token (`--d-pane-chat-header` and the rest) is see-through while its panel shows
-a wallpaper, so its override shows only where its panel has none. Show wallpapers (`damocles.desktop.themes.showWallpapers`)
-and Toggle Wallpapers (View menu, the command palette, or Ctrl+Alt+Shift+W, Cmd+Alt+Shift+W on macOS) turn them off and on;
-the agent may propose turning them off, through its card or the keep-changes banner like any change, never on. Wallpapers
-stay off under a Windows contrast theme, without GPU compositing and in safe start, and with the operating system's reduced
-transparency every surface stays opaque over them. Settings, menus, dialogs and the theme editor never show a wallpaper.
+`--d-thinking-text`. A plain text color below 4.5:1 on the plain background is the theme's contrast error, which no dim fixes,
+so it raises none. Faint text (`--d-faint`, `--d-faint-text` and the tokens that follow faint) and colored text (tone text
+and its shades, hue and host text, `--d-status-cache`, syntax and terminal colors) never raise the dim: on each panel with a
+wallpaper they take their own colors, in the window only, that read at least as well as that panel's plain text over the image
+at the dim it shows, and at 4.5:1 once Raise dim has brought plain text there. Faint text mixes toward `--d-text`; colored text
+moves in lightness only, its hue kept, so a host or tag color stays in its hue's range. Each keeps every pair it passed on the
+plain surfaces (cards, hover rows, code, tints), and a pair on a tint or row over the image is measured over the image too.
+Over a bright image faint text may come close to muted; its smaller size still sets it apart. While a header lays its own
+layer (`headerDim`), text there reads over that layer as well. These colors are never stored: `theme.json`, ThemeRead and the
+gallery miniature keep the theme's own, Settings, approval cards and panels without a wallpaper show the theme's own, and
+Toggle Wallpapers brings them back everywhere. Toggle tracks and status dots paint `--d-faint-fill`, which stays the theme's
+faint. Only an Advanced override that sets a ground on the text's own side can hold a color below its target; the theme
+editor names how many. A look that overrides a panel's background (`--d-pane-sidebar` and the rest) keeps its wallpaper
+showing: the override is the color of that panel's dim, so the readability check, the raised dim and the theme editor's
+Wallpapers section all measure text over it. A header or toolbar token (`--d-pane-chat-header` and the rest) is see-through
+while its panel shows a wallpaper, except for the layer its panel's `headerDim` lays, so over a wallpaper its override shows
+only as far as that header dim dims the image. Show wallpapers (`damocles.desktop.themes.showWallpapers`) and Toggle Wallpapers
+(View menu, the command palette, or Ctrl+Alt+Shift+W, Cmd+Alt+Shift+W on macOS) turn them off and on; the agent may propose
+turning them off, through its card or the keep-changes banner like any change, never on. Wallpapers stay off under a Windows
+contrast theme, without GPU compositing and in safe start, and with the operating system's reduced transparency every surface
+stays opaque over them. Settings, menus, dialogs and the theme editor never show a wallpaper.
 
 In the theme editor's Wallpapers section, choose None, One image per panel or One image across panels; the panel map picks
 the panel to edit, or the panels an image spans; Choose image or video… reads a file you pick, and shows how far its flash
-check is while a moving one is checked. Wallpaper sets lists the look's sets: add, rename, reorder and remove them, and pick
+check is while a moving one is checked. Fit is one control for the whole span. Panel look has a row for each spanned panel
+once the span has an image, or for the selected panel's own image: its Dim and Blur change that panel only, and its note says
+how that panel's plain text reads, with the dim Raise dim shows it at; under it, a note counts the text colors Advanced
+overrides hold below plain text over the image, when any do. Apply to all panels copies a row's dim and blur to
+every other spanned panel, and its Undo puts their looks back until the next edit. The chat, editor and terminal rows also
+have Header dim ("Header dim", below; Off at 0, which removes the key), with a last note on how header text reads while the
+header lays a layer over the panel's dim; Apply to all panels from one of them copies its header dim to the other spanned
+chat, editor and terminal rows, Off removing theirs, and from the sidebar or title bar leaves header dims as they are. Blur
+is stored as set: a moving image draws at most 8 px and its slider shows at most that, while the stored blur stays and shows
+again over a still image. A panel that joins a span starts at dim 55% and blur 4 px, and a new spanning image keeps each
+staying panel's look. A spanned panel with its own image says so in its row, which has no readability notes, and Remove its
+own image there removes that image and keeps the span, so the row's look applies at once.
+Wallpaper sets lists the look's sets: add, rename, reorder and remove them, and pick
 the one to edit, which the window shows while you edit; Cycle chooses a timer or Next Wallpaper only. Palette from wallpaper
 proposes the 8 colors of the look from the image, which you apply or keep yours.
+
+### Header dim
+
+A panel's `headerDim` dims its header and toolbars further than the panel itself, over the same image: everything that paints the
+panel's header token, which is the chat header; the editor's tab bar, its tools' toolbars and status bars, the Changes tab's
+file list and the Tweaks panel; and the terminal header, the terminal list and an exited terminal's strip. One image across every panel can then
+show a clear chat under a header dimmed as far as the sidebar.
+
+`headerDim` is the header's total dim over the image, in `dim`'s unit. The header lays a layer in its header token's color
+over the panel's dim overlay, at the alpha that makes the two cover the image by `headerDim`: (h − d) / (1 − d), where h is
+`headerDim` and d the dim the panel shows. The window writes that alpha into the header token (`#rrggbbaa`), rounded up to the
+next 1/255 so the drawn total is never below h. At or below d the header lays no layer, its token stays alpha `00`, and the
+header shows the panel's dim alone.
+
+Under Raise dim the panel's dim is raised first, for its own plain text. Then the header dim is raised, in the window only, to
+the least value at which the header's plain text (`--d-text` and `--d-muted`) reaches 4.5:1 over its layer, over the panel's
+shown dim, over the image's darkest and lightest tenths. A raised panel dim at or above the header dim leaves the header no
+layer, unless the header's plain text holds a color the panel's does not (a `--d-muted` that reads on the header token but
+not on the panel's), which then raises the header dim above the shown dim until it reads. Warn only keeps both dims. The
+gallery's miniature draws the header strip at the layer's alpha over the stored dims.
 
 ## Characters
 
@@ -252,6 +313,12 @@ A theme's character set replaces each project's letter with a small character in
 the notifications and Quick Open. The character moves with the project's state: `waiting` while one of its chats waits on
 you, else `running` while one runs, else `idle`; the running and waiting badges stay. A character whose image does not load
 shows the project's letter until the theme names another image.
+
+A project's letter takes its hue from the project's name and its lightness and chroma from the look: Damocles derives
+`--d-avatar-l` and `--d-avatar-c` from the look's colors so that every hue's letter reads at 4.5:1 on its tint, in the sidebar,
+the title bar, Quick Open and the notifications, at a chroma every hue shows without leaving sRGB. A theme cannot set them.
+Over a sidebar wallpaper the letters there lighten in a dark look and darken in a light one, in the window only, until they
+read at least as well as the sidebar's plain text over the image.
 
 ```json
 "characters": {
@@ -345,11 +412,12 @@ and moves in lightness until it reaches 4.5:1; syntax and terminal colors, and t
 look's kind, but terminal green follows `success`. Your tone colors are used as given for fills, borders and rings; Settings warns when one is below 3:1 on the
 background or panel. Text on a fill is white or a near-black, whichever contrasts more; when neither reaches 4.5:1, the fill
 moves in lightness, hue and chroma kept, to the nearest value where one does. The switch knob is the accent's text on the
-switch's faint off track: when faint text cannot both reach 4.5:1 and stay 3:1 from that knob, the knob takes the other
-label, and the accent fill moves the same way when that label is below 4.5:1 on it. The pressed window close button paints
-`--d-danger-press`: the danger fill at 80% over the opaque title bar color, moved in lightness until `--d-on-danger` reaches
-4.5:1 on it. It is worked out after the token overrides, from the fill, label and title bar the look shows. The theme editor shows "Shown as #... in text" or "Shown as #... in fills"
-beside a color the derivation moved. Token overrides apply last and are not adjusted, except the tag hues.
+switch's off track, `--d-faint-fill`, which is always the final `--d-faint`: when faint text cannot both reach 4.5:1 and stay
+3:1 from that knob, the knob takes the other label, and the accent fill moves the same way when that label is below 4.5:1
+on it. The pressed window close button paints `--d-danger-press`: the danger fill at 80% over the opaque title bar color,
+moved in lightness until `--d-on-danger` reaches 4.5:1 on it. It is worked out after the token overrides, from the fill,
+label and title bar the look shows. The theme editor shows "Shown as #... in text" or "Shown as #... in fills" beside a
+color the derivation moved. Token overrides apply last and are not adjusted, except the tag hues.
 
 The tag hues are worked out after the overrides too, against the surfaces and panels the look shows. Each keeps its name in
 every look: its OKLCH hue stays in its range (red 10° to 40°, amber 55° to 95°, green 130° to 175°, blue 220° to 258°,
@@ -589,6 +657,10 @@ form would not read back as what was checked is removed whole.
 - Size: 32 KB per region, 64 KB in all regions, counted on what is kept, 400 rules, 512 characters per selector. A region
   over its size is removed whole. Nested rules are removed, and so is a region that nests blocks, functions, parentheses
   and brackets more than 32 deep. A comment after a removed part stays; one inside it goes with it.
+- Colors over a wallpaper: Damocles adapts at most 48 literal text colors (the `color` row of Allowed properties), each
+  counted once per region it is in, leaving out a region whose backgrounds keep its colors as written. A theme with more
+  keeps all of them as written over a wallpaper. Nothing is removed for this, so the removed list does not show it; the
+  editor's CSS section says so above the regions, and ThemeSet tells the agent; both name a left-out region and why.
 - At-rules: `@media`, `@supports` and `@container` only. A media query may test only `prefers-reduced-motion`,
   `prefers-contrast`, `forced-colors`, `hover` and `pointer`. A condition that holds a `url()` is removed with its block.
   `@import`, `@font-face`, `@layer`, `@scope`, `@keyframes`, `@property` and every other at-rule are removed.
@@ -646,7 +718,7 @@ form would not read back as what was checked is removed whole.
 
 | Properties | Values |
 | --- | --- |
-| `color` | A color of at least 40% opacity, or an opaque color token. |
+| `color` | A color of at least 40% opacity, or an opaque color token. Over a wallpaper, a hex, named, `rgb()` or `hsl()` color in a rule that paints no background of its own is adapted in the window like the theme's own colored text: its lightness moves toward the plain text color's (`--d-text`), keeping its hue and opacity, until it reads as well as the panel's plain text over the image (in `chatChrome`, `editorChrome` and `terminalChrome` over the header's dim too), for up to 48 such colors (Limits and rules). A rule paints its own background with a `background`, `background-color` or `background-image` that is a color with some opacity, a gradient or an image, or with a `box-shadow` that has an inset shadow that shows, which paints under the element's content; `none` and `transparent` paint none, and an outer shadow paints outside the element. The color moves only as far as it keeps its contrast, up to 4.5:1, with every background color the region's CSS paints, since text may sit on any of them: a translucent one over the image, a color token as the window paints it, each stop of a gradient, each inset shadow's color. A region that paints an image, `currentColor` (an inset shadow without a color included), another color Damocles cannot read, a `background-blend-mode` other than `normal`, or more than 16 background colors adapts none of its colors; the theme editor's CSS section and ThemeSet name each such region that has a literal color, and why. The theme file keeps the color as written. |
 | `background` and its longhands (`-color`, `-image`, `-position`, `-size`, `-repeat`, `-origin`, `-clip`, `-attachment`, `-blend-mode`) | Colors, gradients, still `data:` images; at most 8 layers. |
 | `border`, `border-<side>`, their `-width`, `-style` and `-color`, `border-collapse`, `border-spacing` | Widths up to 4px. |
 | `border-radius` and its corners | Up to 2rem or 50%. |

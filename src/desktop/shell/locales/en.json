@@ -5091,6 +5091,11 @@
     },
     "css": {
       "note": "Theme CSS styles content areas only. Cards that ask for your answer, Settings and dialogs never take theme CSS.",
+      "literalColorsOver": "This CSS sets {n} literal text colors in rules without their own background, counting each once per region. Over a wallpaper Damocles adapts them only when there are at most {max}, so none of these adapts. Use color tokens such as var(--d-text), or fewer colors.",
+      "unadapted": {
+        "backgroundUnknown": "{region}: a background this region's CSS paints has a color Damocles cannot read, so over a wallpaper none of its literal text colors adapts. Use color tokens such as var(--d-text), or a background color that is a hex, named, rgb() or hsl() color or a color token.",
+        "tooManyBackgrounds": "{region}: this region's CSS paints more than {max} background colors, counting each gradient stop and inset shadow, so over a wallpaper none of its literal text colors adapts. Use color tokens such as var(--d-text), or fewer background colors."
+      },
       "regionsLabel": "CSS region",
       "regions": {
         "transcript": "Transcript",
@@ -5175,6 +5180,27 @@
       "dim": "Dim",
       "blur": "Blur",
       "blurNote": "Up to {px} px on still images; {moving} px on moving ones, because blurring every frame costs battery.",
+      "looks": {
+        "title": "Panel look",
+        "dim": "{panel} dim",
+        "blur": "{panel} blur",
+        "applyAll": "Apply to all panels",
+        "applyAllLabel": "Apply the {panel} look to every spanned panel",
+        "ownImage": "{panel} shows its own image; this look applies once it is removed.",
+        "removeOwn": "Remove its own image",
+        "removeOwnLabel": "Remove its own image from {panel}",
+        "appliedAll": "Applied the {panel} look to every spanned panel.",
+        "appliedUndone": "The spanned panels' looks are back.",
+        "undoApply": "Undo",
+        "headerDim": "Header dim",
+        "headerDimLabel": "{panel} header dim",
+        "headerOff": "Off",
+        "headerNote": "Dims the {panel} header and its toolbars over the image. At or below Dim they show the panel's dim.",
+        "headerReadable": "Header text reads at {ratio} over this image.",
+        "headerLowContrast": "Header text reads at {ratio} over this image, below {need}. Raise the header dim, or let Text over wallpapers raise it for you.",
+        "headerRaised": "Header text would read at {ratio}, so the window dims the header to {dim} to keep it at {need}.",
+        "textShort": "{count} text color reads below plain text over this image because Advanced overrides hold it. Raise the dim or change those overrides. | {count} text colors read below plain text over this image because Advanced overrides hold them. Raise the dim or change those overrides."
+      },
       "flash": {
         "blocked": "Blocked: flashes",
         "at": "It flashes more than three times a second from {time}, so the window shows its still frame.",

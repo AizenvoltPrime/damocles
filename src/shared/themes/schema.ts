@@ -1,9 +1,9 @@
-import { Type, type TSchema } from 'typebox';
+import { Type, type TOptional, type TSchema } from 'typebox';
 import { Value } from 'typebox/value';
 import { englishText, l, type LocalizedText } from '../localized-text.ts';
 import { FONT_NAME, MAX_FONT_BYTES, MAX_THEME_FONTS, reservedFontName } from './fonts.ts';
 import {
-  CHAT_COLUMN_RANGE, DENSITY_RANGE, DIM_RANGE, LINE_HEIGHT_RANGE, MAX_ANIMATION_FRAMES, MAX_ARRANGEMENT_COORDINATE, MAX_BLUR_PX, MAX_INSTANT_MS, MAX_MOVING_BYTES, MAX_STRIP_FRAMES,
+  CHAT_COLUMN_RANGE, DENSITY_RANGE, DIM_RANGE, FITS, isHeaderPanel, LINE_HEIGHT_RANGE, PANELS, type Fit, type Panel, MAX_ANIMATION_FRAMES, MAX_ARRANGEMENT_COORDINATE, MAX_BLUR_PX, MAX_INSTANT_MS, MAX_MOVING_BYTES, MAX_STRIP_FRAMES,
   MAX_SET_CHARACTERS, MAX_THEME_ASSETS, MIN_ARRANGEMENT_SECTION, MIN_ARRANGEMENT_PANE, MAX_ARRANGEMENT_PANE,
   MAX_THEME_AUTHOR_CHARS, MAX_THEME_DESCRIPTION_CHARS, MAX_THEME_LICENSE_CHARS, MAX_THEME_NAME_CHARS, MAX_THEME_VERSION_CHARS, MAX_VIDEO_MS, MAX_WALLPAPER_SETS, ONE_LINE_NAME, RADIUS_RANGE, SURFACE_OPACITY_RANGE, USER_THEME_ID,
 } from './limits.ts';
@@ -14,10 +14,7 @@ import { isValidTokenValue, OVERRIDABLE_TOKENS, SHADOW_TOKEN, type TokenName } f
 // return statement fails to compile when the two drift apart.
 export const THEME_SCHEMA_VERSION = 1;
 
-export const PANELS = ['sidebar', 'chat', 'editor', 'terminal', 'titlebar'] as const;
-export type Panel = (typeof PANELS)[number];
-export const FITS = ['fill', 'fit', 'center', 'tile'] as const;
-export type Fit = (typeof FITS)[number];
+export { FITS, PANELS, type Fit, type Panel } from './limits.ts';
 export const CSS_REGIONS = ['transcript', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar', 'composerStatus', 'chatChrome'] as const;
 export type CssRegion = (typeof CSS_REGIONS)[number];
 export const ASSET_KINDS = ['image', 'animated', 'video', 'font', 'sprite'] as const;
@@ -36,12 +33,14 @@ export type ArrangementTool = (typeof ARRANGEMENT_TOOLS)[number];
 
 export type LookColors = Readonly<Record<(typeof LOOK_SEEDS)[number], string>>;
 export type FontChoice = { readonly installed: string } | { readonly asset: string; readonly family: string };
-export interface WallpaperPanel { readonly asset: string; readonly fit: Fit; readonly dim: number; readonly blur: number }
+// headerDim: the total dim of the panel's header over the image, held only by a HEADER_PANELS panel's look
+export interface PanelLook { readonly dim: number; readonly blur: number; readonly headerDim?: number }
+export interface WallpaperPanel extends PanelLook { readonly asset: string; readonly fit: Fit }
 export interface WallpaperSet {
   readonly name?: string;
   readonly span?: { readonly asset: string; readonly panels: readonly Panel[]; readonly fit: Fit };
   readonly panels?: Partial<Record<Panel, WallpaperPanel>>;
-  readonly spanLook?: Partial<Record<Panel, { readonly dim: number; readonly blur: number }>>;
+  readonly spanLook?: Partial<Record<Panel, PanelLook>>;
 }
 export interface Look {
   readonly colors: LookColors;
@@ -153,12 +152,17 @@ const fontName = text(64);
 const coordinate = range(0, MAX_ARRANGEMENT_COORDINATE);
 
 const fontChoice = Type.Union([Type.Object({ installed: fontName }), Type.Object({ asset: sha256, family: fontName })]);
-const dimBlur = { dim: within(DIM_RANGE), blur: range(0, MAX_BLUR_PX) };
+// On a panel without a header, headerDim is a key this format does not know: dropped, listed and kept in the file.
+const plainLook = { dim: within(DIM_RANGE), blur: range(0, MAX_BLUR_PX) };
+const headerLook = { ...plainLook, headerDim: optional(within(DIM_RANGE)) };
+// keyed by Panel and typed by both schemas, so validateTheme's assignment to ThemeFile still checks each field
+const perPanel = <T extends TSchema, H extends TSchema>(plain: T, header: H) =>
+  Type.Object(Object.fromEntries(PANELS.map((name) => [name, Type.Optional(isHeaderPanel(name) ? header : plain)])) as Record<Panel, TOptional<T> | TOptional<H>>);
 const wallpaperSet = Type.Object({
   name: optional(lineName(MAX_THEME_NAME_CHARS)),
   span: optional(Type.Object({ asset: sha256, panels: Type.Array(panel, { minItems: 1, maxItems: PANELS.length }), fit })),
-  panels: optional(partialOf(PANELS, Type.Object({ asset: sha256, fit, ...dimBlur }))),
-  spanLook: optional(partialOf(PANELS, Type.Object(dimBlur))),
+  panels: optional(perPanel(Type.Object({ asset: sha256, fit, ...plainLook }), Type.Object({ asset: sha256, fit, ...headerLook }))),
+  spanLook: optional(perPanel(Type.Object(plainLook), Type.Object(headerLook))),
 });
 const look = Type.Object({
   colors: Type.Object({ background: opaqueHex, panel: opaqueHex, text: opaqueHex, accent: opaqueHex, success: opaqueHex, warning: opaqueHex, danger: opaqueHex, info: opaqueHex }),

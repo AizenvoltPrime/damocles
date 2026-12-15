@@ -25,9 +25,10 @@ export function watchHostTheme(apply: () => void): () => void {
 }
 
 /**
- * The xterm theme from the page's design tokens as they compute now; a theme switch calls it again. The background is the pane
- * token of the panel the terminal sits in, transparent while that panel shows a wallpaper. xterm's API asks for
- * allowTransparency before open() for a non-opaque background, so every terminal sets it; only a GPU renderer addon reads it.
+ * The xterm theme from the design tokens as they compute now on the terminal's own element, so it takes the colors of the panel
+ * it sits in; a theme switch or a move calls it again. The background is that panel's pane token, transparent while the panel
+ * shows a wallpaper. xterm's API asks for allowTransparency before open() for a non-opaque background, so every terminal sets
+ * it; only a GPU renderer addon reads it.
  */
 export function terminalTheme(style: CSSStyleDeclaration, pane: '--d-pane-terminal' | '--d-pane-editor' = '--d-pane-terminal'): ITheme {
   const token = (name: string): string => style.getPropertyValue(name).trim();

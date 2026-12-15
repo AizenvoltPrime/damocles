@@ -58,6 +58,22 @@ describe('validateTheme', () => {
     expect(result.ok && result.unknownKeys).toEqual([`/assets/${SHA}/flash/allowed`]);
   });
 
+  it('keeps a header dim on the chat, editor and terminal, and drops and lists one on the sidebar or title bar, which have no header', () => {
+    const IMAGE = { kind: 'image', mime: 'image/png', bytes: 1000, width: 10, height: 10, license: {} };
+    const set = {
+      span: { asset: SHA, panels: ['sidebar', 'chat', 'editor'], fit: 'fill' },
+      spanLook: { sidebar: { dim: 0.85, blur: 0, headerDim: 0.9 }, chat: { dim: 0, blur: 0, headerDim: 0.85 }, editor: { dim: 0.4, blur: 0, headerDim: 0 } },
+      panels: { terminal: { asset: SHA, fit: 'fill', dim: 0.4, blur: 0, headerDim: 0.9 }, titlebar: { asset: SHA, fit: 'fill', dim: 0.85, blur: 0, headerDim: 0.5 } },
+    };
+    const result = validateTheme(theme({ looks: { dark: { colors: COLORS, wallpapers: [set] } }, assets: { [SHA]: IMAGE } }));
+    expect(errorsOf(result)).toEqual([]);
+    if (!result.ok) return;
+    expect([...result.unknownKeys].sort()).toEqual(['/looks/dark/wallpapers/0/panels/titlebar/headerDim', '/looks/dark/wallpapers/0/spanLook/sidebar/headerDim']);
+    const kept = result.theme.looks.dark!.wallpapers![0]!;
+    expect(kept.spanLook).toEqual({ sidebar: { dim: 0.85, blur: 0 }, chat: { dim: 0, blur: 0, headerDim: 0.85 }, editor: { dim: 0.4, blur: 0, headerDim: 0 } });
+    expect(kept.panels).toEqual({ terminal: { asset: SHA, fit: 'fill', dim: 0.4, blur: 0, headerDim: 0.9 }, titlebar: { asset: SHA, fit: 'fill', dim: 0.85, blur: 0 } });
+  });
+
   it('drops and lists the keys it does not know, overrides of tokens a look may not set included', () => {
     const result = validateTheme(theme({
       future: true,
@@ -101,6 +117,8 @@ describe('validateTheme', () => {
     ['nine wallpaper sets', theme({ looks: { dark: { colors: COLORS, wallpapers: Array.from({ length: 9 }, () => ({})) } } }), '/looks/dark/wallpapers', 'must not have more than 8 items'],
     ['a wallpaper set name with a control character', withSet({ name: 'Sky\tline' }), '/looks/dark/wallpapers/0/name', 'must be one line'],
     ['a span that names a panel twice', withSet({ span: { asset: SHA, panels: ['chat', 'chat'], fit: 'fill' } }), '/looks/dark/wallpapers/0/span/panels', 'names a panel twice'],
+    ['a header dim past the dim range', withSet({ span: { asset: SHA, panels: ['chat'], fit: 'fill' }, spanLook: { chat: { dim: 0, blur: 0, headerDim: 0.95 } } }), '/looks/dark/wallpapers/0/spanLook/chat/headerDim', 'must be <= 0.9'],
+    ['an own image\'s header dim past the dim range', withSet({ panels: { terminal: { asset: SHA, fit: 'fill', dim: 0, blur: 0, headerDim: 0.95 } } }), '/looks/dark/wallpapers/0/panels/terminal/headerDim', 'must be <= 0.9'],
     ['a missing asset', theme({ looks: { dark: { colors: COLORS, wallpapers: [{ span: { asset: SHA, panels: ['chat'], fit: 'fit' } }] } } }), '/looks/dark/wallpapers/0/span', 'is not in assets'],
     ['an asset of the wrong kind', theme({ style: { fonts: { mono: { asset: SHA, family: 'Mono' } } }, assets: { [SHA]: IMAGE } }), '/style/fonts/mono', 'is a still image, not a font'],
     ['an asset key that is no sha256', theme({ assets: { 'logo.png': IMAGE } }), '/assets/logo.png', 'is not a sha256'],

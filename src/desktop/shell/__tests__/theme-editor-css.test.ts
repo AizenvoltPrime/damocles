@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { BUILTIN_THEME } from '@shared/themes/builtin';
 import {
-  CSS_DROP_REASONS, CSS_MAX_DATA_URL_CHARS, CSS_MAX_RULES, CSS_MAX_SELECTOR_CHARS, CSS_MIN_TEXT_ALPHA, CSS_REGION_LIMIT_BYTES, CSS_TOTAL_LIMIT_BYTES, cssDropReasonArgs,
+  CSS_DROP_REASONS, CSS_MAX_DATA_URL_CHARS, CSS_MAX_HELD_BACKGROUNDS, CSS_MAX_LITERAL_COLORS, CSS_MAX_RULES, CSS_MAX_SELECTOR_CHARS, CSS_MIN_TEXT_ALPHA, CSS_REGION_LIMIT_BYTES, CSS_TOTAL_LIMIT_BYTES, cssDropReasonArgs,
 } from '@shared/themes/css-types';
 import type { CssDroppedPart } from '@shared/themes/css-types';
 import type { ThemeFile } from '@shared/themes/schema';
@@ -172,6 +172,41 @@ describe('the theme editor\'s CSS section', () => {
     expect(text('el', 'tooManyRules')).toBe(`Ξεπερνά το όριο των ${CSS_MAX_RULES} κανόνων.`);
     expect(text('el', 'totalTooLarge')).toBe(`Το CSS του θέματος ξεπερνά τα ${CSS_TOTAL_LIMIT_BYTES / 1024} KB σε όλες τις περιοχές, οπότε αφαιρείται το CSS αυτής της περιοχής.`);
     shellI18n.global.locale.value = 'en';
+  });
+
+  it(`warns, as a status, when more than ${CSS_MAX_LITERAL_COLORS} literal text colors leave every one unadapted over a wallpaper`, async () => {
+    const colors = (n: number): string => Array.from({ length: n }, (_, i) => `.c${i} { color: #${(i + 16).toString(16).padStart(6, '0')} }`).join('\n');
+    const warning = (wrapper: VueWrapper) => wrapper.get('[data-testid="theme-editor-css-literal-colors"]');
+    const wrapper = section({ ...THEME, css: { transcript: colors(CSS_MAX_LITERAL_COLORS) } });
+    await flushPromises();
+    // the live region is mounted empty, so the warning that fills it is announced
+    const status = warning(wrapper);
+    expect(status.attributes('role')).toBe('status');
+    expect(status.text()).toBe('');
+    await wrapper.setProps({ draft: { ...THEME, css: { transcript: colors(CSS_MAX_LITERAL_COLORS), sidebar: 'li { color: #ff0000; }\n' } } });
+    expect(warning(wrapper).element).toBe(status.element);
+    expect(status.text()).toBe(`This CSS sets ${CSS_MAX_LITERAL_COLORS + 1} literal text colors in rules without their own background, counting each once per region. Over a wallpaper Damocles adapts them only when there are at most ${CSS_MAX_LITERAL_COLORS}, so none of these adapts. Use color tokens such as var(--d-text), or fewer colors.`);
+  });
+
+  it('names, in the same status, each region whose literal text colors none adapts over a wallpaper and why, in both languages', async () => {
+    const stops = (n: number): string => `.card { background-image: linear-gradient(${Array.from({ length: n }, (_, i) => `#${i.toString(16).padStart(6, '0')}80`).join(', ')}) }`;
+    const css = { transcript: '.card { background: currentColor }\np { color: #5a6a7a; }\n', sidebar: `${stops(CSS_MAX_HELD_BACKGROUNDS + 1)}\nli { color: #ff0000; }\n`, titlebar: '.card { background: currentColor }\n' };
+    const wrapper = section({ ...THEME, css: {} });
+    await flushPromises();
+    const status = wrapper.get('[data-testid="theme-editor-css-literal-colors"]');
+    expect(status.text()).toBe('');
+    await wrapper.setProps({ draft: { ...THEME, css } });
+    expect(wrapper.get('[data-testid="theme-editor-css-literal-colors"]').element).toBe(status.element);
+    expect(status.findAll('p').map((line) => line.text())).toEqual([
+      'Transcript: a background this region\'s CSS paints has a color Damocles cannot read, so over a wallpaper none of its literal text colors adapts. Use color tokens such as var(--d-text), or a background color that is a hex, named, rgb() or hsl() color or a color token.',
+      `Sidebar: this region's CSS paints more than ${CSS_MAX_HELD_BACKGROUNDS} background colors, counting each gradient stop and inset shadow, so over a wallpaper none of its literal text colors adapts. Use color tokens such as var(--d-text), or fewer background colors.`,
+    ]);
+    shellI18n.global.locale.value = 'el';
+    await flushPromises();
+    const greek = status.findAll('p').map((line) => line.text());
+    expect(greek[0]).toMatch(/^Συνομιλία: /);
+    expect(greek[1]).toMatch(new RegExp(`^Πλευρική στήλη: .*${CSS_MAX_HELD_BACKGROUNDS}`));
+    expect(greek.join(' ')).not.toMatch(/[{}|]|themeEditor/);
   });
 
   it('speaks Greek', async () => {

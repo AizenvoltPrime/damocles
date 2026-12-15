@@ -1,21 +1,23 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { defineComponent, h, ref, type Component } from 'vue';
+import { defineComponent, h, ref, shallowRef, type Component } from 'vue';
 import SettingSelect from '@/components/settings/controls/SettingSelect.vue';
 import { BUILTIN_THEME } from '@shared/themes/builtin';
 import { lookPalette } from '@/components/theme/theme-view';
 import { LOOK_SEEDS, type AssetMeta, type Look, type LookColors, type ThemeFile, type WallpaperSet } from '@shared/themes/schema';
 import type { LookKind } from '@shared/themes/tokens';
 import { contrastOverImage, MAX_WALLPAPER_SETS, paneColor, paneTexts, thumbUrl, type FlashRecord, type ImageStats, type WallpaperImport, type WallpaperPalette } from '@shared/themes/wallpapers';
+import { shortTexts, wallpaperReading } from '@shared/themes/wallpaper-text';
 import type { DamoclesOverlayApi, ThemeEditorImageResult } from '../../preload/overlay-channels';
 import { createEditorImports, type EditorImports } from '../overlay/theme-editor/editor-imports';
+import WallpaperLookRow from '../overlay/theme-editor/WallpaperLookRow.vue';
 import WallpaperPanelMap from '../overlay/theme-editor/WallpaperPanelMap.vue';
-import WallpapersSection from '../overlay/theme-editor/WallpapersSection.vue';
+import WallpapersSection, { type AppliedLooks } from '../overlay/theme-editor/WallpapersSection.vue';
 import { shellI18n } from '../i18n';
 import { FakeResizeObserver, fakeOverlayApi } from './fakes';
 
-// The theme editor's Wallpapers section: one image per panel or one across chosen panels, with fit, dim and blur; the look's
+// The theme editor's Wallpapers section: one image per panel or one across chosen panels, with a fit and each panel's look; the look's
 // wallpaper sets and how the window cycles them; a moving image's flash check; surface opacity; and Palette from wallpaper.
 
 globalThis.ResizeObserver ??= FakeResizeObserver as unknown as typeof ResizeObserver;
@@ -44,11 +46,13 @@ interface Harness {
 }
 
 const mounted: VueWrapper[] = [];
-// The section as the editor holds it: each update replaces the draft, and the set being edited follows update:setIndex.
+// The section as the editor holds it: each update replaces the draft, and the set being edited and Apply to all panels' Undo
+// follow update:setIndex and update:applied.
 function section(start: ThemeFile, options: { known?: Record<string, { stats: ImageStats; palette?: WallpaperPalette; flash?: FlashRecord }>; readOnly?: boolean; api?: DamoclesOverlayApi; contrast?: 'raiseDim' | 'warn' } = {}): Harness {
   const api = options.api ?? fakeOverlayApi();
   const draft = ref(start);
   const setIndex = ref(0);
+  const applied = shallowRef<AppliedLooks | null>(null);
   const kind = ref<LookKind>('dark');
   const updates: ThemeFile[] = [];
   const edit = (next: ThemeFile): void => {
@@ -60,10 +64,13 @@ function section(start: ThemeFile, options: { known?: Record<string, { stats: Im
   const Host = defineComponent({
     setup: () => () => h(WallpapersSection, {
       imports, draft: draft.value, kind: kind.value, readOnly: options.readOnly ?? false, setIndex: setIndex.value, known: options.known ?? {}, contrast: options.contrast ?? 'raiseDim',
-      nextShortcut: 'Ctrl+Alt+Shift+.',
+      nextShortcut: 'Ctrl+Alt+Shift+.', applied: applied.value,
       onUpdate: edit,
       'onUpdate:setIndex': (next: number) => {
         setIndex.value = next;
+      },
+      'onUpdate:applied': (next: AppliedLooks) => {
+        applied.value = next;
       },
     }),
   });
@@ -81,6 +88,8 @@ async function slide(wrapper: VueWrapper, label: string, value: number): Promise
   await input.trigger('change');
 }
 const cell = (wrapper: VueWrapper, panel: string) => wrapper.get(`[data-testid="wallpaper-panel-map"] [data-panel="${panel}"]`);
+const row = (wrapper: VueWrapper, panel: string) => wrapper.get(`[data-testid="wallpaper-look-row"][data-panel="${panel}"]`);
+const rowPanels = (wrapper: VueWrapper): string[] => wrapper.findAll('[data-testid="wallpaper-look-row"]').map((candidate) => candidate.attributes('data-panel')!);
 const imported = (sha: string, asset: AssetMeta = still(), flash?: FlashRecord): { ok: true; image: WallpaperImport; name: string } => ({ ok: true, image: { sha256: sha, asset, stats: STATS, palette: PALETTE, ...(flash ? { flash } : {}) }, name: 'dunes.png' });
 // an import main answers when the test says so
 function deferredImport(api: DamoclesOverlayApi): (result: ThemeEditorImageResult) => void {
@@ -149,15 +158,15 @@ describe('one image per panel', () => {
     await flushPromises();
 
     await radio(wrapper, 'Fit', 'Tile').trigger('click');
-    await slide(wrapper, 'Dim', 0.3);
-    await slide(wrapper, 'Blur', 12);
+    await slide(wrapper, 'Chat dim', 0.3);
+    await slide(wrapper, 'Chat blur', 12);
     expect(look().wallpapers![0]!.panels!.chat).toEqual({ asset: SHA(1), fit: 'tile', dim: 0.3, blur: 12 });
-    expect(slider(wrapper, 'Blur').attributes('max')).toBe('24');
+    expect(slider(wrapper, 'Chat blur').attributes('max')).toBe('24');
 
     await cell(wrapper, 'editor').trigger('click');
-    expect(slider(wrapper, 'Blur').attributes('max')).toBe('8');
+    expect(slider(wrapper, 'Editor blur').attributes('max')).toBe('8');
     expect(wrapper.text()).toContain('Moving');
-    await slide(wrapper, 'Dim', 0.7);
+    await slide(wrapper, 'Editor dim', 0.7);
     expect(look().wallpapers![0]!.panels).toEqual({
       chat: { asset: SHA(1), fit: 'tile', dim: 0.3, blur: 12 },
       editor: { asset: SHA(2), fit: 'fill', dim: 0.7, blur: 4 },
@@ -182,7 +191,7 @@ describe('one image per panel', () => {
     // while the file dialog is open the user picks another panel and changes the chat panel's dim
     await cell(wrapper, 'terminal').trigger('click');
     await cell(wrapper, 'chat').trigger('click');
-    await slide(wrapper, 'Dim', 0.3);
+    await slide(wrapper, 'Chat dim', 0.3);
     answer(imported(SHA(5)));
     await flushPromises();
     expect(look().wallpapers![0]!.panels).toEqual({ chat: { asset: SHA(1), fit: 'fill', dim: 0.3, blur: 4 }, editor: { asset: SHA(5), fit: 'fill', dim: 0.55, blur: 4 } });
@@ -195,6 +204,19 @@ describe('one image per panel', () => {
     answer(imported(SHA(6)));
     await flushPromises();
     expect(look().wallpapers).toEqual(before);
+  });
+
+  it('keeps the look changes made to the panel while its file dialog is open', async () => {
+    const api = fakeOverlayApi();
+    const answer = deferredImport(api);
+    const { wrapper, look } = section(theme({ wallpapers: [ownImage(1)] }, { [SHA(1)]: still() }), { api });
+    await flushPromises();
+    await wrapper.get('[data-testid="wallpaper-choose"]').trigger('click');
+    await slide(wrapper, 'Chat dim', 0.3);
+    await slide(wrapper, 'Chat header dim', 0.9);
+    answer(imported(SHA(5)));
+    await flushPromises();
+    expect(look().wallpapers![0]!.panels).toEqual({ chat: { asset: SHA(5), fit: 'fill', dim: 0.3, blur: 4, headerDim: 0.9 } });
   });
 
   it('says in its own words that an import or an allowance main rejected failed, and shows main\'s reason for one it refused', async () => {
@@ -278,7 +300,7 @@ describe('how text reads over the image', () => {
     const { wrapper } = section(theme({ wallpapers: [{ panels: { chat: { asset: SHA(1), fit: 'fill', dim: 0, blur: 0 } } }] }, { [SHA(1)]: still(2.5 * 1024 * 1024) }), { known: { [SHA(1)]: { stats } }, contrast: 'warn' });
     await flushPromises();
     expect(wrapper.get('[data-testid="wallpaper-readability"]').text()).toBe('Plain text reads at 4.4:1 over this image, below 4.5:1. Raise the dim, or let Text over wallpapers raise it for you.');
-    expect(slider(wrapper, 'Blur').attributes('aria-valuetext')).toBe('0 px');
+    expect(slider(wrapper, 'Chat blur').attributes('aria-valuetext')).toBe('0 px');
 
     shellI18n.global.locale.value = 'el';
     await flushPromises();
@@ -295,6 +317,27 @@ describe('how text reads over the image', () => {
     };
     const faint = lookPalette(theme(), 'dark')!['--d-faint']!;
     expect(await ratioOf({ tokens: { ...LOOK.tokens, '--d-status-value': faint } })).toBeLessThan(await ratioOf({}));
+  });
+
+  it('says under the readability line how many text colors Advanced overrides hold below plain text, and nothing without such overrides', async () => {
+    const stats: ImageStats = { p10: 0.35, p90: 0.85, mean: 0.6 };
+    const noteOf = async (look: Partial<Look>) => {
+      const { wrapper } = section(theme({ ...look, wallpapers: [{ panels: { chat: { asset: SHA(1), fit: 'fill', dim: 0.2, blur: 0 } } }] }, { [SHA(1)]: still() }), { known: { [SHA(1)]: { stats } } });
+      await flushPromises();
+      return row(wrapper, 'chat');
+    };
+    expect((await noteOf({})).find('[data-testid="wallpaper-text-short"]').exists()).toBe(false);
+    // a light code block in a dark look: the comment color reads on it, so it cannot lighten to read over the image
+    const tokens = { ...LOOK.tokens, '--d-code': '#ffffff', '--s-com': '#333333' };
+    const shown = lookPalette(theme({ tokens }), 'dark')!;
+    const short = shortTexts(shown, 'dark', 'chat', wallpaperReading(shown, { panel: 'chat', dim: 0.2 }, stats, 'raiseDim'), stats);
+    expect(short).toContain('--s-com');
+    const chat = await noteOf({ tokens });
+    const lines = chat.findAll('[data-testid="wallpaper-row-notes"] > p').map((line) => line.attributes('data-testid'));
+    expect(lines.indexOf('wallpaper-text-short')).toBe(lines.indexOf('wallpaper-readability') + 1);
+    expect(chat.get('[data-testid="wallpaper-text-short"]').text()).toBe(short.length === 1
+      ? '1 text color reads below plain text over this image because Advanced overrides hold it. Raise the dim or change those overrides.'
+      : `${short.length} text colors read below plain text over this image because Advanced overrides hold them. Raise the dim or change those overrides.`);
   });
 
   it('reads text over the dim in the chat pane\'s color a look sets', async () => {
@@ -314,6 +357,14 @@ describe('how text reads over the image', () => {
 });
 
 describe('one image across panels', () => {
+  it('moves one panel\'s dim and leaves every other panel\'s look as it was', async () => {
+    const spanned: WallpaperSet = { span: { asset: SHA(1), panels: ['sidebar', 'chat', 'editor'], fit: 'fill' }, spanLook: { sidebar: { dim: 0.2, blur: 2 }, chat: { dim: 0.6, blur: 10 }, editor: { dim: 0.85, blur: 0 } } };
+    const { wrapper, look } = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: still() }));
+    await flushPromises();
+    await slide(wrapper, 'Sidebar dim', 0.3);
+    expect(look().wallpapers![0]!.spanLook).toEqual({ sidebar: { dim: 0.3, blur: 2 }, chat: { dim: 0.6, blur: 10 }, editor: { dim: 0.85, blur: 0 } });
+  });
+
   it('keeps the panels\' own images and each panel\'s own dim and blur in a set that has both, and removes only the spanning image', async () => {
     const mixed: WallpaperSet = {
       name: 'Mixed',
@@ -324,15 +375,12 @@ describe('one image across panels', () => {
     const { wrapper, look, draft } = section(theme({ wallpapers: [mixed] }, { [SHA(1)]: still(), [SHA(2)]: still() }));
     await flushPromises();
     expect(radio(wrapper, 'Wallpaper', 'One image across panels').attributes('aria-checked')).toBe('true');
-    // the sliders show the first spanned panel's values; a dim change leaves each panel's blur as it was
-    await slide(wrapper, 'Dim', 0.3);
-    expect(look().wallpapers![0]).toEqual({ ...mixed, spanLook: { sidebar: { dim: 0.3, blur: 2 }, chat: { dim: 0.3, blur: 10 } } });
-    await slide(wrapper, 'Blur', 6);
-    expect(look().wallpapers![0]!.spanLook).toEqual({ sidebar: { dim: 0.3, blur: 6 }, chat: { dim: 0.3, blur: 6 } });
-    // a panel that joins the span starts at the shown values, and the others keep theirs
-    await slide(wrapper, 'Dim', 0.5);
+    await slide(wrapper, 'Chat blur', 6);
+    expect(look().wallpapers![0]).toEqual({ ...mixed, spanLook: { sidebar: { dim: 0.2, blur: 2 }, chat: { dim: 0.6, blur: 6 } } });
+    // a panel that joins the span starts at the defaults, and the others keep theirs
     await cell(wrapper, 'titlebar').trigger('click');
-    expect(look().wallpapers![0]!.spanLook).toEqual({ sidebar: { dim: 0.5, blur: 6 }, chat: { dim: 0.5, blur: 6 }, titlebar: { dim: 0.5, blur: 6 } });
+    expect(look().wallpapers![0]!.spanLook).toEqual({ sidebar: { dim: 0.2, blur: 2 }, chat: { dim: 0.6, blur: 6 }, titlebar: { dim: 0.55, blur: 4 } });
+    expect(rowPanels(wrapper)).toEqual(['sidebar', 'chat', 'titlebar']);
     expect(look().wallpapers![0]!.panels).toEqual(mixed.panels);
 
     await button(wrapper, 'Remove image').trigger('click');
@@ -364,7 +412,7 @@ describe('one image across panels', () => {
     expect(wrapper.find('[data-testid="wallpaper-panel-map"]').exists()).toBe(false);
   });
 
-  it('spans the chosen panels: the map picks them, then the image covers them all with one fit, dim and blur', async () => {
+  it('spans the chosen panels: the map picks them, then the image covers them all with one fit and each panel\'s own look', async () => {
     const api = fakeOverlayApi();
     vi.mocked(api.themeEditor.importImageFile).mockResolvedValue(imported(SHA(3)));
     const { wrapper, look, draft } = section(theme({ wallpapers: [ownImage(1)] }, { [SHA(1)]: still() }), { api });
@@ -383,9 +431,9 @@ describe('one image across panels', () => {
     expect(draft().assets).toEqual({ [SHA(3)]: still() });
 
     await radio(wrapper, 'Fit', 'Center').trigger('click');
-    await slide(wrapper, 'Dim', 0.25);
+    await slide(wrapper, 'Chat dim', 0.25);
     await cell(wrapper, 'editor').trigger('click');
-    expect(look().wallpapers).toEqual([{ span: { asset: SHA(3), panels: ['chat', 'editor', 'titlebar'], fit: 'center' }, spanLook: { chat: { dim: 0.25, blur: 4 }, editor: { dim: 0.25, blur: 4 }, titlebar: { dim: 0.25, blur: 4 } } }]);
+    expect(look().wallpapers).toEqual([{ span: { asset: SHA(3), panels: ['chat', 'editor', 'titlebar'], fit: 'center' }, spanLook: { chat: { dim: 0.25, blur: 4 }, editor: { dim: 0.55, blur: 4 }, titlebar: { dim: 0.55, blur: 4 } } }]);
     expect(['chat', 'editor', 'titlebar'].map((panel) => cell(wrapper, panel).attributes('aria-label'))).toEqual(['Chat, has an image', 'Editor, has an image', 'Title bar, has an image']);
 
     // the last spanned panel stays: a span covers at least one
@@ -397,6 +445,228 @@ describe('one image across panels', () => {
     await radio(wrapper, 'Wallpaper', 'None').trigger('click');
     expect(look().wallpapers).toBeUndefined();
     expect(draft().assets).toBeUndefined();
+  });
+});
+
+describe('panel look', () => {
+  const spanned: WallpaperSet = {
+    name: 'Spanned',
+    span: { asset: SHA(1), panels: ['sidebar', 'chat', 'editor'], fit: 'fill' },
+    spanLook: { sidebar: { dim: 0.2, blur: 2 }, chat: { dim: 0.6, blur: 10 }, editor: { dim: 0.85, blur: 0 } },
+    panels: { terminal: { asset: SHA(2), fit: 'fit', dim: 0.4, blur: 0 } },
+  };
+  const stats: ImageStats = { p10: 0.2, p90: 0.95, mean: 0.6 };
+
+  it('shows one row per spanned panel with that panel\'s own dim and blur, and how its own plain text reads', async () => {
+    const { wrapper } = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: still(), [SHA(2)]: still() }), { known: { [SHA(1)]: { stats } }, contrast: 'warn' });
+    await flushPromises();
+    expect(wrapper.get('#theme-wallpaper-looks').text()).toBe('Panel look');
+    expect(rowPanels(wrapper)).toEqual(['sidebar', 'chat', 'editor']);
+    expect(document.getElementById(row(wrapper, 'chat').attributes('aria-labelledby')!)?.textContent).toBe('Chat');
+    expect(['Sidebar', 'Chat', 'Editor'].map((name) => [slider(wrapper, `${name} dim`), slider(wrapper, `${name} blur`)].map((input) => input.attributes('aria-valuetext')))).toEqual([['20%', '2 px'], ['60%', '10 px'], ['85%', '0 px']]);
+    const palette = lookPalette(theme(), 'dark')!;
+    for (const [panel, dim] of [['sidebar', 0.2], ['chat', 0.6], ['editor', 0.85]] as const) {
+      const ratio = wallpaperReading(palette, { panel, dim }, stats, 'warn').ratio!;
+      expect(row(wrapper, panel).get('[data-testid="wallpaper-readability"]').text(), panel).toContain(`reads at ${(Math.floor(ratio * 10) / 10).toFixed(1)}:1`);
+    }
+  });
+
+  it('copies one panel\'s dim and blur to every other spanned panel on Apply to all panels, and changes nothing else', async () => {
+    const { wrapper, look } = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: still(), [SHA(2)]: still() }));
+    await flushPromises();
+    const apply = row(wrapper, 'chat').get('[data-testid="wallpaper-apply-all"]');
+    expect(apply.text()).toBe('Apply to all panels');
+    expect(document.getElementById(apply.attributes('aria-describedby')!)?.textContent).toBe('Apply the Chat look to every spanned panel');
+    await apply.trigger('click');
+    expect(look().wallpapers![0]).toEqual({ ...spanned, spanLook: { sidebar: { dim: 0.6, blur: 10 }, chat: { dim: 0.6, blur: 10 }, editor: { dim: 0.6, blur: 10 } } });
+  });
+
+  it('shows no panel look before the span has an image, and no Apply to all panels on a span of one panel', async () => {
+    const { wrapper } = section(theme());
+    await flushPromises();
+    await radio(wrapper, 'Wallpaper', 'One image across panels').trigger('click');
+    expect(wrapper.find('[data-testid="wallpaper-looks"]').exists()).toBe(false);
+
+    const one = section(theme({ wallpapers: [{ span: { asset: SHA(1), panels: ['chat'], fit: 'fill' }, spanLook: { chat: { dim: 0.3, blur: 0 } } }] }, { [SHA(1)]: still() }));
+    await flushPromises();
+    expect(rowPanels(one.wrapper)).toEqual(['chat']);
+    expect(one.wrapper.find('[data-testid="wallpaper-apply-all"]').exists()).toBe(false);
+  });
+
+  it('names a spanned panel that shows its own image, and edits its look under the span, not its own image\'s', async () => {
+    const mixed: WallpaperSet = { span: { asset: SHA(1), panels: ['sidebar', 'chat'], fit: 'fill' }, spanLook: { sidebar: { dim: 0.2, blur: 2 }, chat: { dim: 0.6, blur: 10 } }, panels: { chat: { asset: SHA(2), fit: 'fit', dim: 0.4, blur: 0 } } };
+    const { wrapper, look } = section(theme({ wallpapers: [mixed] }, { [SHA(1)]: still(), [SHA(2)]: still() }), { known: { [SHA(1)]: { stats } } });
+    await flushPromises();
+    expect(row(wrapper, 'chat').text()).toContain('Chat shows its own image; this look applies once it is removed.');
+    expect(row(wrapper, 'chat').find('[data-testid="wallpaper-readability"]').exists()).toBe(false);
+    expect(row(wrapper, 'sidebar').find('[data-testid="wallpaper-readability"]').exists()).toBe(true);
+    await slide(wrapper, 'Chat dim', 0.3);
+    expect(look().wallpapers![0]).toEqual({ ...mixed, spanLook: { sidebar: { dim: 0.2, blur: 2 }, chat: { dim: 0.3, blur: 10 } } });
+  });
+
+  it('removes a spanned panel\'s own image from its row and keeps the span, so the row\'s look applies at once', async () => {
+    const mixed: WallpaperSet = { span: { asset: SHA(1), panels: ['sidebar', 'chat'], fit: 'fill' }, spanLook: { sidebar: { dim: 0.2, blur: 2 }, chat: { dim: 0.6, blur: 10 } }, panels: { chat: { asset: SHA(2), fit: 'fit', dim: 0.4, blur: 0 } } };
+    const { wrapper, look, draft } = section(theme({ wallpapers: [mixed] }, { [SHA(1)]: still(), [SHA(2)]: still() }), { known: { [SHA(1)]: { stats } } });
+    await flushPromises();
+    const notes = row(wrapper, 'chat').get('[data-testid="wallpaper-row-notes"]');
+    expect(notes.text()).toBe('');
+    const remove = row(wrapper, 'chat').get('[data-testid="wallpaper-remove-own"]');
+    expect(remove.text()).toBe('Remove its own image');
+    expect(remove.attributes('aria-label')).toBe('Remove its own image from Chat');
+    expect(row(wrapper, 'sidebar').find('[data-testid="wallpaper-remove-own"]').exists()).toBe(false);
+
+    await remove.trigger('click');
+    expect(look().wallpapers).toEqual([{ span: mixed.span, spanLook: mixed.spanLook }]);
+    expect(draft().assets).toEqual({ [SHA(1)]: still() });
+    expect(row(wrapper, 'chat').text()).not.toContain('shows its own image');
+    // the same live region, mounted before the note it now holds
+    expect(row(wrapper, 'chat').get('[data-testid="wallpaper-row-notes"]').element).toBe(notes.element);
+    expect(notes.find('[data-testid="wallpaper-readability"]').exists()).toBe(true);
+  });
+
+  it('stores the blur chosen under a moving image, shows it at most 8 px, and shows it again over a still image', async () => {
+    const api = fakeOverlayApi();
+    vi.mocked(api.themeEditor.importImageFile).mockResolvedValueOnce(imported(SHA(3), animated)).mockResolvedValueOnce(imported(SHA(4)));
+    const blurred: WallpaperSet = { ...spanned, spanLook: { ...spanned.spanLook, chat: { dim: 0.6, blur: 20 } } };
+    const { wrapper, look } = section(theme({ wallpapers: [blurred] }, { [SHA(1)]: animated, [SHA(2)]: still() }), { api });
+    await flushPromises();
+    expect(slider(wrapper, 'Chat blur').attributes('aria-valuetext')).toBe('8 px');
+    await slide(wrapper, 'Chat dim', 0.3);
+    expect(look().wallpapers![0]!.spanLook!.chat).toEqual({ dim: 0.3, blur: 20 });
+    await row(wrapper, 'chat').get('[data-testid="wallpaper-apply-all"]').trigger('click');
+    expect(look().wallpapers![0]!.spanLook).toEqual({ sidebar: { dim: 0.3, blur: 20 }, chat: { dim: 0.3, blur: 20 }, editor: { dim: 0.3, blur: 20 } });
+
+    await wrapper.get('[data-testid="wallpaper-choose"]').trigger('click');
+    await flushPromises();
+    expect(look().wallpapers![0]!.spanLook!.chat).toEqual({ dim: 0.3, blur: 20 });
+    expect(slider(wrapper, 'Chat blur').attributes('aria-valuetext')).toBe('8 px');
+    await wrapper.get('[data-testid="wallpaper-choose"]').trigger('click');
+    await flushPromises();
+    expect(look().wallpapers![0]!.span!.asset).toBe(SHA(4));
+    expect(slider(wrapper, 'Chat blur').attributes('aria-valuetext')).toBe('20 px');
+  });
+
+  it('undoes Apply to all panels until the next edit', async () => {
+    const { wrapper, look } = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: still(), [SHA(2)]: still() }));
+    await flushPromises();
+    const status = (): string => wrapper.get('[data-testid="wallpaper-apply-undo"]').text();
+    expect(wrapper.get('[data-testid="wallpaper-apply-undo"]').attributes('role')).toBe('status');
+    expect(status()).toBe('');
+
+    await row(wrapper, 'chat').get('[data-testid="wallpaper-apply-all"]').trigger('click');
+    expect(status()).toBe('Applied the Chat look to every spanned panel. Undo');
+    await button(wrapper, 'Undo').trigger('click');
+    expect(look().wallpapers![0]).toEqual(spanned);
+    expect(status()).toBe('The spanned panels\' looks are back.');
+
+    await row(wrapper, 'editor').get('[data-testid="wallpaper-apply-all"]').trigger('click');
+    expect(status()).toBe('Applied the Editor look to every spanned panel. Undo');
+    await slide(wrapper, 'Sidebar dim', 0.1);
+    expect(status()).toBe('');
+  });
+
+  it('caps every row\'s blur at 8 px under a moving spanning image', async () => {
+    const { wrapper } = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: animated, [SHA(2)]: still() }));
+    await flushPromises();
+    expect(['Sidebar', 'Chat', 'Editor'].map((name) => slider(wrapper, `${name} blur`).attributes('max'))).toEqual(['8', '8', '8']);
+  });
+
+  it('emits nothing from a read-only row', async () => {
+    const wrapper = mount(WallpaperLookRow, { props: { panel: 'chat', look: { dim: 0.5, blur: 4 }, maxBlur: 24, readOnly: true, applyAll: true, ownImage: true }, global: { plugins: [shellI18n] }, attachTo: document.body });
+    mounted.push(wrapper);
+    expect(slider(wrapper, 'Chat dim').attributes('disabled')).toBeDefined();
+    expect(wrapper.get('[data-testid="wallpaper-apply-all"]').attributes('disabled')).toBeDefined();
+    expect(wrapper.get('[data-testid="wallpaper-remove-own"]').attributes('disabled')).toBeDefined();
+    await slide(wrapper, 'Chat dim', 0.2);
+    await slide(wrapper, 'Chat blur', 9);
+    wrapper.get('[data-testid="wallpaper-apply-all"]').element.dispatchEvent(new MouseEvent('click'));
+    wrapper.get('[data-testid="wallpaper-remove-own"]').element.dispatchEvent(new MouseEvent('click'));
+    expect(wrapper.emitted()).not.toHaveProperty('change');
+    expect(wrapper.emitted()).not.toHaveProperty('applyAll');
+    expect(wrapper.emitted()).not.toHaveProperty('removeOwn');
+  });
+});
+
+describe('header dim', () => {
+  const spanned: WallpaperSet = {
+    span: { asset: SHA(1), panels: ['sidebar', 'titlebar', 'chat', 'editor', 'terminal'], fit: 'fill' },
+    spanLook: { sidebar: { dim: 0.85, blur: 4 }, titlebar: { dim: 0.85, blur: 4 }, chat: { dim: 0, blur: 4, headerDim: 0.85 }, editor: { dim: 0.4, blur: 4 }, terminal: { dim: 0.4, blur: 4, headerDim: 0.6 } },
+  };
+  const stats: ImageStats = { p10: 0.2, p90: 0.95, mean: 0.6 };
+
+  it('shows Header dim on the chat, editor and terminal rows only, reading Off at 0', async () => {
+    const { wrapper } = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: still() }));
+    await flushPromises();
+    expect(['Sidebar', 'Title bar'].map((name) => wrapper.find(`input[type="range"][aria-label="${name} header dim"]`).exists())).toEqual([false, false]);
+    expect(['Chat', 'Editor', 'Terminal'].map((name) => slider(wrapper, `${name} header dim`).attributes('aria-valuetext'))).toEqual(['85%', 'Off', '60%']);
+    expect(row(wrapper, 'chat').text()).toContain('Dims the Chat header and its toolbars over the image. At or below Dim they show the panel\'s dim.');
+  });
+
+  it('writes only the chat\'s header dim, and 0 removes the key', async () => {
+    const { wrapper, look } = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: still() }));
+    await flushPromises();
+    await slide(wrapper, 'Chat header dim', 0.6);
+    expect(look().wallpapers![0]).toEqual({ ...spanned, spanLook: { ...spanned.spanLook, chat: { dim: 0, blur: 4, headerDim: 0.6 } } });
+    await slide(wrapper, 'Chat header dim', 0);
+    expect(look().wallpapers![0]).toEqual({ ...spanned, spanLook: { ...spanned.spanLook, chat: { dim: 0, blur: 4 } } });
+  });
+
+  it('sets an own image\'s header dim in one image per panel', async () => {
+    const own: WallpaperSet = { panels: { chat: { asset: SHA(1), fit: 'fill', dim: 0.2, blur: 0, headerDim: 0.7 } } };
+    const { wrapper, look } = section(theme({ wallpapers: [own] }, { [SHA(1)]: still() }));
+    await flushPromises();
+    expect(slider(wrapper, 'Chat header dim').attributes('aria-valuetext')).toBe('70%');
+    await slide(wrapper, 'Chat header dim', 0.5);
+    expect(look().wallpapers).toEqual([{ panels: { chat: { asset: SHA(1), fit: 'fill', dim: 0.2, blur: 0, headerDim: 0.5 } } }]);
+  });
+
+  it('copies the chat\'s header dim to the editor and terminal on Apply to all panels, never to the sidebar or title bar', async () => {
+    const { wrapper, look } = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: still() }));
+    await flushPromises();
+    await row(wrapper, 'chat').get('[data-testid="wallpaper-apply-all"]').trigger('click');
+    const chat = { dim: 0, blur: 4 };
+    expect(look().wallpapers![0]!.spanLook).toEqual({ sidebar: chat, titlebar: chat, chat: { ...chat, headerDim: 0.85 }, editor: { ...chat, headerDim: 0.85 }, terminal: { ...chat, headerDim: 0.85 } });
+  });
+
+  it('keeps every header dim on Apply to all panels from the sidebar', async () => {
+    const { wrapper, look } = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: still() }));
+    await flushPromises();
+    await row(wrapper, 'sidebar').get('[data-testid="wallpaper-apply-all"]').trigger('click');
+    const sidebar = { dim: 0.85, blur: 4 };
+    expect(look().wallpapers![0]!.spanLook).toEqual({ sidebar, titlebar: sidebar, chat: { ...sidebar, headerDim: 0.85 }, editor: sidebar, terminal: { ...sidebar, headerDim: 0.6 } });
+  });
+
+  it('says how header text reads while a header layer exists, and nothing once the dim covers it', async () => {
+    const palette = lookPalette(theme(), 'dark')!;
+    const warn = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: still() }), { known: { [SHA(1)]: { stats } }, contrast: 'warn' });
+    await flushPromises();
+    const ratio = wallpaperReading(palette, { panel: 'chat', dim: 0, headerDim: 0.85 }, stats, 'warn').headerRatio!;
+    expect(row(warn.wrapper, 'chat').get('[data-testid="wallpaper-header-readability"]').text()).toContain(`Header text reads at ${(Math.floor(ratio * 10) / 10).toFixed(1)}:1`);
+    expect(row(warn.wrapper, 'editor').find('[data-testid="wallpaper-header-readability"]').exists()).toBe(false);
+
+    // Raise dim lifts the terminal's dim past its header dim, so no header layer is drawn
+    expect(wallpaperReading(palette, { panel: 'terminal', dim: 0.4, headerDim: 0.6 }, stats, 'raiseDim').headerDim).toBeUndefined();
+    const raise = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: still() }), { known: { [SHA(1)]: { stats } } });
+    await flushPromises();
+    expect(row(raise.wrapper, 'chat').find('[data-testid="wallpaper-header-readability"]').exists()).toBe(true);
+    expect(row(raise.wrapper, 'terminal').find('[data-testid="wallpaper-header-readability"]').exists()).toBe(false);
+  });
+
+  it('keeps one polite live region per row that a note joins, its notes plain text describing the sliders they are about', async () => {
+    const { wrapper } = section(theme({ wallpapers: [spanned] }, { [SHA(1)]: still() }), { known: { [SHA(1)]: { stats } }, contrast: 'warn' });
+    await flushPromises();
+    const notes = row(wrapper, 'editor').get('[data-testid="wallpaper-row-notes"]');
+    expect(notes.attributes('aria-live')).toBe('polite');
+    expect(wrapper.findAll('[data-testid="wallpaper-look-row"] [role="status"]')).toHaveLength(0);
+    expect(notes.findAll('p').map((line) => line.attributes('data-testid'))).toEqual(['wallpaper-readability']);
+
+    await slide(wrapper, 'Editor header dim', 0.9);
+    expect(row(wrapper, 'editor').get('[data-testid="wallpaper-row-notes"]').element).toBe(notes.element);
+    expect(notes.findAll('p').map((line) => line.attributes('data-testid'))).toEqual(['wallpaper-readability', 'wallpaper-header-readability']);
+    const describedBy = (label: string): string[] => slider(wrapper, label).attributes('aria-describedby')!.split(' ');
+    expect(describedBy('Editor dim')).toContain(notes.get('[data-testid="wallpaper-readability"]').attributes('id'));
+    expect(describedBy('Editor header dim')).toContain(notes.get('[data-testid="wallpaper-header-readability"]').attributes('id'));
+    expect(slider(wrapper, 'Editor blur').attributes('aria-describedby')).toBeUndefined();
   });
 });
 
@@ -496,7 +766,7 @@ describe('surface opacity', () => {
   it('paints the window while a slider is dragged, before it is released', async () => {
     const { wrapper, look } = section(theme({ wallpapers: [ownImage(1)] }, { [SHA(1)]: still() }));
     await flushPromises();
-    for (const [label, value, read] of [['Surface opacity', 0.7, () => look().surfaceOpacity], ['Dim', 0.2, () => look().wallpapers![0]!.panels!.chat!.dim], ['Blur', 9, () => look().wallpapers![0]!.panels!.chat!.blur]] as const) {
+    for (const [label, value, read] of [['Surface opacity', 0.7, () => look().surfaceOpacity], ['Chat dim', 0.2, () => look().wallpapers![0]!.panels!.chat!.dim], ['Chat blur', 9, () => look().wallpapers![0]!.panels!.chat!.blur]] as const) {
       const input = slider(wrapper, label);
       input.element.value = String(value);
       await input.trigger('input');
@@ -557,7 +827,7 @@ describe('a built-in theme', () => {
     }
     await radio(wrapper, 'Wallpaper', 'None').trigger('click');
     await radio(wrapper, 'Cycle', 'On a timer').trigger('click');
-    await slide(wrapper, 'Dim', 0.2);
+    await slide(wrapper, 'Chat dim', 0.2);
     expect(updates).toEqual([]);
   });
 });

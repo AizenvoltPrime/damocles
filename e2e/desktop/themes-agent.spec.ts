@@ -232,7 +232,7 @@ const blobFiles = (home: HermeticHome): string[] => {
   const dir = path.join(home.damoclesDir, 'themes', 'blobs');
   return fs.existsSync(dir) ? fs.readdirSync(dir) : [];
 };
-const beach = (from: Record<string, unknown>): Record<string, unknown> => ({ ...AMBER, asset: { name: 'beach', from }, wallpapers: [{ panels: { chat: { image: 'beach' } } }] });
+const beach = (from: Record<string, unknown>): Record<string, unknown> => ({ ...AMBER, asset: { name: 'beach', from }, wallpapers: [{ panels: { chat: { asset: 'beach' } } }] });
 
 test('a file source is a Read of it: a Read deny rule blocks it with no card, another file reaches the preview card and goes into a blob, not the project', async ({ home, launch }) => {
   test.setTimeout(240_000);
@@ -274,7 +274,7 @@ const MAGENTA_ROWS = Array.from({ length: 8 }, () => '00000000');
 const tideDraft = (file: string): Record<string, unknown> => ({
   ...AMBER, name: 'Tide',
   asset: { name: 'tide', from: { file } },
-  wallpapers: [{ panels: { sidebar: { image: 'tide', dim: 0.2, blur: 2 } } }],
+  wallpapers: [{ panels: { sidebar: { asset: 'tide', dim: 0.2, blur: 2 } } }],
   sprites: [{ name: 'mag', pixels: { palette: ['#ff00ff'], frames: [MAGENTA_ROWS] } }],
   characters: { characters: [{ name: 'Mag', idle: 'mag', running: 'mag', waiting: 'mag' }] },
 });

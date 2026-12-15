@@ -41,7 +41,7 @@ import 'monaco-editor/languages/definitions/vb/register';
 import 'monaco-editor/languages/definitions/xml/register';
 import 'monaco-editor/languages/definitions/yaml/register';
 import { HOST_THEME_STYLE_ID } from '@shared/host-theme';
-import { TRUSTED_SURFACE_FLOOR } from '@shared/themes/wallpapers';
+import { monacoThemeData } from './monaco-theme';
 
 export type Monaco = typeof monaco;
 export { jsonDefaults };
@@ -60,84 +60,27 @@ export function addLanguageWorker(labels: readonly string[], create: () => Worke
 
 const THEME_NAME = 'damocles';
 
-// Monaco color id -> the design token the desktop host injects (palettes in src/desktop/theme-palettes.ts).
-const THEME_COLORS: Readonly<Record<string, `--d-${string}`>> = {
-  // The editor pane's token: its background at alpha 00 while that pane shows a wallpaper.
-  'editor.background': '--d-pane-editor',
-  // An explicit minimap background, so the minimap paints over the text its column overlaps.
-  'minimap.background': '--d-pane-editor',
-  'editorGutter.background': '--d-pane-editor',
-  'editor.foreground': '--d-text',
-  'editorLineNumber.foreground': '--d-faint',
-  'editorLineNumber.activeForeground': '--d-muted',
-  'editorWidget.background': '--d-card',
-  'editorWidget.border': '--d-border2',
-  'editorHoverWidget.background': '--d-card',
-  'editorSuggestWidget.background': '--d-card',
-  'focusBorder': '--d-accent-fill',
-  'input.background': '--d-input',
-  'list.hoverBackground': '--d-hover',
-  'diffEditor.insertedTextBackground': '--d-add',
-  'diffEditor.removedTextBackground': '--d-del',
-  'editorError.foreground': '--d-danger',
-  'editorWarning.foreground': '--d-warning',
-  'editorInfo.foreground': '--d-info',
-  'textLink.foreground': '--d-accent',
-  // Monaco's own light code lens grey is about 3:1 on --d-bg; the conflict lenses read at AA
-  'editorCodeLens.foreground': '--d-muted',
-};
+let themeRoot: () => Element | null = () => null;
+// The element the current theme was read on; an editor created after the root resolves to another element reads the theme again.
+let readRoot: Element | undefined;
+// Monaco repaints every editor for each setTheme, so a theme with the same colors is not set again.
+let appliedTheme: string | undefined;
 
-// Monarch token prefix -> the desktop-only syntax token; Monaco matches a rule against every token that starts with it.
-const SYNTAX_RULES: ReadonlyArray<readonly [string, `--s-${string}` | `--d-${string}`]> = [
-  ['comment', '--s-com'],
-  ['keyword', '--s-kw'],
-  ['tag', '--s-kw'],
-  ['string', '--s-str'],
-  ['regexp', '--s-str'],
-  ['attribute.value', '--s-str'],
-  ['number', '--s-num'],
-  ['constant', '--s-num'],
-  ['type', '--s-type'],
-  ['predefined', '--s-fn'],
-  ['attribute.name', '--s-fn'],
-  ['delimiter', '--d-muted'],
-];
+/** Where the theme's tokens are read: a page whose editors all sit in one wallpaper panel names that panel's element. */
+export function setMonacoThemeRoot(root: () => Element | null): void {
+  themeRoot = root;
+}
 
-// Monaco parses only hex colors; a value in any other form is left to the base theme.
-const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
-// A token rule takes six hex digits without the #.
-const RULE_COLOR = /^#([0-9a-f]{6})$/i;
-// Every Monaco color that paints a ground over code or beside it and would otherwise fall back to the see-through editor background.
-const FLOATING = [
-  'editorWidget.background',
-  'editorHoverWidget.background',
-  'editorSuggestWidget.background',
-  'editorStickyScroll.background',
-  'editorStickyScrollHover.background',
-  'editorStickyScrollGutter.background',
-  'editorMarkerNavigation.background',
-];
+const resolvedRoot = (): Element => themeRoot() ?? document.documentElement;
 
 function applyHostTheme(): void {
-  const style = getComputedStyle(document.documentElement);
-  const colors: Record<string, string> = {};
-  for (const [id, variable] of Object.entries(THEME_COLORS)) {
-    const value = style.getPropertyValue(variable).trim();
-    if (HEX_COLOR.test(value)) colors[id] = value;
-  }
-  // what floats over code stays readable over a wallpaper: the card color at the surface alpha, never below the trusted floor
-  const card = style.getPropertyValue('--d-card').trim();
-  if (/^#[0-9a-f]{6}00$/i.test(colors['editor.background'] ?? '') && /^#[0-9a-f]{6}$/i.test(card)) {
-    const alpha = Math.max(TRUSTED_SURFACE_FLOOR, Math.min(1, Number.parseFloat(style.getPropertyValue('--d-surface-alpha')) || 1));
-    const floating = `${card}${Math.round(alpha * 255).toString(16).padStart(2, '0')}`;
-    for (const id of FLOATING) colors[id] = floating;
-  }
-  const rules = SYNTAX_RULES.flatMap(([token, variable]) => {
-    const hex = RULE_COLOR.exec(style.getPropertyValue(variable).trim())?.[1];
-    return hex === undefined ? [] : [{ token, foreground: hex }];
-  });
-  const light = document.body.classList.contains('vscode-light');
-  monaco.editor.defineTheme(THEME_NAME, { base: light ? 'vs' : 'vs-dark', inherit: true, rules, colors });
+  readRoot = resolvedRoot();
+  const style = getComputedStyle(readRoot);
+  const data = monacoThemeData((variable) => style.getPropertyValue(variable).trim(), document.body.classList.contains('vscode-light'));
+  const serialized = JSON.stringify(data);
+  if (serialized === appliedTheme) return;
+  appliedTheme = serialized;
+  monaco.editor.defineTheme(THEME_NAME, data);
   monaco.editor.setTheme(THEME_NAME);
 }
 
@@ -151,6 +94,10 @@ function followHostTheme(): void {
   themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-vscode-theme-kind'] });
   const hostStyle = document.getElementById(HOST_THEME_STYLE_ID);
   if (hostStyle) themeObserver.observe(hostStyle, { childList: true, characterData: true, subtree: true });
+  // The root may not exist yet when the page first asks for Monaco, so an editor's creation reads the theme where it now resolves.
+  monaco.editor.onDidCreateEditor(() => {
+    if (resolvedRoot() !== readRoot) applyHostTheme();
+  });
   // Monaco measures glyph widths once per font, so an editor created before the webfont loaded measured a fallback.
   document.fonts.addEventListener('loadingdone', () => monaco.editor.remeasureFonts());
 }

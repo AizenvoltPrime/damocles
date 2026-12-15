@@ -320,7 +320,7 @@ import { arrangementOf, arrangementRoom, minimumScale, withArrangement } from '.
 import { BUILTIN_THEME_ID, SYSTEM_THEME_ID } from '../../shared/themes/builtin';
 import type { SystemColors } from '../../shared/themes/system-theme';
 import { MAX_FONT_BYTES } from '../../shared/themes/fonts';
-import { sanitizeThemeCss, themeCssFamilies } from '../../shared/themes/css-sanitizer';
+import { checkThemeCss, themeCssFamilies } from '../../shared/themes/css-sanitizer';
 import type { Arrangement, ThemeFile } from '../../shared/themes/schema';
 import { parseArrangement } from '../../shared/themes/arrangement';
 import type { LookKind } from '../../shared/themes/tokens';
@@ -6191,7 +6191,7 @@ class DesktopApp {
       const saved = await client.themesSaveTheme({ themeId, theme, ...(pins.length > 0 ? { pins } : {}), baseHash });
       if (saved.changed) return { ok: false, reason: 'changed' };
       // core stored the CSS as this same pass keeps it: the sanitizer is pure and both run it on the saved theme
-      const { kept, dropped, droppedMore } = sanitizeThemeCss(theme.css ?? {}, { families: themeCssFamilies(theme) });
+      const { kept, dropped, droppedMore } = checkThemeCss(theme.css ?? {}, { families: themeCssFamilies(theme) });
       return { ok: true, css: { kept, dropped, droppedMore }, ...(saved.hash !== undefined ? { baseHash: saved.hash } : {}) };
     } catch (err) {
       log(`[themes] saving ${themeId} from the editor failed: ${err instanceof Error ? err.message : String(err)}`);

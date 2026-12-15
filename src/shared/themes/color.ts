@@ -48,17 +48,22 @@ export function toOklab(c: Rgba): Oklab {
   };
 }
 
-/** Unclamped sRGB; a channel outside 0..1 means the color is out of gamut. */
-export function fromOklab(lab: Oklab, alpha = 1): Rgba {
+/** Unclamped linear sRGB channels; one outside 0..1 means the color is out of gamut. */
+export function linearOfOklab(lab: Oklab): readonly [number, number, number] {
   const l = (lab.l + 0.3963377774 * lab.a + 0.2158037573 * lab.b) ** 3;
   const m = (lab.l - 0.1055613458 * lab.a - 0.0638541728 * lab.b) ** 3;
   const s = (lab.l - 0.0894841775 * lab.a - 1.291485548 * lab.b) ** 3;
   return [
-    fromLinear(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
-    fromLinear(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
-    fromLinear(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
-    alpha,
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
   ];
+}
+
+/** Unclamped sRGB; a channel outside 0..1 means the color is out of gamut. */
+export function fromOklab(lab: Oklab, alpha = 1): Rgba {
+  const [r, g, b] = linearOfOklab(lab);
+  return [fromLinear(r), fromLinear(g), fromLinear(b), alpha];
 }
 
 export function toOklch(c: Rgba): Oklch {
@@ -67,25 +72,27 @@ export function toOklch(c: Rgba): Oklch {
   return { l, c: Math.hypot(a, b), h: h < 0 ? h + 360 : h };
 }
 
+// sRGB channels within 1e-6 of 0..1, as linear bounds: fromLinear is monotonic, so the test needs no power per channel
 const EPSILON = 1e-6;
-const inGamut = (c: Rgba): boolean => c.slice(0, 3).every((v) => v >= -EPSILON && v <= 1 + EPSILON);
-const fromLch = ({ l, c, h }: Oklch, alpha: number): Rgba => {
-  const rad = (h * Math.PI) / 180;
-  return fromOklab({ l, a: c * Math.cos(rad), b: c * Math.sin(rad) }, alpha);
-};
+const LINEAR_MIN = -EPSILON / 12.92;
+const LINEAR_MAX = ((1 + EPSILON + 0.055) / 1.055) ** 2.4;
+const inGamut = (linear: readonly [number, number, number]): boolean => linear.every((v) => v >= LINEAR_MIN && v <= LINEAR_MAX);
 
 /** The sRGB color of an OKLCH value, its chroma reduced at the same lightness and hue until it fits the gamut. */
 export function fromOklch(lch: Oklch, alpha = 1): Rgba {
   const l = clamp01(lch.l);
-  const exact = fromLch({ ...lch, l }, alpha);
-  if (inGamut(exact)) return clampRgba(exact);
+  const rad = (lch.h * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(rad), Math.sin(rad)];
+  const lab = (c: number): Oklab => ({ l, a: c * cos, b: c * sin });
+  const linear = linearOfOklab(lab(lch.c));
+  if (inGamut(linear)) return clampRgba([fromLinear(linear[0]), fromLinear(linear[1]), fromLinear(linear[2]), alpha]);
   let [lo, hi] = [0, lch.c];
   for (let i = 0; i < 24; i++) {
     const mid = (lo + hi) / 2;
-    if (inGamut(fromLch({ l, c: mid, h: lch.h }, alpha))) lo = mid;
+    if (inGamut(linearOfOklab(lab(mid)))) lo = mid;
     else hi = mid;
   }
-  return clampRgba(fromLch({ l, c: lo, h: lch.h }, alpha));
+  return clampRgba(fromOklab(lab(lo), alpha));
 }
 
 const clampRgba = (c: Rgba): Rgba => [clamp01(c[0]), clamp01(c[1]), clamp01(c[2]), clamp01(c[3])];

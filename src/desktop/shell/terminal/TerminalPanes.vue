@@ -9,7 +9,7 @@ import type { DamoclesShellApi, ShellHost, ShellPlatform } from '../../preload/s
 import { MAX_TERMINAL_GROUP_PANES, MIN_TERMINAL_PANE_FRACTION, type TerminalDropSide, type TerminalGroupInfo, type TerminalInfo, type TerminalState } from '../../preload/terminal-channels';
 import Sash from '../layout/Sash.vue';
 import { draggedTerminal, endTerminalDrag, paneDropSide, terminalDragOf, terminalDropOf } from './terminal-drag';
-import { moveLanded, TERMINAL_STORE } from './terminal-store';
+import { editorHostOf, moveLanded, TERMINAL_STORE } from './terminal-store';
 import { equalSizes, moveSash, paneMinPx, paneOffsets, RESIZE_PANE_CELLS, resizePaneWidths, TERMINAL_PANE_MIN_REM, toFractions } from './terminal-split';
 import TerminalView from './TerminalView.vue';
 
@@ -64,9 +64,7 @@ const boxes = computed(() => {
 
 // The teleport target is the host element itself, never a selector: Teleport resolves a selector once, at mount, and a
 // panel terminal mounts before its editor host exists. Null keeps the view in its pane box.
-function editorHost(terminal: TerminalInfo): HTMLElement | null {
-  return terminal.placement === 'editor' ? store.editorHosts.value.get(terminal.id) ?? null : null;
-}
+const editorHost = (terminal: TerminalInfo): HTMLElement | null => editorHostOf(store, terminal);
 
 const shown = (id: string): boolean => activeGroup.value?.paneIds.includes(id) === true;
 const viewShown = (terminal: TerminalInfo): boolean => (terminal.placement === 'editor' ? editorHost(terminal) !== null && store.editorShown.value === terminal.id : shown(terminal.id));

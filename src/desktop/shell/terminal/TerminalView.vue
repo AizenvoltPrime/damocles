@@ -15,7 +15,7 @@ import type { OverlayRect } from '../../preload/overlay-channels';
 import type { DamoclesShellApi, ShellHost, ShellPlatform } from '../../preload/shell-channels';
 import { MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS, TERMINAL_ACK_CHARS, type TerminalAction, type TerminalInfo, type TerminalPaste, type TerminalScreen, type TerminalSettings } from '../../preload/terminal-channels';
 import { capTerminalText } from '../../preload/terminal-attachment-cap';
-import { groupPanes, TERMINAL_STORE } from './terminal-store';
+import { editorHostOf, groupPanes, TERMINAL_STORE } from './terminal-store';
 import { inputChunks, isShiftF10, isXtermInput, parseAccelerator, terminalKeyAction, type KeyChord } from './terminal-keys';
 import { confirmedLinks, lineCandidates, rangeOf, readWrappedLine, requestPaths } from './terminal-links';
 import { commandMenuItems, runTerminalAction, terminalMenuAction, terminalMenuItems, type CommandMenuAction, type CommandMenuContext } from './terminal-menu';
@@ -64,7 +64,9 @@ let screenReceived = false;
 const exited = computed(() => props.terminal.status === 'exited');
 // In the editor area #editor-panel is the tabpanel, named by the terminal's editor tab, so the view is no second one inside it.
 const inPanel = computed(() => props.terminal.placement === 'panel');
-const paneToken = computed(() => (inPanel.value ? '--d-pane-terminal' : '--d-pane-editor'));
+// TerminalPanes teleports the view into this host, so until the terminal's editor tab renders it the view stays in the panel.
+const editorHost = computed(() => editorHostOf(store, props.terminal));
+const paneToken = computed(() => (editorHost.value === null ? '--d-pane-terminal' : '--d-pane-editor'));
 // A terminal whose host is away, or whose terminal host does not answer its daemon, takes no input until it is back; its
 // process keeps running there.
 const notResponding = computed(() => props.terminal.status === 'notResponding');
@@ -572,6 +574,9 @@ async function open(): Promise<void> {
   const initial = options.value;
   await loadFont(`${initial.fontSize}px ${initial.fontFamily}`);
   if (!host.value) return;
+  const theme = terminalTheme(getComputedStyle(host.value), paneToken.value);
+  // xterm repaints the whole screen for every theme object it is given, so a theme with the same colors is not given again.
+  let appliedTheme = JSON.stringify(theme);
   const xterm = new Terminal({
     allowProposedApi: true,
     ...initial,
@@ -579,7 +584,7 @@ async function open(): Promise<void> {
     disableStdin: inputOff.value,
     // xterm's API asks for it before open() for a non-opaque background; only a GPU renderer addon reads it
     allowTransparency: true,
-    theme: terminalTheme(getComputedStyle(document.documentElement), paneToken.value),
+    theme,
     // Program colours are lifted to AA against the theme's background (G26); not a setting.
     minimumContrastRatio: 4.5,
     rightClickSelectsWord: mac,
@@ -652,9 +657,15 @@ async function open(): Promise<void> {
     });
   }));
   const applyTheme = (): void => {
-    xterm.options.theme = terminalTheme(getComputedStyle(document.documentElement), paneToken.value);
+    if (!host.value) return;
+    const next = terminalTheme(getComputedStyle(host.value), paneToken.value);
+    const serialized = JSON.stringify(next);
+    if (serialized === appliedTheme) return;
+    appliedTheme = serialized;
+    xterm.options.theme = next;
   };
-  stops.push(watchHostTheme(applyTheme), watch(paneToken, applyTheme));
+  // post: the deferred Teleport moves the view once its editor host exists, and the theme is read in the panel it lands in
+  stops.push(watchHostTheme(applyTheme), watch(editorHost, applyTheme, { flush: 'post' }));
   takeFocusRequest();
 }
 

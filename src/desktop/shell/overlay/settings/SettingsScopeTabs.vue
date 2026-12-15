@@ -70,7 +70,7 @@ function select(value: unknown): void {
         >
           <span
             class="block size-2 rounded-full transition-colors duration-200 ease-out"
-            :class="[hostAway ? 'bg-(--d-faint)' : 'bg-(--tone)', hostAway === 'reconnecting' && 'd-pulsing']"
+            :class="[hostAway ? 'bg-(--d-faint-fill)' : 'bg-(--tone)', hostAway === 'reconnecting' && 'd-pulsing']"
             :data-off="hostAway ? '' : undefined"
             :data-state="hostAway ?? 'connected'"
             data-testid="settings-scope-host-dot"

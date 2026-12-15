@@ -2,6 +2,7 @@
 // Pure: no electron, no files.
 import type { RenderAppearance } from '../../../shared/themes/agent';
 import { shownCharacters, type ProjectsFile, type ShownCharacterMotion, type ShownCharacters } from '../../../shared/themes/characters';
+import { parseHex } from '../../../shared/themes/color';
 import { bundledFonts } from '../../../shared/themes/fonts';
 import type { CssRegion } from '../../../shared/themes/schema';
 import { SURFACE_ALPHA_TOKEN, type ThemePalette } from '../../../shared/themes/tokens';
@@ -51,19 +52,21 @@ export function shownAppearance(theme: ShownTheme, env: AppearanceEnv): ShownApp
   const trusted = trustedPalette(trustedLookPalette, trustedLook.kind);
   const wallpapers = shownWallpapers(theme, palette, env.wallpapers, env.stats, themeBlobUrl, { setIndex: env.setIndex, flash: env.flash, trusted });
   const pagePalette = wallpapers ? { ...palette, ...wallpapers.tokens } : palette;
+  // wallpaperText measures no ground for a look whose --d-text does not parse
+  const toward = parseHex(palette['--d-text'] ?? '');
   const regionExtra = wallpapers ? { [SURFACE_ALPHA_TOKEN]: wallpapers.trustedAlpha } : {};
   const source = env.characters?.source;
   const characters = source && env.characters ? shownCharacters(characterSetOf(source), env.characters.projects, { url: themeBlobUrl, flash: env.flash }, env.characters.motion) : undefined;
   return {
     palette,
-    css: `${FONT_FACE_CSS}\n${pageCss(theme, pagePalette, env.textSize)}`,
+    css: `${FONT_FACE_CSS}\n${pageCss(theme, pagePalette, env.textSize, wallpapers?.panelTokens)}`,
     trusted: {
       region: trustedCss(trustedLookPalette, trustedLook.kind, 'region', trustedLook.style, env.textSize, regionExtra),
       root: trustedCss(trustedLookPalette, trustedLook.kind, 'root', trustedLook.style, env.textSize),
     },
     trustedBackground: opaqueBackground(trusted),
     // forced colors and safe start show a built-in look, which has no custom CSS
-    custom: theme.builtin ? {} : scopedThemeCss(theme),
+    custom: theme.builtin ? {} : scopedThemeCss(theme, wallpapers && toward ? { grounds: wallpapers.textGrounds, toward, palette: pagePalette, panelTokens: wallpapers.panelTokens } : undefined),
     ...(wallpapers ? { wallpapers } : {}),
     ...(characters ? { characters } : {}),
   };

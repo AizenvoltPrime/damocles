@@ -85,7 +85,7 @@ UI:
 - Controls are shadcn-vue parts from `src/webview/components/ui/`; Tailwind over custom CSS. Never remove an outline (`outline-none`, `outline: none`): hide the focus ring with `focus-visible:outline-hidden`, which forced colors paint ("Design tokens").
 - An overlay's z-index comes from the `useOverlayEscape.ts` stack, never a fixed `z-` class.
 - A chat's settings read passes its folder only for a `CHAT_SETTING_KEYS` key; core, never the renderer, decides write scopes.
-- Theme files are written only by this computer's desktop core. Custom theme CSS reaches only scope roots, only through `sanitizeThemeCss`. An agent's theme change reaches the window only through its card or the keep-changes banner, or, for a screenshot the user allowed once or for the chat, a transient paint of its draft that ends with the capture ("Desktop themes", "Theme CSS and trusted regions").
+- Theme files are written only by this computer's desktop core. Custom theme CSS reaches only scope roots, only through the sanitizer (`checkThemeCss` then `scopeThemeCss`, which `sanitizeThemeCss` runs). An agent's theme change reaches the window only through its card or the keep-changes banner, or, for a screenshot the user allowed once or for the chat, a transient paint of its draft that ends with the capture ("Desktop themes", "Theme CSS and trusted regions").
 
 Design mode ("Design mode"):
 - A design chat writes only `design.md`, `screens/`, `shared/` and `variants/` of its own folder; core alone writes the rest, through `withFolderWrite`.

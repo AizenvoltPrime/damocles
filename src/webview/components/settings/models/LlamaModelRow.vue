@@ -34,11 +34,11 @@ const ACTIONS: Readonly<Record<LlamaModelState, { key: 'load' | 'unload' | 'retr
   failed: { key: 'retry', emits: 'load' },
 };
 const TONE: Readonly<Record<LlamaModelState, string>> = {
-  unloaded: 'text-(--d-faint-text)',
-  loading: 'text-(--d-accent-text)',
-  loaded: 'text-(--d-success-text)',
-  sleeping: 'text-(--d-info-text)',
-  failed: 'text-(--d-danger-text)',
+  unloaded: 'd-tone-faint',
+  loading: 'd-tone-accent',
+  loaded: 'd-tone-success',
+  sleeping: 'd-tone-info',
+  failed: 'd-tone-danger',
 };
 
 const action = computed(() => ACTIONS[props.model.state]);
@@ -130,7 +130,7 @@ function act(): void {
         />
         <span
           v-else
-          class="size-1.75 flex-none rounded-9 bg-current"
+          class="size-1.75 flex-none rounded-9 bg-(--tone)"
           :class="arrived && 'd-badge-pop'"
           aria-hidden="true"
         />

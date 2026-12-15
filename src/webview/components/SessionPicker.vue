@@ -359,7 +359,7 @@ onUnmounted(() => {
             <span
               v-else
               class="size-1.5 shrink-0 rounded-full"
-              :class="selectedSessionId === session.id ? 'bg-(--d-accent-fill)' : 'bg-(--d-faint)'"
+              :class="selectedSessionId === session.id ? 'bg-(--d-accent-fill)' : 'bg-(--d-faint-fill)'"
               aria-hidden="true"
             />
             <span class="flex min-w-0 flex-1 flex-col">

@@ -1,31 +1,43 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, toRaw, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { AlertTriangle, ArrowDown, ArrowUp, Check, ImagePlus, Palette, Plus, Trash2 } from 'lucide-vue-next';
+import { AlertTriangle, ArrowDown, ArrowUp, ImagePlus, Palette, Plus, Trash2 } from 'lucide-vue-next';
 import SettingSeg from '@/components/settings/controls/SettingSeg.vue';
 import SettingSelect from '@/components/settings/controls/SettingSelect.vue';
 import SettingSlider from '@/components/settings/controls/SettingSlider.vue';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { lookPalette } from '@/components/theme/theme-view';
 import { AA } from '@shared/themes/contrast';
 import { MAX_THEME_NAME_CHARS } from '@shared/themes/limits';
-import { FITS, LOOK_SEEDS, PANELS, type Fit, type Look, type LookColors, type Panel, type ThemeFile, type WallpaperSet } from '@shared/themes/schema';
+import { FITS, LOOK_SEEDS, PANELS, type Fit, type Look, type LookColors, type Panel, type PanelLook, type ThemeFile, type WallpaperSet } from '@shared/themes/schema';
 import type { LookKind } from '@shared/themes/tokens';
 import {
-  contrastOverImage, DEFAULT_PANEL_LOOK, DIM_RANGE, isMoving, MAX_BLUR_PX, MAX_MOVING_BLUR_PX, MAX_WALLPAPER_SETS, paneColor, paneTexts, readableDim, SURFACE_OPACITY_RANGE, surfaceOpacityOf,
-  thumbUrl, TRUSTED_SURFACE_FLOOR, type FlashRecord, type ImageStats, type WallpaperPalette,
+  DEFAULT_PANEL_LOOK, isMoving, MAX_BLUR_PX, MAX_MOVING_BLUR_PX, MAX_WALLPAPER_SETS, SURFACE_OPACITY_RANGE, surfaceOpacityOf, thumbUrl, TRUSTED_SURFACE_FLOOR,
+  type FlashRecord, type ImageStats, type WallpaperPalette,
 } from '@shared/themes/wallpapers';
+import { shortTexts, wallpaperReading } from '@shared/themes/wallpaper-text';
 import type { EditorImports, KnownImage } from './editor-imports';
 import { useEditorFormat } from './format';
-import { DEFAULT_TARGET, placeImage, spanLookFor, withLook, withoutSpan, withSet, withSets, type ImageDestination } from './wallpaper-edits';
+import { DEFAULT_TARGET, lookOfOwn, placeImage, spanLookFor, withLook, withLookForAll, withOwnLook, withoutOwnImage, withoutSpan, withSet, withSets, withSpanLook, type ImageDestination, type LookChange } from './wallpaper-edits';
+import WallpaperLookRow, { type Reading } from './WallpaperLookRow.vue';
 import WallpaperPanelMap from './WallpaperPanelMap.vue';
 
 // The editor's Wallpapers section (docs/themes.md "Wallpapers"): the look's wallpaper sets and how the window moves through
-// them; for the set being edited, one image per panel or one image across chosen panels, with fit, dim and blur; a moving
+// them; for the set being edited, one image per panel or one image across chosen panels, with its fit and each panel's look; a moving
 // image's flash check and the per-file allowance; the look's surface opacity; and the palette proposed from the image.
-// It unmounts when its tab hides, so what an import told and every call to main live in `imports`, which the editor owns.
+// It unmounts when its tab hides, so what an import told and every call to main live in `imports`, and the Undo of Apply to
+// all panels in `applied`, both of which the editor owns.
+export interface AppliedLooks {
+  // the draft Apply to all panels or its Undo wrote
+  readonly draft: ThemeFile;
+  readonly kind: LookKind;
+  readonly index: number;
+  readonly text: string;
+  readonly undo?: { readonly spanLook: WallpaperSet['spanLook'] };
+}
 const props = defineProps<{
   draft: ThemeFile;
   kind: LookKind;
@@ -38,8 +50,9 @@ const props = defineProps<{
   imports: EditorImports;
   // Next Wallpaper's shortcut as main writes it for this platform
   nextShortcut: string;
+  applied: AppliedLooks | null;
 }>();
-const emit = defineEmits<{ update: [theme: ThemeFile]; 'update:setIndex': [index: number] }>();
+const emit = defineEmits<{ update: [theme: ThemeFile]; 'update:setIndex': [index: number]; 'update:applied': [applied: AppliedLooks] }>();
 const { t } = useI18n();
 const format = useEditorFormat();
 
@@ -72,17 +85,15 @@ const info = (sha: string): KnownImage | undefined => {
 };
 const assetOf = (sha: string | undefined) => (sha ? props.draft.assets?.[sha] : undefined);
 
-// The image, fit, dim and blur the controls below the map edit.
-const target = computed<{ readonly sha?: string; readonly fit: Fit; readonly dim: number; readonly blur: number } | undefined>(() => {
+// The image and fit the controls below the map edit.
+const target = computed<{ readonly sha?: string; readonly fit: Fit } | undefined>(() => {
   if (mode.value === 'none') return undefined;
   if (mode.value === 'panels') {
     const own = set.value?.panels?.[selected.value];
-    return own ? { sha: own.asset, fit: own.fit, dim: own.dim, blur: own.blur } : DEFAULT_TARGET;
+    return own ? { sha: own.asset, fit: own.fit } : DEFAULT_TARGET;
   }
   const span = set.value?.span;
-  const first = spanPanels.value[0];
-  const shown = (first !== undefined ? set.value?.spanLook?.[first] : undefined) ?? DEFAULT_PANEL_LOOK;
-  return span ? { sha: span.asset, fit: span.fit, dim: shown.dim, blur: shown.blur } : DEFAULT_TARGET;
+  return span ? { sha: span.asset, fit: span.fit } : DEFAULT_TARGET;
 });
 const moving = computed(() => isMoving(assetOf(target.value?.sha)?.kind));
 const maxBlur = computed(() => (moving.value ? MAX_MOVING_BLUR_PX : MAX_BLUR_PX));
@@ -129,16 +140,16 @@ function toggle(panel: Panel): void {
     pendingSpan.value = [...panels];
     return;
   }
-  // a panel that stays keeps its own dim and blur; one that joins starts at the values the sliders show
-  const shown = target.value ?? DEFAULT_TARGET;
-  writeSet({ ...set.value, span: { ...span, panels }, spanLook: spanLookFor(panels, set.value?.spanLook, { dim: shown.dim, blur: shown.blur }) });
+  // a panel that stays keeps its own look; one that joins starts at the defaults
+  writeSet({ ...set.value, span: { ...span, panels }, spanLook: spanLookFor(panels, set.value?.spanLook, DEFAULT_PANEL_LOOK) });
 }
 
 function chooseImage(): void {
   if (props.readOnly || busy.value) return;
   const shown = target.value ?? DEFAULT_TARGET;
   // where the image goes, read now: the look, the set and the panel can all change while the file dialog is open
-  const to: ImageDestination = { kind: props.kind, index: index.value, at: mode.value === 'span' ? { span: [...spanPanels.value] } : { panel: selected.value }, fit: shown.fit, dim: shown.dim, blur: shown.blur };
+  const at = mode.value === 'span' ? { span: [...spanPanels.value] } : { panel: selected.value };
+  const to: ImageDestination = { kind: props.kind, index: index.value, at, fit: shown.fit };
   void props.imports.importImage((draft, image) => placeImage(draft, to, image)).then((placed) => {
     if (placed) pendingSpan.value = undefined;
   });
@@ -156,19 +167,62 @@ function removeImage(): void {
   writeSet({ ...set.value, panels });
 }
 
-function setTarget(change: Partial<{ fit: Fit; dim: number; blur: number }>): void {
-  const current = target.value;
-  if (!current?.sha || !set.value) return;
-  const span = set.value.span;
-  if (mode.value === 'span' && span) {
-    // each panel keeps the value this change does not name
-    const edited = spanLookFor(span.panels, set.value.spanLook, DEFAULT_PANEL_LOOK, { ...(change.dim !== undefined ? { dim: change.dim } : {}), ...(change.blur !== undefined ? { blur: change.blur } : {}) });
-    const spanLook = Object.fromEntries(Object.entries(edited).map(([panel, own]) => [panel, { dim: own!.dim, blur: Math.min(own!.blur, maxBlur.value) }]));
-    writeSet({ ...set.value, span: { ...span, fit: change.fit ?? span.fit }, spanLook });
+function setTarget(change: { fit: Fit }): void {
+  const current = set.value;
+  if (!target.value?.sha || !current) return;
+  if (mode.value === 'span' && current.span) {
+    writeSet({ ...current, span: { ...current.span, fit: change.fit } });
     return;
   }
-  const next = { fit: current.fit, dim: current.dim, blur: Math.min(current.blur, maxBlur.value), ...change };
-  writeSet({ ...set.value, panels: { ...set.value.panels, [selected.value]: { asset: current.sha, ...next } } });
+  const own = current.panels?.[selected.value];
+  if (own) writeSet({ ...current, panels: { ...current.panels, [selected.value]: { ...own, fit: change.fit } } });
+}
+
+// Panel look: one row per spanned panel once the span has an image, or the selected panel's own image.
+interface LookRow {
+  readonly panel: Panel;
+  readonly look: PanelLook;
+  readonly ownImage: boolean;
+}
+const rows = computed<readonly LookRow[]>(() => {
+  const current = set.value;
+  if (!current || !target.value?.sha) return [];
+  if (mode.value === 'span') return spanPanels.value.map((panel) => ({ panel, look: current.spanLook?.[panel] ?? DEFAULT_PANEL_LOOK, ownImage: current.panels?.[panel] !== undefined }));
+  const own = current.panels?.[selected.value];
+  return own ? [{ panel: selected.value, look: lookOfOwn(own), ownImage: false }] : [];
+});
+function setLook(panel: Panel, change: LookChange): void {
+  const current = set.value;
+  if (!current) return;
+  writeSet(mode.value === 'span' ? withSpanLook(current, panel, change) : withOwnLook(current, panel, change));
+}
+function removeOwnImage(panel: Panel): void {
+  if (set.value) writeSet(withoutOwnImage(set.value, panel));
+}
+
+// The panel looks Apply to all panels replaced, kept for Undo until the next edit of the draft, which is the draft it holds.
+const appliedShown = computed(() => {
+  const last = props.applied;
+  return last && last.draft === toRaw(props.draft) && last.kind === props.kind && last.index === index.value ? last : null;
+});
+function applyToAll(panel: Panel): void {
+  const current = set.value;
+  const next = current && !props.readOnly ? withSet(props.draft, props.kind, index.value, withLookForAll(current, panel)) : undefined;
+  if (!current || !next) return;
+  emitTheme(next);
+  emit('update:applied', { draft: next, kind: props.kind, index: index.value, text: t('themeEditor.wallpapers.looks.appliedAll', { panel: panelName(panel) }), undo: { spanLook: current.spanLook } });
+}
+function undoApply(): void {
+  const last = appliedShown.value;
+  const current = set.value;
+  if (!last?.undo || !current) return;
+  const rest: Record<string, unknown> = { ...current };
+  if (last.undo.spanLook) rest['spanLook'] = last.undo.spanLook;
+  else delete rest['spanLook'];
+  const next = withSet(props.draft, props.kind, index.value, rest as WallpaperSet);
+  if (!next) return;
+  emitTheme(next);
+  emit('update:applied', { draft: next, kind: props.kind, index: index.value, text: t('themeEditor.wallpapers.looks.appliedUndone') });
 }
 
 function setSurface(value: number): void {
@@ -265,26 +319,32 @@ function allowFlashing(): void {
   const sha = target.value?.sha;
   if (sha && !props.readOnly) void props.imports.allowFlash('wallpapers', sha);
 }
-const readability = computed<{ readonly ok: boolean; readonly text: string } | undefined>(() => {
-  const current = target.value;
-  const stats = current?.sha ? info(current.sha)?.stats : undefined;
-  const palette = look.value ? lookPalette(props.draft, props.kind) : undefined;
-  if (!current || !stats || !palette) return undefined;
-  const panels = mode.value === 'span' ? spanPanels.value : [selected.value];
-  const ratios = panels
-    .map((panel) => ({ texts: paneTexts(palette, panel), color: paneColor(palette, panel) }))
-    .filter(({ texts }) => texts.length > 0)
-    .map(({ texts, color }) => ({ texts, color, ratio: contrastOverImage(texts, color, current.dim, stats) }));
-  if (ratios.length === 0) return undefined;
-  const worst = ratios.reduce((a, b) => (b.ratio < a.ratio ? b : a));
+// How a row's plain text reads over the image as the window draws it, and how many text colors Advanced overrides hold below
+// it there; none for a spanned panel its own image covers.
+const palette = computed(() => (look.value ? lookPalette(props.draft, props.kind) : undefined));
+function readingsOf(row: LookRow): { readonly pane?: Reading; readonly header?: Reading; readonly textShort?: number } {
+  const stats = target.value?.sha ? info(target.value.sha)?.stats : undefined;
+  if (row.ownImage || !palette.value) return {};
+  const reading = wallpaperReading(palette.value, { panel: row.panel, dim: row.look.dim, ...(row.look.headerDim === undefined ? {} : { headerDim: row.look.headerDim }) }, stats, props.contrast);
+  const short = shortTexts(palette.value, props.kind, row.panel, reading, stats);
+  return {
+    ...(reading.ratio === undefined ? {} : { pane: lineOf(reading.ratio, reading.dim, 'themeEditor.wallpapers.readable', 'themeEditor.wallpapers.lowContrast', 'themeEditor.wallpapers.raised') }),
+    ...(short.length === 0 ? {} : { textShort: short.length }),
+    // a header line only while a header layer is drawn over the panel's dim
+    ...(reading.headerRatio === undefined || reading.headerDim === undefined
+      ? {}
+      : { header: lineOf(reading.headerRatio, reading.headerDim, 'themeEditor.wallpapers.looks.headerReadable', 'themeEditor.wallpapers.looks.headerLowContrast', 'themeEditor.wallpapers.looks.headerRaised') }),
+  };
+}
+function lineOf(value: number, dim: number, readable: string, low: string, raised: string): Reading {
   // rounded down, so a ratio below the threshold never reads as the threshold
-  const ratio = format.ratio(worst.ratio);
+  const ratio = format.ratio(value);
   const need = format.need(AA);
-  if (worst.ratio >= AA) return { ok: true, text: t('themeEditor.wallpapers.readable', { ratio }) };
-  if (props.contrast === 'warn') return { ok: false, text: t('themeEditor.wallpapers.lowContrast', { ratio, need }) };
-  const raised = Math.max(...ratios.map(({ texts, color }) => readableDim(texts, color, current.dim, stats)));
-  return { ok: false, text: t('themeEditor.wallpapers.raised', { ratio, need, dim: format.percent(Math.round(raised * 100) / 100) }) };
-});
+  if (value >= AA) return { ok: true, text: t(readable, { ratio }) };
+  if (props.contrast === 'warn') return { ok: false, text: t(low, { ratio, need }) };
+  return { ok: false, text: t(raised, { ratio, need, dim: percent(dim) }) };
+}
+const shownRows = computed(() => rows.value.map((row) => ({ ...row, ...readingsOf(row) })));
 
 // Palette from wallpaper: the 8 colors the theme renderer proposed for this look's kind.
 const proposal = computed<LookColors | undefined>(() => {
@@ -301,7 +361,6 @@ function applyPalette(): void {
 const modeOptions = computed(() => (['none', 'panels', 'span'] as const).map((value) => ({ value, label: t(`themeEditor.wallpapers.mode.${value}`) })));
 const fitOptions = computed(() => FITS.map((value) => ({ value, label: t(`themeEditor.wallpapers.fit.${value}`) })));
 const percent = (value: number): string => format.percent(Math.round(value * 100) / 100);
-const pixels = (value: number): string => t('themeEditor.units.value', { n: format.number(value), unit: 'px' });
 const seedLabel = (seed: (typeof LOOK_SEEDS)[number]): string => t(`settingsHost.themes.seeds.${seed}`);
 const seedColor = (seed: (typeof LOOK_SEEDS)[number], colors: LookColors): string => t('themeEditor.wallpapers.stripColor', { color: seedLabel(seed), value: colors[seed] });
 const stripLabel = (title: string, colors: LookColors): string => t('themeEditor.wallpapers.stripLabel', { title, colors: format.list(LOOK_SEEDS.map((seed) => seedColor(seed, colors))) });
@@ -486,52 +545,59 @@ const stripLabel = (title: string, colors: LookColors): string => t('themeEditor
             @update:model-value="(value: Fit) => setTarget({ fit: value })"
           />
         </div>
-        <div class="flex flex-col gap-1">
-          <span class="text-12 font-medium">{{ t('themeEditor.wallpapers.dim') }}</span>
-          <SettingSlider
-            :model-value="target.dim"
-            :min="DIM_RANGE.min"
-            :max="DIM_RANGE.max"
-            :step="0.05"
-            :label="t('themeEditor.wallpapers.dim')"
-            :format="percent"
-            :disabled="readOnly"
-            live
-            @update:model-value="(value: number) => setTarget({ dim: Math.round(value * 100) / 100 })"
-          />
-        </div>
-        <div class="flex flex-col gap-1">
-          <span class="text-12 font-medium">{{ t('themeEditor.wallpapers.blur') }}</span>
-          <SettingSlider
-            :model-value="Math.min(target.blur, maxBlur)"
-            :min="0"
-            :max="maxBlur"
-            :step="1"
-            :label="t('themeEditor.wallpapers.blur')"
-            :format="pixels"
-            :disabled="readOnly"
-            live
-            data-testid="wallpaper-blur"
-            @update:model-value="(value: number) => setTarget({ blur: value })"
-          />
+        <section
+          v-if="rows.length > 0"
+          class="flex min-w-0 flex-col gap-2"
+          aria-labelledby="theme-wallpaper-looks"
+          data-testid="wallpaper-looks"
+        >
+          <h3
+            id="theme-wallpaper-looks"
+            class="text-12 font-medium"
+          >
+            {{ t('themeEditor.wallpapers.looks.title') }}
+          </h3>
+          <ul class="flex min-w-0 flex-col gap-2">
+            <WallpaperLookRow
+              v-for="row in shownRows"
+              :key="row.panel"
+              :panel="row.panel"
+              :look="row.look"
+              :max-blur="maxBlur"
+              :read-only="readOnly"
+              :reading="row.pane"
+              :text-short="row.textShort"
+              :header-reading="row.header"
+              :apply-all="mode === 'span' && rows.length > 1"
+              :own-image="row.ownImage"
+              @change="(change: LookChange) => setLook(row.panel, change)"
+              @apply-all="applyToAll(row.panel)"
+              @remove-own="removeOwnImage(row.panel)"
+            />
+          </ul>
+          <!-- mounted with the rows so its text is announced; the negative margin takes back the gap while it is empty -->
+          <p
+            role="status"
+            class="text-11.5 text-(--d-muted) empty:-mt-2"
+            data-testid="wallpaper-apply-undo"
+          >
+            <template v-if="appliedShown">
+              {{ appliedShown.text }}<template v-if="appliedShown.undo">
+                {{ ' ' }}<Button
+                  type="button"
+                  variant="link"
+                  class="h-auto p-0 text-11.5 font-normal underline"
+                  @click="undoApply"
+                >
+                  {{ t('themeEditor.wallpapers.looks.undoApply') }}
+                </Button>
+              </template>
+            </template>
+          </p>
           <p class="text-11 text-(--d-muted)">
             {{ t('themeEditor.wallpapers.blurNote', { px: MAX_BLUR_PX, moving: MAX_MOVING_BLUR_PX }) }}
           </p>
-        </div>
-        <p
-          v-if="readability"
-          class="flex items-start gap-2 rounded-8 px-2 py-1.5 text-11.5"
-          :class="readability.ok ? 'bg-(--d-success-fill)/10 text-(--d-success-text)' : 'bg-(--d-warning-fill)/10 text-(--d-warning-text)'"
-          role="status"
-          data-testid="wallpaper-readability"
-        >
-          <component
-            :is="readability.ok ? Check : AlertTriangle"
-            class="mt-0.5 size-3.5 flex-none"
-            aria-hidden="true"
-          />
-          <span>{{ readability.text }}</span>
-        </p>
+        </section>
       </template>
     </section>
 

@@ -296,6 +296,16 @@ describe('theme service', () => {
     expect((saved['looks'] as { dark: Record<string, unknown> }).dark['p/q']).toBe(3);
   });
 
+  it('keeps a header dim on a panel without a header in the file through a save, though the theme it reads leaves it out', async () => {
+    const sha = 'c'.repeat(64);
+    const asset = { kind: 'image', mime: 'image/png', bytes: 10, width: 8, height: 8, license: {} };
+    const set = (sidebar: Record<string, unknown>) => ({ span: { asset: sha, panels: ['sidebar', 'chat'], fit: 'fill' }, spanLook: { sidebar, chat: { dim: 0, blur: 0, headerDim: 0.85 } } });
+    writeTheme(ID, { ...userTheme(ID), looks: { dark: { colors: COLORS, wallpapers: [set({ dim: 0.85, blur: 0, headerDim: 0.9 })] } }, assets: { [sha]: asset } });
+    await createThemeStore({ root }).unlocked.saveTheme(ID, { schemaVersion: 1, id: ID, name: 'Night', looks: { dark: { colors: { ...COLORS, accent: '#ff00aa' }, wallpapers: [set({ dim: 0.85, blur: 0 })] } }, assets: { [sha]: asset } });
+    const saved = JSON.parse(fs.readFileSync(themeFile(ID), 'utf8')) as { looks: { dark: { wallpapers: unknown[] } } };
+    expect(saved.looks.dark.wallpapers).toEqual([set({ dim: 0.85, blur: 0, headerDim: 0.9 })]);
+  });
+
   it('keeps no flash allowance a theme file was given, though it keeps every other key it does not know', async () => {
     const sha = 'c'.repeat(64);
     const asset = { kind: 'animated', mime: 'image/gif', bytes: 10, width: 8, height: 8, frames: 4, flash: { flagged: true, atMs: 100 }, license: {} };

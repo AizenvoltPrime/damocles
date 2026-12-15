@@ -5,7 +5,8 @@ import TypeScriptWorker from 'monaco-editor/languages/features/typescript/ts.wor
 import { getWorker as getJsonWorker } from 'monaco-editor/languages/features/json/register';
 import settingsSchema from '@shared/generated/settings-schema.json' with { type: 'json' };
 import type { SettingsFileScope } from '@shared/types/messages';
-import { addLanguageWorker, baseEditorOptions, jsonDefaults, useMonaco, type Monaco } from '@/components/editor/useMonaco';
+import { addLanguageWorker, baseEditorOptions, jsonDefaults, setMonacoThemeRoot, useMonaco, type Monaco } from '@/components/editor/useMonaco';
+import { editorPaneElement } from './editor-pane-element';
 import { builtinEdits, lineEdits, type BuiltinWorkers } from './format-edits';
 import { SEARCH_RESULT_LANGUAGE_ID, searchResultLanguage } from './search-result-language';
 
@@ -62,6 +63,8 @@ jsonDefaults.setDiagnosticsOptions({
   ],
 });
 
+// Every shell editor sits in the editor panel, so the theme takes that panel's colors over its wallpaper.
+setMonacoThemeRoot(editorPaneElement);
 const monacoApi = useMonaco();
 monacoApi.languages.register({ id: SEARCH_RESULT_LANGUAGE_ID });
 

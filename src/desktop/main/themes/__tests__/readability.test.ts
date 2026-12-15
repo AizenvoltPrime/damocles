@@ -8,8 +8,10 @@ import { deriveLook } from '../../../../shared/themes/derive';
 import { PANELS, type Look } from '../../../../shared/themes/schema';
 import type { ThemePalette } from '../../../../shared/themes/tokens';
 import {
-  contrastOverImage, dimmedBackdrop, paneColor, paneTexts, protectionAlpha, readableDim, stripAlpha, TRUSTED_SURFACE_FLOOR, type FlashRecord, type ImageStats,
+  contrastOverHeader, contrastOverImage, dimmedBackdrop, headerAlpha, headerColor, headerTexts, paneColor, paneTexts, protectionAlpha, readableDim, readableHeaderDim, stripAlpha, TRUSTED_SURFACE_FLOOR,
+  type FlashRecord, type ImageStats,
 } from '../../../../shared/themes/wallpapers';
+import { wallpaperText } from '../../../../shared/themes/wallpaper-text';
 import { shownWallpapers, wallpapersOff, type WallpaperFlags } from '../wallpapers';
 import type { ShownTheme } from '../appearance';
 
@@ -22,7 +24,8 @@ const BRIGHT: ImageStats = { p10: 0.35, p90: 0.85, mean: 0.6 };
 const DARK_IMAGE: ImageStats = { p10: 0.01, p90: 0.08, mean: 0.04 };
 const COLORS = { background: '#0b1020', panel: '#10172a', text: '#e4ecf5', accent: '#5ee6b0', success: '#4fd18b', warning: '#f2c14e', danger: '#ff6b7a', info: '#8ab4ff' };
 const look: Look = { colors: COLORS, surfaceOpacity: 0.8, wallpapers: [{ span: { asset: SHA, panels: ['sidebar', 'chat'], fit: 'fill' }, spanLook: { sidebar: { dim: 0.2, blur: 4 }, chat: { dim: 0.2, blur: 4 } } }] };
-const shown: Pick<ShownTheme, 'look' | 'assets' | 'decidedBy'> = {
+const shown: Pick<ShownTheme, 'kind' | 'look' | 'assets' | 'decidedBy'> = {
+  kind: 'dark',
   look,
   assets: { [SHA]: { kind: 'image', mime: 'image/png', bytes: 1000, width: 2400, height: 1600, license: {} } },
   decidedBy: 'mode',
@@ -62,6 +65,12 @@ describe('readableDim', () => {
     const enough = readableDim([muted], bg, 0, DARK_IMAGE);
     expect(readableDim([muted], bg, enough, DARK_IMAGE)).toBe(enough);
     expect(readableDim([muted], bg, 0.8, DARK_IMAGE)).toBe(0.8);
+    // a stored dim between two steps that reads is shown as stored, never at the step below it
+    const between = readableDim([muted], bg, 0.2, BRIGHT) + 0.004;
+    expect(readableDim([muted], bg, between, BRIGHT)).toBe(between);
+    // one that does not read rises to the next step up
+    const below = readableDim([muted], bg, 0.2, BRIGHT) - 0.004;
+    expect(readableDim([muted], bg, below, BRIGHT)).toBe(readableDim([muted], bg, 0.2, BRIGHT));
   });
 
   // Muted is the weakest plain text of every built-in look, so --d-text and the strip's colors raise no built-in's dim.
@@ -173,6 +182,32 @@ describe('shownWallpapers', () => {
     expect(shownWallpapers(shown, palette, FLAGS, () => undefined, url)!.regions.map((region) => region.dim)).toEqual([0.2, 0.2]);
   });
 
+  // D124: faint and colored text adapt per panel; the dim follows plain text only, as before.
+  it.each(['raiseDim', 'warn'] as const)('adapts text on the wallpapered panels alone under %s, at the dims and with the low contrast list plain text gives', (contrast) => {
+    const shownNow = shownWallpapers(shown, palette, { ...FLAGS, contrast }, () => DARK_IMAGE, url)!;
+    expect(Object.keys(shownNow.panelTokens).sort()).toEqual(['chat', 'sidebar']);
+    expect(Object.keys(shownNow.textGrounds).sort()).toEqual(['chat', 'sidebar']);
+    expect(shownNow.panelTokens.chat!['--d-faint']).toBeDefined();
+    for (const region of shownNow.regions) {
+      const pane = paneColor(palette, region.panel);
+      expect(region.dim, region.panel).toBe(contrast === 'raiseDim' ? readableDim(paneTexts(palette, region.panel), pane, 0.2, DARK_IMAGE) : 0.2);
+      const own = wallpaperText(palette, 'dark', [{ panel: region.panel, dim: region.dim, stats: DARK_IMAGE }]);
+      expect(shownNow.panelTokens[region.panel], region.panel).toEqual(own.tokens[region.panel]);
+      expect(shownNow.textGrounds[region.panel], region.panel).toEqual(own.grounds[region.panel]);
+    }
+    const low = shownNow.regions.map((region) => ({ panel: region.panel, ratio: contrastOverImage(paneTexts(palette, region.panel), paneColor(palette, region.panel), 0.2, DARK_IMAGE) }));
+    expect(low.every((entry) => entry.ratio < AA)).toBe(true);
+    expect(shownNow.lowContrast).toEqual(contrast === 'warn' ? low : []);
+    // the palette tokens keep the theme's colors: adapted ones live only in the panel rules
+    expect(shownNow.tokens).not.toHaveProperty('--d-faint');
+  });
+
+  it('adapts no text on a region whose image is not measured yet', () => {
+    const shownNow = shownWallpapers(shown, palette, FLAGS, () => undefined, url)!;
+    expect(shownNow.panelTokens).toEqual({});
+    expect(shownNow.textGrounds).toEqual({});
+  });
+
   it('makes only the wallpapered panes transparent, and sets the surface alpha with its floor on trusted cards', () => {
     const { tokens, trustedAlpha } = shownWallpapers(shown, palette, FLAGS, () => BRIGHT, url)!;
     expect(tokens['--d-pane-sidebar']).toBe(`${palette['--d-panel']}00`);
@@ -183,6 +218,77 @@ describe('shownWallpapers', () => {
     expect(tokens['--d-bg']).toBeUndefined();
     expect(tokens['--d-surface-alpha']).toBe('0.8');
     expect(Number(trustedAlpha)).toBe(TRUSTED_SURFACE_FLOOR);
+  });
+
+  describe('a header dim', () => {
+    // the issue's look: one image across every panel, the chat body clear and its header dimmed as far as the sidebar
+    const headed: Pick<ShownTheme, 'kind' | 'look' | 'assets' | 'decidedBy'> = {
+      ...shown,
+      look: { ...look, wallpapers: [{ span: { asset: SHA, panels: PANELS, fit: 'fill' }, spanLook: { sidebar: { dim: 0.85, blur: 0 }, titlebar: { dim: 0.85, blur: 0 }, chat: { dim: 0, blur: 0, headerDim: 0.85 }, editor: { dim: 0.4, blur: 0 }, terminal: { dim: 0.4, blur: 0 } } }] },
+    };
+    const WARN = { ...FLAGS, contrast: 'warn' } as const;
+    const chatOf = (shownNow: ReturnType<typeof shownWallpapers>) => shownNow!.regions.find((region) => region.panel === 'chat')!;
+
+    it('lays the header\'s layer in its own color, an override included, at the total dim it asks for under warn', () => {
+      const shownNow = shownWallpapers(headed, palette, WARN, () => BRIGHT, url)!;
+      expect(chatOf(shownNow)).toMatchObject({ dim: 0, headerDim: 0.85 });
+      expect(shownNow.tokens['--d-pane-chat-header']).toBe(`${palette['--d-panel']}d9`);
+      expect(shownNow.tokens['--d-pane-editor-header']).toBe(`${palette['--d-panel']}00`);
+      expect(shownNow.tokens['--d-pane-chat']).toBe(`${palette['--d-bg']}00`);
+      const overridden = deriveLook(COLORS, 'dark', { '--d-pane-chat-header': '#2a2232' });
+      expect(shownWallpapers(headed, overridden, WARN, () => BRIGHT, url)!.tokens['--d-pane-chat-header']).toBe('#2a2232d9');
+      // the low contrast list stays about the pane's plain text
+      const plain = { ...headed, look: { ...headed.look!, wallpapers: [{ ...headed.look!.wallpapers![0]!, spanLook: { ...headed.look!.wallpapers![0]!.spanLook, chat: { dim: 0, blur: 0 } } }] } };
+      expect(shownNow.lowContrast).toEqual(shownWallpapers(plain, palette, WARN, () => BRIGHT, url)!.lowContrast);
+    });
+
+    it('raises the header dim under raiseDim until the header\'s plain text reads at 4.5:1 over the pane\'s shown dim', () => {
+      // muted fails on this pane color, so the pane's dim rises for its other text only, and the header's muted needs more
+      const pane = '#3a4152';
+      const shownPalette = { ...palette, '--d-pane-chat': pane };
+      expect(paneTexts(shownPalette, 'chat')).not.toContain(palette['--d-muted']);
+      const shownNow = shownWallpapers({ ...headed, look: { ...headed.look!, wallpapers: [{ panels: { chat: { asset: SHA, fit: 'fill', dim: 0, blur: 0, headerDim: 0.85 } } }] } }, shownPalette, FLAGS, () => BRIGHT, url)!;
+      const chat = chatOf(shownNow);
+      const layer = { color: headerColor(shownPalette, 'chat'), dimColor: pane, dim: chat.dim };
+      const texts = headerTexts(shownPalette, 'chat');
+      expect(texts).toContain(palette['--d-muted']);
+      expect(chat.dim).toBeGreaterThan(0);
+      expect(chat.dim).toBeLessThan(0.85);
+      expect(contrastOverHeader(texts, layer, 0.85, BRIGHT)).toBeLessThan(AA);
+      expect(chat.headerDim).toBe(readableHeaderDim(texts, layer, 0.85, BRIGHT));
+      expect(chat.headerDim).toBeGreaterThan(0.85);
+      expect(contrastOverHeader(texts, layer, chat.headerDim!, BRIGHT)).toBeGreaterThanOrEqual(AA);
+      expect(contrastOverHeader(texts, layer, Math.round((chat.headerDim! - 0.01) * 100) / 100, BRIGHT)).toBeLessThan(AA);
+      expect(shownNow.tokens['--d-pane-chat-header']).toBe(`${palette['--d-panel']}${Math.round(headerAlpha(chat.headerDim!, chat.dim) * 255).toString(16).padStart(2, '0')}`);
+      // warn keeps the header dim it was given
+      expect(chatOf(shownWallpapers({ ...headed, look: { ...headed.look!, wallpapers: [{ panels: { chat: { asset: SHA, fit: 'fill', dim: 0, blur: 0, headerDim: 0.85 } } }] } }, shownPalette, WARN, () => BRIGHT, url))).toMatchObject({ dim: 0, headerDim: 0.85 });
+    });
+
+    it('gives a header dim at or below its panel\'s dim no layer: a 00 token and no header dim on the region', () => {
+      const low = { ...headed, look: { ...headed.look!, wallpapers: [{ panels: { chat: { asset: SHA, fit: 'fill' as const, dim: 0.5, blur: 0, headerDim: 0.4 } } }] } };
+      for (const flags of [WARN, FLAGS]) {
+        const shownNow = shownWallpapers(low, palette, flags, () => BRIGHT, url)!;
+        expect(chatOf(shownNow)).not.toHaveProperty('headerDim');
+        expect(shownNow.tokens['--d-pane-chat-header']).toBe(`${palette['--d-panel']}00`);
+      }
+      // stats not read yet keep the header dim as set
+      expect(chatOf(shownWallpapers(headed, palette, FLAGS, () => undefined, url))).toMatchObject({ dim: 0, headerDim: 0.85 });
+    });
+
+    it('measures the chat\'s text against the header dim the region shows, and against none once the dim covers it', () => {
+      const shownNow = shownWallpapers(headed, palette, WARN, () => BRIGHT, url)!;
+      const chat = chatOf(shownNow);
+      expect(shownNow.textGrounds.chat).toEqual(wallpaperText(palette, 'dark', [{ panel: 'chat', dim: chat.dim, headerDim: chat.headerDim!, stats: BRIGHT }]).grounds.chat);
+      expect(shownNow.textGrounds.chat!.header).toBeDefined();
+      const low = { ...headed, look: { ...headed.look!, wallpapers: [{ panels: { chat: { asset: SHA, fit: 'fill' as const, dim: 0.5, blur: 0, headerDim: 0.4 } } }] } };
+      expect(shownWallpapers(low, palette, WARN, () => BRIGHT, url)!.textGrounds.chat!.header).toBeUndefined();
+    });
+
+    it('carries no header dim on a region without one, so the regions and tokens are what they were', () => {
+      const shownNow = shownWallpapers(shown, palette, FLAGS, () => BRIGHT, url)!;
+      for (const region of shownNow.regions) expect(region).not.toHaveProperty('headerDim');
+      expect(shownNow.tokens['--d-pane-chat-header']).toBe(`${palette['--d-panel']}00`);
+    });
   });
 
   it('dims each region in its pane token\'s color, a look\'s own included, and keeps an overridden header see-through over its wallpaper', () => {
@@ -209,7 +315,7 @@ describe('shownWallpapers', () => {
   it('gives the title bar\'s window controls the least trusted backdrop that keeps their glyphs at 3:1 over any image', () => {
     const titled = { ...shown, look: { colors: COLORS, wallpapers: [{ panels: { titlebar: { asset: SHA, fit: 'fit', dim: 0.3, blur: 0 }, sidebar: { asset: SHA, fit: 'fill', dim: 0.3, blur: 0 } } }] } } as const;
     const trusted = BUILTIN_PALETTES.light;
-    const backdrops = (theme: Pick<ShownTheme, 'look' | 'assets' | 'decidedBy'>, flags = FLAGS, stats: () => ImageStats | undefined = () => BRIGHT) =>
+    const backdrops = (theme: Pick<ShownTheme, 'kind' | 'look' | 'assets' | 'decidedBy'>, flags = FLAGS, stats: () => ImageStats | undefined = () => BRIGHT) =>
       Object.fromEntries(shownWallpapers(theme, palette, flags, stats, url, { trusted })!.regions.map((region) => [region.panel, [region.trustedBackdrop, region.dim]]));
     const [backdrop, dim] = backdrops(titled)['titlebar'] as [number, number];
     expect(backdrops(titled)['sidebar']).toEqual([undefined, dim]);
@@ -276,7 +382,8 @@ describe('moving wallpapers and wallpaper sets', () => {
       { panels: { terminal: { asset: SHA, fit: 'fill', dim: 0.3, blur: 24 } } },
     ],
   };
-  const moving: Pick<ShownTheme, 'look' | 'assets' | 'decidedBy'> = {
+  const moving: Pick<ShownTheme, 'kind' | 'look' | 'assets' | 'decidedBy'> = {
+    kind: 'dark',
     look: movingLook,
     decidedBy: 'mode',
     assets: {

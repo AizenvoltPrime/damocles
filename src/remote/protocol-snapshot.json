@@ -11061,6 +11061,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -12000,31 +12001,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -12202,31 +12203,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -12764,6 +12765,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -13703,31 +13705,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -13905,31 +13907,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -15404,31 +15406,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -15606,31 +15608,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -16838,6 +16840,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -17633,31 +17636,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -17835,31 +17838,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -18926,6 +18929,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -20348,31 +20352,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -20550,31 +20554,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -22268,6 +22272,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -23690,31 +23695,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -23892,31 +23897,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -40080,6 +40085,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -41019,31 +41025,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -41221,31 +41227,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -41815,6 +41821,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -42754,31 +42761,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -42956,31 +42963,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -43789,6 +43796,10 @@
                               "\"tile\""
                              ]
                             }
+                           },
+                           "headerDim": {
+                            "optional": true,
+                            "type": "number"
                            }
                           }
                          }
@@ -43819,6 +43830,10 @@
                               "\"tile\""
                              ]
                             }
+                           },
+                           "headerDim": {
+                            "optional": true,
+                            "type": "number"
                            }
                           }
                          }
@@ -43849,6 +43864,10 @@
                               "\"tile\""
                              ]
                             }
+                           },
+                           "headerDim": {
+                            "optional": true,
+                            "type": "number"
                            }
                           }
                          }
@@ -43879,6 +43898,10 @@
                               "\"tile\""
                              ]
                             }
+                           },
+                           "headerDim": {
+                            "optional": true,
+                            "type": "number"
                            }
                           }
                          }
@@ -43909,6 +43932,10 @@
                               "\"tile\""
                              ]
                             }
+                           },
+                           "headerDim": {
+                            "optional": true,
+                            "type": "number"
                            }
                           }
                          }
@@ -43967,6 +43994,10 @@
                            "dim": {
                             "optional": false,
                             "type": "number"
+                           },
+                           "headerDim": {
+                            "optional": true,
+                            "type": "number"
                            }
                           }
                          }
@@ -43981,6 +44012,10 @@
                            },
                            "dim": {
                             "optional": false,
+                            "type": "number"
+                           },
+                           "headerDim": {
+                            "optional": true,
                             "type": "number"
                            }
                           }
@@ -43997,6 +44032,10 @@
                            "dim": {
                             "optional": false,
                             "type": "number"
+                           },
+                           "headerDim": {
+                            "optional": true,
+                            "type": "number"
                            }
                           }
                          }
@@ -44012,6 +44051,10 @@
                            "dim": {
                             "optional": false,
                             "type": "number"
+                           },
+                           "headerDim": {
+                            "optional": true,
+                            "type": "number"
                            }
                           }
                          }
@@ -44026,6 +44069,10 @@
                            },
                            "dim": {
                             "optional": false,
+                            "type": "number"
+                           },
+                           "headerDim": {
+                            "optional": true,
                             "type": "number"
                            }
                           }
@@ -45052,6 +45099,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -45991,31 +46039,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -46193,31 +46241,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -46751,6 +46799,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -47690,31 +47739,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -47892,31 +47941,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -49473,6 +49522,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -50268,31 +50318,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -50470,31 +50520,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -51561,6 +51611,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -52983,31 +53034,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -53185,31 +53236,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -54903,6 +54954,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -56325,31 +56377,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -56527,31 +56579,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -57850,6 +57902,10 @@
                            "\"tile\""
                           ]
                          }
+                        },
+                        "headerDim": {
+                         "optional": true,
+                         "type": "number"
                         }
                        }
                       }
@@ -57880,6 +57936,10 @@
                            "\"tile\""
                           ]
                          }
+                        },
+                        "headerDim": {
+                         "optional": true,
+                         "type": "number"
                         }
                        }
                       }
@@ -57910,6 +57970,10 @@
                            "\"tile\""
                           ]
                          }
+                        },
+                        "headerDim": {
+                         "optional": true,
+                         "type": "number"
                         }
                        }
                       }
@@ -57940,6 +58004,10 @@
                            "\"tile\""
                           ]
                          }
+                        },
+                        "headerDim": {
+                         "optional": true,
+                         "type": "number"
                         }
                        }
                       }
@@ -57970,6 +58038,10 @@
                            "\"tile\""
                           ]
                          }
+                        },
+                        "headerDim": {
+                         "optional": true,
+                         "type": "number"
                         }
                        }
                       }
@@ -58028,6 +58100,10 @@
                         "dim": {
                          "optional": false,
                          "type": "number"
+                        },
+                        "headerDim": {
+                         "optional": true,
+                         "type": "number"
                         }
                        }
                       }
@@ -58042,6 +58118,10 @@
                         },
                         "dim": {
                          "optional": false,
+                         "type": "number"
+                        },
+                        "headerDim": {
+                         "optional": true,
                          "type": "number"
                         }
                        }
@@ -58058,6 +58138,10 @@
                         "dim": {
                          "optional": false,
                          "type": "number"
+                        },
+                        "headerDim": {
+                         "optional": true,
+                         "type": "number"
                         }
                        }
                       }
@@ -58073,6 +58157,10 @@
                         "dim": {
                          "optional": false,
                          "type": "number"
+                        },
+                        "headerDim": {
+                         "optional": true,
+                         "type": "number"
                         }
                        }
                       }
@@ -58087,6 +58175,10 @@
                         },
                         "dim": {
                          "optional": false,
+                         "type": "number"
+                        },
+                        "headerDim": {
+                         "optional": true,
                          "type": "number"
                         }
                        }
@@ -58440,6 +58532,7 @@
                     "type": {
                      "union": [
                       "\"ansi\"",
+                      "\"avatar\"",
                       "\"design-strip\"",
                       "\"fill\"",
                       "\"format\"",
@@ -59379,31 +59472,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -59581,31 +59674,31 @@
                                "chat": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "editor": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "sidebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "terminal": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                },
                                "titlebar": {
                                 "optional": true,
                                 "type": {
-                                 "ref": "{ readonly dim: number; readonly blur: number; }"
+                                 "ref": "import(\"src/shared/themes/schema\").PanelLook"
                                 }
                                }
                               }
@@ -66436,6 +66529,7 @@
                   "type": {
                    "union": [
                     "\"ansi\"",
+                    "\"avatar\"",
                     "\"design-strip\"",
                     "\"fill\"",
                     "\"format\"",
@@ -67369,6 +67463,10 @@
                                  "type": {
                                   "ref": "\"fill\" | \"fit\" | \"center\" | \"tile\""
                                  }
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67394,6 +67492,10 @@
                                  "type": {
                                   "ref": "\"fill\" | \"fit\" | \"center\" | \"tile\""
                                  }
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67419,6 +67521,10 @@
                                  "type": {
                                   "ref": "\"fill\" | \"fit\" | \"center\" | \"tile\""
                                  }
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67444,6 +67550,10 @@
                                  "type": {
                                   "ref": "\"fill\" | \"fit\" | \"center\" | \"tile\""
                                  }
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67469,6 +67579,10 @@
                                  "type": {
                                   "ref": "\"fill\" | \"fit\" | \"center\" | \"tile\""
                                  }
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67521,6 +67635,10 @@
                                 "dim": {
                                  "optional": false,
                                  "type": "number"
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67535,6 +67653,10 @@
                                 },
                                 "dim": {
                                  "optional": false,
+                                 "type": "number"
+                                },
+                                "headerDim": {
+                                 "optional": true,
                                  "type": "number"
                                 }
                                }
@@ -67551,6 +67673,10 @@
                                 "dim": {
                                  "optional": false,
                                  "type": "number"
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67566,6 +67692,10 @@
                                 "dim": {
                                  "optional": false,
                                  "type": "number"
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67580,6 +67710,10 @@
                                 },
                                 "dim": {
                                  "optional": false,
+                                 "type": "number"
+                                },
+                                "headerDim": {
+                                 "optional": true,
                                  "type": "number"
                                 }
                                }
@@ -67718,6 +67852,10 @@
                                  "type": {
                                   "ref": "\"fill\" | \"fit\" | \"center\" | \"tile\""
                                  }
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67743,6 +67881,10 @@
                                  "type": {
                                   "ref": "\"fill\" | \"fit\" | \"center\" | \"tile\""
                                  }
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67768,6 +67910,10 @@
                                  "type": {
                                   "ref": "\"fill\" | \"fit\" | \"center\" | \"tile\""
                                  }
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67793,6 +67939,10 @@
                                  "type": {
                                   "ref": "\"fill\" | \"fit\" | \"center\" | \"tile\""
                                  }
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67818,6 +67968,10 @@
                                  "type": {
                                   "ref": "\"fill\" | \"fit\" | \"center\" | \"tile\""
                                  }
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67870,6 +68024,10 @@
                                 "dim": {
                                  "optional": false,
                                  "type": "number"
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67884,6 +68042,10 @@
                                 },
                                 "dim": {
                                  "optional": false,
+                                 "type": "number"
+                                },
+                                "headerDim": {
+                                 "optional": true,
                                  "type": "number"
                                 }
                                }
@@ -67900,6 +68062,10 @@
                                 "dim": {
                                  "optional": false,
                                  "type": "number"
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67915,6 +68081,10 @@
                                 "dim": {
                                  "optional": false,
                                  "type": "number"
+                                },
+                                "headerDim": {
+                                 "optional": true,
+                                 "type": "number"
                                 }
                                }
                               }
@@ -67929,6 +68099,10 @@
                                 },
                                 "dim": {
                                  "optional": false,
+                                 "type": "number"
+                                },
+                                "headerDim": {
+                                 "optional": true,
                                  "type": "number"
                                 }
                                }
@@ -70645,6 +70819,7 @@
                "type": {
                 "union": [
                  "\"ansi\"",
+                 "\"avatar\"",
                  "\"design-strip\"",
                  "\"fill\"",
                  "\"format\"",
@@ -71646,6 +71821,10 @@
                                 "\"tile\""
                                ]
                               }
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -71676,6 +71855,10 @@
                                 "\"tile\""
                                ]
                               }
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -71706,6 +71889,10 @@
                                 "\"tile\""
                                ]
                               }
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -71736,6 +71923,10 @@
                                 "\"tile\""
                                ]
                               }
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -71766,6 +71957,10 @@
                                 "\"tile\""
                                ]
                               }
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -71824,6 +72019,10 @@
                              "dim": {
                               "optional": false,
                               "type": "number"
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -71838,6 +72037,10 @@
                              },
                              "dim": {
                               "optional": false,
+                              "type": "number"
+                             },
+                             "headerDim": {
+                              "optional": true,
                               "type": "number"
                              }
                             }
@@ -71854,6 +72057,10 @@
                              "dim": {
                               "optional": false,
                               "type": "number"
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -71869,6 +72076,10 @@
                              "dim": {
                               "optional": false,
                               "type": "number"
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -71883,6 +72094,10 @@
                              },
                              "dim": {
                               "optional": false,
+                              "type": "number"
+                             },
+                             "headerDim": {
+                              "optional": true,
                               "type": "number"
                              }
                             }
@@ -72026,6 +72241,10 @@
                                 "\"tile\""
                                ]
                               }
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -72056,6 +72275,10 @@
                                 "\"tile\""
                                ]
                               }
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -72086,6 +72309,10 @@
                                 "\"tile\""
                                ]
                               }
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -72116,6 +72343,10 @@
                                 "\"tile\""
                                ]
                               }
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -72146,6 +72377,10 @@
                                 "\"tile\""
                                ]
                               }
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -72204,6 +72439,10 @@
                              "dim": {
                               "optional": false,
                               "type": "number"
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -72218,6 +72457,10 @@
                              },
                              "dim": {
                               "optional": false,
+                              "type": "number"
+                             },
+                             "headerDim": {
+                              "optional": true,
                               "type": "number"
                              }
                             }
@@ -72234,6 +72477,10 @@
                              "dim": {
                               "optional": false,
                               "type": "number"
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -72249,6 +72496,10 @@
                              "dim": {
                               "optional": false,
                               "type": "number"
+                             },
+                             "headerDim": {
+                              "optional": true,
+                              "type": "number"
                              }
                             }
                            }
@@ -72263,6 +72514,10 @@
                              },
                              "dim": {
                               "optional": false,
+                              "type": "number"
+                             },
+                             "headerDim": {
+                              "optional": true,
                               "type": "number"
                              }
                             }
@@ -104539,6 +104794,7 @@
            "type": {
             "union": [
              "\"ansi\"",
+             "\"avatar\"",
              "\"design-strip\"",
              "\"fill\"",
              "\"format\"",
@@ -105491,6 +105747,10 @@
                             "\"tile\""
                            ]
                           }
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105521,6 +105781,10 @@
                             "\"tile\""
                            ]
                           }
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105551,6 +105815,10 @@
                             "\"tile\""
                            ]
                           }
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105581,6 +105849,10 @@
                             "\"tile\""
                            ]
                           }
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105611,6 +105883,10 @@
                             "\"tile\""
                            ]
                           }
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105669,6 +105945,10 @@
                          "dim": {
                           "optional": false,
                           "type": "number"
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105683,6 +105963,10 @@
                          },
                          "dim": {
                           "optional": false,
+                          "type": "number"
+                         },
+                         "headerDim": {
+                          "optional": true,
                           "type": "number"
                          }
                         }
@@ -105699,6 +105983,10 @@
                          "dim": {
                           "optional": false,
                           "type": "number"
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105714,6 +106002,10 @@
                          "dim": {
                           "optional": false,
                           "type": "number"
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105728,6 +106020,10 @@
                          },
                          "dim": {
                           "optional": false,
+                          "type": "number"
+                         },
+                         "headerDim": {
+                          "optional": true,
                           "type": "number"
                          }
                         }
@@ -105871,6 +106167,10 @@
                             "\"tile\""
                            ]
                           }
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105901,6 +106201,10 @@
                             "\"tile\""
                            ]
                           }
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105931,6 +106235,10 @@
                             "\"tile\""
                            ]
                           }
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105961,6 +106269,10 @@
                             "\"tile\""
                            ]
                           }
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -105991,6 +106303,10 @@
                             "\"tile\""
                            ]
                           }
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -106049,6 +106365,10 @@
                          "dim": {
                           "optional": false,
                           "type": "number"
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -106063,6 +106383,10 @@
                          },
                          "dim": {
                           "optional": false,
+                          "type": "number"
+                         },
+                         "headerDim": {
+                          "optional": true,
                           "type": "number"
                          }
                         }
@@ -106079,6 +106403,10 @@
                          "dim": {
                           "optional": false,
                           "type": "number"
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -106094,6 +106422,10 @@
                          "dim": {
                           "optional": false,
                           "type": "number"
+                         },
+                         "headerDim": {
+                          "optional": true,
+                          "type": "number"
                          }
                         }
                        }
@@ -106108,6 +106440,10 @@
                          },
                          "dim": {
                           "optional": false,
+                          "type": "number"
+                         },
+                         "headerDim": {
+                          "optional": true,
                           "type": "number"
                          }
                         }
@@ -106508,6 +106844,7 @@
               "type": {
                "union": [
                 "\"ansi\"",
+                "\"avatar\"",
                 "\"design-strip\"",
                 "\"fill\"",
                 "\"format\"",
@@ -107509,6 +107846,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -107539,6 +107880,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -107569,6 +107914,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -107599,6 +107948,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -107629,6 +107982,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -107687,6 +108044,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -107701,6 +108062,10 @@
                             },
                             "dim": {
                              "optional": false,
+                             "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
                              "type": "number"
                             }
                            }
@@ -107717,6 +108082,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -107732,6 +108101,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -107746,6 +108119,10 @@
                             },
                             "dim": {
                              "optional": false,
+                             "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
                              "type": "number"
                             }
                            }
@@ -107889,6 +108266,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -107919,6 +108300,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -107949,6 +108334,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -107979,6 +108368,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -108009,6 +108402,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -108067,6 +108464,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -108081,6 +108482,10 @@
                             },
                             "dim": {
                              "optional": false,
+                             "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
                              "type": "number"
                             }
                            }
@@ -108097,6 +108502,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -108112,6 +108521,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -108126,6 +108539,10 @@
                             },
                             "dim": {
                              "optional": false,
+                             "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
                              "type": "number"
                             }
                            }
@@ -109257,6 +109674,10 @@
                                  "\"tile\""
                                 ]
                                }
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109287,6 +109708,10 @@
                                  "\"tile\""
                                 ]
                                }
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109317,6 +109742,10 @@
                                  "\"tile\""
                                 ]
                                }
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109347,6 +109776,10 @@
                                  "\"tile\""
                                 ]
                                }
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109377,6 +109810,10 @@
                                  "\"tile\""
                                 ]
                                }
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109435,6 +109872,10 @@
                               "dim": {
                                "optional": false,
                                "type": "number"
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109449,6 +109890,10 @@
                               },
                               "dim": {
                                "optional": false,
+                               "type": "number"
+                              },
+                              "headerDim": {
+                               "optional": true,
                                "type": "number"
                               }
                              }
@@ -109465,6 +109910,10 @@
                               "dim": {
                                "optional": false,
                                "type": "number"
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109480,6 +109929,10 @@
                               "dim": {
                                "optional": false,
                                "type": "number"
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109494,6 +109947,10 @@
                               },
                               "dim": {
                                "optional": false,
+                               "type": "number"
+                              },
+                              "headerDim": {
+                               "optional": true,
                                "type": "number"
                               }
                              }
@@ -109637,6 +110094,10 @@
                                  "\"tile\""
                                 ]
                                }
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109667,6 +110128,10 @@
                                  "\"tile\""
                                 ]
                                }
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109697,6 +110162,10 @@
                                  "\"tile\""
                                 ]
                                }
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109727,6 +110196,10 @@
                                  "\"tile\""
                                 ]
                                }
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109757,6 +110230,10 @@
                                  "\"tile\""
                                 ]
                                }
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109815,6 +110292,10 @@
                               "dim": {
                                "optional": false,
                                "type": "number"
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109829,6 +110310,10 @@
                               },
                               "dim": {
                                "optional": false,
+                               "type": "number"
+                              },
+                              "headerDim": {
+                               "optional": true,
                                "type": "number"
                               }
                              }
@@ -109845,6 +110330,10 @@
                               "dim": {
                                "optional": false,
                                "type": "number"
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109860,6 +110349,10 @@
                               "dim": {
                                "optional": false,
                                "type": "number"
+                              },
+                              "headerDim": {
+                               "optional": true,
+                               "type": "number"
                               }
                              }
                             }
@@ -109874,6 +110367,10 @@
                               },
                               "dim": {
                                "optional": false,
+                               "type": "number"
+                              },
+                              "headerDim": {
+                               "optional": true,
                                "type": "number"
                               }
                              }
@@ -116316,6 +116813,7 @@
               "type": {
                "union": [
                 "\"ansi\"",
+                "\"avatar\"",
                 "\"design-strip\"",
                 "\"fill\"",
                 "\"format\"",
@@ -117317,6 +117815,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117347,6 +117849,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117377,6 +117883,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117407,6 +117917,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117437,6 +117951,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117495,6 +118013,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117509,6 +118031,10 @@
                             },
                             "dim": {
                              "optional": false,
+                             "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
                              "type": "number"
                             }
                            }
@@ -117525,6 +118051,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117540,6 +118070,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117554,6 +118088,10 @@
                             },
                             "dim": {
                              "optional": false,
+                             "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
                              "type": "number"
                             }
                            }
@@ -117697,6 +118235,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117727,6 +118269,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117757,6 +118303,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117787,6 +118337,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117817,6 +118371,10 @@
                                "\"tile\""
                               ]
                              }
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117875,6 +118433,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117889,6 +118451,10 @@
                             },
                             "dim": {
                              "optional": false,
+                             "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
                              "type": "number"
                             }
                            }
@@ -117905,6 +118471,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117920,6 +118490,10 @@
                             "dim": {
                              "optional": false,
                              "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
+                             "type": "number"
                             }
                            }
                           }
@@ -117934,6 +118508,10 @@
                             },
                             "dim": {
                              "optional": false,
+                             "type": "number"
+                            },
+                            "headerDim": {
+                             "optional": true,
                              "type": "number"
                             }
                            }

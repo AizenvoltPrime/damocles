@@ -135,10 +135,10 @@ function unavailable(view: GroupView): boolean {
 
 function groupStatus(view: GroupView): { label: string; class: string } {
   if (unavailable(view) && view.status?.unavailableReason) {
-    return { label: t(`tools.unavailable.${view.status.unavailableReason}`), class: 'text-(--d-warning)' };
+    return { label: t(`tools.unavailable.${view.status.unavailableReason}`), class: '[--tone:var(--d-warning-fill)] text-(--d-warning)' };
   }
-  if (groupOff(view)) return { label: t('overlays.tools.disabled'), class: 'text-(--d-faint)' };
-  return { label: t('overlays.tools.enabled'), class: 'text-(--d-success)' };
+  if (groupOff(view)) return { label: t('overlays.tools.disabled'), class: '[--tone:var(--d-faint-fill)] text-(--d-faint)' };
+  return { label: t('overlays.tools.enabled'), class: '[--tone:var(--d-success-fill)] text-(--d-success)' };
 }
 
 function toolLocked(view: GroupView, tool: ToolStatusInfo): boolean {
@@ -260,7 +260,7 @@ function canSetAll(view: GroupView, enabled: boolean): boolean {
                 :class="groupStatus(view).class"
               >
                 <span
-                  class="size-1.5 flex-none rounded-full bg-current"
+                  class="size-1.5 flex-none rounded-full bg-(--tone)"
                   aria-hidden="true"
                 />
                 <span

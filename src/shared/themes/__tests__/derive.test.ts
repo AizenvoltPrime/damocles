@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
+import { avatarChroma } from '../avatar';
 import { BUILTIN_PALETTES, BUILTIN_THEME } from '../builtin';
 import { colorMix, deltaE, formatHex, fromOklch, over, parseHex, toOklch } from '../color';
 import { AA, BACKGROUND_ANSI, checkPalette, contrast, describeIssue, NON_TEXT, TINTED_SURFACES } from '../contrast';
-import { deriveLook, deriveLookDetails, GRAY_MAX_CHROMA, HUE_MIN_CHROMA, HUE_RANGES } from '../derive';
+import { AVATAR_L_STEP, deriveLook, deriveLookDetails, GRAY_MAX_CHROMA, HUE_MIN_CHROMA, HUE_RANGES } from '../derive';
 import { paletteCss } from '../palette-css';
 import type { LookColors } from '../schema';
 import {
@@ -86,6 +87,9 @@ describe('deriveLook', () => {
     const far = PALETTE_TOKENS.flatMap((token) => {
       const [value, expected] = [derived[token]!, builtin[token]!];
       if (fixed.has(token)) return value === expected ? [] : [`${token}: ${value}, not the built-in ${expected}`];
+      // the avatar's lightness within one step of avatarLook's search, and its chroma the gamut's at that lightness
+      if (token === '--d-avatar-l') return Math.abs(Number(value) - Number(expected)) <= AVATAR_L_STEP + 1e-9 ? [] : [`${token}: ${value} vs ${expected}`];
+      if (token === '--d-avatar-c') return Number(value) === avatarChroma(Number(derived['--d-avatar-l']), kind) ? [] : [`${token}: ${value}, not avatarChroma(${derived['--d-avatar-l']})`];
       const [[geometry, color], [builtinGeometry, builtinColor]] = token === SHADOW_TOKEN ? [shadowParts(value), shadowParts(expected)] : [['', value], ['', expected]];
       const distance = geometry === builtinGeometry ? paintedDistance(kind, color, builtinColor) : Infinity;
       return distance <= 3 ? [] : [`${token}: ${value} vs ${expected} (${distance.toFixed(2)})`];

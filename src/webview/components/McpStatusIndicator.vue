@@ -23,7 +23,7 @@ const summary = computed(() => {
   const head = t('chatHeader.mcp', { n: connected }, connected);
   if (pending > 0) return { connected, label: `${head} · ${t('mcpIndicator.connecting', { connected, total })}`, dot: 'bg-(--d-warning-fill) d-pulsing' };
   if (failed > 0) return { connected, label: `${head} · ${t('mcpIndicator.withFailures', { connected, total, failed })}`, dot: 'bg-(--d-danger-fill)' };
-  return { connected, label: head, dot: connected > 0 ? 'bg-(--d-success-fill)' : 'bg-(--d-faint)' };
+  return { connected, label: head, dot: connected > 0 ? 'bg-(--d-success-fill)' : 'bg-(--d-faint-fill)' };
 });
 </script>
 

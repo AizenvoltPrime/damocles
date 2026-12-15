@@ -12,6 +12,7 @@ const TONES = '(?:accent|success|warning|danger|info|design)';
 // A token inside var() or a Tailwind v4 short form such as bg-(--d-accent); `-fill` marks the fill token.
 const OCCURRENCE = new RegExp(`(var\\(|-\\()--d-${TONES}(-fill)?(?![\\w-])`, 'g');
 const HUE_OCCURRENCE = /(var\(|-\()--d-(?:hue|safety)-(?:blue|green|amber|red|indigo|purple|gray)(-text)?(?![\w-])/g;
+const FAINT_OCCURRENCE = /(var\(|-\()--d-faint(-fill)?(?![\w-])/g;
 
 const FILL_UTILITIES = /^(bg|border(-[trblxyse])?|ring(-offset)?|inset-ring|outline|stroke|fill|from|via|to|decoration|divide(-[xy])?|shadow|inset-shadow|drop-shadow|accent)$/;
 const TEXT_UTILITIES = /^(text|caret|placeholder)$/;
@@ -91,6 +92,74 @@ function uses(): Use[] {
   });
 }
 
+// A round `bg-current` dot paints the text color its nearest colored ancestor sets, which a tone class or a script value
+// bound to `:class` may hold; a faint one would paint adapted faint text (D124).
+const FAINT_TEXT = /(?<![\w-])text-\(--d-faint(?:-text)?\)|(?<![\w-])d-tone-faint(?![\w-])/;
+const TEXT_COLOR = /(?<![\w-])text-[([]|(?<![\w-])d-(?:tone|hue)-[a-z]/;
+const TAG = /<(\/?)([A-Za-z][\w.-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+const VOID_TAGS = new Set(['area', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+
+interface Tag { readonly attrs: string; readonly name: string }
+
+const attribute = (attrs: string, name: string): string => new RegExp(`(?<![\\w:-])${name}="([^"]*)"`).exec(attrs)?.[1] ?? '';
+
+/** The top-level declaration of `name` in `script`, up to its `;` or its closing brace at the end of a line. */
+function declaration(script: string, name: string): string {
+  const found = new RegExp(`(?:const|let|function)\\s+${name.replaceAll('$', '\\$')}(?![\\w$])`).exec(script);
+  if (!found) return '';
+  let depth = 0;
+  for (let i = found.index; i < script.length; i++) {
+    const c = script[i]!;
+    if ('({['.includes(c)) depth++;
+    else if (')}]'.includes(c)) {
+      depth--;
+      if (depth === 0 && c === '}' && /^[ \t]*\r?\n/.test(script.slice(i + 1))) return script.slice(found.index, i + 1);
+    } else if (depth === 0 && c === ';') return script.slice(found.index, i);
+  }
+  return script.slice(found.index);
+}
+
+/** A tag's static class and its `:class` binding, with the script declarations the binding names. */
+function classText(tag: Tag, script: string): string {
+  const bound = attribute(tag.attrs, ':class');
+  const names = new Set(bound.match(/[A-Za-z_$][\w$]*/g) ?? []);
+  return [attribute(tag.attrs, 'class'), bound, ...[...names].map((name) => declaration(script, name))].join('\n');
+}
+
+/** Each round `bg-current` element of an SFC's template, with its own tag and those enclosing it, innermost first. */
+function currentDots(source: string): Array<{ readonly at: number; readonly chain: readonly Tag[] }> {
+  const start = source.indexOf('<template>');
+  const end = source.lastIndexOf('</template>');
+  if (start === -1 || end === -1) return [];
+  const template = source.slice(0, end).replace(/<!--[\s\S]*?-->/g, (comment) => ' '.repeat(comment.length));
+  const stack: Tag[] = [];
+  const dots: Array<{ at: number; chain: Tag[] }> = [];
+  const tags = new RegExp(TAG.source, 'g');
+  tags.lastIndex = start + '<template>'.length;
+  for (let match = tags.exec(template); match; match = tags.exec(template)) {
+    const [, close, name, attrs] = match as unknown as [string, string, string, string];
+    if (close) {
+      const open = stack.map((tag) => tag.name).lastIndexOf(name);
+      if (open >= 0) stack.length = open;
+      continue;
+    }
+    const tag = { name, attrs };
+    const own = attribute(attrs, 'class');
+    if (/(?<![\w-])bg-current(?![\w-])/.test(own) && /(?<![\w-])rounded-(?:full|9)(?![\w-])/.test(own)) dots.push({ at: match.index, chain: [tag, ...[...stack].reverse()] });
+    if (!attrs.trimEnd().endsWith('/') && !VOID_TAGS.has(name)) stack.push(tag);
+  }
+  return dots;
+}
+
+/** Where a round `bg-current` element sits under a faint text color. */
+function dotsUnderFaint(source: string): number[] {
+  const script = [...source.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]).join('\n');
+  return currentDots(source).flatMap(({ at, chain }) => {
+    const colored = chain.map((tag) => classText(tag, script)).find((text) => TEXT_COLOR.test(text));
+    return colored !== undefined && FAINT_TEXT.test(colored) ? [at] : [];
+  });
+}
+
 describe('tone roles', () => {
   const found = uses();
 
@@ -141,6 +210,34 @@ describe('tone roles', () => {
     expect(hues.filter((use) => !use.text && use.role === 'fill').length).toBeGreaterThanOrEqual(7);
     expect(hues.filter((use) => use.text && use.role === 'text').length).toBeGreaterThanOrEqual(7);
     expect(hues.filter((use) => (use.text ? use.role === 'fill' : use.role === 'text')).map((use) => use.where)).toEqual([]);
+  });
+
+  // Faint text adapts over a wallpaper; toggle tracks and status dots must not, so they take --d-faint-fill.
+  it('puts --d-faint only in a text position and --d-faint-fill only in a fill position', () => {
+    const faint = ROOTS.flatMap(sourceFiles).flatMap((file) => {
+      const source = fs.readFileSync(file, 'utf8');
+      return [...source.matchAll(FAINT_OCCURRENCE)].map((match) => ({
+        where: `${path.relative(SRC, file)}:${source.slice(0, match.index).split('\n').length} ${match[0]}`,
+        fill: match[2] !== undefined,
+        role: roleAt(source, match.index, match[1] === '-('),
+      }));
+    });
+    expect(faint.filter((use) => use.fill && use.role === 'fill').length).toBeGreaterThanOrEqual(10);
+    expect(faint.filter((use) => !use.fill && use.role === 'text').length).toBeGreaterThan(300);
+    expect(faint.filter((use) => (use.fill ? use.role === 'text' : use.role === 'fill')).map((use) => use.where)).toEqual([]);
+  });
+
+  it('gives no status dot the faint text color through currentColor', () => {
+    const sample = '<template>\n  <span :class="tone">\n    <span class="size-1.5 rounded-full bg-current" />\n  </span>\n</template>\n<script setup lang="ts">\nconst tone = \'text-(--d-faint-text)\';\n</script>\n';
+    expect(dotsUnderFaint(sample)).toHaveLength(1);
+    expect(dotsUnderFaint(sample.replace('--d-faint-text', '--d-success'))).toEqual([]);
+    const vue = ROOTS.flatMap(sourceFiles).filter((file) => file.endsWith('.vue'));
+    expect(vue.reduce((count, file) => count + currentDots(fs.readFileSync(file, 'utf8')).length, 0)).toBeGreaterThan(3);
+    const misuses = vue.flatMap((file) => {
+      const source = fs.readFileSync(file, 'utf8');
+      return dotsUnderFaint(source).map((at) => `${path.relative(SRC, file)}:${source.slice(0, at).split('\n').length}`);
+    });
+    expect(misuses).toEqual([]);
   });
 
   it('gives a motion helper beside a tone text class its fill through --tone', () => {
