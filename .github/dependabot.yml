@@ -21,3 +21,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # CodeQL fails a run whose codeql-action steps differ in version, so its init, analyze and upload-sarif move together.
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
