@@ -357,6 +357,24 @@ describe('CoreHost requests during a reload', () => {
     expect(await later).toBe(2);
   });
 
+  it('aborts a core\'s ending signal once a reload, halt or the quit begins to replace it, so a request that heeds it lets the reload go ahead', async () => {
+    for (const end of ['reload', 'halt', 'dispose'] as const) {
+      const disposed: number[] = [];
+      const { coreHost, started } = host({ dispose: async (core) => void disposed.push(core.id) });
+      coreHost.start();
+      const ending = coreHost.ending(started[0]!);
+      const running = coreHost.run('New Chat', (core) => new Promise<void>((resolve) => coreHost.ending(core).addEventListener('abort', () => resolve(), { once: true })));
+      expect(ending.aborted).toBe(false);
+      const ended = end === 'reload' ? coreHost.reload() : end === 'halt' ? coreHost.halt() : coreHost.dispose();
+      await running;
+      expect(ending.aborted, end).toBe(true);
+      await ended;
+      expect(disposed, end).toEqual([1]);
+      expect(coreHost.ending(started[0]!).aborted, end).toBe(true);
+      if (end === 'reload') expect(coreHost.ending(started[1]!).aborted).toBe(false);
+    }
+  });
+
   it('runs a request at once on the running core, and reports what it threw', async () => {
     const { coreHost } = host();
     coreHost.start();

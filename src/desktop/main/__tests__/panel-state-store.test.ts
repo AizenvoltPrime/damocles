@@ -398,6 +398,21 @@ describe('PanelStateStore parked new chats', () => {
     expect(store.list().map((chat) => chat.panelId)).toEqual(['a']);
   });
 
+  // a page that has not heard its folder from core yet can post its state between the park and the unload's close
+  it('keeps a parked chat\'s folder under a later state that names none, and a loaded chat\'s state as its page posts it', async () => {
+    const store = new PanelStateStore(dir, log);
+    store.set({ panelId: 'n', state: { workspaceFolderKey: 'k1' } });
+    store.park('n', 5);
+    store.set({ panelId: 'n', state: { composerHeight: 6 } });
+    store.set({ panelId: 'n', state: null });
+    expect((await reopened()).get('n')?.state).toEqual({ workspaceFolderKey: 'k1' });
+    store.set({ panelId: 'n', state: { workspaceFolderKey: 'k2' } });
+    expect(store.get('n')?.state).toEqual({ workspaceFolderKey: 'k2' });
+    store.unpark('n');
+    store.set({ panelId: 'n', state: { composerHeight: 7 } });
+    expect(store.get('n')?.state).toEqual({ composerHeight: 7 });
+  });
+
   it('keeps nothing parked once the chat is deleted', async () => {
     const store = new PanelStateStore(dir, log);
     store.set({ panelId: 'n', state: null });

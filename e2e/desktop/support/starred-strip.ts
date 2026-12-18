@@ -6,6 +6,7 @@ import { chatById } from './fixtures';
 import type { HermeticHome } from './hermetic';
 import { seedStoredChat } from './journeys';
 import type { OpenAIStub, StubReply } from './openai-stub';
+import { PORTABLE_CONTENT_SIZE, setContentSize } from './settings';
 import { shellState } from './shell';
 import { chatInput } from './ui';
 
@@ -36,6 +37,16 @@ export const STRIP_TABS: ReadonlyArray<{ readonly title: string; readonly group?
 export const STRIP_OPEN = 'Fix token refresh';
 
 const statusPrompt = (title: string): string => `Keep ${title} busy`;
+
+/**
+ * Sizes the window as wide as a launch on the Linux runners' screens makes it, and waits until the strip shows every tab: on
+ * the 1024 px screens of the macOS and Windows runners the default layout leaves it scrolled, and a drag near its edges or a
+ * focus moving inside it then scrolls the tabs from under the pointer.
+ */
+export async function showWholeStrip(app: ElectronApplication, shell: Page): Promise<void> {
+  await setContentSize(app, PORTABLE_CONTENT_SIZE.width, PORTABLE_CONTENT_SIZE.height);
+  await expect.poll(() => shell.getByTestId('starred-tab-strip').evaluate((strip) => strip.scrollWidth - strip.clientWidth)).toBe(0);
+}
 
 /** Before a launch: a stored chat per STRIP_TABS entry, oldest first, by id in strip order. */
 export function seedStripChats(home: HermeticHome): string[] {

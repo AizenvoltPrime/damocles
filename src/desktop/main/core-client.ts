@@ -12,7 +12,7 @@ import type { ClientForgeServer } from '../../shared/git-credential';
 import type { RemoteBranchProtection } from '../../shared/forge/branch-protection';
 import type { Disposable } from '../../platform/disposable';
 import type { InputBoxOptions } from '../../platform/dialog-service';
-import type { ChatAttachmentInput } from '../../shared/types/chat-attachment';
+import { CI_ATTACHMENT_FEATURE, type ChatAttachmentInput } from '../../shared/types/chat-attachment';
 import type { UserContentBlock } from '../../shared/types/content';
 import type { ChatPlace, ChatReviewScope, ExtensionToWebviewMessage, WebviewToExtensionMessage, WorktreeFinishAction } from '../../shared/types/messages';
 import type { StoredSession } from '../../shared/types/session';
@@ -41,6 +41,16 @@ import type { RelayView } from './core-services/host-services';
 import { finishHold, type DroppingConnection, type FinishHold } from './worktrees/engine';
 import type { AuthorityMentionTarget } from './mention-authority';
 import { chatEntryToShell, folderTargetToShell, mentionToCore, scmEventToShell, scmPatchToShell, storedSessionToShell, type ProjectKeys } from './remote/remote-project-keys';
+import { DRAFTS_FEATURE } from './chat-drafts';
+import { NEW_CHAT_DEFAULTS_FEATURE } from './new-chat-reuse';
+
+// The daemon's core serves the relocation requests and the relocations mirror, and sends window.locateProjectFolder.
+export const RELOCATE_FEATURE = 'projects.relocate';
+// The daemon's core abandons a paused relocation (Stop moving).
+export const RELOCATION_ABANDON_FEATURE = 'projects.relocationAbandon';
+export const DESIGN_INFO_MISSING_FEATURE = 'design.infoMissing';
+// The daemon's core publishes the worktreeMerge mirror and serves squashMerged and forgeRepository.
+export const WORKTREES_MERGED_FEATURE = 'worktrees.merged';
 
 type Params<M extends keyof MainRequests> = MainRequests[M]['params'];
 type Result<M extends keyof MainRequests> = MainRequests[M]['result'];
@@ -94,21 +104,26 @@ export class CoreClient implements Disposable {
   // whether core serves chats.restoreSetup and chats.restoreAttachments, publishes chatAttachments and emits chat.cleared: a local
   // core always, a daemon's only when it lists chats.drafts
   readonly servesDrafts: boolean;
+  // whether core serves chats.takeNewChatDefaults: a local core always, a daemon's only when it lists chats.newChatDefaults
+  readonly takesNewChatDefaults: boolean;
   private readonly setupListeners = new Set<(viewId: string) => void>();
   private readonly attachmentsById = new Map<string, CoreMirrorTopics['chatAttachments']>();
   private readonly attachmentListeners = new Set<(viewId: string) => void>();
   private readonly liveSessionListeners = new Set<(viewId: string) => void>();
 
-  constructor(endpoint: MainEndpoint, adoptView: <T>(view: RelayView, attach: () => Promise<T>) => Promise<T>, keys: ProjectKeys, relocates: boolean = keys.authorityKey === 'local', abandons: boolean = keys.authorityKey === 'local', answersMissingPages: boolean = keys.authorityKey === 'local', mergesWorktrees: boolean = keys.authorityKey === 'local', takesCiAttachments: boolean = keys.authorityKey === 'local', servesDrafts: boolean = keys.authorityKey === 'local') {
+  // features: a daemon's welcome.features; 'local': this computer's core, which serves them all
+  constructor(endpoint: MainEndpoint, adoptView: <T>(view: RelayView, attach: () => Promise<T>) => Promise<T>, keys: ProjectKeys, features: 'local' | readonly string[] = keys.authorityKey === 'local' ? 'local' : []) {
     this.endpoint = endpoint;
     this.adoptView = adoptView;
     this.keys = keys;
-    this.relocates = relocates;
-    this.abandons = relocates && abandons;
-    this.answersMissingPages = answersMissingPages;
-    this.mergesWorktrees = mergesWorktrees;
-    this.takesCiAttachments = takesCiAttachments;
-    this.servesDrafts = servesDrafts;
+    const serves = (feature: string): boolean => features === 'local' || features.includes(feature);
+    this.relocates = serves(RELOCATE_FEATURE);
+    this.abandons = this.relocates && serves(RELOCATION_ABANDON_FEATURE);
+    this.answersMissingPages = serves(DESIGN_INFO_MISSING_FEATURE);
+    this.mergesWorktrees = serves(WORKTREES_MERGED_FEATURE);
+    this.takesCiAttachments = serves(CI_ATTACHMENT_FEATURE);
+    this.servesDrafts = serves(DRAFTS_FEATURE);
+    this.takesNewChatDefaults = serves(NEW_CHAT_DEFAULTS_FEATURE);
     this.subscriptions = [
       endpoint.onMirror('chats', ({ panelId, entry }) => {
         const previous = this.chatsById.get(panelId);
@@ -153,20 +168,20 @@ export class CoreClient implements Disposable {
         this.forgeAuthorAvatarKeys = new Set(authorKeys);
       }),
     ];
-    if (relocates) {
+    if (this.relocates) {
       this.subscriptions.push(endpoint.onMirror('relocations', ({ records }) => {
         this.relocationViews = records;
         for (const listener of [...this.relocationListeners]) listener();
       }));
     }
-    if (servesDrafts) {
+    if (this.servesDrafts) {
       this.subscriptions.push(endpoint.onMirror('chatAttachments', (patch) => {
         this.attachmentsById.set(patch.panelId, patch);
         const viewId = this.chatsById.get(patch.panelId)?.viewId;
         if (viewId !== undefined) for (const listener of [...this.attachmentListeners]) listener(viewId);
       }));
     }
-    if (mergesWorktrees) {
+    if (this.mergesWorktrees) {
       this.subscriptions.push(endpoint.onMirror('worktreeMerge', ({ facts }) => {
         this.mergeFacts = facts;
         for (const listener of [...this.mergeFactsListeners]) listener();
@@ -413,6 +428,16 @@ export class CoreClient implements Disposable {
   /** Only while servesDrafts; the refusals core already showed in the chat. */
   async restoreSetup(panelId: string, setup: ChatSetup): Promise<readonly SetupRefusal[]> {
     return (await this.request('chats.restoreSetup', { panelId, setup })).refused;
+  }
+
+  /**
+   * false: the chat has a conversation, a stored session or a choice of its own, and core changed nothing; unsent while not
+   * takesNewChatDefaults, since a daemon closes the connection on a request it does not know. signal cancels it on core, which may
+   * still renew the chat.
+   */
+  takeNewChatDefaults(panelId: string, signal: AbortSignal): Promise<boolean> {
+    if (!this.takesNewChatDefaults) return Promise.resolve(false);
+    return this.endpoint.request('chats.takeNewChatDefaults', { panelId }, signal);
   }
 
   reopenPages(viewId: string, urls: readonly string[], activePage: number | undefined, ids: readonly string[] | undefined): Promise<{ readonly deferred: readonly number[] }> {

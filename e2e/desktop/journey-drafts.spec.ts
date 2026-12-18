@@ -43,8 +43,8 @@ for (const run of PANE_JOURNEY_RUNS) {
       seedRestoredAttachments(home, chatId);
 
       const { app } = await launch(DRAFT_HOOKS);
-      await fitPaneRun(app, run);
       await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(chatId);
+      await fitPaneRun(app, run);
       const page = await chatById(app, chatId);
       await expect(chatInput(page)).toHaveValue(DRAFT_TEXT, CHECKED);
       const notice = page.getByTestId('restore-notice');

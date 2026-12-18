@@ -38,11 +38,11 @@ test('a default New Chat creates no worktree and keeps Files on the project fold
   const untrusted = await worktreeRepo(home, path.join(home.root, 'untrusted'));
 
   const { app } = await launch();
-  await openProjectChat(app, repo.project);
+  const opened = await openProjectChat(app, repo.project);
   const shell = await shellPage(app);
-  const known = [await activeChat(app)];
+  // New Chat shows the empty new chat Add Project opened, itself a default New Chat
   await clickSectionAction(shell, 'new-chat');
-  await nextChat(app, known);
+  await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(`new:${panelIdOf(opened)}`);
   expect(liveRecords(home)).toEqual([]);
   expect((await shownFolder(app))?.root.worktreeId).toBeUndefined();
   await expect(filesChip(shell)).toHaveCount(0);

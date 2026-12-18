@@ -22,7 +22,7 @@ function connect(): { client: CoreClient; core: ReturnType<typeof createCoreEndp
   const { main, core } = createLoopback();
   const mainEnd = createMainEndpoint(main, () => undefined);
   const coreEnd = createCoreEndpoint(core, () => undefined);
-  const client = new CoreClient(mainEnd, (_view, attach) => attach(), LOCAL_PROJECT_KEYS, true, true, true);
+  const client = new CoreClient(mainEnd, (_view, attach) => attach(), LOCAL_PROJECT_KEYS);
   closers.push(() => {
     client.dispose();
     mainEnd.close('closed');

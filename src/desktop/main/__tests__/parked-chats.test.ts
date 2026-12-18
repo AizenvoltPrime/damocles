@@ -163,12 +163,26 @@ describe('ParkedChats', () => {
     expect(resolved).toEqual(['b']);
   });
 
-  it('orders the unlisted chats by when each was last viewed, a parked chat\'s parking standing in', () => {
+  it('orders the unlisted chats by when each was last viewed, a parked chat\'s kept as its parkedAt', () => {
     const order = unlistedOrder(
       [{ id: 'new:loaded-old', viewedAt: 100 }, { id: 'new:loaded-new', viewedAt: 400 }],
       [{ chatId: 'new:parked-mid', panelId: 'parked-mid', authority: 'local', projectKey: P, parkedAt: 300 }, { chatId: 'new:parked-old', panelId: 'parked-old', authority: 'local', projectKey: P, parkedAt: 50 }],
     );
     expect(order).toEqual(['new:loaded-new', 'new:parked-mid', 'new:loaded-old', 'new:parked-old']);
+  });
+
+  // the selection leaves a chat before retention parks it, so parking at the clock would list it above the chat shown next
+  it('parks a chat at its last view, below the chat shown after it, and one never shown at the clock', async () => {
+    const { parked, states, now } = await parkedChats();
+    states.set({ panelId: 'left', state: { workspaceFolderKey: P } });
+    now.at = 3000;
+    parked.park({ panelId: 'left', authority: 'local', projectKey: P }, 1000);
+    parked.park({ panelId: 'r1', authority: 'ssh+h1', projectKey: R, panelToken: TOKEN }, 1500);
+    expect(unlistedOrder([{ id: 'new:shown', viewedAt: 2000 }], parked.listIn(P))).toEqual(['new:shown', 'new:left']);
+    expect(parked.get('new:r1')?.parkedAt).toBe(1500);
+    states.set({ panelId: 'unseen', state: { workspaceFolderKey: P } });
+    parked.park({ panelId: 'unseen', authority: 'local', projectKey: P }, undefined);
+    expect(parked.get('new:unseen')?.parkedAt).toBe(3000);
   });
 
   it('restores a saved mode with YOLO off, and nothing for a chat that saved no mode', () => {

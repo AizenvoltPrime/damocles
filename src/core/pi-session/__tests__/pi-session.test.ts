@@ -3834,6 +3834,25 @@ describe('PiSession runtime registration with two panels on one session id', () 
       expect(leftovers(session, sessionIds)).toEqual({ runtime: null, panels: 0, announced: [], currentSessionId: null });
     });
 
+    it('a start held on its provider sync queues no models reload once the session is disposed', async () => {
+      const held = gate();
+      const runtime = PiRuntime.get('/fake/agent');
+      vi.spyOn(runtime, 'syncCustomProviders').mockImplementationOnce(async () => {
+        await held.wait;
+        return { wired: [], notWired: [], timedOut: false };
+      });
+      const reload = vi.spyOn(runtime, 'reloadChangedModelsConfig');
+      const session = new PiSession(makeOptions([], { secrets: FAKE_SECRETS }));
+
+      const starting = session.initializeEarly();
+      await vi.waitFor(() => expect(runtime.syncCustomProviders).toHaveBeenCalled());
+      await session.dispose();
+      held.open();
+      await starting;
+
+      expect(reload).not.toHaveBeenCalled();
+    });
+
     it('a runtime created after dispose is released and never bound, registered or announced', async () => {
       const held = gate();
       const create = H.fakePi.createAgentSessionRuntime;
@@ -13218,7 +13237,7 @@ describe('a model pick that asked for OpenAI sign-in', () => {
     const session = new PiSession(makeOptions(messages, { onModelChange: (model) => reported.push(model) }));
     await session.initializeEarly();
     const live = H.getLastSession()! as unknown as { model?: { provider: string; id: string }; setModel: ReturnType<typeof vi.fn> };
-    live.model = OPUS;
+    live.model = H.getServices().modelRuntime.getModel('anthropic', OPUS.id) as never;
     await session.setModel('gpt-6.2-sol');
     reported.length = 0;
 

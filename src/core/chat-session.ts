@@ -282,6 +282,13 @@ export interface ChatSession extends ActivitySource {
   setPermissionMode(mode: PermissionMode): Promise<void>;
   /** Resolves once the switch was committed or refused and the committed model was published; a session disposed meanwhile resolves without publishing. */
   setModel(model?: string): Promise<void>;
+  /**
+   * An empty chat takes the model a chat started now would: `model`, undefined for the factory default, resolved on the model
+   * definitions read again as a start reads them, and published. `claim` is asked once, right before anything changes.
+   * False, with nothing changed, unless the chat is empty, holds no pick of its own and `claim` answers true; false too when
+   * a dispose or a conversation's replacement overtook it after that. Rejects when its session cannot start.
+   */
+  takeNewChatModel(model: string | undefined, claim: () => boolean): Promise<boolean>;
   /** The end of an OpenAI sign-in: applies a model pick that asked for it when `signedIn`, and drops that pick either way. */
   openaiSignInEnded(signedIn: boolean): Promise<void>;
 

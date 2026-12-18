@@ -49,6 +49,18 @@ describe('SelectionTurns', () => {
     expect(selected).toEqual(['B', 'C']);
   });
 
+  it('aborts the signal taken during a selection once a later selection begins, and only then', () => {
+    const turns = new SelectionTurns();
+    turns.begin();
+    const overtaken = turns.overtaking();
+    expect(turns.overtaking()).toBe(overtaken);
+    turns.join();
+    expect(overtaken.aborted).toBe(false);
+    turns.begin();
+    expect(overtaken.aborted).toBe(true);
+    expect(turns.overtaking().aborted).toBe(false);
+  });
+
   // a parked chat chosen while its host is offline opens once that host connects, after the close of the transcript shown meanwhile reselected its project
   it('keeps a selection the user started the user\'s latest through a selection that follows another action, until the user starts another', () => {
     const turns = new SelectionTurns();

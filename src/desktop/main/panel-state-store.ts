@@ -6,6 +6,7 @@ import { MAX_ARTIFACT_TABS, MAX_DESIGN_TABS, MAX_DESIGN_WIDTH, MAX_ID_LENGTH, MI
 import { DESIGN_NAME, isDesignId } from '../../shared/design-paths';
 import { isArtifactId } from '../../shared/types/artifacts';
 import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../shared/relative-path';
+import { restoredWorkspaceFolderKey } from '../../shared/restored-folder-key';
 import { isImageBlock, type UserContentBlock } from '../../shared/types/content';
 import { isUuid } from '../../shared/uuid';
 import { isWorktreeId } from '../../shared/worktree-id';
@@ -461,7 +462,10 @@ export class PanelStateStore {
   set(chat: { readonly panelId: string; readonly state: unknown }): void {
     if (this.sealed) return;
     const existing = this.chats.get(chat.panelId);
-    this.chats.set(chat.panelId, { ...existing, panelId: chat.panelId, state: chat.state, browser: existing?.browser ?? NO_PAGES });
+    // a parked chat lists under its saved folder, which a page that has not heard its folder yet posts none of
+    const folder = existing?.parked && restoredWorkspaceFolderKey(chat.state) === undefined ? restoredWorkspaceFolderKey(existing.state) : undefined;
+    const state = folder === undefined ? chat.state : { ...(isRecord(chat.state) ? chat.state : {}), workspaceFolderKey: folder };
+    this.chats.set(chat.panelId, { ...existing, panelId: chat.panelId, state, browser: existing?.browser ?? NO_PAGES });
     this.persist();
   }
 

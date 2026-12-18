@@ -14,8 +14,6 @@ import { authorityProjectKeys } from './remote-project-keys';
 import type { UserRelays } from './user-relays';
 import { LOOPBACK_ASKER_HOST_ID, type EndpointRelay } from './endpoint-relay';
 import { CLIENT_MODEL_TEMPLATE_VARS_FEATURE, CLIENT_MODELS_FEATURE } from '../../../shared/remote-user';
-import { CI_ATTACHMENT_FEATURE } from '../../../shared/types/chat-attachment';
-import { DRAFTS_FEATURE } from '../chat-drafts';
 import type { EndpointAsker } from '../../../shared/endpoint-relay';
 import type { HostReconnect } from '../../../shared/host-connection';
 import { randomBytes } from 'node:crypto';
@@ -71,14 +69,6 @@ export interface RemoteCoreDeps {
   readonly drainTimeoutMs: number;
   readonly log: (line: string) => void;
 }
-
-// The daemon's core serves the relocation requests and the relocations mirror, and sends window.locateProjectFolder.
-export const RELOCATE_FEATURE = 'projects.relocate';
-// The daemon's core abandons a paused relocation (Stop moving).
-export const RELOCATION_ABANDON_FEATURE = 'projects.relocationAbandon';
-export const DESIGN_INFO_MISSING_FEATURE = 'design.infoMissing';
-// The daemon's core publishes the worktreeMerge mirror and serves squashMerged and forgeRepository.
-export const WORKTREES_MERGED_FEATURE = 'worktrees.merged';
 
 class HaltedError extends Error {}
 
@@ -289,7 +279,7 @@ export class RemoteCore {
       connection.close(error.message);
     }, undefined, serviceDeps.render);
     const services: HostServices = createHostServices({ ...serviceDeps, endpoint });
-    const client = new CoreClient(endpoint, (view, attach) => services.adopt(view, attach), authorityProjectKeys(authority, (error) => connection.close(error.message)), connection.features.includes(RELOCATE_FEATURE), connection.features.includes(RELOCATION_ABANDON_FEATURE), connection.features.includes(DESIGN_INFO_MISSING_FEATURE), connection.features.includes(WORKTREES_MERGED_FEATURE), connection.features.includes(CI_ATTACHMENT_FEATURE), connection.features.includes(DRAFTS_FEATURE));
+    const client = new CoreClient(endpoint, (view, attach) => services.adopt(view, attach), authorityProjectKeys(authority, (error) => connection.close(error.message)), connection.features);
     const closed = connection.onClose((reason) => end(`the connection closed: ${reason}`));
     // a delta published before the attach opens waits in the transport, after the values the attach names
     const relayed = this.deps.relays.attach((topic, value) => endpoint.publish(topic, { value } as MirrorTopics[typeof topic]), this.deps.authority, this.deps.sharedLoopback, connection.features, asker);

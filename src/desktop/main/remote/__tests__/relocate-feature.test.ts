@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RelocationView } from '../../../../core/project-relocation/types';
 import { createCoreEndpoint, createLoopback, createMainEndpoint } from '../../../core-protocol';
-import { CoreClient } from '../../core-client';
+import { CoreClient, RELOCATE_FEATURE, RELOCATION_ABANDON_FEATURE } from '../../core-client';
 import { authorityProjectKeys, LOCAL_PROJECT_KEYS } from '../remote-project-keys';
 
 const view: RelocationView = {
@@ -18,7 +18,7 @@ function connect(relocates: boolean | undefined, abandons?: boolean) {
   const mainEnd = createMainEndpoint(main, () => undefined);
   const coreEnd = createCoreEndpoint(core, () => undefined);
   const keys = authorityProjectKeys('ssh+prod', () => undefined);
-  const client = relocates === undefined ? new CoreClient(mainEnd, (_view, attach) => attach(), keys) : new CoreClient(mainEnd, (_view, attach) => attach(), keys, relocates, abandons);
+  const client = relocates === undefined ? new CoreClient(mainEnd, (_view, attach) => attach(), keys) : new CoreClient(mainEnd, (_view, attach) => attach(), keys, [...(relocates ? [RELOCATE_FEATURE] : []), ...(abandons === true ? [RELOCATION_ABANDON_FEATURE] : [])]);
   const asked = vi.fn();
   coreEnd.serve('projects.relocationPreflight', (request) => { asked('projects.relocationPreflight', request); return { ok: false as const, refusal: { code: 'fromExists' } }; });
   coreEnd.serve('projects.relocate', (request) => { asked('projects.relocate', request); return { id: 'r1' }; });

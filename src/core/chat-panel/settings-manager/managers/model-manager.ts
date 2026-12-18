@@ -11,6 +11,8 @@ export class ModelManager {
   // a daemon's core reads the default per call, since each client's user layer holds its own
   private defaultModel: string = "";
   private readonly perPanelModel: Map<string, string> = new Map();
+  // the default each panel took, which stays no model of its own once the default changes
+  private readonly perPanelDefault: Map<string, string> = new Map();
   /** The model the panel's session shows, which differs from the held one only while it shows the factory default it has not committed. */
   private readonly perPanelShownModel: Map<string, string> = new Map();
   private readonly perPanelContextWindow: Map<string, number> = new Map();
@@ -51,12 +53,15 @@ export class ModelManager {
     this.onDefaultModelChanged = callback;
   }
 
-  initPanelModel(panelId: string): void {
-    this.perPanelModel.set(panelId, this.configuredDefault());
+  /** The panel follows `taken`, the default it starts on; "" for the factory default. */
+  initPanelModel(panelId: string, taken: string = this.configuredDefault()): void {
+    this.perPanelModel.set(panelId, taken);
+    this.perPanelDefault.set(panelId, taken);
   }
 
   cleanupPanelModel(panelId: string): void {
     this.perPanelModel.delete(panelId);
+    this.perPanelDefault.delete(panelId);
     this.perPanelShownModel.delete(panelId);
     this.perPanelContextWindow.delete(panelId);
   }
@@ -74,10 +79,15 @@ export class ModelManager {
     return this.configuredDefault() || DEFAULT_MODEL;
   }
 
-  /** The model the panel holds when it is not the configured default; undefined while it follows the default. */
+  /** The model a new chat starts on; undefined while `damocles.model` is unset, so its session may fall back to a signed-in one. */
+  newChatModel(): string | undefined {
+    return this.configuredDefault() || undefined;
+  }
+
+  /** The model the panel holds when it is neither the configured default nor the default it took; undefined while it follows one. */
   chosenModelForPanel(panelId: string): string | undefined {
     const model = this.perPanelModel.get(panelId);
-    return model && model !== this.configuredDefault() ? model : undefined;
+    return model && model !== this.configuredDefault() && model !== this.perPanelDefault.get(panelId) ? model : undefined;
   }
 
   /** The adopted model's window; the static table applies only until the session adopts a model. */
@@ -96,7 +106,10 @@ export class ModelManager {
   /** Only a committed model is held, even one equal to the default, so a later session starts on it; a factory default only shown stays unheld. */
   adoptPanelModel(panelId: string, model: string, committed: boolean): void {
     this.perPanelShownModel.set(panelId, model);
-    if (committed) this.perPanelModel.set(panelId, model);
+    if (!committed) return;
+    this.perPanelModel.set(panelId, model);
+    // a panel that left the default it took no longer follows it, so picking that model again is a choice of its own
+    if (model !== this.perPanelDefault.get(panelId)) this.perPanelDefault.delete(panelId);
   }
 
   async setDefaultModel(model: string): Promise<SettingWrite> {

@@ -5,6 +5,7 @@ import { existsSync } from 'fs';
 import { readFile } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { isDeepStrictEqual } from 'util';
 import { log } from '../logger';
 import { l } from '../l10n';
 import { LocalizedError, type LocalizedText } from '../../shared/localized-text';
@@ -1248,10 +1249,21 @@ export class PiRuntime {
     return undefined;
   }
 
-  /** This computer's core: what main relays to every host (`clientModels`), from the snapshot pi loaded. */
+  /**
+   * This computer's core: what main relays to every host (`clientModels`), from models.json as it stands, applied as a chat start
+   * applies it, so a host never hears an edit later than this computer's own next chat would. The user models step runs only
+   * when what the source reads changed, which every reload of pi's snapshot implies.
+   */
   async clientModelsSource(): Promise<ClientModelsSource> {
     if (this._platform.remote) throw new Error('A remote host\'s core relays no models of its own');
     await this.init();
+    const relayed = (applied: UserModelsStore['current']): unknown => applied && [applied.config, applied.sidecar, applied.stale];
+    await this._onModelsChain(async () => {
+      const before = relayed(this._userModels.current);
+      await this._applyModelsFile();
+      await this._reloadChangedModelsConfig();
+      if (!isDeepStrictEqual(relayed(this._userModels.current), before)) await this._userModelsApplied();
+    });
     return this._localSource();
   }
 

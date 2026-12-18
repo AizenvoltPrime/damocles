@@ -24,6 +24,7 @@ Line format: `[perf] <label> <ms>ms k=v ...`, with ms at one decimal. No line is
 | `memory.open` | memory database open, pragmas and migrations on the calling thread; the integrity check and any salvage, both on the worker, are not included | `failed` |
 | `memory.integrity` | one request of the memory integrity worker, logged by the worker; memory writes wait for a `check` at most 5 s (`MEMORY_WRITE_HOLD_MS`) | `op=check\|rebuildFts\|repair`, `result` (a verdict or a repair outcome) |
 | `start.syncProviders`, `start.createRuntime`, `start.total` | `PiSession.start()` | `timedOut`, `resumed` |
+| `newChat.syncProviders` | `PiSession.takeNewChatModel()`, New Chat's reuse of an empty chat | `timedOut` |
 | `boot.readySent` | webview, from navigation start | |
 | `boot.resources` | webview, ms is when the last boot chunk finished | `index.js`, `vendor.js`, `shiki-core.js` as duration/decoded size (0KB means the size was not exposed) |
 | `replay.ingest` | webview, `sessionCleared` to the replay's `done`; a failed load logs none | `items` (`errorReplay` not counted) |

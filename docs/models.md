@@ -28,7 +28,7 @@ Each open panel can have its own model independent of other panels. Settings sho
 - **This chat › Model**: The model for the current panel's session (applies immediately)
 - **Defaults for new chats › Default model**: The global default that new panels inherit when opened
 
-Changing the default does not affect any existing panel's session. Only new panels pick up the new default.
+Changing the default does not affect any existing panel's session. Only new panels pick up the new default, and so does an empty new chat with no model, effort or thinking of its own that the desktop app's New Chat reuses, which takes the current defaults and model definitions as a new chat would.
 
 ## OpenAI / GPT backend
 

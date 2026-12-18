@@ -303,8 +303,8 @@ export class SettingsManager {
     return this.configManager.sendSupportedCommands(session, host);
   }
 
-  initPanelModel(panelId: string): void {
-    this.modelManager.initPanelModel(panelId);
+  initPanelModel(panelId: string, taken?: string): void {
+    this.modelManager.initPanelModel(panelId, taken);
   }
 
   cleanupPanelModel(panelId: string): void {
@@ -321,6 +321,10 @@ export class SettingsManager {
 
   getDefaultModel(): string {
     return this.modelManager.getDefaultModel();
+  }
+
+  newChatModel(): string | undefined {
+    return this.modelManager.newChatModel();
   }
 
   setActiveModelForPanel(panelId: string, model: string): boolean {

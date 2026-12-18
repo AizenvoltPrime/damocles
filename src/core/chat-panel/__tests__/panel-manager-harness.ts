@@ -75,6 +75,8 @@ export interface FakeSession {
   worktree: ChatSession['worktree'];
   design: ChatSession['design'];
   publishDesignState: ReturnType<typeof vi.fn>;
+  /** Answers what the claim it is given answers; a test sets what it does. */
+  takeNewChatModel: ReturnType<typeof vi.fn>;
 }
 
 export interface FakeHost extends PanelHost {
@@ -218,6 +220,10 @@ export interface HarnessOptions {
   /** The settings manager's choice of a chat's effort for a model; it takes any by default. */
   readonly setPanelEffort?: (panelId: string, model: string, effort: EffortLevel) => void;
   readonly settings?: FakePlatformInit['settings'];
+  /** The model a new chat starts on; undefined (the factory default) by default. */
+  readonly newChatModel?: () => string | undefined;
+  readonly initPanelModel?: (panelId: string, taken?: string) => void;
+  readonly cleanupPanelThinking?: (panelId: string) => void;
 }
 
 export function createHarness(initial: ReturnType<typeof folderEntry>[], options: HarnessOptions = {}): Harness {
@@ -279,6 +285,7 @@ export function createHarness(initial: ReturnType<typeof folderEntry>[], options
         worktree: inertSessionWorktree(),
         design: inertSessionDesign(),
         publishDesignState: vi.fn(),
+        takeNewChatModel: vi.fn(async (_model: string | undefined, claim: () => boolean) => claim()),
       };
       sessions.push(session);
       return session as unknown as ChatSession;
@@ -293,9 +300,10 @@ export function createHarness(initial: ReturnType<typeof folderEntry>[], options
     sendCurrentSettings: options.sendCurrentSettings ?? (async () => undefined),
     getStoredSessions: async () => ({ sessions: [], hasMore: false, nextOffset: 0 }),
     invalidateSessionsCache: () => undefined,
-    initPanelModel: () => undefined,
+    initPanelModel: options.initPanelModel ?? (() => undefined),
+    newChatModel: options.newChatModel ?? (() => undefined),
     cleanupPanelModel: () => undefined,
-    cleanupPanelThinking: () => undefined,
+    cleanupPanelThinking: options.cleanupPanelThinking ?? (() => undefined),
     sendThinkingForPanel: options.sendThinkingForPanel ?? (() => undefined),
     getInitialMessages: (folder) => { initialMessageFolders.push(folder.key); return []; },
     onActivePanelChanged: () => { activePanelChanges.count++; },

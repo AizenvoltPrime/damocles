@@ -138,7 +138,9 @@ export interface PanelManagerConfig {
   sendCurrentSettings: (host: PanelHost, permissionHandler: PermissionHandler, folder: FolderTarget) => Promise<void>;
   getStoredSessions: () => Promise<{ sessions: StoredSession[]; hasMore: boolean; nextOffset: number }>;
   invalidateSessionsCache: () => void;
-  initPanelModel: (panelId: string) => void;
+  initPanelModel: (panelId: string, taken?: string) => void;
+  /** The model a new chat starts on; undefined while no default is set, so its session may fall back to a signed-in one. */
+  newChatModel: () => string | undefined;
   cleanupPanelModel: (panelId: string) => void;
   cleanupPanelThinking: (panelId: string) => void;
   sendThinkingForPanel: (host: PanelHost, panelId: string, folder: FolderTarget) => void;
@@ -195,6 +197,7 @@ export class PanelManager {
   private readonly sendCurrentSettings: PanelManagerConfig["sendCurrentSettings"];
   private readonly getStoredSessions: PanelManagerConfig["getStoredSessions"];
   private readonly initPanelModel: PanelManagerConfig["initPanelModel"];
+  private readonly newChatModel: PanelManagerConfig["newChatModel"];
   private readonly cleanupPanelModel: PanelManagerConfig["cleanupPanelModel"];
   private readonly cleanupPanelThinking: PanelManagerConfig["cleanupPanelThinking"];
   private readonly sendThinkingForPanel: PanelManagerConfig["sendThinkingForPanel"];
@@ -250,6 +253,7 @@ export class PanelManager {
     this.sendCurrentSettings = config.sendCurrentSettings;
     this.getStoredSessions = config.getStoredSessions;
     this.initPanelModel = config.initPanelModel;
+    this.newChatModel = config.newChatModel;
     this.cleanupPanelModel = config.cleanupPanelModel;
     this.cleanupPanelThinking = config.cleanupPanelThinking;
     this.sendThinkingForPanel = config.sendThinkingForPanel;
@@ -1115,6 +1119,24 @@ export class PanelManager {
     }
     if (setup.thinkingDisabled !== undefined) await this.handleWebviewMessage({ type: "setPanelThinkingDisabled", disabled: setup.thinkingDisabled }, panelId);
     return refused;
+  }
+
+  /** Gives an empty chat with no setup of its own the model, effort and thinking a new chat starts on; false with nothing changed otherwise. */
+  async takeNewChatDefaults(panelId: string): Promise<boolean> {
+    const instance = this.panels.get(panelId);
+    if (!instance) throw new Error("The chat is not loaded");
+    const session = instance.session;
+    const unchosen = (): boolean => this.panels.get(panelId)?.session === session && session.storedSessionId === null && this.setupOf(panelId) === undefined;
+    if (session.hasConversation() || !unchosen()) return false;
+    const model = this.newChatModel();
+    // claimed before the session publishes, so its publish carries the setup the chat ends with
+    const taken = await session.takeNewChatModel(model, () => {
+      if (!unchosen()) return false;
+      this.cleanupPanelThinking(panelId);
+      this.initPanelModel(panelId, model ?? "");
+      return true;
+    });
+    return taken && this.panels.get(panelId)?.session === session;
   }
 
   worktreeAction(panelId: string, action: WorktreeAction): Promise<void> {

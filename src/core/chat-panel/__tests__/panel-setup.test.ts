@@ -13,10 +13,12 @@ vi.mock('../ide-context-manager', () => ({
 import { LocalizedError, l } from '../../../shared/localized-text';
 import type { PanelSettingsSetup } from '../chat-setup';
 import { createHarness, folderEntry, makeFakeHost, type Harness } from './panel-manager-harness';
+import { folderKey } from '../../workspace-folders/folder-key';
 
 /** A parked or relaunched new chat's setup (ChatSetup): published while it has no stored session, re-applied through the page's handlers. */
 
 const A = path.join(path.resolve(os.tmpdir(), 'pms-root'), 'alpha');
+const B = path.join(path.resolve(os.tmpdir(), 'pms-root'), 'beta');
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 let h: Harness;
@@ -161,6 +163,127 @@ describe('PanelManager chat setup', () => {
     await h.manager.restorePanel(host, undefined, { permissionMode: 'plan', dangerouslySkipPermissions: false });
     const restored = [...h.manager.getPanels().values()].find((instance) => instance.host === host)!;
     expect(restored.permissionHandler.getPermissions()).toEqual({ permissionMode: 'plan', dangerouslySkipPermissions: false });
+  });
+
+  it('gives an empty new chat that chose nothing of its own the model a new chat starts on, holding the default it took from its claim on', async () => {
+    const steps: string[] = [];
+    let model: string | undefined = 'gpt-6-luna';
+    h = createHarness([folderEntry(A)], {
+      newChatModel: () => model,
+      initPanelModel: (id, taken) => void steps.push(`init ${id} ${taken}`),
+      cleanupPanelThinking: (id) => void steps.push(`cleanup ${id}`),
+    });
+    const panelId = await h.manager.initializeHost(makeFakeHost());
+    const session = h.sessions[0]!;
+    session.takeNewChatModel.mockImplementation(async (taken: string | undefined, claim: () => boolean) => {
+      steps.push(`take ${taken}`);
+      const claimed = claim();
+      steps.push('publish');
+      return claimed;
+    });
+    steps.length = 0;
+
+    expect(await h.manager.takeNewChatDefaults(panelId)).toBe(true);
+    expect(steps).toEqual(['take gpt-6-luna', `cleanup ${panelId}`, `init ${panelId} gpt-6-luna`, 'publish']);
+
+    model = undefined;
+    steps.length = 0;
+    expect(await h.manager.takeNewChatDefaults(panelId)).toBe(true);
+    expect(steps).toEqual(['take undefined', `cleanup ${panelId}`, `init ${panelId} `, 'publish']);
+  });
+
+  it('leaves a chat as it is when it has a conversation, a stored session, or a model, effort, thinking or worktree choice of its own', async () => {
+    let settings: PanelSettingsSetup = {};
+    const changes: string[] = [];
+    h = createHarness([folderEntry(A)], {
+      newChatModel: () => 'gpt-6-luna',
+      panelSettings: () => settings,
+      initPanelModel: (id) => void changes.push(`init ${id}`),
+      cleanupPanelThinking: (id) => void changes.push(`cleanup ${id}`),
+    });
+    const panelId = await h.manager.initializeHost(makeFakeHost());
+    const session = h.sessions[0]!;
+    changes.length = 0;
+    const optIn = vi.spyOn(h.manager.worktrees, 'optInOf').mockReturnValue(undefined);
+
+    session.conversation = true;
+    expect(await h.manager.takeNewChatDefaults(panelId)).toBe(false);
+    session.conversation = false;
+    session.storedId = 'stored-1';
+    expect(await h.manager.takeNewChatDefaults(panelId)).toBe(false);
+    session.storedId = null;
+    for (const own of [{ model: 'claude-opus-5-5' }, { effort: 'low' }, { thinkingDisabled: true }] satisfies PanelSettingsSetup[]) {
+      settings = own;
+      expect(await h.manager.takeNewChatDefaults(panelId), JSON.stringify(own)).toBe(false);
+    }
+    settings = {};
+    optIn.mockReturnValue({ startRef: 'refs/heads/main', bringChanges: false });
+    expect(await h.manager.takeNewChatDefaults(panelId)).toBe(false);
+
+    expect(session.takeNewChatModel).not.toHaveBeenCalled();
+    expect(changes).toEqual([]);
+  });
+
+  it('changes nothing when the chat chose something of its own, or its session found a conversation, before the session claimed it', async () => {
+    let settings: PanelSettingsSetup = {};
+    const changes: string[] = [];
+    h = createHarness([folderEntry(A)], {
+      newChatModel: () => 'gpt-6-luna',
+      panelSettings: () => settings,
+      initPanelModel: (id) => void changes.push(`init ${id}`),
+      cleanupPanelThinking: (id) => void changes.push(`cleanup ${id}`),
+    });
+    const panelId = await h.manager.initializeHost(makeFakeHost());
+    const session = h.sessions[0]!;
+    changes.length = 0;
+    const optIn = vi.spyOn(h.manager.worktrees, 'optInOf').mockReturnValue(undefined);
+
+    const own: Array<() => void> = [
+      () => { settings = { model: 'claude-opus-5-5' }; },
+      () => { settings = { effort: 'low' }; },
+      () => { optIn.mockReturnValue({ startRef: 'refs/heads/main', bringChanges: false }); },
+      () => { session.storedId = 'stored-1'; },
+    ];
+    for (const choose of own) {
+      session.takeNewChatModel.mockImplementationOnce(async (_taken: string | undefined, claim: () => boolean) => {
+        choose();
+        return claim();
+      });
+      expect(await h.manager.takeNewChatDefaults(panelId)).toBe(false);
+      settings = {};
+      optIn.mockReturnValue(undefined);
+      session.storedId = null;
+    }
+    session.takeNewChatModel.mockResolvedValueOnce(false);
+    expect(await h.manager.takeNewChatDefaults(panelId)).toBe(false);
+
+    expect(changes).toEqual([]);
+  });
+
+  it('answers false for a chat whose session was replaced or closed while it took the model, and claims nothing for a closed one', async () => {
+    const changes: string[] = [];
+    h = createHarness([folderEntry(A), folderEntry(B)], { newChatModel: () => 'gpt-6-luna', initPanelModel: (id) => void changes.push(`init ${id}`) });
+    const host = makeFakeHost();
+    const panelId = await h.manager.initializeHost(host, { initialFolderKey: folderKey(A) });
+    changes.length = 0;
+
+    h.sessions[0]!.takeNewChatModel.mockImplementationOnce(async (_taken: string | undefined, claim: () => boolean) => {
+      const claimed = claim();
+      await h.manager.switchPanelFolder(panelId, folderKey(B), 'user');
+      return claimed;
+    });
+    expect(await h.manager.takeNewChatDefaults(panelId)).toBe(false);
+    expect(h.sessions).toHaveLength(2);
+
+    const replaced = h.sessions[1]!;
+    changes.length = 0;
+    replaced.takeNewChatModel.mockImplementationOnce(async (_taken: string | undefined, claim: () => boolean) => {
+      host.closeFromUser();
+      return claim();
+    });
+    expect(await h.manager.takeNewChatDefaults(panelId)).toBe(false);
+    expect(changes).toEqual([]);
+    await expect(h.manager.takeNewChatDefaults(panelId)).rejects.toThrow('The chat is not loaded');
   });
 
   it('tells its listeners when a message the setup names was handled, and not for a model pick, which the session tells once committed', async () => {

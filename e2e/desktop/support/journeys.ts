@@ -68,6 +68,8 @@ export async function fitPaneRun(app: ElectronApplication, run: PaneJourneyRun):
   }
   const shell = await shellPage(app);
   await shell.waitForFunction(() => window.damoclesShell !== undefined);
+  // a chat shown after the toggles shows its own saved layout instead (docs/invariants.md "Each chat keeps its own pane layout")
+  await expect.poll(async () => (await shellState(app)).selected.chatId).toBeDefined();
   const layout = async () => (await shellState(app)).layout;
   if ((await layout()).sidebarVisible) await clickMenu(app, 'damocles.toggleSidebar');
   if ((await layout()).grid.visible.editor) await clickMenu(app, 'damocles.toggleEditor');

@@ -83,6 +83,11 @@ async function pushUpstream(h: GitHome, bare: string, branch: string, messages: 
 /** The project open with the Graph the open tab in a dock grown until Chats above it is at its minimum. */
 async function openGraph(app: ElectronApplication, dir: string): Promise<Page> {
   await openProjectChat(app, dir);
+  return showGraph(app);
+}
+
+/** Opens the Graph tab of the selected project in a grown dock, once its tree shows. */
+async function showGraph(app: ElectronApplication): Promise<Page> {
   const shell = await shellPage(app);
   await growDock(shell);
   await openTool(shell, 'graph');
@@ -138,7 +143,7 @@ test('the Graph is the tab after Changes on first run, draws two merged branches
   expect(await dockLayout(app)).toMatchObject({ order: [...TOOL_IDS], open: 'files', splits: [], folded: false });
   await expect(toolPane(shell, 'graph')).toBeHidden();
 
-  await openGraph(app, home.project);
+  await showGraph(app);
   await expect(chipText(shell)).toHaveText('Auto');
   const head = row(shell, 'Add request id to logger');
   await expect(head).toHaveAttribute('data-kind', 'head');

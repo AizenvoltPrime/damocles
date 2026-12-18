@@ -104,7 +104,8 @@
   "attachments.ci",
   "chats.reopenPages",
   "userModels.templateVars",
-  "chats.drafts"
+  "chats.drafts",
+  "chats.newChatDefaults"
  ],
  "frozenFeatures": [
   "control.handOver"
@@ -28890,6 +28891,28 @@
        "result": {
         "optional": false,
         "type": "void"
+       }
+      }
+     }
+    },
+    "chats.takeNewChatDefaults": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "boolean"
        }
       }
      }

@@ -86,7 +86,7 @@ import { trayIcon, windowIcon } from './app-icon';
 import { startDesktopCore, type CoreConnectionDeps, type DesktopCore } from './bootstrap';
 import { CORE_READY_TIMEOUT_MS } from './core-process';
 import { restartDecision, RESTART_LIMIT } from '../local-services/restart-policy';
-import type { CoreClient } from './core-client';
+import { RELOCATE_FEATURE, type CoreClient } from './core-client';
 import { BrowserTabs, chatTabGone } from './browser-tabs';
 import { createDesignSession, serveDesignRequest, type DesignViewTarget } from './design/design-session';
 import { DesignPreviews, markupPngForModel, type DesignSupport } from './design/design-previews';
@@ -350,7 +350,7 @@ import { closeWorktreeRoot, type CloseOutcome } from './worktrees/close-worktree
 import { HeldPrompts } from './held-prompts';
 import { DraftStore } from './draft-store';
 import { E2E_SENT_DIR, SentBytes } from './remote/e2e-sent-bytes';
-import { reuseNewChat } from './new-chat-reuse';
+import { renewNewChat, reuseNewChat, type RenewalInFlight } from './new-chat-reuse';
 import { ChatDrafts, DRAFTS_FEATURE } from './chat-drafts';
 import { DraftAttachments } from './draft-attachments';
 import { SavedSetups } from './saved-setups';
@@ -464,7 +464,7 @@ import { focusClosesCommitFlyout, registerCommitFlyoutChannels } from './commit-
 import { FILES_CONFIRM_DRAG_AND_DROP_SETTING, FILES_CONFIRM_PASTE_NATIVE_SETTING, REMOTE_CONTAINER_ENGINE_SETTING, REMOTE_SSH_PATH_SETTING } from '../local-services/desktop-configuration';
 import { openAsProject, openFolderAsProject, type OpenAsProjectDeps } from './open-as-project';
 import { waitForRemoteFolderConnection } from './e2e-open-folder';
-import { RELOCATE_FEATURE, RemoteCore, type RemoteHostedCore } from './remote/remote-core';
+import { RemoteCore, type RemoteHostedCore } from './remote/remote-core';
 import { remoteRelocation } from './remote/relocate-remote-project';
 import { clientGitCredential, createGitCredentialClient, type GitCredentialClient } from './remote/git-credential-client';
 import { keepsNewChat, keptChatFate, keptChatPanelId, newChatRecord, oncePerConversation, openThenRestore, reopenedAtAttach, reopenKeptChat, startKeptNewChat } from './remote/kept-remote-chats';
@@ -718,6 +718,8 @@ interface ChatCoreHost {
   read<T>(label: string, work: (core: ChatCore) => T | Promise<T>): Promise<T>;
   current(): ChatCore | undefined;
   halted(): boolean;
+  // CoreHost.ending
+  ending(core: ChatCore): AbortSignal;
 }
 
 // Core panel ids are per core (host-1, host-2, ...), so main's maps name a remote chat by its authority too.
@@ -1288,6 +1290,7 @@ class DesktopApp {
     read: (label, work) => this.core.read(label, work),
     current: () => this.core.current(),
     halted: () => this.core.halted(),
+    ending: (core) => this.core.ending(core),
   };
   private readonly core = new CoreHost<DesktopCore>({
     start: () => this.startCoreServices(),
@@ -1451,6 +1454,8 @@ class DesktopApp {
   // project; their panels.json entries stay, and they open once the folder is back
   private readonly skippedChats = new Map<string, { readonly saved: PersistedChat; readonly projectKey: string }>();
   private readonly selectionTurns = new SelectionTurns();
+  // New Chat's renewals in flight, which a New Chat that chooses the same chat joins
+  private readonly newChatRenewals = new Map<DesktopPanel, RenewalInFlight>();
   // by destination key, the project a finished move left, local or remote, until its host part changed the list: panels.json
   // or remote-state.json may name the destination already, and its chats belong to the listed project meanwhile
   private readonly movedProjects = new Map<string, string>();
@@ -1510,7 +1515,7 @@ class DesktopApp {
   // The project a chat was opened in, until core reports the chat's folder.
   private readonly openedInProject = new WeakMap<DesktopPanel, string>();
   private readonly lastViewed = new WeakMap<DesktopPanel, number>();
-  // epoch ms of each chat's last show, which the Chats list orders unlisted chats by beside the parked ones' parking
+  // epoch ms of each chat's last show, which the Chats list orders unlisted chats by and a parked chat keeps (parkedAt)
   private readonly viewedAt = new WeakMap<DesktopPanel, number>();
   // new chats the pool unloaded idle, listed until closed
   private readonly parkedChats: ParkedChats;
@@ -3835,7 +3840,7 @@ class DesktopApp {
     if (opening.length === 0) {
       const target = this.restoreAtLaunch ? savedProject : undefined;
       if (selectedElsewhere) return Promise.resolve();
-      if (target === undefined || !this.chatsHeld(target)) return this.openNewChat(core, target, { focus: 'whenReady' });
+      if (target === undefined || !this.chatsHeld(target)) return this.openNewChat(core, target, { focus: 'whenReady' }, UNTRACKED);
       this.showAbsentProject(target);
       return Promise.resolve();
     }
@@ -4076,7 +4081,11 @@ class DesktopApp {
   // worktree: the New menu's opt-in (D30), checked against fresh options; plain New Chat and Ctrl+N never pass one
   private newChat(projectKey: string | undefined, worktree?: NewChatWorktree): Promise<void> {
     const authority = authorityKeyOfProject(projectKey ?? this.selectedProjectKey ?? '');
-    return this.chatHost(authority).run('New Chat', (core) => this.newChatIn(core, projectKey, { focus: true }, worktree));
+    const host = this.chatHost(authority);
+    if (worktree) return host.run('New Chat', (core) => this.newChatIn(core, projectKey, { focus: true }, worktree));
+    // begun before the wait for the core, so a selection made meanwhile overtakes it
+    const turn = this.selectionTurns.begin();
+    return host.run('New Chat', (core) => this.openNewChat(core, projectKey, { focus: true }, turn.current)).finally(turn.settle);
   }
 
   private async newChatIn(core: ChatCore, projectKey: string | undefined, options: { readonly focus: ShowFocus } = { focus: true }, worktree?: NewChatWorktree): Promise<void> {
@@ -4117,17 +4126,21 @@ class DesktopApp {
     return key;
   }
 
-  // A new chat, shown; not async, so a fresh chat's view exists once this returns (openInitialChats), while a reused parked chat's
-  // comes once its unpark made it; the promise settles once core set the chat up.
-  private openNewChat(core: ChatCore, projectKey: string | undefined, options: { readonly focus: ShowFocus }): Promise<void> {
+  // A new chat, shown; a fresh one's view exists once this returns (openInitialChats), a reused parked one's once its unpark made
+  // it, and a reused loaded one shows, or after a refused renewal a fresh one opens, once core renewed it. The promise settles once
+  // core set the chat up. current: the selection turn this New Chat is part of; without, it begins its own.
+  private openNewChat(core: ChatCore, projectKey: string | undefined, options: { readonly focus: ShowFocus }, current?: () => boolean): Promise<void> {
+    if (current?.() === false) return Promise.resolve();
     const key = this.newChatProject(core, projectKey);
     if (this.projectAbsent(key)) {
       this.showAbsentProject(key);
       return Promise.resolve();
     }
+    const turn = current === undefined ? this.selectionTurns.begin() : undefined;
+    const isCurrent = current ?? turn?.current ?? UNTRACKED;
     const client = core.client;
     const reused = reuseNewChat<DesktopPanel>({
-      loaded: (this.views?.chats() ?? []).filter((chat) => chat.authority === core.authority && !chat.offline && this.projectOf(chat) === key && !this.openingInWorktree.has(chat)),
+      loaded: () => (this.views?.chats() ?? []).filter((chat) => chat.authority === core.authority && !chat.offline && this.projectOf(chat) === key && !this.openingInWorktree.has(chat)),
       parked: this.parkedChats.listIn(key).filter((chat) => chat.authority === core.authority && !this.loadedChat(chat.chatId)),
       chatIdOf: (chat) => this.chatIdOf(chat),
       entryOf: (chat) => client.chatOfView(chat.panelId),
@@ -4141,9 +4154,30 @@ class DesktopApp {
       starred: (chatId) => this.stars.starOf(chatId) !== undefined,
       draft: (chatId) => this.drafts.has(core.authority, chatId),
       show: (chat) => this.showChat(chat, options),
-      unpark: async (chatId) => (await this.unparkChat(core, chatId, () => true, options.focus)).ok,
+      unpark: async (chatId) => (await this.unparkChat(core, chatId, isCurrent, options.focus)).ok,
+      renews: client.takesNewChatDefaults,
+      renew: (chat, signal) => renewNewChat({
+        corePanelId: client.chatOfView(chat.panelId)?.panelId,
+        isDisposed: () => chat.isDisposed,
+        ...(core.authority !== 'local' ? { relay: () => this.relayForRenewal() } : {}),
+        take: (corePanelId, abort) => client.takeNewChatDefaults(corePanelId, abort),
+        ended: () => !core.isReady(),
+        log: (line) => log(`[chats] chat ${chat.panelId} for New Chat: ${line}`),
+      }, signal),
+      renewing: this.newChatRenewals,
+      current: isCurrent,
+      overtaken: this.selectionTurns.overtaking(),
+      ending: this.chatHost(core.authority).ending(core),
     });
-    return reused ? reused.then((shown) => (shown ? undefined : this.openFreshChat(core, key, options))) : this.openFreshChat(core, key, options);
+    const opened = reused ? reused.then((done) => (done ? undefined : this.openFreshChat(core, key, options))) : this.openFreshChat(core, key, options);
+    return turn ? opened.finally(turn.settle) : opened;
+  }
+
+  // What a remote core reads of this computer only as relayed, as it stands; what this computer's core answers waits for no core
+  // that does not run, whose last values the host keeps.
+  private relayForRenewal(): Promise<unknown> {
+    const relays = this.requireUserRelays();
+    return Promise.all([relays.userChanged(), ...(this.core.current() ? [relays.modelsChanged(), relays.authChanged()] : [])]);
   }
 
   private openFreshChat(core: ChatCore, key: string, options: { readonly focus: ShowFocus }): Promise<void> {
@@ -4645,15 +4679,16 @@ class DesktopApp {
       // A local chat holding the conversation shows; another Damocles process's leaves the selection where it is, and core offers a takeover.
       const leased = await core.client.leaseRefused(chatId, true);
       if (!current()) return { ok: true };
+      // a saved chat reopened while this looked it up, as when its folder came back: its restore's claim is the lease refused
+      const reopened = this.loadedChat(chatId);
+      if (reopened) {
+        this.showChat(reopened, { focus });
+        return { ok: true };
+      }
       if (leased) return { ok: false, reason: 'leased' };
       const views = this.requireViews();
       const workspaceFolderKey = core.client.keys.toCore(stored.projectKey);
-      // a saved chat reopened while this looked it up, as when its folder came back
-      const { host, made } = this.conversationView(chatId, () => views.create({ options: CHAT_PANEL, restore: { panelId: randomUUID(), state: { sessionId: chatId, workspaceFolderKey } }, ...(core.authority !== 'local' ? { authority: core.authority } : {}) }));
-      if (!made) {
-        this.showChat(host, { focus });
-        return { ok: true };
-      }
+      const host = views.create({ options: CHAT_PANEL, restore: { panelId: randomUUID(), state: { sessionId: chatId, workspaceFolderKey } }, ...(core.authority !== 'local' ? { authority: core.authority } : {}) });
       this.trackChat(host, stored.projectKey);
       this.showChat(host, { focus });
       // a conversation another device has open on the host: this view joins its panel, which stays the one writer
@@ -4917,7 +4952,7 @@ class DesktopApp {
       current,
       open: (chatId) => this.openChatOfProject(core, key, chatId, current),
       topOfList: async () => (await this.listChatsIn(core, key)).chats[0]?.id,
-      newChat: () => this.newChatIn(core, key),
+      newChat: () => this.openNewChat(core, key, { focus: true }, current),
     });
   }
 
@@ -5433,6 +5468,9 @@ class DesktopApp {
     this.drafts.rename(panel, replacedSessionId, chatId);
     // the chat's first write in its new conversation may land before this move does
     this.chatWork.run(replacedSessionId, () => this.stars.moveCleared(replacedSessionId, () => this.chatIdOf(panel))).catch(this.report('Moving a cleared chat\'s star'));
+    // after the moves above, and before the star's move reads the chat's id, which a saved state naming the replaced
+    // conversation would keep on it
+    panel.dropClearedSession(replacedSessionId);
   }
 
   // The chat's session, status or conversation may have changed.
@@ -5520,12 +5558,12 @@ class DesktopApp {
     if (chat.authority === 'local') {
       const event = this.worktreeEventOf(chat);
       const worktreeId = event?.state.place === 'worktree' ? event.worktreeId : undefined;
-      if (!this.parkedChats.park({ panelId: chat.panelId, authority: 'local', projectKey, ...(worktreeId !== undefined ? { worktreeId } : {}), ...saved })) return false;
+      if (!this.parkedChats.park({ panelId: chat.panelId, authority: 'local', projectKey, ...(worktreeId !== undefined ? { worktreeId } : {}), ...saved }, this.viewedAt.get(chat))) return false;
     } else {
       const panelToken = chat.panelToken;
       if (panelToken === undefined) return false;
       const worktreeId = this.newChatWorktreeOf(chat);
-      this.parkedChats.park({ panelId: chat.panelId, authority: chat.authority, projectKey, panelToken, ...(worktreeId !== undefined ? { worktreeId } : {}), ...saved });
+      this.parkedChats.park({ panelId: chat.panelId, authority: chat.authority, projectKey, panelToken, ...(worktreeId !== undefined ? { worktreeId } : {}), ...saved }, this.viewedAt.get(chat));
     }
     this.chatsChanged(projectKey);
     return true;

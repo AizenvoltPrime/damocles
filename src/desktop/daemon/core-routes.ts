@@ -381,6 +381,7 @@ export const MAIN_REQUEST_ROUTES: Readonly<Record<keyof MainRequests, MainReques
   'chats.setWorktreeOptIn': 'core',
   'chats.restoreDraft': 'core',
   'chats.restoreSetup': 'core',
+  'chats.takeNewChatDefaults': 'core',
   'chats.restoreAttachments': 'core',
   // a remote chat's run goes on on its host, which still delivers its queue
   'chats.keepUndelivered': 'refused',

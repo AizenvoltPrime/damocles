@@ -544,6 +544,9 @@ export interface MainRequests {
   'chats.restoreDraft': Call<{ readonly panelId: string; readonly content: readonly unknown[] }, void>;
   // a parked or relaunched new chat's setup, through the page's own checks; only to a core that lists chats.drafts
   'chats.restoreSetup': Call<{ readonly panelId: string; readonly setup: ChatSetup }, { readonly refused: readonly SetupRefusal[] }>;
+  // New Chat's reuse of an empty new chat, before main shows it: the defaults and model definitions a new chat starts on;
+  // false: core changed nothing, for a chat with a conversation or a setup of its own; only to a core that lists chats.newChatDefaults
+  'chats.takeNewChatDefaults': Call<{ readonly panelId: string }, boolean>;
   // a restored draft's attachments, re-added under core's cap and redaction; refused: the ones a restore refused before, checked
   // again after the pending ones; replace: a resume's, in place of what the panel held for the conversation before; only to
   // a core that lists chats.drafts
@@ -2693,6 +2696,7 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'chats.setWorktreeOptIn': method(obj({ panelId: id, startRef: label, bringChanges: bool }), done),
   'chats.restoreDraft': method(obj({ panelId: id, content: rows }), done),
   'chats.restoreSetup': method(obj({ panelId: id, setup: chatSetup }), obj({ refused: arr(setupRefusal, MAX_ITEMS) })),
+  'chats.takeNewChatDefaults': method(panelRef, bool),
   'chats.restoreAttachments': method(obj({ panelId: id, pending: arr(chatAttachmentInput, MAX_ITEMS), refused: opt(arr(chatAttachmentInput, MAX_ITEMS)), replace: opt(yes) }), done),
   'chats.keepUndelivered': method(panelRef, rows),
   'chats.restorePages': method(obj({ viewId: id, urls: arr(message, MAX_ITEMS), activePage: opt(int(0, MAX_ITEMS)), ids: opt(arr(id, MAX_ITEMS)) }), done),

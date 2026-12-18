@@ -8,6 +8,7 @@ import { startOpenAIStub } from './support/openai-stub';
 import { confirmDialog, overlayViewState, readyOverlay } from './support/overlay';
 import { SHELL_URL, shellState, viewFocused } from './support/shell';
 import { chatList, clickRowAction, readyShell } from './support/shell-ui';
+import { showWholeStrip } from './support/starred-strip';
 import { addProject, chatInput, settledBox } from './support/ui';
 
 // Starred tabs grouped from the tab menu, named and colored live in the group editor, with the chip that
@@ -175,6 +176,7 @@ test('starred groups by drag: hold to group, into and out of a group, a whole gr
     for (const id of [a, b, c, d]) await clickRowAction(shell, id, 'star');
     const order = async (): Promise<string[]> => (await shellState(app)).starred.map((star) => star.id);
     await expect.poll(order).toEqual([a, b, c, d]);
+    await showWholeStrip(app, shell);
     const announcement = shell.getByTestId('starred-tab-announcement');
 
     // Fix token refresh held over most of Release notes arms a group of the two, said in the live region; the drop makes
@@ -190,6 +192,7 @@ test('starred groups by drag: hold to group, into and out of a group, a whole gr
     });
     await expect.poll(() => groupsOf(app)).toMatchObject({ members: [expect.any(String), expect.any(String), null, null] });
     const groupId = (await shellState(app)).starredGroups[0]!.id;
+    const chip = shell.locator(`[data-testid="starred-group-chip"][data-group-id="${groupId}"]`);
     expect(await order()).toEqual([a, b, c, d]);
     expect((await groupsOf(app)).members).toEqual([groupId, groupId, null, null]);
     const overlay = await readyOverlay(app);
@@ -203,6 +206,8 @@ test('starred groups by drag: hold to group, into and out of a group, a whole gr
     await expect(overlay.getByLabel('Group name', { exact: true })).toBeFocused();
     expect((await overlayViewState(app)).focused).toBe(true);
     await overlay.getByLabel('Group name', { exact: true }).press('Escape');
+    // the closed editor hands focus back to its chip
+    await expect.poll(() => chip.evaluate((element) => element === document.activeElement)).toBe(true);
 
     // Into a group: OAuth scopes dropped on Fix token refresh's start lands between the group's tabs
     await dragAlongStrip(shell, tabIn(shell, c), tabIn(shell, b), 'start');
@@ -217,7 +222,6 @@ test('starred groups by drag: hold to group, into and out of a group, a whole gr
     await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(a);
 
     // A chip drags its whole group and opens nothing, a selection main has not run yet included
-    const chip = shell.locator(`[data-testid="starred-group-chip"][data-group-id="${groupId}"]`);
     await chatSelection(app, 'hold');
     await dragAlongStrip(shell, chip, tabIn(shell, a), 'end');
     await expect.poll(order).toEqual([d, a, c, b]);

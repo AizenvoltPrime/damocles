@@ -14,16 +14,25 @@ export class SelectionTurns {
   private latest = 0;
   private settled = 0;
   private latestByUser = 0;
+  private overtakes: AbortController | undefined;
 
   // userStarted false: a selection that follows another action, as selectProject's userStarted names it
   begin(userStarted = true): SelectionTurn {
     const turn = ++this.latest;
     if (userStarted) this.latestByUser = turn;
+    this.overtakes?.abort();
+    this.overtakes = undefined;
     return {
       current: () => turn === this.latest,
       userCurrent: () => turn === this.latestByUser,
       settle: () => { if (turn === this.latest) this.settled = turn; },
     };
+  }
+
+  /** Aborted once a selection begins after now: the latest selection's `current` turning false, as an event. */
+  overtaking(): AbortSignal {
+    this.overtakes ??= new AbortController();
+    return this.overtakes.signal;
   }
 
   /** A re-check no selection asked for: none while a selection is in flight, and overtaken by any selection that starts. */

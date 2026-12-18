@@ -107,6 +107,8 @@ export class CoreHost<C extends HostedCore> {
   private launchHold: Promise<void> | undefined;
   // settles once every core this host disposed was reaped
   private reaping: Promise<void> = Promise.resolve();
+  // the ending signal of the core started last
+  private endingCore = new AbortController();
 
   constructor(deps: CoreHostDeps<C>) {
     this.deps = deps;
@@ -122,6 +124,11 @@ export class CoreHost<C extends HostedCore> {
   /** A halt ended the engine and no reload has started since; false during a restart or reload, and once the quit stopped the host. */
   halted(): boolean {
     return this.haltedNow && !this.stopped;
+  }
+
+  /** Aborted once a reload, halt or the quit begins to replace core, whose drain then need not wait for work that heeds it; aborted already for a core this host no longer holds. */
+  ending(core: object): AbortSignal {
+    return core === this.core ? this.endingCore.signal : AbortSignal.abort();
   }
 
   /** The core started last, ready, running or ended, until it is disposed. */
@@ -196,6 +203,7 @@ export class CoreHost<C extends HostedCore> {
 
   start(): C {
     if (this.core) throw new Error('The core services are already running');
+    this.endingCore = new AbortController();
     this.core = this.deps.start();
     return this.core;
   }
@@ -243,6 +251,7 @@ export class CoreHost<C extends HostedCore> {
       this.next?.reject(notRunning());
       this.next = undefined;
     }
+    this.endingCore.abort();
     if (this.core) await this.drain(this.core);
     this.deps.retainTabStates(true);
     try {
@@ -313,6 +322,7 @@ export class CoreHost<C extends HostedCore> {
       if (this.opening.size > 0) await Promise.all(this.opening);
       if (this.stopped) return;
       this.replacing = true;
+      this.endingCore.abort();
       if (this.core) await this.drain(this.core);
       this.deps.retainTabStates(true);
       try {
@@ -346,6 +356,7 @@ export class CoreHost<C extends HostedCore> {
   private async disposeCore(): Promise<void> {
     const core = this.core;
     this.core = undefined;
+    this.endingCore.abort();
     if (!core) return;
     this.reaping = Promise.all([this.reaping, core.reaped]).then(() => undefined);
     try {

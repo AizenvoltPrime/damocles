@@ -660,6 +660,16 @@ export class DesktopPanel implements PanelHost {
     if (this.persists) this.deps.states.set({ panelId: this.panelId, state: this.state });
   }
 
+  // A clear replaced the conversation the saved state names, which the page drops only once it hears of the clear, after main
+  // may have: the state names none from now, as the page's save will, and the change is reported as that save's would be.
+  dropClearedSession(sessionId: string): void {
+    if (this.kind !== 'chat' || this.disposed || this.savedSessionId !== sessionId) return;
+    const { sessionId: _sessionId, sessionName: _sessionName, ...kept } = this.state as Record<string, unknown>;
+    this.state = kept;
+    if (this.persists) this.deps.states.set({ panelId: this.panelId, state: this.state });
+    this.deps.onSavedSessionChange(this);
+  }
+
   // The folder key the chat's saved state names, which core restores it into.
   get savedFolderKey(): string | undefined {
     return restoredWorkspaceFolderKey(this.state);

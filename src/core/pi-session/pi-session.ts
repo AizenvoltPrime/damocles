@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { existsSync } from "fs";
 import * as fs from "fs";
 import * as path from "path";
+import { isDeepStrictEqual } from "util";
 import type { CheckpointsOffReason } from "../../shared/types/session";
 import { readNoticeSettings } from "../config/chat-settings";
 import type { AgentSession, AgentSessionRuntime, BuildSystemPromptOptions, CreateAgentSessionRuntimeFactory, ToolDefinition, AgentBeforeSettleEvent, CustomMessageEntryDraft, SessionEntry, InputEventResult } from "@earendil-works/pi-coding-agent";
@@ -648,6 +649,11 @@ function samePiModel(a: Pick<Model<Api>, "provider" | "id">, b: Pick<Model<Api>,
   return a.provider === b.provider && a.id === b.id;
 }
 
+/** pi runs `target` as defined now: a request reads every field of the object pi holds, which is plain data, so equal by value. */
+function piRunsDefinition(running: Model<Api> | undefined, target: Model<Api>): boolean {
+  return isDeepStrictEqual(running, target);
+}
+
 /** The conversation and prompt a turn's memory candidate is filed under, read when the prompt starts. */
 interface MemoryCandidateKey {
   readonly sessionId: string;
@@ -1206,25 +1212,11 @@ export class PiSession implements ChatSession {
     const pi = getPiCodingAgent();
     if (!pi) throw new Error("PiSession.start: pi runtime not initialized");
 
-    // Wire the key-backed providers (`CUSTOM_PROVIDER_DEFS`) from secrets so subagents AND a
-    // saved key-provider default model can resolve (Phase 5, US-018.8). Deliberately still AWAITED
-    // before resolveInitialModel: fire-and-forget would race the user's first prompt and route turn 1 to
-    // the wrong provider. Safe to await because the sync is bounded, cancellable and fail-soft — and if
-    // it does give up, the model it leaves unable to run is named below.
-    let syncTimedOut = false;
-    let notWiredProviders: string[] = [];
-    if (this.options.secrets) {
-      const secrets = this.options.secrets;
-      const syncSpan = perfSpan("start.syncProviders");
-      ({ notWired: notWiredProviders, timedOut: syncTimedOut } = await piRuntime.syncCustomProviders((key) => secrets.get(key)));
-      syncSpan.end({ timedOut: syncTimedOut });
-      this.throwIfDisposedDuringStart();
-    }
-    await piRuntime.reloadChangedModelsConfig();
+    const unreached = await this.readModelDefinitions(piRuntime, "start.syncProviders");
     this.throwIfDisposedDuringStart();
 
     this.resolveInitialModel();
-    if (syncTimedOut) this.warnProviderUnreached(piRuntime, notWiredProviders);
+    if (unreached) this.warnProviderUnreached(piRuntime, unreached);
 
     // Native subagent engine (Phase 5): a cross-turn per-PiSession registry + manager, created before the
     // factory so the primary session's customTools include the three subagent tools.
@@ -1836,6 +1828,26 @@ export class PiSession implements ChatSession {
       this.modelIsFactoryDefault = false;
       return;
     }
+  }
+
+  /**
+   * The model definitions a chat starts on: the key-backed providers (`CUSTOM_PROVIDER_DEFS`) wired from secrets, then
+   * models.json applied again where it changed. Awaited before the model is resolved, since a first prompt would otherwise
+   * race it to the wrong provider; the sync is bounded and fail-soft. The providers a timed-out sync left unwired, else undefined.
+   */
+  private async readModelDefinitions(piRuntime: PiRuntime, span: string): Promise<string[] | undefined> {
+    let unreached: string[] | undefined;
+    const secrets = this.options.secrets;
+    if (secrets) {
+      const syncSpan = perfSpan(span);
+      const { notWired, timedOut } = await piRuntime.syncCustomProviders((key) => secrets.get(key));
+      syncSpan.end({ timedOut });
+      if (timedOut) unreached = notWired;
+      // a disposed chat queues no runtime-wide reload; its caller refuses it
+      if (this._disposed) return unreached;
+    }
+    await piRuntime.reloadChangedModelsConfig();
+    return unreached;
   }
 
   /** A model value's pi model when it can run with today's credentials and plan, else undefined. */
@@ -4368,6 +4380,62 @@ export class PiSession implements ChatSession {
 
   // ---- model --------------------------------------------------------------
 
+  /** Queued as a model switch is, so a prompt waits for it and a pick requested before it commits first, which `claim` then refuses. */
+  takeNewChatModel(model: string | undefined, claim: () => boolean): Promise<boolean> {
+    const priorReset = this.resetPromise;
+    const taken = (this.modelSwitch ?? Promise.resolve())
+      .then(() => priorReset?.catch(() => undefined))
+      .then(() => this.applyNewChatModel(model, claim));
+    const switched = taken.then(() => undefined, (err: unknown) => log("[PiSession] taking a new chat's model failed: %O", err));
+    this.modelSwitch = switched;
+    void switched.finally(() => {
+      if (this.modelSwitch === switched) this.modelSwitch = null;
+    });
+    return taken;
+  }
+
+  private async applyNewChatModel(model: string | undefined, claim: () => boolean): Promise<boolean> {
+    await this.ensureStarted();
+    const empty = (): boolean => !this._disposed && this.storedSessionId === null && !this.hasConversation();
+    let session = this.runtime?.session;
+    // a pick waiting for an OpenAI sign-in is the chat's own choice
+    const unclaimed = (): boolean => !session || this.runtime?.session !== session || !empty() || this.pendingOpenAIPick !== null;
+    if (unclaimed()) return false;
+    const piRuntime = PiRuntime.get();
+    const unreached = await this.readModelDefinitions(piRuntime, "newChat.syncProviders");
+    if (!session || unclaimed() || !claim()) return false;
+    this.modelValue = model ?? DEFAULT_FALLBACK_MODEL;
+    this.modelIsFactoryDefault = model === undefined;
+    this.resolveInitialModel();
+    if (unreached) this.warnProviderUnreached(piRuntime, unreached);
+    // a model that cannot run is refused at every send whatever pi holds, and its adoption hands pi the definition then
+    let target = this.desiredModel;
+    while (target && !piRunsDefinition(session.model, target)) {
+      const applied: AgentSession = session;
+      const running: Model<Api> = target;
+      const adopted = await applied.setModel(running).then(
+        () => true,
+        (err: unknown) => {
+          log("[PiSession] pi refused model %s: %O", this.modelValue, err);
+          return piRunsDefinition(applied.model, running);
+        },
+      );
+      if (this._disposed) return false;
+      if (this.runtime?.session === applied) {
+        if (!adopted) target = this.desiredModel = undefined;
+        break;
+      }
+      // a replacement installed meanwhile is given the model too, while the chat is still empty
+      session = this.runtime?.session;
+      if (!session || !empty()) return false;
+    }
+    // the level a new chat starts on, over any default level pi's setModel applied
+    if (target) session.setThinkingLevel(this.resolveThinkingLevel());
+    this.publishAccountInfo();
+    this.publishModel();
+    return true;
+  }
+
   /**
    * Switches run one at a time in request order, after any session replacement requested before them, and a
    * prompt waits for them, so the last model picked is the one a turn runs on.
@@ -4424,7 +4492,7 @@ export class PiSession implements ChatSession {
       return;
     }
     // pi appends a model_change entry even for the model it already runs, which it holds while the chat has none it can run.
-    const piRuns = model === this.modelValue && session.model?.provider === target.provider && session.model.id === target.id;
+    const piRuns = model === this.modelValue && piRunsDefinition(session.model, target);
     if (piRuns && this.desiredModel) {
       this.modelIsFactoryDefault = false;
       this.publishModel();
@@ -4437,7 +4505,7 @@ export class PiSession implements ChatSession {
       () => true,
       (err: unknown) => {
         log("[PiSession] pi refused model %s: %O", model, err);
-        return session.model?.provider === target.provider && session.model.id === target.id;
+        return piRunsDefinition(session.model, target);
       },
     );
     if (this._disposed) return;

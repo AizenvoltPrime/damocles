@@ -1,7 +1,8 @@
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCoreEndpoint, createLoopback, createMainEndpoint, type ChatEntry, type FolderTargetEntry } from '../../core-protocol';
-import { CoreClient } from '../core-client';
+import { CoreClient, DESIGN_INFO_MISSING_FEATURE } from '../core-client';
+import { FEATURES } from '../../../remote/protocol-version';
 import { LOCAL_PROJECT_KEYS, type ProjectKeys } from '../remote/remote-project-keys';
 
 const PROJECT = path.resolve('/projects/a');
@@ -26,7 +27,7 @@ function connect(answersMissingPages = true): { client: CoreClient; core: Return
   const { main, core } = createLoopback();
   const mainEnd = createMainEndpoint(main, () => undefined);
   const coreEnd = createCoreEndpoint(core, () => undefined);
-  const client = new CoreClient(mainEnd, (_view, attach) => attach(), LOCAL_PROJECT_KEYS, true, true, answersMissingPages);
+  const client = new CoreClient(mainEnd, (_view, attach) => attach(), LOCAL_PROJECT_KEYS, answersMissingPages ? 'local' : FEATURES.filter((feature) => feature !== DESIGN_INFO_MISSING_FEATURE));
   closers.push(() => {
     client.dispose();
     mainEnd.close('closed');

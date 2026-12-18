@@ -12,6 +12,7 @@ import { addProject, chatInput, clickMenu, hostMessages, postFromWebview, record
 import { chatEntry, chatList, chatRow, clickChat, clickRowAction, clickSectionAction, listChats, projectKeyOf, projectRow, readyShell, renameInline, sectionAction } from './support/shell-ui';
 import { answerConfirm, answerTagPicker, confirmDialog, focusedMenuItem, overlayMenu, overlayViewState, readyOverlay, tagPicker } from './support/overlay';
 import { escapeRegExp, seedStoredChat } from './support/journeys';
+import { showWholeStrip } from './support/starred-strip';
 
 const TAG_COLORS = 'damocles.desktop.chats.tagColors';
 
@@ -24,6 +25,12 @@ const OTHER_MODEL = 'deepseek-flash';
 const OTHER_MODEL_ENV = { DEEPSEEK_API_KEY: 'sk-e2e-deepseek-not-real' };
 // AD8: idle chats kept loaded besides the selected and the active ones.
 const IDLE_KEPT = 3;
+
+const HOLD_CHAT_STATES = path.join(import.meta.dirname, 'support', 'hold-chat-states.cjs');
+
+async function chatStates(app: ElectronApplication, call: 'hold' | 'held' | 'release'): Promise<number | undefined> {
+  return app.evaluate((_electron, name) => (globalThis as unknown as { __e2eChatStates: Record<typeof name, () => number | undefined> }).__e2eChatStates[name](), call);
+}
 
 function sessionFiles(root: string, sessionId: string): string[] {
   return (fs.readdirSync(root, { recursive: true }) as string[])
@@ -322,6 +329,7 @@ test('stars: a star from the row, the row menu or the chat header shows in all t
       // A drag: as in Edge it opens the dragged tab's chat (third is open), and its neighbour slides into its slot to open the
       // gap it lands in, with no line drawn. The key puts it back after.
       await expect.poll(() => selectedChatId(app)).toBe(third);
+      await showWholeStrip(app, shell);
       const firstBox = await settledBox(tab(first));
       const secondBox = await settledBox(tab(second));
       expect(secondBox.x - firstBox.x).toBeGreaterThan(firstBox.width / 2);
@@ -401,7 +409,7 @@ test('stars follow every clear: /clear, New Session and a plan approval that cle
     const resumed = seedStoredChat(home, home.project, { title: 'resumed from history', at: new Date() });
     const starredIds = async (app: ElectronApplication): Promise<string[]> => (await shellState(app)).starred.map((star) => star.id);
     const starOf = async (app: ElectronApplication, id: string) => (await shellState(app)).starred.find((star) => star.id === id);
-    const { app, close } = await launch();
+    const { app, close } = await launch({ require: HOLD_CHAT_STATES });
     const shell = await openProject(app, home.project);
     const strip = shell.getByTestId('starred-tabs');
     const tab = (id: string) => strip.locator(`[data-testid="starred-tab"][data-chat-id="${id}"]`);
@@ -431,11 +439,16 @@ test('stars follow every clear: /clear, New Session and a plan approval that cle
     expect(second).not.toBe(first);
     await expect.poll(() => starredIds(app)).toEqual([before, second, after]);
 
-    // New Session: the star and the composer's draft follow the chat.
+    // New Session: the star and the composer's draft follow the chat, though the page saves that it left the conversation only
+    // after main moved them.
     await chatInput(page).fill('kept across New Session');
     await expect.poll(async () => (await starOf(app, second))?.draft).toBe(true);
+    await chatStates(app, 'hold');
     await clickMenu(app, 'damocles.newSession');
+    await expect.poll(() => chatStates(app, 'held')).toBeGreaterThan(0);
     await expect.poll(async () => (await selectedChatId(app))?.startsWith('new:')).toBe(true);
+    await expect.poll(() => starredIds(app)).toEqual([before, cleared, after]);
+    await chatStates(app, 'release');
     await expect.poll(() => starredIds(app)).toEqual([before, cleared, after]);
     await expect.poll(async () => (await starOf(app, cleared))?.draft).toBe(true);
     await expect(chatInput(page)).toHaveValue('kept across New Session');

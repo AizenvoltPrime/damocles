@@ -11,7 +11,7 @@ export interface ParkedChat {
   readonly panelId: string;
   readonly authority: string;
   readonly projectKey: string;
-  // epoch ms
+  // epoch ms of its last view before it parked, which the Chats list orders it by
   readonly parkedAt: number;
   // a remote chat's page token
   readonly panelToken?: string;
@@ -51,7 +51,7 @@ export function whenProjectsKnown<C>(core: () => C | undefined, recordsKnown: ()
   };
 }
 
-/** The Chats list's unlisted chats, newest first: a loaded chat by its last view, a parked one by its parking. */
+/** The Chats list's unlisted chats, newest first, each by its last view: a parked one's is its parkedAt. */
 export function unlistedOrder(loaded: ReadonlyArray<{ readonly id: string; readonly viewedAt: number }>, parked: readonly ParkedChat[]): string[] {
   return [...loaded.map(({ id, viewedAt }) => ({ id, at: viewedAt })), ...parked.map((chat) => ({ id: chat.chatId, at: chat.parkedAt }))]
     .sort((a, b) => b.at - a.at)
@@ -67,9 +67,12 @@ export class ParkedChats {
     this.deps = deps;
   }
 
-  /** False when the chat does not park: a local one with no saved entry, or whose saved folder lists it in another project. */
-  park(chat: ParkingChat): boolean {
-    const at = this.deps.clock();
+  /**
+   * False when the chat does not park: a local one with no saved entry, or whose saved folder lists it in another project.
+   * viewedAt: its last show (epoch ms), none for a chat never shown, which parks at the clock.
+   */
+  park(chat: ParkingChat, viewedAt?: number): boolean {
+    const at = viewedAt ?? this.deps.clock();
     if (chat.authority !== 'local') {
       this.remoteChats.set(chatIdOf(chat.panelId), { chatId: chatIdOf(chat.panelId), parkedAt: at, ...chat });
       this.deps.remoteChanged(chat.authority);

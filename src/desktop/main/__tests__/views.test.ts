@@ -1278,6 +1278,24 @@ describe('panel IPC', () => {
     setState({ sessionId: 42, panelToken: 't1', workspaceFolderKey: 'k' });
     expect(savedSessionChanges).toHaveLength(4);
   });
+
+  // the page saves that it left the conversation only once it hears of the clear, which can come after main's
+  it('drops a cleared session from the saved state before the page does, saving and reporting it once', () => {
+    const tabs = views();
+    const chat = tabs.create({ options: CHAT, restore: { panelId: 'saved', state: { sessionId: 's1', sessionName: 'Old', workspaceFolderKey: 'k' } } });
+    chat.dropClearedSession('other');
+    expect(chat.savedSessionId).toBe('s1');
+    expect(savedSessionChanges).toEqual([]);
+
+    chat.dropClearedSession('s1');
+    expect(chat.savedSessionId).toBeUndefined();
+    expect(states.get('saved')?.state).toEqual({ workspaceFolderKey: 'k' });
+    expect(savedSessionChanges).toEqual([chat]);
+    chat.dropClearedSession('s1');
+    expect(savedSessionChanges).toEqual([chat]);
+    contentsOf(chat).ipc.emit(PANEL_CHANNELS.setState, { sender: contentsOf(chat), senderFrame: { url: chat.pageUrl, parent: null } }, { workspaceFolderKey: 'k' });
+    expect(savedSessionChanges).toEqual([chat]);
+  });
 });
 
 describe('renderer crashes', () => {

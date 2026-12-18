@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication } from '@playwright/test';
-import { activeChat, expect, test } from './support/fixtures';
+import { activeChat, chatById, expect, test } from './support/fixtures';
 import { seedStubModel, type HermeticHome } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
 import { readyOverlay } from './support/overlay';
@@ -171,6 +171,8 @@ test('a chat selected while its folder is missing, whose saved chat reopens as t
     await focusWindow(app);
     await expect.poll(async () => (await shellState(app)).projects.find((p) => p.key === projectKey)?.presence).toBeUndefined();
     await expect.poll(() => loadedSessionIds(app)).toContain(sessionId);
+    // its restore claimed the conversation, so the select's lease check finds it held
+    await expect((await chatById(app, sessionId!)).getByText('Echo: a chat selected while its folder comes back', { exact: true })).toBeVisible();
 
     await app.evaluate(() => (globalThis as HoldGlobals).__e2eLookupHold!.release());
     expect(await selecting).toEqual({ ok: true });

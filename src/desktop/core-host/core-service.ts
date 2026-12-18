@@ -387,6 +387,11 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     requireInstance(panelId);
     return panelManager.keepUndelivered(panelId);
   });
+  endpoint.serve('chats.takeNewChatDefaults', async ({ panelId }) => {
+    const taken = await panelManager.takeNewChatDefaults(panelId);
+    publishChat(panelId);
+    return taken;
+  });
   endpoint.serve('chats.restoreSetup', async ({ panelId, setup }) => {
     const refused = await panelManager.restoreSetup(panelId, setup);
     publishChat(panelId);

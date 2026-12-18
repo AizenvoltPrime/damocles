@@ -8,6 +8,16 @@ import { addProject, chatInput } from './support/ui';
 
 const ACCEPT_ALL = 'Yes, and accept all edits in this chat';
 const COMMAND = 'echo after-accept-all';
+// Seeded as `damocles.checkpoints.baselineWaitSeconds`: how long a file-changing call waits at the gate for its turn's checkpoint baseline.
+const BASELINE_WAIT_SECONDS = 30;
+const RENDER_MARGIN_MS = 10_000;
+/** For a wait that sits behind the turn's checkpoint baseline. */
+const BEHIND_BASELINE = { timeout: BASELINE_WAIT_SECONDS * 1000 + RENDER_MARGIN_MS };
+
+function seedApp(h: HermeticHome, baseUrl: string, settings: Record<string, unknown> = {}): void {
+  seedStubModel(h, baseUrl);
+  writeUserSettings(h, { 'damocles.checkpoints.baselineWaitSeconds': BASELINE_WAIT_SECONDS, ...settings });
+}
 
 async function openProject(app: ElectronApplication, h: HermeticHome): Promise<Page> {
   const home = await activeChat(app);
@@ -31,7 +41,7 @@ const edited = (file: string) => () => fs.readFileSync(file, 'utf8').includes('l
 test("option 2 on a subagent's edit prompt switches the chat to Accept edits: every agent's later edit runs unasked, a shell command still asks", async ({ home, launch }) => {
   const stub = await startOpenAIStub();
   try {
-    seedStubModel(home, stub.baseUrl);
+    seedApp(home, stub.baseUrl);
     const { app } = await launch();
     const tab = await openProject(app, home);
     const prompt = tab.getByRole('region', { name: 'Permission request' });
@@ -51,7 +61,7 @@ test("option 2 on a subagent's edit prompt switches the chat to Accept edits: ev
     await chatInput(tab).fill('raise the limits');
     await chatInput(tab).press('Enter');
 
-    await expect(prompt).toContainText('Raise the limits wants to edit');
+    await expect(prompt).toContainText('Raise the limits wants to edit', BEHIND_BASELINE);
     await expect(tab.getByTestId('composer-mode')).toHaveAccessibleName(/^Ask before edits/);
     await prompt.getByRole('option', { name: ACCEPT_ALL }).click();
     await expect(tab.getByTestId('composer-mode')).toHaveAccessibleName(/^Accept edits/);
@@ -76,8 +86,7 @@ test("option 2 on a subagent's edit prompt switches the chat to Accept edits: ev
 test("option 2 on a team agent's edit prompt switches the chat to Accept edits: its later edit runs unasked, a shell command still asks", async ({ home, launch }) => {
   const stub = await startOpenAIStub();
   try {
-    seedStubModel(home, stub.baseUrl);
-    writeUserSettings(home, { 'damocles.team.enabled': true });
+    seedApp(home, stub.baseUrl, { 'damocles.team.enabled': true });
     const { app } = await launch();
     const tab = await openProject(app, home);
     const prompt = tab.getByRole('region', { name: 'Permission request' });
@@ -94,7 +103,7 @@ test("option 2 on a team agent's edit prompt switches the chat to Accept edits: 
     await chatInput(tab).fill('start a team');
     await chatInput(tab).press('Enter');
 
-    await expect(prompt).toContainText('Atlas from team Lockout wants to edit');
+    await expect(prompt).toContainText('Atlas from team Lockout wants to edit', BEHIND_BASELINE);
     await prompt.getByRole('option', { name: ACCEPT_ALL }).click();
     await expect(tab.getByTestId('composer-mode')).toHaveAccessibleName(/^Accept edits/);
     await expect.poll(edited(first.file)).toBe(true);
@@ -114,7 +123,7 @@ test("option 2 on a team agent's edit prompt switches the chat to Accept edits: 
 test('option 2 on one of two edit prompts raised in the same step also approves the other, which the new mode would not ask about', async ({ home, launch }) => {
   const stub = await startOpenAIStub();
   try {
-    seedStubModel(home, stub.baseUrl);
+    seedApp(home, stub.baseUrl);
     const { app } = await launch();
     const tab = await openProject(app, home);
     const prompt = tab.getByRole('region', { name: 'Permission request' });
@@ -131,7 +140,7 @@ test('option 2 on one of two edit prompts raised in the same step also approves 
     await expect(prompt).toContainText('first.ts');
     await prompt.getByRole('option', { name: ACCEPT_ALL }).click();
     await expect(tab.getByTestId('composer-mode')).toHaveAccessibleName(/^Accept edits/);
-    await expect(tab.getByText('Both limits raised')).toBeVisible();
+    await expect(tab.getByText('Both limits raised')).toBeVisible(BEHIND_BASELINE);
     expect(edited(first.file)()).toBe(true);
     expect(edited(second.file)()).toBe(true);
     await expect(prompt).toBeHidden();
@@ -144,7 +153,7 @@ test('option 2 on one of two edit prompts raised in the same step also approves 
 test('switching to Accept edits from the composer while two edit prompts are open runs both edits', async ({ home, launch }) => {
   const stub = await startOpenAIStub();
   try {
-    seedStubModel(home, stub.baseUrl);
+    seedApp(home, stub.baseUrl);
     const { app } = await launch();
     const tab = await openProject(app, home);
     const prompt = tab.getByRole('region', { name: 'Permission request' });
@@ -161,7 +170,7 @@ test('switching to Accept edits from the composer while two edit prompts are ope
     await expect(prompt).toContainText('first.ts');
     await tab.getByTestId('composer-mode').click();
     await expect(tab.getByTestId('composer-mode')).toHaveAccessibleName(/^Accept edits/);
-    await expect(tab.getByText('Both limits raised')).toBeVisible();
+    await expect(tab.getByText('Both limits raised')).toBeVisible(BEHIND_BASELINE);
     expect(edited(first.file)()).toBe(true);
     expect(edited(second.file)()).toBe(true);
     await expect(prompt).toBeHidden();
@@ -176,7 +185,7 @@ const YOLO_COMMAND = { name: 'bash', arguments: { command: 'echo ran > yolo.txt'
 test('turning YOLO on from the composer while a shell prompt is open runs the command', async ({ home, launch }) => {
   const stub = await startOpenAIStub();
   try {
-    seedStubModel(home, stub.baseUrl);
+    seedApp(home, stub.baseUrl);
     const { app } = await launch();
     const tab = await openProject(app, home);
     const prompt = tab.getByRole('region', { name: 'Permission request' });
@@ -187,7 +196,7 @@ test('turning YOLO on from the composer while a shell prompt is open runs the co
 
     await expect(prompt).toContainText('yolo.txt');
     await tab.getByTestId('composer-yolo').click();
-    await expect(tab.getByText('Command done')).toBeVisible();
+    await expect(tab.getByText('Command done')).toBeVisible(BEHIND_BASELINE);
     expect(ranUnderYolo(home)()).toBe(true);
     await expect(prompt).toBeHidden();
   } finally {
@@ -198,7 +207,7 @@ test('turning YOLO on from the composer while a shell prompt is open runs the co
 test('turning YOLO on while a question is open leaves the question waiting for the user', async ({ home, launch }) => {
   const stub = await startOpenAIStub();
   try {
-    seedStubModel(home, stub.baseUrl);
+    seedApp(home, stub.baseUrl);
     const { app } = await launch();
     const tab = await openProject(app, home);
     const question = tab.getByRole('region', { name: 'Question prompt' });
@@ -219,7 +228,7 @@ test('turning YOLO on while a question is open leaves the question waiting for t
     await question.getByRole('button', { name: 'Submit', exact: true }).last().click();
 
     // The command after the answer runs unasked, so YOLO was on while the question stayed open.
-    await expect(tab.getByText('Limit set')).toBeVisible();
+    await expect(tab.getByText('Limit set')).toBeVisible(BEHIND_BASELINE);
     expect(ranUnderYolo(home)()).toBe(true);
   } finally {
     await stub.close();
@@ -229,7 +238,7 @@ test('turning YOLO on while a question is open leaves the question waiting for t
 test('leaving plan mode from the composer while a shell prompt is open tells the model at its next step', async ({ home, launch }) => {
   const stub = await startOpenAIStub();
   try {
-    seedStubModel(home, stub.baseUrl);
+    seedApp(home, stub.baseUrl);
     const { app } = await launch();
     const tab = await openProject(app, home);
     const prompt = tab.getByRole('region', { name: 'Permission request' });
@@ -247,7 +256,7 @@ test('leaving plan mode from the composer while a shell prompt is open tells the
     await expect(mode).toHaveAccessibleName(/^Ask before edits/);
     await prompt.getByRole('option', { name: 'Yes', exact: true }).click();
 
-    await expect(tab.getByText('Implementing now')).toBeVisible();
+    await expect(tab.getByText('Implementing now')).toBeVisible(BEHIND_BASELINE);
     expect(chatRequests(stub).some((r) => JSON.stringify(r.body).includes('switched this chat out of plan mode'))).toBe(true);
   } finally {
     await stub.close();
