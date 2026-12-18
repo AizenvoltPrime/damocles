@@ -6,7 +6,7 @@ import {
   MAX_COMMIT_LABEL_CHARS,
   type CommitAttachmentInput,
 } from '../../shared/types/chat-attachment';
-import { visibleLines, visibleText } from '../../shared/visible-text';
+import { cutLabel, visibleLines, visibleText } from '../../shared/visible-text';
 import { emptyTreeOf, readCommitFields } from './history';
 import { DIFF, type Repository } from './repository';
 
@@ -38,8 +38,6 @@ class HeadLines {
   }
 }
 
-// Cuts escaped text: a `\u{…}` escape the cut would split goes whole, as does a lone high surrogate.
-const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1).replace(/\\(?:u(?:\{[0-9A-F]*)?)?$|[\uD800-\uDBFF]$/, '')}…` : text);
 // git's %s: the first paragraph, its lines joined by a space.
 const subjectOf = (message: string): string => (message.split(/\n[ \t]*\n/)[0] ?? '').replace(/[ \t]*\n[ \t]*/g, ' ').trim();
 const isoDate = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -88,8 +86,8 @@ export async function readCommitAttachment(repo: Repository, hash: string): Prom
   return {
     kind: 'commit',
     hash,
-    subject: cut(visibleText(subjectOf(fields.message)), MAX_COMMIT_LABEL_CHARS),
-    author: cut(visibleText(fields.author), MAX_COMMIT_LABEL_CHARS),
+    subject: cutLabel(visibleText(subjectOf(fields.message)), MAX_COMMIT_LABEL_CHARS),
+    author: cutLabel(visibleText(fields.author), MAX_COMMIT_LABEL_CHARS),
     authorDate: fields.authorDate,
     text: head.text(),
     omittedLines: head.omitted,

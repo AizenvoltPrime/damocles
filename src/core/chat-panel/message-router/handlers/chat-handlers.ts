@@ -368,7 +368,10 @@ export function createChatHandlers(deps: HandlerDependencies): Partial<HandlerRe
       } finally {
         ticket.end();
         // The chips leave the composer only with a prompt pi took; a later drop of it returns them through the session.
-        if (outcome !== "sent") {
+        if (outcome === "sent") {
+          // The restore notice leaves with the draft it was shown for.
+          ctx.terminalAttachments.dropRefused();
+        } else {
           forgetSender(ctx.host, correlationId);
           restoreAttached();
           if (preApprovedSkillName) ctx.permissionHandler.revokeSkillPreApproval(preApprovedSkillName);
@@ -379,6 +382,20 @@ export function createChatHandlers(deps: HandlerDependencies): Partial<HandlerRe
     removeTerminalAttachment: (msg, ctx) => {
       if (msg.type !== "removeTerminalAttachment" || typeof msg.id !== "string") return;
       ctx.terminalAttachments.remove(msg.id);
+    },
+
+    retryRestoredAttachment: (msg, ctx) => {
+      if (msg.type !== "retryRestoredAttachment" || typeof msg.id !== "string") return;
+      ctx.terminalAttachments.retryRefused(msg.id);
+    },
+
+    removeRestoredAttachment: (msg, ctx) => {
+      if (msg.type !== "removeRestoredAttachment" || typeof msg.id !== "string") return;
+      ctx.terminalAttachments.removeRefused(msg.id);
+    },
+
+    dismissRestoreNotice: (_msg, ctx) => {
+      ctx.terminalAttachments.dropRefused();
     },
 
     cancelSession: (_msg, ctx) => {

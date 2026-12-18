@@ -7,7 +7,7 @@ import { canonicalHostColor } from '@shared/host-colors';
 import { BUILTIN_PALETTES } from '@shared/themes/builtin';
 import { AA, checkPalette, contrastPairs } from '@shared/themes/contrast';
 import type { ShellWallpaper } from '@shared/themes/wallpapers';
-import type { ShellEditorTab, ShellHost, ShellProject, ShellState } from '../../preload/shell-channels';
+import type { ShellEditorTab, ShellHost, ShellProject, ShellStarredChat, ShellState } from '../../preload/shell-channels';
 import type { TerminalGroupInfo, TerminalInfo } from '../../preload/terminal-channels';
 import App from '../App.vue';
 import Breadcrumbs from '../editor/Breadcrumbs.vue';
@@ -310,6 +310,22 @@ describe('the shell window', () => {
     expect(document.querySelector('[data-testid="tools-dock-tabs"]')!.closest('[data-theme-scope]')).toBeNull();
   });
 
+  // the strip shares the chat pane with no trusted UI, and chatChrome paints only, so nothing themed in it moves the chat view
+  it('scopes the starred strip as one chatChrome root, holding no safety mark or trusted UI, under no other root', async () => {
+    const starred: ShellStarredChat[] = [{ id: 'c1', projectKey: 'p1', title: 'Fix login' }, { id: 'c2', projectKey: 'p2', title: 'Deploy', offline: true }];
+    const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...STATE, starred })) });
+    mounted.push(mount(App, { props: { api }, global: { plugins: [shellI18n] }, attachTo: document.body }));
+    await flushPromises();
+
+    const strip = document.querySelector('[data-testid="starred-tabs"]')!;
+    expect(strip.getAttribute('data-theme-scope')).toBe('chatChrome');
+    expect(strip.hasAttribute('data-theme-scope-paint')).toBe(false);
+    expect(strip.parentElement!.closest('[data-theme-scope]')).toBeNull();
+    expect(strip.querySelectorAll('[data-theme-scope], [data-trusted], [data-trusted-mark]')).toHaveLength(0);
+    expect(strip.querySelectorAll('[data-starred-tab]')).toHaveLength(2);
+    expect(crossings(document)).toEqual([]);
+  });
+
   it('marks a rail cap\'s host tint inside the sidebar\'s scope, and the project header\'s Untrusted badge, as safety marks', async () => {
     const api = fakeShellApi([], { getState: vi.fn(async () => ({ ...SHOWN, hosts: [{ ...HOST, color: canonicalHostColor('#ff8000ff')! }] })) });
     mounted.push(mount(App, { props: { api }, global: { plugins: [shellI18n] }, attachTo: document.body }));
@@ -361,7 +377,7 @@ describe('the shell window', () => {
       expect(raisedOverMarks()).toEqual([]);
     });
 
-    it('while a group is dragged, whose root and the drop line are theme stops', async () => {
+    it('while a group is dragged, whose root is a theme stop and whose neighbour slides aside', async () => {
       await mountShown();
       const group = (key: string) => document.querySelector(`[data-testid="project-group"][data-group="${key}"]`)!;
       layout(new Map([[group('local'), { top: 0, height: 120 }], [group('ssh+h1'), { top: 126, height: 80 }]]));
@@ -372,7 +388,7 @@ describe('the shell window', () => {
       expect(group('ssh+h1').getAttribute('data-dragging')).toBe('true');
       expect(group('ssh+h1').hasAttribute('data-theme-stop')).toBe(true);
       expect(group('local').hasAttribute('data-theme-stop')).toBe(false);
-      expect(document.querySelector('[data-testid="projects-drop-line"]')?.hasAttribute('data-theme-stop')).toBe(true);
+      expect((group('local') as HTMLElement).style.transform).toBe('translateY(86px)');
       expect(raisedOverMarks()).toEqual([]);
     });
 
@@ -386,7 +402,7 @@ describe('the shell window', () => {
 
       expect(avatar('p2').getAttribute('data-dragging')).toBe('true');
       expect(avatar('p2').hasAttribute('data-theme-stop')).toBe(true);
-      expect(document.querySelector('[data-testid="projects-drop-line"]')).not.toBeNull();
+      expect((avatar('p1') as HTMLElement).style.transform).toBe('translateY(42px)');
       expect(raisedOverMarks()).toEqual([]);
     });
   });

@@ -2,6 +2,7 @@
 // (desktop only), or an MCP resource the MCP panel attached (both hosts). All travel one path: core holds them, sends them as data blocks
 // before the typed text, and the webview shows chips.
 import type { CiState } from '../forge/ci';
+import type { LocalizedText } from '../localized-text';
 import type { TerminalAttachmentInfo, TerminalAttachmentInput } from './terminal-attachment';
 
 /** A commit as core read it: bounded, its start kept, and every control or bidi character but tab escaped (visibleLines). */
@@ -129,6 +130,28 @@ export interface CiAttachmentInfo {
 
 export type ChatAttachmentInput = TerminalAttachmentInput | CommitAttachmentInput | McpResourceAttachmentInput | ArtifactAttachmentInput | CiAttachmentInput;
 export type ChatAttachmentInfo = TerminalAttachmentInfo | CommitAttachmentInfo | McpResourceAttachmentInfo | ArtifactAttachmentInfo | CiAttachmentInfo;
+
+/**
+ * An attachment core refused to re-add when a chat's draft was restored. Core holds its input until it is resolved:
+ * re-attached, retried, removed, dismissed or sent.
+ */
+export interface RestoredAttachmentRefusal {
+  readonly id: string;
+  // what the chip shows; its id is `id`
+  readonly attachment: ChatAttachmentInfo;
+  // core's reason; absent for an MCP resource whose server restarted, which only needs re-attaching
+  readonly reason?: LocalizedText;
+  // reattach: Re-attach through attachMcpResource; retry: Retry once the composer has room; null: Remove only
+  readonly retry: 'reattach' | 'retry' | null;
+  // the last Re-attach or Retry was refused, and reason is core's refusal
+  readonly failed?: true;
+}
+
+// Pending attachments one composer holds; a terminal, commit, CI or artifact add past it drops the oldest, while an MCP attach,
+// a restore, a Retry or a Re-attach is refused.
+export const MAX_PENDING_TERMINAL_ATTACHMENTS = 8;
+// Refused inputs one composer keeps from restores, which a stored draft holds as many of; a restore keeps none past it.
+export const MAX_RESTORED_REFUSALS: number = 4 * MAX_PENDING_TERMINAL_ATTACHMENTS;
 
 export const MAX_MCP_RESOURCE_LABEL_CHARS = 200;
 

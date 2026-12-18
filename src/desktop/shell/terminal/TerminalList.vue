@@ -10,8 +10,9 @@ import { useSlidingIndicator, type IndicatorBox } from '@/composables/useSliding
 import type { DamoclesShellApi, ShellPlatform } from '../../preload/shell-channels';
 import { MAX_TERMINAL_GROUP_PANES, TERMINAL_LIST_DEFAULT_REM, TERMINAL_LIST_MAX_REM, TERMINAL_LIST_MIN_REM, type TerminalDropSide, type TerminalGroupInfo, type TerminalInfo } from '../../preload/terminal-channels';
 import Sash from '../layout/Sash.vue';
+import { GAP_SLIDE_MS } from '../layout/useReorderFeedback';
 import { prefersReducedMotion } from '@/utils/reducedMotion';
-import { draggedTerminal, endTerminalDrag, leavePanelEnd, panelEndDrop, rowDropSide, startTerminalDrag, terminalDragOf, terminalDropOf } from './terminal-drag';
+import { draggedTerminal, endDropped, endTerminalDrag, leavePanelEnd, panelEndDrop, rowDropSide, startTerminalDrag, terminalDragOf, terminalDropOf } from './terminal-drag';
 import { terminalGlyph } from './terminal-icons';
 import { isShiftF10 } from './terminal-keys';
 import { openTabMenu, terminalProjectLabel, terminalStatusLabel } from './terminal-menu';
@@ -140,7 +141,7 @@ function onKeydown(event: KeyboardEvent, index: number, terminal: TerminalInfo):
   if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
     if (event.ctrlKey || event.metaKey || event.shiftKey) return;
     const delta = event.key === 'ArrowUp' ? -1 : 1;
-    if (index + delta >= 0 && index + delta < count) store.move({ kind: 'step', id: terminal.id, delta });
+    if (index + delta >= 0 && index + delta < count) void store.move({ kind: 'step', id: terminal.id, delta });
     event.preventDefault();
     return;
   }
@@ -157,20 +158,39 @@ function onKeydown(event: KeyboardEvent, index: number, terminal: TerminalInfo):
 }
 
 // Native drag and drop (VS Code's TerminalTabsDragAndDrop): a row dropped on another row's upper or lower half moves before or
-// after it, below the last row it leaves its group for one of its own at the end. The line shows where it lands: beside the
-// target row within its own group, else at the edge of the target's group, which the dragged row's whole group moves past.
+// after it, below the last row it leaves its group for one of its own at the end. The rows slide aside to open a gap where it
+// lands: beside the target row within its own group, else at the edge of the target's group, which the dragged row's whole
+// group moves past as one block.
 type ListDrop = { readonly kind: 'reorder'; readonly target: string; readonly side: TerminalDropSide } | { readonly kind: 'detach' };
-const dropLine = shallowRef<{ readonly y: number; readonly kind: ListDrop['kind'] } | null>(null);
+// y: px from the top of the list's content where the gap opens; drop null: the gap stands at the dragged row's own place
+interface ListGap {
+  readonly y: number;
+  readonly drop: ListDrop | null;
+}
+const dropGap = shallowRef<ListGap | null>(null);
+// the row dropped here, which waits in its gap until main's arrangement or a refusal settles its move
+const dropped = shallowRef<string | null>(null);
+const movingId = computed(() => draggedTerminal.value ?? dropped.value ?? endDropped.value);
+
+const sameDrop = (a: ListDrop | null, b: ListDrop | null): boolean =>
+  a === b || (a !== null && b !== null && a.kind === b.kind && (a.kind === 'detach' || (b.kind === 'reorder' && a.target === b.target && a.side === b.side)));
 
 function rowsInOrder(): HTMLElement[] {
   return [...(list.value?.querySelectorAll<HTMLElement>(ROW) ?? [])];
 }
 
-// The row under clientY, or null below the last row.
-function rowAt(rows: readonly HTMLElement[], clientY: number): HTMLElement | null {
+// Px from the top of the list's content, where the rows' layout offsets count from, so a row's slide never moves what is under
+// the pointer.
+function contentY(clientY: number): number {
+  const scroller = list.value;
+  return scroller ? clientY - scroller.getBoundingClientRect().top - scroller.clientTop + scroller.scrollTop : clientY;
+}
+
+// The row at content px y, or null below the last row.
+function rowAt(rows: readonly HTMLElement[], y: number): HTMLElement | null {
   const last = rows.at(-1);
-  if (!last || clientY >= last.getBoundingClientRect().bottom) return null;
-  return rows.find((candidate) => clientY < candidate.getBoundingClientRect().bottom) ?? rows[0]!;
+  if (!last || y >= last.offsetTop + last.offsetHeight) return null;
+  return rows.find((candidate) => y < candidate.offsetTop + candidate.offsetHeight) ?? rows[0]!;
 }
 
 const endY = (rows: readonly HTMLElement[]): number => {
@@ -178,24 +198,90 @@ const endY = (rows: readonly HTMLElement[]): number => {
   return last ? last.offsetTop + last.offsetHeight : 0;
 };
 
-// null where a drop changes nothing: the dragged row's own row, the halves beside its own place, and below the rows for a
-// terminal already alone at the end
-function dropAt(id: string, clientY: number): { readonly drop: ListDrop; readonly y: number } | null {
+// A drop null where it changes nothing (the dragged row's own row, the halves beside its own place, and below the rows for a
+// terminal already alone at the end), its gap at the row's own place.
+function dropAt(id: string, clientY: number): ListGap | null {
   const rows = rowsInOrder();
   if (rows.length === 0) return null;
-  const row = rowAt(rows, clientY);
-  if (!row) return moveLanded(store.state.value, { kind: 'detach', id }) ? null : { drop: { kind: 'detach' }, y: endY(rows) };
+  const y = contentY(clientY);
+  const row = rowAt(rows, y);
+  const own = (): ListGap | null => {
+    const element = rowElement(id);
+    return element ? { drop: null, y: element.offsetTop } : null;
+  };
+  if (!row) return moveLanded(store.state.value, { kind: 'detach', id }) ? own() : { drop: { kind: 'detach' }, y: endY(rows) };
   const target = row.dataset.terminalId!;
-  const side = rowDropSide(row.getBoundingClientRect(), clientY);
-  if (moveLanded(store.state.value, { kind: 'reorder', id, target, side })) return null;
+  const side = rowDropSide({ top: row.offsetTop, height: row.offsetHeight }, y);
+  if (moveLanded(store.state.value, { kind: 'reorder', id, target, side })) return own();
   const targetGroup = places.value.get(target)?.groupId;
   const landing = targetGroup === places.value.get(id)?.groupId ? [target] : props.groups.find((group) => group.id === targetGroup)?.paneIds ?? [target];
   const edgeRow = rowElement(side === 'before' ? landing[0] : landing.at(-1)) ?? row;
   return { drop: { kind: 'reorder', target, side }, y: edgeRow.offsetTop + (side === 'before' ? 0 : edgeRow.offsetHeight) };
 }
 
-// Over the header strip the line marks the end of the list, where the terminal lands.
-const shownLine = computed(() => dropLine.value ?? (panelEndDrop.value === 'header' ? { y: endY(rowsInOrder()), kind: 'detach' as const } : null));
+// Over the header strip, and once a terminal is dropped there or on the empty panel, the gap stands at the end of the list, where
+// the terminal lands.
+const shownGap = computed((): ListGap | null => dropGap.value ?? (panelEndDrop.value === 'header' || endDropped.value !== null ? { y: endY(rowsInOrder()), drop: { kind: 'detach' } } : null));
+
+// The terminals a drop moves: the dragged one, or its whole group when it lands beside another group.
+function movedBy(id: string, drop: ListDrop): readonly string[] {
+  const group = places.value.get(id)?.groupId;
+  if (drop.kind === 'detach' || places.value.get(drop.target)?.groupId === group) return [id];
+  return props.groups.find((candidate) => candidate.id === group)?.paneIds ?? [id];
+}
+
+// Each row's px down while a gap shows: the rows a drop moves sit in the gap, and the rows between their place and it slide
+// aside by their height; a terminal from outside the list opens a gap one row tall. A gap at the row's own place moves none.
+const gapShifts = computed((): ReadonlyMap<string, number> => {
+  const shown = shownGap.value;
+  const id = movingId.value;
+  if (!shown?.drop || id === null) return new Map();
+  const { y } = shown;
+  const rows = rowsInOrder();
+  const moved = movedBy(id, shown.drop);
+  const block = rows.filter((row) => moved.includes(row.dataset.terminalId!));
+  const top = block[0]?.offsetTop;
+  const size = block.length > 0 ? block.reduce((sum, row) => sum + row.offsetHeight, 0) : rows[0]?.offsetHeight ?? 0;
+  return new Map(rows.map((row) => {
+    if (top !== undefined && moved.includes(row.dataset.terminalId!)) return [row.dataset.terminalId!, (top < y ? y - size : y) - top];
+    return [row.dataset.terminalId!, (row.offsetTop >= y ? size : 0) - (top !== undefined && row.offsetTop > top ? size : 0)];
+  }));
+});
+const gapStyle = (id: string): Record<string, string> | undefined => (gapShifts.value.get(id) ? { transform: `translateY(${gapShifts.value.get(id)}px)` } : undefined);
+
+// The rows take motion.css's t-gap-move while a gap shows, and until they slid home after it closes.
+const gapSliding = ref(false);
+let slideTimer: ReturnType<typeof setTimeout> | undefined;
+watch(shownGap, (shown) => {
+  clearTimeout(slideTimer);
+  if (shown) gapSliding.value = !prefersReducedMotion();
+  else if (gapSliding.value) slideTimer = setTimeout(() => (gapSliding.value = false), GAP_SLIDE_MS);
+});
+onBeforeUnmount(() => clearTimeout(slideTimer));
+
+// The dropped row's gap closes: on main's arrangement, which places every row where the gap drew it, with no slide; on a
+// move that does not land, the rows sliding home.
+function release(settled: boolean): void {
+  dropped.value = null;
+  endDropped.value = null;
+  dropGap.value = null;
+  if (!settled) return;
+  clearTimeout(slideTimer);
+  gapSliding.value = false;
+}
+// Before the rows render the new order, so the TransitionGroup measures them where the gap drew them.
+watch(() => props.groups.map((group) => group.paneIds.join(' ')).join('|'), () => {
+  if (dropped.value !== null || endDropped.value !== null) release(true);
+}, { flush: 'pre' });
+
+// The active row's marks move with it, and leave with it while the drag image stands for it.
+function withGap(shown: IndicatorBox | null): IndicatorBox | null {
+  const id = props.activeId;
+  if (!shown || id === null) return shown;
+  if (shownGap.value && movingId.value === id) return null;
+  const shift = gapShifts.value.get(id) ?? 0;
+  return shift ? { ...shown, y: shown.y + shift } : shown;
+}
 
 // Hovering a row during a drag shows its terminal after a moment, so a pane of another group can take the drop (VS Code's 500 ms).
 const REVEAL_MS = 500;
@@ -210,13 +296,22 @@ function stopReveal(): void {
 onBeforeUnmount(stopReveal);
 
 function onDragStart(event: DragEvent, terminal: TerminalInfo): void {
+  if (dropped.value !== null) release(false);
   startTerminalDrag(event, terminal.id);
 }
 
+// A row dropped here keeps its gap past the drag's end.
 function onDragEnd(): void {
   endTerminalDrag();
-  dropLine.value = null;
+  if (dropped.value === null) dropGap.value = null;
   stopReveal();
+}
+
+// A gap equal to the one shown keeps that one, so the rows are not drawn again.
+function showGap(next: ListGap | null): void {
+  const now = dropGap.value;
+  if (now && next && now.y === next.y && sameDrop(now.drop, next.drop)) return;
+  dropGap.value = next;
 }
 
 // The area below the rows is a part of the panel's end target; a drop that changes nothing is not taken.
@@ -224,14 +319,14 @@ function onListDragOver(event: DragEvent): void {
   const id = terminalDragOf(event);
   if (id === null) return;
   const at = dropAt(id, event.clientY);
-  dropLine.value = at ? { y: at.y, kind: at.drop.kind } : null;
-  if (at) {
+  showGap(at);
+  if (at?.drop) {
     event.preventDefault();
     event.dataTransfer!.dropEffect = 'move';
   }
-  if (at?.drop.kind === 'detach') panelEndDrop.value = 'list';
+  if (at?.drop?.kind === 'detach') panelEndDrop.value = 'list';
   else leavePanelEnd('list');
-  const under = rowAt(rowsInOrder(), event.clientY)?.dataset.terminalId;
+  const under = rowAt(rowsInOrder(), contentY(event.clientY))?.dataset.terminalId;
   const hovered = under === id ? undefined : under;
   if (hovered === revealTarget) return;
   stopReveal();
@@ -245,21 +340,31 @@ function onListDragOver(event: DragEvent): void {
 
 function onListDragLeave(event: DragEvent): void {
   if (list.value?.contains(event.relatedTarget as Node | null)) return;
-  dropLine.value = null;
+  dropGap.value = null;
   leavePanelEnd('list');
   stopReveal();
 }
 
+// The dropped row waits in its gap until main's next arrangement, or a move that does not land, settles it.
 function onListDrop(event: DragEvent): void {
-  dropLine.value = null;
   stopReveal();
   const id = terminalDropOf(event);
-  if (id === null) return;
+  if (id === null) {
+    dropGap.value = null;
+    return;
+  }
   event.preventDefault();
+  const at = dropAt(id, event.clientY);
+  const drop = at?.drop;
+  if (drop) {
+    showGap(at);
+    dropped.value = id;
+  } else dropGap.value = null;
   endTerminalDrag();
-  const drop = dropAt(id, event.clientY)?.drop;
-  if (drop?.kind === 'detach') store.move({ kind: 'detach', id });
-  else if (drop) store.move({ kind: 'reorder', id, target: drop.target, side: drop.side });
+  if (!drop) return;
+  void store.move(drop.kind === 'detach' ? { kind: 'detach', id } : { kind: 'reorder', id, target: drop.target, side: drop.side }).then((landed) => {
+    if (!landed && dropped.value === id) release(false);
+  });
 }
 
 // Main's computed title, the working directory's folder when it is not the project's, and the project.
@@ -310,7 +415,7 @@ const tabLabel = (terminal: TerminalInfo): string => [terminal.title, terminal.d
     >
       <SlidingIndicator
         class="[--tone:var(--d-hover)]"
-        :box="box"
+        :box="withGap(box)"
         :radius="6"
         :animate="animate"
         variant="soft"
@@ -318,7 +423,7 @@ const tabLabel = (terminal: TerminalInfo): string => [terminal.title, terminal.d
       <SlidingIndicator
         class="[--tone:var(--d-accent-fill)]"
         data-testid="terminal-list-indicator"
-        :box="barBox"
+        :box="withGap(barBox)"
         :radius="1"
         :animate="animate"
       />
@@ -342,8 +447,10 @@ const tabLabel = (terminal: TerminalInfo): string => [terminal.title, terminal.d
           :title="rowTitle(terminal)"
           :draggable="store.renaming.value?.id !== terminal.id"
           :data-dragging="draggedTerminal === terminal.id ? 'true' : undefined"
+          :data-lifted="shownGap && movingId === terminal.id ? 'true' : undefined"
           class="terminal-row group/row relative flex h-6.5 items-center gap-1.75 rounded-md pr-1 pl-3 focus-visible:outline-hidden select-none"
-          :class="terminal.id === activeId ? 'text-(--d-text)' : 'text-(--d-muted) hover:bg-[color-mix(in_srgb,var(--d-hover)_55%,transparent)] hover:text-(--d-text)'"
+          :class="[terminal.id === activeId ? 'text-(--d-text)' : 'text-(--d-muted) hover:bg-[color-mix(in_srgb,var(--d-hover)_55%,transparent)] hover:text-(--d-text)', { 't-gap-move': gapSliding }]"
+          :style="gapStyle(terminal.id)"
           @click="emit('select', terminal.id)"
           @keydown="onKeydown($event, index, terminal)"
           @contextmenu="onContextMenu($event, terminal)"
@@ -444,16 +551,6 @@ const tabLabel = (terminal: TerminalInfo): string => [terminal.title, terminal.d
           </Button>
         </div>
       </TransitionGroup>
-      <Transition name="t-fade">
-        <div
-          v-if="shownLine"
-          aria-hidden="true"
-          data-testid="terminal-list-drop-line"
-          :data-drop="shownLine.kind"
-          class="terminal-drop-line pointer-events-none absolute inset-x-1 top-0 h-0.5 rounded-full bg-(--d-accent-fill)"
-          :style="{ transform: `translateY(${shownLine.y - 1}px)` }"
-        />
-      </Transition>
     </div>
   </div>
 </template>

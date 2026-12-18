@@ -16,7 +16,6 @@ const order = async (shell: Page): Promise<string[]> => (await state(shell)).ter
 const groups = async (shell: Page): Promise<string[][]> => (await state(shell)).groups.map((group) => [...group.paneIds]);
 const rowOf = (shell: Page, id: string): Locator => shell.locator(`[data-testid="terminal-row"][data-terminal-id="${id}"]`);
 const paneBox = (shell: Page, id: string): Locator => shell.locator(`[data-testid="terminal-pane-box"][data-terminal-id="${id}"]`);
-const dropLine = (shell: Page): Locator => shell.getByTestId('terminal-list-drop-line');
 const dropOverlay = (shell: Page, id: string): Locator => paneBox(shell, id).getByTestId('terminal-drop-overlay');
 
 /** Launches with the test profile, opens the terminal and starts more until `count` run; returns their ids in list order. */
@@ -58,16 +57,22 @@ test('dragging a row reorders the list, a split group moves as one block, and it
   const { app, shell, ids } = await launchTerminals(home, launch, 3);
   const [a, b, c] = ids as [string, string, string];
 
-  // The insertion line shows above the row while the drag is over its upper half; the dragged row dims.
+  // Over a row's upper half the rows from it on slide down by the dragged row's height to open the gap above it, and the
+  // dragged row lifts out of its own place, which the rows after it close.
+  const aRow = await settledRowBox(shell, a);
+  const aUpper = await rowPoint(shell, a, 'upper');
   await dragRow(app, shell, c, async (drag) => {
-    await drag.over(await rowPoint(shell, a, 'upper'));
-    await expect(dropLine(shell)).toHaveAttribute('data-drop', 'reorder');
+    await drag.over(aUpper);
     await expect(rowOf(shell, c)).toHaveAttribute('data-dragging', 'true');
-    await drag.drop(await rowPoint(shell, a, 'upper'));
+    await expect(rowOf(shell, c)).toHaveAttribute('data-lifted', 'true');
+    await expect.poll(async () => Math.round((await settledRowBox(shell, a)).y - aRow.y)).toBe(Math.round(aRow.height));
+    await drag.drop(aUpper);
   });
   await expect.poll(() => order(shell)).toEqual([c, a, b]);
-  await expect(dropLine(shell)).toHaveCount(0);
   await expect(rowOf(shell, c)).not.toHaveAttribute('data-dragging');
+  await expect(rowOf(shell, c)).not.toHaveAttribute('data-lifted');
+  // the rows rest in the new order, c where a stood
+  expect(Math.round((await settledRowBox(shell, c)).y)).toBe(Math.round(aRow.y));
   await expect(shell.getByTestId('terminal-move-announcement')).toHaveText(/ moved to position 1 of 3$/);
 
   // A's split group [a, d] moves before c as one block when its second pane is dropped on c's row.
@@ -84,12 +89,14 @@ test('dragging a row reorders the list, a split group moves as one block, and it
 
   // A cancelled drag changes nothing: only its dragend clears the dim, and main takes moves in order, so the move after it
   // proves the cancel sent none.
+  const cRow = await settledRowBox(shell, c);
   await dragRow(app, shell, b, async (drag) => {
     await drag.over(await rowPoint(shell, c, 'upper'));
     await drag.cancel();
   });
-  await expect(dropLine(shell)).toHaveCount(0);
   await expect(rowOf(shell, b)).not.toHaveAttribute('data-dragging');
+  await expect(rowOf(shell, b)).not.toHaveAttribute('data-lifted');
+  expect(Math.round((await settledRowBox(shell, c)).y)).toBe(Math.round(cRow.y));
   await dragRow(app, shell, c, (drag) => rowPoint(shell, d, 'upper').then((point) => drag.drop(point)));
   await expect.poll(() => groups(shell)).toEqual([[c], [d, a], [b]]);
 });
@@ -168,9 +175,12 @@ test('a row dropped on a pane half joins that group on that side, and one droppe
   // Below the last row: a leaves its group for one of its own at the end.
   const list = (await shell.locator('[data-testid="terminal-list"] [role="tablist"]').boundingBox())!;
   const empty = { x: list.x + list.width / 2, y: list.y + list.height - 12 };
+  const aRow = await settledRowBox(shell, a);
   await dragRow(app, shell, a, async (drag) => {
     await drag.over(empty);
-    await expect(dropLine(shell)).toHaveAttribute('data-drop', 'detach');
+    // the gap opens at the end: a lifts out and c slides up into its place
+    await expect(rowOf(shell, a)).toHaveAttribute('data-lifted', 'true');
+    await expect.poll(async () => Math.round((await settledRowBox(shell, c)).y)).toBe(Math.round(aRow.y));
     await drag.drop(empty);
   });
   await expect.poll(() => groups(shell)).toEqual([[b, c], [a]]);

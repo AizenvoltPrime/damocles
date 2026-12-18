@@ -421,8 +421,13 @@ export class ChatPanelProvider {
         };
       },
       restoreRecordedSelection: (panelId, model, thinkingLevel) => this.settingsManager.restoreRecordedSelection(panelId, model, thinkingLevel),
-      adoptSessionModel: (host, panelId, folder, model, contextWindow, committed) =>
-        this.settingsManager.adoptSessionModel(host, panelId, folder, model, contextWindow, committed),
+      adoptSessionModel: (host, panelId, folder, model, contextWindow, committed) => {
+        this.settingsManager.adoptSessionModel(host, panelId, folder, model, contextWindow, committed);
+        this.panelManager.setupChanged(panelId);
+      },
+      // the chat entry names a new chat's unwritten session, which its draft goes by
+      sessionIdChanged: (panelId) => this.panelManager.setupChanged(panelId),
+      conversationCleared: (panelId, replacedSessionId) => this.panelManager.conversationCleared(panelId, replacedSessionId),
       postMessage,
       setupSessionWatcher: (folderKey) => this.storageManager.setupSessionWatcher(folderKey),
       addOrUpdateSession: (sessionId, folderKey) => this.storageManager.addOrUpdateSession(sessionId, folderKey),
@@ -546,6 +551,9 @@ export class ChatPanelProvider {
         this.historyManager.loadSessionHistory(cwd, sessionId, host, session),
       storedSessionsOf: (projectKey) => this.storageManager.sessionsOf(projectKey),
       completeStoredSessionsOf: (projectKey) => this.storageManager.completeSessionsOf(projectKey),
+      panelSettings: (panelId) => this.settingsManager.panelSettingsSetup(panelId),
+      activeModel: (panelId) => this.settingsManager.getActiveModelForPanel(panelId),
+      setPanelEffort: (panelId, model, effort) => this.settingsManager.handleSetPanelEffort(panelId, model, effort),
     });
     this.browserService.setChatOwners(this.panelManager.browserChatOwners());
     // A chat created, deleted or handed off changes how many chats share a worktree, and which deleted records any chat uses.

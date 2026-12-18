@@ -1,6 +1,7 @@
 // What a host's attach does with each chat remote-state.json kept for it (docs/invariants.md "Remote daemon and wire").
 import type { ChatPermissions } from '../../core-protocol';
 import type { CoreClient } from '../core-client';
+import type { KeptSetup } from '../saved-setups';
 import type { RemoteChatRecord } from './remote-state';
 
 export interface KeptChatProjects {
@@ -56,6 +57,8 @@ export interface KeptChatOpen {
   readonly restoreJoining: () => Promise<void>;
   // a new panel restores the chat into its view
   readonly restore: () => Promise<void>;
+  // runs either restore, whose new core panel lacks the attachments the chat's draft kept (DraftAttachments.open)
+  readonly freshPanel: (restore: () => Promise<void>) => Promise<void>;
 }
 
 /**
@@ -63,9 +66,46 @@ export interface KeptChatOpen {
  * restored its conversation into, else a restore, so no device restores a second panel of a conversation it could join.
  */
 export async function reopenKeptChat(record: Pick<RemoteChatRecord, 'panelToken' | 'sessionId'>, rejoin: boolean, open: KeptChatOpen): Promise<void> {
-  if (!rejoin && record.sessionId === undefined) return open.restore();
+  if (!rejoin && record.sessionId === undefined) return open.freshPanel(open.restore);
   if (await open.join(rejoin ? record.panelToken : undefined, record.sessionId)) return;
-  await open.restoreJoining();
+  await open.freshPanel(open.restoreJoining);
+}
+
+/** A loaded new chat's record: its panel, project, chat worktree, and the setup and mode its core published, never YOLO. */
+export function newChatRecord(chat: {
+  readonly authority: string;
+  readonly panelToken: string;
+  readonly panelId: string;
+  readonly projectKey: string | undefined;
+  readonly worktreeId: string | undefined;
+  readonly kept: KeptSetup;
+}): RemoteChatRecord {
+  const { authority, panelToken, panelId, projectKey, worktreeId, kept } = chat;
+  return {
+    authority,
+    panelToken,
+    panelId,
+    ...(projectKey !== undefined ? { projectKey } : {}),
+    ...(projectKey !== undefined && worktreeId !== undefined ? { worktreeId } : {}),
+    ...(kept.setup ? { setup: kept.setup } : {}),
+    ...(kept.permissionMode ? { permissionMode: kept.permissionMode } : {}),
+  };
+}
+
+/** The panel a kept chat's view reopens under: its record's, so its chat id stays new:<panelId>, else a fresh one. */
+export function keptChatPanelId(record: Pick<RemoteChatRecord, 'panelId'>, fresh: () => string): string {
+  return record.panelId ?? fresh();
+}
+
+/** A kept record reopens the new chat new:<panelId>: one naming that panel and no session, loaded, parked or skipped. */
+export function keepsNewChat(records: Iterable<Pick<RemoteChatRecord, 'panelId' | 'sessionId'>>, panelId: string): boolean {
+  for (const record of records) if (record.panelId === panelId && record.sessionId === undefined) return true;
+  return false;
+}
+
+/** The kept chats an attach reopens: a parked one stays parked (ParkedChats) until it is selected. */
+export function reopenedAtAttach<T extends Pick<RemoteChatRecord, 'parked'>>(records: readonly T[]): T[] {
+  return records.filter((record) => record.parked !== true);
 }
 
 export interface KeptNewChatStart {

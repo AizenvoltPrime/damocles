@@ -6,11 +6,12 @@ import { filesUnder } from '../desktop/support/loopback';
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import type { StubReply } from '../desktop/support/openai-stub';
 import { quickPick } from '../desktop/support/editor';
-import { overlayPage, pressKeys, PRIMARY, recordedPopupToasts, recordToasts, shellPage } from '../desktop/support/shell';
+import { overlayPage, pressKeys, PRIMARY, recordedPopupToasts, recordToasts, shellPage, shellState } from '../desktop/support/shell';
 import { chatRow, listChats } from '../desktop/support/shell-ui';
-import { awaitTurnEnd, chatInput } from '../desktop/support/ui';
+import { awaitTurnEnd, chatInput, postFromWebview } from '../desktop/support/ui';
 import { shutdownHostDaemon } from './support/daemon-teardown';
 import { hideSidebar } from './support/banners';
+import { activeChat } from '../desktop/support/fixtures';
 import { addHost, expect, hostState, lastConnectStep, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import { newRemoteChat, startTargetStub } from './support/target-agent';
 
@@ -20,6 +21,8 @@ const TITLE_TOOL = 'set_session_title';
 const FIRST = 'Mirrored Offline Chat';
 const SECOND = 'Second Mirrored Chat';
 const REFUSED = 'prod-1 is not connected, so its chats are read-only until it connects.';
+// AllowYoloDialog.vue INPUT_PROTECTION_MS: Allow ignores input this long after the question shows
+const INPUT_PROTECTION_MS = 500;
 
 const titled = (title: string): StubReply => ({ chunks: [], toolCalls: [{ name: TITLE_TOOL, arguments: { title } }] });
 
@@ -98,7 +101,8 @@ test('with the host offline its project lists the chats of the session mirror wi
     const relaunched = await shellPage(app);
     await expect.poll(async () => (await lastConnectStep(app, hostId))?.step, { timeout: 60_000 }).toBe('failed');
     await relaunched.evaluate((projectKey) => window.damoclesShell!.selectProject(projectKey), key);
-    await expect.poll(async () => (await listChats(app, key)).chats.map((chat) => chat.title), { timeout: 60_000 }).toEqual([FIRST, SECOND]);
+    // chat A's New Chat took the empty new chat the folder opened, so none is left beside the mirrored chats
+    await expect.poll(async () => (await listChats(app, key)).chats.map((chat) => [chat.id.startsWith('new:'), chat.title]), { timeout: 60_000 }).toEqual([[false, FIRST], [false, SECOND]]);
     const offlineA = (await listChats(app, key)).chats.find((chat) => chat.title === FIRST)!;
     await expect(chatRow(relaunched, offlineA.id).getByTestId('chat-title')).toHaveText(FIRST);
     expect(await hostState(app, hostId)).not.toBe('connected');
@@ -143,6 +147,77 @@ test('with the host offline its project lists the chats of the session mirror wi
     // Listing and reading the mirror changed none of its files.
     await second.close();
     expect(mirrorState(mirrorRoot)).toEqual(mirrored);
+  } finally {
+    await stub.close();
+  }
+});
+
+// A remote new chat parks like a local one, this computer keeps it across a relaunch, and selecting it while its host is
+// away connects the host, as an offline star does, then restores it with its mode.
+test('a parked remote new chat stays listed across a relaunch with its host offline, and selecting it connects the host and brings it back in its mode', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
+  test.setTimeout(600_000);
+  const fixture = await sshd('prod-1');
+  const stub = await startTargetStub(home, fixture);
+  try {
+    const env = { env: remoteEnv(ssh, mirror) };
+    const first = await launch(env);
+    const hostId = await addHost(first.app, { alias: 'prod-1', name: 'prod-1' });
+    const key = await openRemoteFolder(first.app, hostId, APP);
+    await remoteProjectKey(first.app, { authorityKey: `ssh+${hostId}` }, APP);
+    const shell = await shellPage(first.app);
+
+    const stored = await newRemoteChat(first.app, key);
+    await sendPrompt(stored, 'Stored turn');
+    await expect(stored.getByText('Echo: Stored turn', { exact: true })).toBeVisible({ timeout: 60_000 });
+    await awaitTurnEnd(stored);
+    await expect.poll(async () => (await shellState(first.app)).selected.chatId?.startsWith('new:'), { timeout: 60_000 }).toBe(false);
+    const storedId = (await shellState(first.app)).selected.chatId!;
+
+    const fresh = await newRemoteChat(first.app, key);
+    const freshId = (await shellState(first.app)).selected.chatId!;
+    expect(freshId.startsWith('new:')).toBe(true);
+    await postFromWebview(fresh, { type: 'setPermissionMode', mode: 'plan' });
+    await expect(fresh.getByTestId('composer-mode')).toHaveAccessibleName(/^Plan mode/);
+    // YOLO on, which the park never keeps; a host that refuses YOLO asks to allow it first
+    const yolo = fresh.getByTestId('composer-yolo');
+    const locked = (await yolo.getAttribute('data-locked')) !== null;
+    await yolo.click();
+    if (locked) {
+      const overlay = await overlayPage(first.app);
+      await expect(overlay.getByTestId('allow-yolo')).toBeVisible();
+      await overlay.waitForTimeout(INPUT_PROTECTION_MS);
+      await overlay.getByTestId('allow-yolo-accept').click();
+    }
+    await expect(yolo).toHaveAttribute('aria-pressed', 'true');
+
+    // leaving it parks it on this computer
+    expect(await shell.evaluate((id) => window.damoclesShell!.selectChat(id), storedId)).toEqual({ ok: true });
+    await expect.poll(async () => (await listChats(first.app, key)).chats.find((chat) => chat.id === freshId)?.loaded, { timeout: 60_000 }).toBe(false);
+    await shutdownHostDaemon(first.app, hostId, fixture);
+    await first.close();
+
+    // a relaunch with the host unreachable still lists it
+    await fixture.stopSshd();
+    const second = await launch(env);
+    const app = second.app;
+    const relaunched = await shellPage(app);
+    await expect.poll(async () => (await lastConnectStep(app, hostId))?.step, { timeout: 60_000 }).toBe('failed');
+    await relaunched.evaluate((projectKey) => window.damoclesShell!.selectProject(projectKey), key);
+    await expect.poll(async () => (await listChats(app, key)).chats.find((chat) => chat.id === freshId)?.loaded, { timeout: 60_000 }).toBe(false);
+    await expect(chatRow(relaunched, freshId)).toBeVisible();
+
+    // selecting it while the host is away connects the host, then restores it
+    await fixture.startSshd();
+    expect(await hostState(app, hostId)).not.toBe('connected');
+    await chatRow(relaunched, freshId).click();
+    await expect.poll(() => hostState(app, hostId), { timeout: 120_000 }).toBe('connected');
+    await expect.poll(async () => (await shellState(app)).selected.chatId, { timeout: 120_000 }).toBe(freshId);
+    await expect.poll(async () => (await listChats(app, key)).chats.find((chat) => chat.id === freshId)?.loaded, { timeout: 60_000 }).toBe(true);
+    const back = await activeChat(app);
+    await expect(chatInput(back)).toBeVisible();
+    await expect(back.getByTestId('composer-mode')).toHaveAccessibleName(/^Plan mode/);
+    await expect(back.getByTestId('composer-yolo')).toHaveAttribute('aria-pressed', 'false');
+    await second.close();
   } finally {
     await stub.close();
   }

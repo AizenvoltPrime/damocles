@@ -85,6 +85,13 @@ export class ThinkingManager {
     return coerceEffortForModel(model, effortByModelEntry(defaults, model)) ?? defaultEffortForModel(model);
   }
 
+  /** The panel's own thinking switch and its own effort for `model`, each absent while the panel follows the defaults. */
+  panelOverrides(panelId: string, model: string): { thinkingDisabled?: boolean; effort?: EffortLevel } {
+    const thinkingDisabled = this.perPanelDisabled.get(panelId);
+    const effort = this.perPanelEffortByModel.get(panelId)?.[model];
+    return { ...(thinkingDisabled !== undefined ? { thinkingDisabled } : {}), ...(effort ? { effort } : {}) };
+  }
+
   /** Set the per-panel disabled override. */
   setPanelDisabled(panelId: string, disabled: boolean): void {
     this.perPanelDisabled.set(panelId, disabled);

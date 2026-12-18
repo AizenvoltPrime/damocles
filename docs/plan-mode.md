@@ -28,7 +28,7 @@ Plan mode's guarantee is no unapproved workspace writes and no unapproved shell,
 
 ## Clear context and auto-accept
 
-A plan approval option clears conversation context and starts fresh with the plan injected (matching Claude Code CLI behavior). It preserves the planning session as reference while implementation runs in a clean session. The overlay header shows a context usage badge with threshold-based colors so you can make an informed decision.
+A plan approval option clears conversation context and starts fresh with the plan injected (matching Claude Code CLI behavior). It preserves the planning session as reference while implementation runs in a clean session. The overlay header shows a context usage badge with threshold-based colors so you can make an informed decision. In the desktop app, the clear counts as every other clear does: a starred chat keeps its star, its tab's place, its pane layout and its draft, and the planning conversation it left is no longer starred ([desktop-app.md](desktop-app.md) "Stars").
 
 ## Binding a plan to a session
 

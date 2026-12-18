@@ -34,7 +34,7 @@ import type { ArtifactExportFormat, ArtifactExportLook, ArtifactExportStart, Art
 import type { MarkupJsonInput } from '../../shared/design-markup';
 import type { LocalizedText } from '../../shared/localized-text';
 import type { ClientCertificateFilter } from '../../shared/client-certificate';
-import type { ChatEntry, ChatPermissions, FolderTargetEntry, MainRequests, RepositoryCall, ScmCall, ScmMirrorPatch, WorktreeCall } from '../core-protocol';
+import type { ChatEntry, ChatPermissions, ChatSetup, CoreMirrorTopics, FolderTargetEntry, SetupRefusal, MainRequests, RepositoryCall, ScmCall, ScmMirrorPatch, WorktreeCall } from '../core-protocol';
 import { parsedCallText, SCM_CALL_LOCALIZED_TEXT, WORKTREE_CALL_LOCALIZED_TEXT, type MainEndpoint, type ScmCommitOutcome } from '../core-protocol';
 import type { ReviewSession } from './chat-review-host';
 import type { RelayView } from './core-services/host-services';
@@ -44,6 +44,11 @@ import { chatEntryToShell, folderTargetToShell, mentionToCore, scmEventToShell, 
 
 type Params<M extends keyof MainRequests> = MainRequests[M]['params'];
 type Result<M extends keyof MainRequests> = MainRequests[M]['result'];
+
+// a chat's first entry counts as a change, so main saves what a restored chat holds from its first publish
+function setupChanged(previous: ChatEntry | undefined, next: ChatEntry): boolean {
+  return previous === undefined || previous.permissions.permissionMode !== next.permissions.permissionMode || JSON.stringify(previous.setup) !== JSON.stringify(next.setup);
+}
 
 /**
  * Main's view of one running Damocles Core (docs/invariants.md "Desktop host"): the chats and folder targets core pushes,
@@ -86,8 +91,15 @@ export class CoreClient implements Disposable {
   readonly mergesWorktrees: boolean;
   // whether core takes a CI attachment: a local core always, a daemon's only when it lists attachments.ci
   readonly takesCiAttachments: boolean;
+  // whether core serves chats.restoreSetup and chats.restoreAttachments, publishes chatAttachments and emits chat.cleared: a local
+  // core always, a daemon's only when it lists chats.drafts
+  readonly servesDrafts: boolean;
+  private readonly setupListeners = new Set<(viewId: string) => void>();
+  private readonly attachmentsById = new Map<string, CoreMirrorTopics['chatAttachments']>();
+  private readonly attachmentListeners = new Set<(viewId: string) => void>();
+  private readonly liveSessionListeners = new Set<(viewId: string) => void>();
 
-  constructor(endpoint: MainEndpoint, adoptView: <T>(view: RelayView, attach: () => Promise<T>) => Promise<T>, keys: ProjectKeys, relocates: boolean = keys.authorityKey === 'local', abandons: boolean = keys.authorityKey === 'local', answersMissingPages: boolean = keys.authorityKey === 'local', mergesWorktrees: boolean = keys.authorityKey === 'local', takesCiAttachments: boolean = keys.authorityKey === 'local') {
+  constructor(endpoint: MainEndpoint, adoptView: <T>(view: RelayView, attach: () => Promise<T>) => Promise<T>, keys: ProjectKeys, relocates: boolean = keys.authorityKey === 'local', abandons: boolean = keys.authorityKey === 'local', answersMissingPages: boolean = keys.authorityKey === 'local', mergesWorktrees: boolean = keys.authorityKey === 'local', takesCiAttachments: boolean = keys.authorityKey === 'local', servesDrafts: boolean = keys.authorityKey === 'local') {
     this.endpoint = endpoint;
     this.adoptView = adoptView;
     this.keys = keys;
@@ -96,18 +108,22 @@ export class CoreClient implements Disposable {
     this.answersMissingPages = answersMissingPages;
     this.mergesWorktrees = mergesWorktrees;
     this.takesCiAttachments = takesCiAttachments;
+    this.servesDrafts = servesDrafts;
     this.subscriptions = [
       endpoint.onMirror('chats', ({ panelId, entry }) => {
         const previous = this.chatsById.get(panelId);
         if (previous) this.chatsByView.delete(previous.viewId);
         if (!entry) {
           this.chatsById.delete(panelId);
+          this.attachmentsById.delete(panelId);
           return;
         }
         const shown = chatEntryToShell(keys, entry);
         this.chatsById.set(panelId, shown);
         this.chatsByView.set(shown.viewId, shown);
         if (previous && previous.sessionId !== shown.sessionId) for (const listener of [...this.sessionListeners]) listener(shown.viewId, shown.sessionId);
+        if (setupChanged(previous, shown)) for (const listener of [...this.setupListeners]) listener(shown.viewId);
+        if (previous?.liveSessionId !== shown.liveSessionId) for (const listener of [...this.liveSessionListeners]) listener(shown.viewId);
       }),
       endpoint.onMirror('folderTargets', ({ defaultKey, targets }) => {
         const shown = targets.map((target) => folderTargetToShell(keys, target));
@@ -143,6 +159,13 @@ export class CoreClient implements Disposable {
         for (const listener of [...this.relocationListeners]) listener();
       }));
     }
+    if (servesDrafts) {
+      this.subscriptions.push(endpoint.onMirror('chatAttachments', (patch) => {
+        this.attachmentsById.set(patch.panelId, patch);
+        const viewId = this.chatsById.get(patch.panelId)?.viewId;
+        if (viewId !== undefined) for (const listener of [...this.attachmentListeners]) listener(viewId);
+      }));
+    }
     if (mergesWorktrees) {
       this.subscriptions.push(endpoint.onMirror('worktreeMerge', ({ facts }) => {
         this.mergeFacts = facts;
@@ -155,6 +178,9 @@ export class CoreClient implements Disposable {
     for (const subscription of this.subscriptions) subscription.dispose();
     this.foldersListeners.clear();
     this.sessionListeners.clear();
+    this.setupListeners.clear();
+    this.attachmentListeners.clear();
+    this.liveSessionListeners.clear();
     this.heldMemoryListeners.clear();
     this.forgeListeners.clear();
     this.relocationListeners.clear();
@@ -175,6 +201,29 @@ export class CoreClient implements Disposable {
 
   chats(): readonly ChatEntry[] {
     return [...this.chatsById.values()];
+  }
+
+  /** A registered chat's pending attachments and those a restore refused, as core last published them (servesDrafts). */
+  chatAttachments(panelId: string): CoreMirrorTopics['chatAttachments'] | undefined {
+    return this.attachmentsById.get(panelId);
+  }
+
+  /** A registered chat's entry names another unwritten session than its entry before (ChatEntry.liveSessionId), its first entry included. */
+  onChatLiveSessionChanged(listener: (viewId: string) => void): Disposable {
+    this.liveSessionListeners.add(listener);
+    return { dispose: () => { this.liveSessionListeners.delete(listener); } };
+  }
+
+  /** A registered chat's attachments changed. */
+  onChatAttachments(listener: (viewId: string) => void): Disposable {
+    this.attachmentListeners.add(listener);
+    return { dispose: () => { this.attachmentListeners.delete(listener); } };
+  }
+
+  /** A registered chat's entry names another setup or mode than its entry before, its first entry included; its removal is not told. */
+  onChatSetupChanged(listener: (viewId: string) => void): Disposable {
+    this.setupListeners.add(listener);
+    return { dispose: () => { this.setupListeners.delete(listener); } };
   }
 
   /** A registered chat's entry names another session than its entry before; a chat's first entry and its removal are not told. */
@@ -240,6 +289,14 @@ export class CoreClient implements Disposable {
 
   onAllChatsClosed(listener: () => void): Disposable {
     return this.endpoint.onEvent('chat.allClosed', () => listener());
+  }
+
+  /** A clear replaced the stored conversation of a chat this client's mirror holds, by its view id; another client's chat is not told. */
+  onChatCleared(listener: (viewId: string, replacedSessionId: string) => void): Disposable {
+    return this.endpoint.onEvent('chat.cleared', ({ panelId, replacedSessionId }) => {
+      const viewId = this.chatsById.get(panelId)?.viewId;
+      if (viewId !== undefined) listener(viewId, replacedSessionId);
+    });
   }
 
   onTakeover(listener: (sessionId: string) => void): Disposable {
@@ -338,8 +395,24 @@ export class CoreClient implements Disposable {
     return this.request('chats.setWorktreeOptIn', { panelId, startRef, bringChanges });
   }
 
+  /** Only while servesDrafts; core shows what it refused in the chat's restore notice. replace: a resume's, in place of the panel's. */
+  restoreAttachments(panelId: string, pending: readonly ChatAttachmentInput[], refused: readonly ChatAttachmentInput[], replace = false): Promise<void> {
+    return this.request('chats.restoreAttachments', { panelId, pending, ...(refused.length > 0 ? { refused } : {}), ...(replace ? { replace: true as const } : {}) });
+  }
+
+  /** A first prompt kept across a close, back in the chat's composer once its page listens (rule 6). */
   restoreDraft(panelId: string, content: readonly UserContentBlock[]): Promise<void> {
     return this.request('chats.restoreDraft', { panelId, content });
+  }
+
+  /** This computer's core only (a daemon refuses it): the chat's queued messages, taken with nothing posted. */
+  keepUndelivered(panelId: string): Promise<readonly unknown[]> {
+    return this.request('chats.keepUndelivered', { panelId });
+  }
+
+  /** Only while servesDrafts; the refusals core already showed in the chat. */
+  async restoreSetup(panelId: string, setup: ChatSetup): Promise<readonly SetupRefusal[]> {
+    return (await this.request('chats.restoreSetup', { panelId, setup })).refused;
   }
 
   reopenPages(viewId: string, urls: readonly string[], activePage: number | undefined, ids: readonly string[] | undefined): Promise<{ readonly deferred: readonly number[] }> {

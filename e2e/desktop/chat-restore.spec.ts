@@ -155,7 +155,7 @@ test('after a relaunch, selecting a project shows the chat last viewed in it', a
   }
 });
 
-test('a relaunch keeps a saved new chat holding its first prompt loaded, the prompt in its composer, while other chats are selected (rule 6)', async ({ home, launch }) => {
+test('a saved new chat holding its first prompt gets it back in its composer after a relaunch, and the prompt survives the chat\'s unload and a second relaunch (rule 6)', async ({ home, launch }) => {
   test.setTimeout(180_000);
   let desktop = await launch();
   let app = desktop.app;
@@ -171,15 +171,24 @@ test('a relaunch keeps a saved new chat holding its first prompt loaded, the pro
 
   desktop = await launch();
   app = desktop.app;
+  let shell = await readyShell(app);
   let selected: string | undefined;
   await expect.poll(async () => (selected = (await shellState(app)).selected.chatId)).toBeDefined();
   expect(selected).not.toBe(`new:${heldPanel}`);
+  await clickChat(shell, `new:${heldPanel}`);
   await expect(chatInput(await chatById(app, `new:${heldPanel}`))).toHaveValue(held, { timeout: 30_000 });
-  // New Chat leaves the empty chat selected before it, which retention then drops; the held chat is kept through that pass
-  await clickMenu(app, 'damocles.newChat');
-  await expect.poll(() => mainLog(home)).toContain(`[chats] unloading chat ${selected!.slice('new:'.length)}`);
-  expect(mainLog(home)).not.toContain(`[chats] unloading chat ${heldPanel}`);
-  await expect(chatInput(await chatById(app, `new:${heldPanel}`))).toHaveValue(held);
+  // its stored draft now keeps the prompt: an unselected empty chat unloads, parked, and comes back with it
+  await clickChat(shell, selected!);
+  await expect.poll(() => mainLog(home), { timeout: 30_000 }).toContain(`[chats] unloading chat ${heldPanel} parked`);
+  await clickChat(shell, `new:${heldPanel}`);
+  await expect(chatInput(await chatById(app, `new:${heldPanel}`))).toHaveValue(held, { timeout: 30_000 });
+  await desktop.close();
+
+  desktop = await launch();
+  app = desktop.app;
+  shell = await readyShell(app);
+  await clickChat(shell, `new:${heldPanel}`);
+  await expect(chatInput(await chatById(app, `new:${heldPanel}`))).toHaveValue(held, { timeout: 30_000 });
 });
 
 test('deleting the chat being viewed selects the top of its project\'s Chats list, never a new chat', async ({ foreground: _foreground, home, launch }) => {

@@ -96,6 +96,18 @@ export async function shot(page: Page, testInfo: TestInfo, name: string, target?
   await saveScreenshot(page, testInfo, name, target);
 }
 
+/** Saves `target` on `page` with `pad` CSS px around it, for a mark that overflows its box, such as a corner badge. */
+export async function shotAround(page: Page, testInfo: TestInfo, name: string, target: Locator, pad: number): Promise<void> {
+  await settled(page);
+  const box = await target.boundingBox();
+  if (!box) throw new Error(`${name}: the target is not shown`);
+  const file = screenshotFile(testInfo, name);
+  const x = Math.max(0, box.x - pad);
+  const y = Math.max(0, box.y - pad);
+  await page.screenshot({ path: file, clip: { x, y, width: box.x + box.width + pad - x, height: box.y + box.height + pad - y } });
+  await testInfo.attach(name, { path: file, contentType: 'image/png' });
+}
+
 /** The whole window as the user sees it, once the shell and the overlay have settled. */
 export async function windowShot(app: ElectronApplication, testInfo: TestInfo, name: string): Promise<void> {
   await settled(await shellPage(app));

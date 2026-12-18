@@ -37,6 +37,8 @@ function desktop(opened?: Promise<void>, launching = false) {
   let selectedChat: Chat | undefined = launching ? undefined : LOCAL_CHAT;
   const selections: Array<readonly [FakeCore, string]> = [];
   const shown: Array<readonly [string, boolean]> = [];
+  // chats the user chose while their host had no core, each opened as its id
+  const chosen: string[] = [];
   const host: CoreHost<FakeCore> = new CoreHost<FakeCore>({
     start: () => {
       const core: FakeCore = { authority: 'loopback', ready: Promise.resolve(), isReady: () => !core.ended, hasEnded: () => core.ended === true, dispose: async () => undefined, reaped: Promise.resolve() };
@@ -68,10 +70,15 @@ function desktop(opened?: Promise<void>, launching = false) {
       await opened;
       selectChat({ id: `new:${selections.length}`, authority: core.authority, projectKey: key });
     },
+    openChosen: async (core, chatId) => {
+      chosen.push(chatId);
+      selectChat({ id: chatId, authority: core.authority, projectKey: REMOTE_PROJECT });
+      return true;
+    },
   });
   // what the title bar pairs: the selected project and the chat it may name with it
   const breadcrumb = (): readonly [string | undefined, string | undefined] => [selectedProject, chatOfSelectedProject(selectedProject, selectedChat)?.id];
-  return { host, selection, selections, selectChat, breadcrumb, shown };
+  return { host, selection, selections, selectChat, breadcrumb, shown, chosen };
 }
 
 async function started(host: CoreHost<FakeCore>): Promise<FakeCore> {
@@ -137,6 +144,38 @@ describe('remote project selection', () => {
     expect(selections).toEqual([[host.current(), REMOTE_PROJECT]]);
     expect(host.current()).not.toBe(crashed);
     expect(breadcrumb()).toEqual([REMOTE_PROJECT, 'new:1']);
+  });
+
+  // A parked chat selected while its host is offline; the transcript the launch showed for that host stays on screen meanwhile
+  it('a chat chosen while its host has no core opens once that core opened its chats, over a chat of that authority shown meanwhile, unless a later selection overtook it', async () => {
+    const { host, selection, selections, selectChat, breadcrumb, chosen } = desktop();
+    const mirrored: Chat = { id: 'stored', authority: 'loopback', projectKey: REMOTE_PROJECT };
+    selectChat(mirrored);
+    let latest = true;
+    selection.choose('loopback', 'new:parked', () => latest);
+    await selection.select(REMOTE_PROJECT, true, () => latest);
+
+    const core = await started(host);
+    expect(chosen).toEqual(['new:parked']);
+    expect(selections).toEqual([]);
+    expect(breadcrumb()).toEqual([REMOTE_PROJECT, 'new:parked']);
+
+    // a choice overtaken by a later selection opens nothing; the shown chat of the authority stays
+    selectChat(mirrored);
+    selection.choose('loopback', 'new:other', () => latest);
+    latest = false;
+    await host.restart(core);
+    expect(chosen).toEqual(['new:parked']);
+    expect(breadcrumb()).toEqual([REMOTE_PROJECT, 'stored']);
+  });
+
+  // a host added again after Forget host opens nothing the user chose of the one forgotten
+  it('a chat chosen of a host that was forgotten opens nothing once that host\'s core opened its chats', async () => {
+    const { host, selection, chosen } = desktop();
+    selection.choose('loopback', 'new:parked', () => true);
+    selection.forget('loopback');
+    await started(host);
+    expect(chosen).toEqual([]);
   });
 
   it('a chat the user selects before the core starts stays selected', async () => {

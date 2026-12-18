@@ -187,6 +187,7 @@ const api: DamoclesOverlayApi = {
   // a JSON copy: the page's reactive proxies do not survive a structured clone
   themeAction: (action) => ipcRenderer.invoke(OVERLAY_CHANNELS.themesAct, JSON.parse(JSON.stringify(action))) as Promise<PopupAnswer<OverlayThemeResult>>,
   projectLookImage: () => ipcRenderer.invoke(OVERLAY_CHANNELS.projectLookImage, {}) as Promise<PopupAnswer<ProjectLookImageResult>>,
+  starGroupPreview: (name, color) => ipcRenderer.invoke(OVERLAY_CHANNELS.starGroupPreview, { name, color }) as Promise<PopupAnswer<void>>,
   onThemesChanged: (listener) => subscribe<unknown>(OVERLAY_CHANNELS.themesChanged, () => listener()),
   importTheme: () => ipcRenderer.invoke(OVERLAY_CHANNELS.themesImport, {}) as Promise<PopupAnswer<ThemeInstallStart>>,
   installFromUrl: (url) => ipcRenderer.invoke(OVERLAY_CHANNELS.themesInstallUrl, { url }) as Promise<PopupAnswer<ThemeInstallStart>>,

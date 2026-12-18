@@ -77,8 +77,8 @@ export interface PanelInit {
   readonly star?: PanelStar | null;
 }
 
-// A stored chat's star (ShellState.starred); null: the chat cannot be starred (no first message yet, or
-// a mirrored transcript).
+// A chat's star (ShellState.starred), a new chat's by its new:<panelId> id; null: the chat cannot be starred (in no project
+// main knows, or a mirrored transcript).
 export interface PanelStar {
   readonly starred: boolean;
 }
@@ -139,4 +139,10 @@ export const PANEL_CHANNELS = {
   star: 'damocles:panel:star',
   // renderer → main: the chat header's star button; main stars or unstars the page's own chat
   toggleStar: 'damocles:panel:toggle-star',
+  // renderer → main, one DraftPart of the composer's draft; main keeps it and never relays it to a core
+  draft: 'damocles:panel:draft',
+  // renderer → main, invoke { sessionId }: the stored DraftRecord of a conversation the chat holds, or null
+  readDraft: 'damocles:panel:read-draft',
+  // main → renderer, DraftStatus after it changed
+  draftStatus: 'damocles:panel:draft-status',
 } as const;

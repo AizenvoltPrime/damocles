@@ -34,7 +34,6 @@ for (const viewport of JOURNEY_VIEWPORTS) {
     const { app } = await launch();
     await fitViewport(app, viewport);
     await openProjectChat(app, website);
-    await addProject(app, piAgent, false);
     const shell = await shellPage(app);
     const rail = projectsList(shell);
     const grouping = shell.getByRole('radiogroup', { name: 'Group chats by', exact: true });
@@ -52,6 +51,11 @@ for (const viewport of JOURNEY_VIEWPORTS) {
       await expect(unfoldTools(shell)).toBeVisible();
       await expect(changes).toBeHidden();
     });
+
+    // pi-agent's chat keeps its own layout, also once it parks, so it is added once the tools are folded
+    await addProject(app, piAgent, false);
+    await rail.getByRole('option', { name: 'website, This computer', exact: true }).click();
+    await expect(chatsIn(shell, 'website').getByRole('option', { name: DRAFT })).toBeVisible();
 
     const chip = shell.getByRole('button', { name: 'review, 2 chats', exact: true });
     await test.step('the review chip keeps only the chats tagged review', async () => {

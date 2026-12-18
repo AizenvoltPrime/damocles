@@ -7,6 +7,9 @@ import { isTerminalColor, isTerminalCustomIcon, parseTerminalName } from '../ter
 import { isImageBlock, type UserContentBlock } from '../../../shared/types/content';
 import { authorityKeyOfProject } from '../../../shared/project-location';
 import { isWorktreeId } from '../../../shared/worktree-id';
+import type { PermissionMode } from '../../../shared/types/settings';
+import type { ChatSetup } from '../../core-protocol';
+import { parseParkedAt, parseSavedMode, parseSavedSetup } from '../panel-state-store';
 
 const SCHEMA_VERSION = 1;
 export const REMOTE_STATE_FILE = 'remote-state.json';
@@ -25,7 +28,8 @@ export interface RemoteTerminalRecord {
 }
 
 // A chat open on an authority's core: its conversation and the page's panel token, which a rejoin names its view by. A new chat
-// with no conversation yet is kept only while it holds messages, and reopens new with them.
+// with no conversation yet reopens new under its own panel id, with its setup and any messages it holds; a parked one stays
+// parked (ParkedChats) until it is selected or closed.
 export interface RemoteChatRecord {
   readonly authority: string;
   readonly sessionId?: string;
@@ -34,6 +38,12 @@ export interface RemoteChatRecord {
   readonly projectKey?: string;
   // a new chat's: the chat worktree of projectKey it worked in, where it starts again
   readonly worktreeId?: string;
+  // a new chat's: the panel its chat id names (new:<panelId>), its parking (epoch ms), and its setup and mode, never YOLO
+  readonly panelId?: string;
+  readonly parked?: true;
+  readonly parkedAt?: number;
+  readonly setup?: ChatSetup;
+  readonly permissionMode?: PermissionMode;
 }
 
 // A chat whose turn was running when this app detached from its host, which the next attach tells about once it finished.
@@ -84,6 +94,8 @@ export interface RequiredSince {
 export interface RemoteSelection {
   readonly projectKey: string;
   readonly sessionId?: string;
+  // a last chat that is a new chat, whose record keeps its panel across a relaunch
+  readonly panelId?: string;
 }
 
 // A message a remote chat's page sent while its host was away: its text and images, and the conversation the page showed then.
@@ -160,6 +172,8 @@ const PANEL_TOKEN = /^[0-9a-f-]{1,64}$/i;
 /** A page's panel token as remote-state.json keeps it; a page supplies its own, so it is checked before anything is held. */
 export const isPanelToken = (value: string): boolean => PANEL_TOKEN.test(value);
 const CORE_EPOCH = /^[0-9a-f]{32}$/;
+// a view's panel id as panels.json bounds it
+const NEW_CHAT_PANEL_ID = /^[A-Za-z0-9-]{1,128}$/;
 // the longest project key a chat record keeps: an authority key and a folder key of the longest Windows path
 const MAX_PROJECT_KEY = 33_000;
 
@@ -172,9 +186,35 @@ function parseChat(value: unknown, authority: string): RemoteChatRecord | undefi
   const projectKey = own(record, 'projectKey');
   const project = isText(projectKey) && projectKey.length <= MAX_PROJECT_KEY && authorityKeyOfProject(projectKey) === authority ? { projectKey } : {};
   const worktreeId = own(record, 'worktreeId');
-  if (sessionId === undefined) return { authority, panelToken, ...project, ...('projectKey' in project && isWorktreeId(worktreeId) ? { worktreeId } : {}) };
+  if (sessionId === undefined) {
+    const panelId = own(record, 'panelId');
+    const setup = parseSavedSetup(own(record, 'setup'));
+    const permissionMode = parseSavedMode(own(record, 'permissionMode'));
+    return {
+      authority,
+      panelToken,
+      ...project,
+      ...('projectKey' in project && isWorktreeId(worktreeId) ? { worktreeId } : {}),
+      ...(typeof panelId === 'string' && NEW_CHAT_PANEL_ID.test(panelId) ? { panelId } : {}),
+      ...(own(record, 'parked') === true ? { parked: true as const, parkedAt: parseParkedAt(own(record, 'parkedAt')) } : {}),
+      ...(setup ? { setup } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+    };
+  }
   if (!isText(sessionId) || sessionId.length > 256) return undefined;
   return { authority, sessionId, panelToken, ...project };
+}
+
+// each kept chat reopens under its own page token and new chat panel id (keptChatPanelId); a later record naming either goes
+function distinctChats(chats: readonly RemoteChatRecord[]): RemoteChatRecord[] {
+  const tokens = new Set<string>();
+  const panels = new Set<string>();
+  return chats.filter((chat) => {
+    if (tokens.has(chat.panelToken) || (chat.panelId !== undefined && panels.has(chat.panelId))) return false;
+    tokens.add(chat.panelToken);
+    if (chat.panelId !== undefined) panels.add(chat.panelId);
+    return true;
+  });
 }
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && !value.includes('\0');
@@ -207,8 +247,10 @@ function parseSelection(value: unknown): RemoteSelection | undefined {
   const record = value as Record<string, unknown>;
   const projectKey = own(record, 'projectKey');
   const sessionId = own(record, 'sessionId');
+  const panelId = own(record, 'panelId');
   if (!isText(projectKey) || projectKey.length > 4096 || (sessionId !== undefined && !(isText(sessionId) && sessionId.length <= 256))) return undefined;
-  return { projectKey, ...(sessionId !== undefined ? { sessionId: sessionId as string } : {}) };
+  const newChat = sessionId === undefined && typeof panelId === 'string' && NEW_CHAT_PANEL_ID.test(panelId) ? { panelId } : {};
+  return { projectKey, ...(sessionId !== undefined ? { sessionId: sessionId as string } : {}), ...newChat };
 }
 
 function parseLastChats(value: unknown, authority: string): RemoteSelection[] {
@@ -297,7 +339,7 @@ function parseStateFile(text: string): StateFile {
       ...(worktreeRecords.length > 0 ? { worktreeRecords } : {}),
       terminals: Array.isArray(terminals) ? terminals.flatMap((entry) => parseTerminal(entry) ?? []) : [],
       pendingKills: Array.isArray(pendingKills) ? [...new Set(pendingKills.filter(isTerminalId))] : [],
-      chats: Array.isArray(chats) ? chats.flatMap((entry) => parseChat(entry, key) ?? []) : [],
+      chats: Array.isArray(chats) ? distinctChats(chats.flatMap((entry) => parseChat(entry, key) ?? [])) : [],
       away: Array.isArray(away) ? away.flatMap((entry) => parseAway(entry) ?? []) : [],
       awayEpoch: typeof awayEpoch === 'string' && CORE_EPOCH.test(awayEpoch) ? awayEpoch : null,
       coreEpoch: typeof coreEpoch === 'string' && CORE_EPOCH.test(coreEpoch) ? coreEpoch : null,
@@ -362,6 +404,16 @@ export class RemoteState {
 
   chats(authorityKey: string): readonly RemoteChatRecord[] {
     return this.file.authorities.get(authorityKey)?.chats ?? [];
+  }
+
+  /** Every authority's chats, as a launch reads them before any host attaches. */
+  allChats(): readonly RemoteChatRecord[] {
+    return [...this.file.authorities.values()].flatMap((state) => state.chats);
+  }
+
+  /** Drops the one chat its page token names, the others and the epoch kept, while its host is not attached to rewrite them all. */
+  forgetChat(authorityKey: string, panelToken: string): Promise<void> {
+    return this.change(authorityKey, (state) => ({ chats: state.chats.filter((chat) => chat.panelToken !== panelToken) }));
   }
 
   coreEpoch(authorityKey: string): string | null {
@@ -439,7 +491,7 @@ export class RemoteState {
   /** Replaces the authority's last chats; nothing while sealed. */
   async setLastChats(authorityKey: string, lastChats: readonly RemoteSelection[]): Promise<void> {
     if (this.selectionSealed) return;
-    await this.change(authorityKey, { lastChats: lastChats.map(({ projectKey, sessionId }) => ({ projectKey, ...(sessionId !== undefined ? { sessionId } : {}) })) });
+    await this.change(authorityKey, { lastChats: lastChats.map(({ projectKey, sessionId, panelId }) => ({ projectKey, ...(sessionId !== undefined ? { sessionId } : panelId !== undefined ? { panelId } : {}) })) });
   }
 
   /** The worktree records the authority's core published last, as an earlier run saved them. */

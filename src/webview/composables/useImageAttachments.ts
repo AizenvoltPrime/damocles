@@ -6,6 +6,7 @@ import {
   type UserImageBlock,
   type UserImageOrigin,
 } from '@shared/types/content';
+import type { DraftImage } from '@shared/damocles-bridge';
 import type { DesignPreviewImage } from '@shared/types/design';
 import { i18n } from '@/i18n';
 import { resizeImageForSDK } from '@/utils/imageUtils';
@@ -36,15 +37,39 @@ function loadDimensions(dataUrl: string): Promise<{ width: number; height: numbe
   });
 }
 
+function generateId(): string {
+  return `img-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+// an image a message or draft already carried, so already resized for the SDK; its size is 0 by 0 until probed
+function attachmentOf(block: DraftImage): ImageAttachment {
+  const dataUrl = `data:${block.source.media_type};base64,${block.source.data}`;
+  return {
+    id: generateId(), dataUrl, base64Data: block.source.data, mediaType: block.source.media_type, width: 0, height: 0,
+    ...(block.origin && { origin: block.origin }), ...(block.fileName !== undefined && { fileName: block.fileName }),
+  };
+}
+
+function blockOf(attachment: ImageAttachment): UserImageBlock {
+  return {
+    type: "image",
+    source: { type: "base64", media_type: attachment.mediaType, data: attachment.base64Data },
+    ...(attachment.origin && { origin: attachment.origin }),
+  };
+}
+
+/** An image a message or draft already carried, so already resized for the SDK, as an attachment of its own. */
+export async function imageFromBlock(block: DraftImage): Promise<ImageAttachment> {
+  const image = attachmentOf(block);
+  const size = await loadDimensions(image.dataUrl).catch(() => ({ width: 0, height: 0 }));
+  return { ...image, ...size };
+}
+
 export function useImageAttachments() {
   const attachments = ref<ImageAttachment[]>([]);
 
   const hasAttachments = computed(() => attachments.value.length > 0);
   const canAddMore = computed(() => attachments.value.length < MAX_IMAGES_PER_MESSAGE);
-
-  function generateId(): string {
-    return `img-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-  }
 
   async function addFromFile(file: File): Promise<{ success: boolean; error?: string }> {
     if (!canAddMore.value) {
@@ -101,12 +126,18 @@ export function useImageAttachments() {
     return { success: true };
   }
 
-  /** Re-attach an image a message already carried, so already resized for the SDK. Skipped past the per-message cap. */
-  async function addFromBlock(block: UserImageBlock): Promise<void> {
-    const dataUrl = `data:${block.source.media_type};base64,${block.source.data}`;
-    const { width, height } = await loadDimensions(dataUrl).catch(() => ({ width: 0, height: 0 }));
+  /**
+   * Re-attach an image a message already carried, at once, so it lands in the same step as the text it came with; its size shows
+   * once probed. Skipped past the per-message cap.
+   */
+  function addFromBlock(block: UserImageBlock): void {
     if (!canAddMore.value) return;
-    attachments.value.push({ id: generateId(), dataUrl, base64Data: block.source.data, mediaType: block.source.media_type, width, height, ...(block.origin && { origin: block.origin }) });
+    const image = attachmentOf(block);
+    attachments.value.push(image);
+    void loadDimensions(image.dataUrl).then((size) => {
+      const shown = attachments.value.find((each) => each.id === image.id);
+      if (shown) Object.assign(shown, size);
+    }, () => {});
   }
 
   /** An image main captured for this composer (the design preview's Screenshot); main bounds its size. */
@@ -138,15 +169,11 @@ export function useImageAttachments() {
   }
 
   function toContentBlocks(): UserImageBlock[] {
-    return attachments.value.map((attachment) => ({
-      type: "image" as const,
-      source: {
-        type: "base64" as const,
-        media_type: attachment.mediaType,
-        data: attachment.base64Data,
-      },
-      ...(attachment.origin && { origin: attachment.origin }),
-    }));
+    return attachments.value.map(blockOf);
+  }
+
+  function toDraftImages(): DraftImage[] {
+    return attachments.value.map((attachment) => ({ ...blockOf(attachment), ...(attachment.fileName !== undefined && { fileName: attachment.fileName }) }));
   }
 
   return {
@@ -160,5 +187,6 @@ export function useImageAttachments() {
     remove,
     clear,
     toContentBlocks,
+    toDraftImages,
   };
 }

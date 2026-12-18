@@ -1,17 +1,37 @@
 import { randomBytes } from 'node:crypto';
 import type { PageController } from './page-controller';
 import { boundConsoleEntries } from './collectors';
-import { redactAttributes, redactMarkup, redactSecrets } from './redaction';
+import { isSensitiveElement, redactAttributes, redactMarkup, redactSecrets } from './redaction';
 import type { ConsoleCollector, NetworkCollector } from './collectors';
 import type { MatchedStyleRule } from './types';
-import type { ElementAttachment } from '../../shared/types/browser';
+import { MAX_ELEMENT_ENTRIES, MAX_ELEMENT_TAG_CHARS, type ElementAttachment } from '../../shared/types/browser';
 import { log } from '../logger';
 
+// A picked page string, a name of an attribute or a style, and the matched rules' text; far below MAX_ELEMENT_TEXT.
 const MAX_HTML_LENGTH = 2048;
+const MAX_NAME_LENGTH = 256;
+const MAX_RULES_TEXT = 16 * 1024;
+// The rules the matched rules list, the element's own and its ancestors' together.
+const MAX_RULES = 100;
+// Attributes and computed styles a pick keeps.
+const MAX_PICKED_ENTRIES = MAX_ELEMENT_ENTRIES / 4;
+const CUT_MARK = '... (truncated)';
 
 /** Bound a page-controlled string, marking the cut so a reader never mistakes it for the whole value. */
-function truncate(text: string): string {
-  return text.length > MAX_HTML_LENGTH ? `${text.slice(0, MAX_HTML_LENGTH)}... (truncated)` : text;
+function within(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - CUT_MARK.length)}${CUT_MARK}`;
+}
+
+/** Cut before redaction, which bounds its scan and still sees a secret across the final cut, and after it, since it can lengthen text. */
+function redactedWithin(text: string, max: number, redact: (text: string) => string = redactSecrets): string {
+  return within(redact(within(text, 2 * max)), max);
+}
+
+/** A computed style redacted as its declaration, so a credential its property names (`--api-key`) is masked as well as one by shape. */
+function redactedStyle(name: string, value: string): string {
+  const head = `${name}: `;
+  const redacted = redactSecrets(`${head}${within(value, 2 * MAX_HTML_LENGTH)}`);
+  return within(redacted.startsWith(head) ? redacted.slice(head.length) : redactSecrets(value), MAX_HTML_LENGTH);
 }
 
 /** How long an unanswered pick stays armed. Without a bound, a user who opens the picker and never
@@ -117,7 +137,7 @@ export class ElementPicker {
         computedStyles = await this.collectComputedStyles(resolved.objectId);
         htmlPath = await this.collectHtmlPath(resolved.objectId);
         matchedRules = await this.collectMatchedRules(nodeId);
-        innerText = truncate(redactSecrets(await this.collectInnerText(resolved.objectId)));
+        innerText = await this.collectInnerText(resolved.objectId);
       }
 
       const attributes: Record<string, string> = {};
@@ -131,7 +151,6 @@ export class ElementPicker {
         }
       }
 
-      const selector = buildSelector(nodeDesc.localName, attributes);
 
       const x1 = box.content[0] ?? 0;
       const y1 = box.content[1] ?? 0;
@@ -155,27 +174,26 @@ export class ElementPicker {
         log(`[Browser] Picker element screenshot failed — ${err instanceof Error ? err.message : String(err)}`);
       }
 
-      // A picked element is broadcast verbatim into the chat transcript and persisted in the session
-      // file, so it is an exfiltration path in exactly the way console output is — the DOM is page
-      // data, and `<input type=password value=…>` holds a real credential the user typed. Redaction
-      // belongs here, at capture, for the same reason it belongs in the collectors: the bound then holds
-      // for every consumer instead of every render site having to remember it. Truncation runs AFTER
-      // redaction so a clipped tail can never leave half a secret in the clear.
+      // A picked element is broadcast verbatim into the chat transcript, persisted in the session file and kept in the
+      // chat's draft, so every page-derived field is redacted and bounded here, at capture, as the collectors do; the
+      // sensitive-element check reads every attribute, the kept ones or not.
+      const sensitive = isSensitiveElement(attributes);
+      const kept = Object.fromEntries(Object.entries(attributes).slice(0, MAX_PICKED_ENTRIES).map(([name, value]) => [within(name, MAX_NAME_LENGTH), within(value, 2 * MAX_HTML_LENGTH)]));
       const attachment: ElementAttachment = {
         id: `el-${Date.now()}-${randomBytes(4).toString('hex')}`,
-        selector,
-        tagName: nodeDesc.localName,
-        attributes: redactAttributes(attributes),
-        outerHTML: truncate(redactMarkup(outerHTML, attributes)),
-        computedStyles,
+        selector: redactedWithin(buildSelector(nodeDesc.localName, attributes), MAX_HTML_LENGTH),
+        tagName: within(nodeDesc.localName, MAX_ELEMENT_TAG_CHARS),
+        attributes: Object.fromEntries(Object.entries(redactAttributes(kept, sensitive)).map(([name, value]) => [name, within(value, MAX_HTML_LENGTH)])),
+        outerHTML: redactedWithin(outerHTML, MAX_HTML_LENGTH, (html) => redactMarkup(html, attributes)),
+        computedStyles: Object.fromEntries(Object.entries(computedStyles).slice(0, MAX_PICKED_ENTRIES).map(([name, value]) => [within(name, MAX_NAME_LENGTH), redactedStyle(name, value)])),
         boundingBox,
         elementScreenshot,
         consoleMessages: boundConsoleEntries(this.consoleCollector.getMessages()),
         networkErrors: this.networkCollector.getErrors(),
       };
-      if (htmlPath) attachment.htmlPath = redactSecrets(htmlPath);
-      if (matchedRules) attachment.matchedRules = matchedRules;
-      if (innerText) attachment.innerText = innerText;
+      if (htmlPath) attachment.htmlPath = redactedWithin(htmlPath, MAX_HTML_LENGTH);
+      if (matchedRules) attachment.matchedRules = redactedWithin(matchedRules, MAX_RULES_TEXT);
+      if (innerText) attachment.innerText = redactedWithin(innerText, MAX_HTML_LENGTH);
 
       resolve(attachment);
     } catch (err) {
@@ -257,21 +275,28 @@ export class ElementPicker {
         }
       }
 
+      let rules = 0;
       if (matched.matchedCSSRules) {
         for (const entry of matched.matchedCSSRules) {
+          if (rules >= MAX_RULES) break;
           const formatted = formatMatchedRule(entry);
-          if (formatted) lines.push(formatted);
+          if (!formatted) continue;
+          lines.push(formatted);
+          rules++;
         }
       }
 
       if (matched.inherited) {
-        for (let level = 0; level < matched.inherited.length; level++) {
+        for (let level = 0; level < matched.inherited.length && rules < MAX_RULES; level++) {
           const ancestor = matched.inherited[level];
           if (!ancestor?.matchedCSSRules?.length) continue;
           const ancestorRules: string[] = [];
           for (const entry of ancestor.matchedCSSRules) {
+            if (rules >= MAX_RULES) break;
             const formatted = formatMatchedRule(entry);
-            if (formatted) ancestorRules.push(formatted);
+            if (!formatted) continue;
+            ancestorRules.push(formatted);
+            rules++;
           }
           if (ancestorRules.length > 0) {
             lines.push(`/* Inherited (level ${level + 1}) */`, ...ancestorRules);

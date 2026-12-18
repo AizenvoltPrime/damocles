@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { indexForSlot, mirrored, moveItem, movedItem, sameOrder, slotAt, slotLine } from '../reorder';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { indexForSlot, layoutBox, mirrored, moveItem, movedItem, sameOrder, slotAt } from '../reorder';
 
 describe('moving an item', () => {
   it('moves an item to an index, refusing an index out of range, a fraction and an item it does not hold', () => {
@@ -43,13 +43,6 @@ describe('the slot under the pointer', () => {
     expect(indexForSlot(1, 3)).toBe(2);
     expect(indexForSlot(0, 3)).toBe(2);
   });
-
-  it('draws the slot line midway in the gap between two items, and at the outer edge of the first or last', () => {
-    const gapped = [0, 1, 2].map((index) => ({ left: 10 + index * 104, top: 10 + index * 104, width: 100, height: 100 }));
-    expect([0, 1, 2, 3].map((slot) => slotLine(gapped, slot, 'x'))).toEqual([10, 112, 216, 318]);
-    expect([0, 1, 2, 3].map((slot) => slotLine(gapped, slot, 'y'))).toEqual([10, 112, 216, 318]);
-    expect(slotLine([], 0, 'x')).toBe(0);
-  });
 });
 
 describe('the item a published order moved', () => {
@@ -65,5 +58,24 @@ describe('the item a published order moved', () => {
     expect(movedItem(['a', 'b'], ['a', 'b', 'c'])).toBeUndefined();
     expect(movedItem(['a', 'b', 'c', 'd'], ['b', 'a', 'd', 'c'])).toBeUndefined();
     expect(movedItem(['a', 'b', 'c', 'd'], ['d', 'c', 'b', 'a'])).toBeUndefined();
+  });
+});
+
+describe('an item\'s layout box', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Chromium's computed transform is the matrix of the moment, a transition's in-flight value included
+  const drawnAs = (transform: string, rect: { left: number; top: number; width: number; height: number }): Element => {
+    vi.stubGlobal('getComputedStyle', () => ({ transform }));
+    return { getBoundingClientRect: () => rect } as unknown as Element;
+  };
+
+  it('takes the drawn rect less its translation and its scale about the center, to the fraction of a px', () => {
+    expect(layoutBox(drawnAs('none', { left: 10.25, top: 4, width: 109.6, height: 30 }))).toEqual({ left: 10.25, top: 4, width: 109.6, height: 30 });
+    expect(layoutBox(drawnAs('matrix(1, 0, 0, 1, -42.5, 0)', { left: 57.5, top: 0, width: 100, height: 30 }))).toEqual({ left: 100, top: 0, width: 100, height: 30 });
+    // d-pop's translateY(-4px) scale(.97) about the center
+    const popped = layoutBox(drawnAs('matrix(0.97, 0, 0, 0.97, 0, -4)', { left: 1.5, top: -3.55, width: 97, height: 29.1 }));
+    expect([popped.left, popped.top, popped.width, popped.height].map((value) => Math.round(value * 1000) / 1000 + 0)).toEqual([0, 0, 100, 30]);
+    expect(layoutBox(drawnAs('matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 26, 0, 1)', { left: 0, top: 30, width: 200, height: 26 }))).toEqual({ left: 0, top: 4, width: 200, height: 26 });
   });
 });

@@ -57,8 +57,8 @@ export const SHELL_CHANNELS = {
   chatsDelete: 'damocles:shell:chats:delete',
   // { chatId, starred } → void: DamoclesShellApi.setStarred
   chatsStar: 'damocles:shell:chats:star',
-  // { chatId, toIndex } → boolean: DamoclesShellApi.moveStarred
-  chatsMoveStarred: 'damocles:shell:chats:move-starred',
+  // StarredEdit → StarredEditResult: DamoclesShellApi.editStarred
+  chatsEditStarred: 'damocles:shell:chats:edit-starred',
   overlayRequest: 'damocles:shell:overlay:request',
   // The Graph's commit card in the overlay's panel mode
   // CommitFlyoutRequest → CommitFlyoutClosed once the card closed; a card open in its place resolves replaced
@@ -197,7 +197,7 @@ export const SHELL_CHANNELS = {
   editorOpen: 'damocles:shell:editor:open',
   // EditorTabRequest
   editorTab: 'damocles:shell:editor:tab',
-  // EditorMoveTabRequest → boolean: false, moving nothing, for an unknown tab or an index past the shown tabs
+  // EditorMoveTabRequest → boolean: false, moving nothing, for an unknown tab, an index past the shown tabs or the tab's own
   editorMoveTab: 'damocles:shell:editor:move-tab',
   // EditorTextRequest → EditorSaveResult
   editorSave: 'damocles:shell:editor:save',
@@ -592,6 +592,13 @@ export interface ShellChat {
   readonly design?: { readonly parentId?: string; readonly finishedVersion?: number; readonly superseded?: boolean };
   // the ShellWorktreeGroup.key the chat lists under; absent: the Project folder group (no worktree, or its worktree was deleted)
   readonly groupKey?: string;
+  // main keeps a composer draft for the chat
+  readonly draft?: true;
+  // a new chat's draft's first non-empty line, escaped (visibleText) and cut at MAX_CHAT_TITLE_CHARS
+  readonly draftTitle?: string;
+  // a loaded chat holds more than its draft that a close loses (not idleAndEmpty): a run, a conversation, a first prompt held
+  // for its worktree, messages held while its host is away, or composer changes too large for its draft
+  readonly holds?: true;
 }
 
 export type ShellChatAction = 'star' | 'rename' | 'tag' | 'delete';
@@ -782,6 +789,10 @@ export interface ShellChatList {
 }
 
 export type SelectChatResult = { readonly ok: true } | { readonly ok: false; readonly reason: 'leased' | 'missing' };
+// focus false: the chat shows and keyboard focus stays where it is
+export interface SelectChatOptions {
+  readonly focus: boolean;
+}
 export type ChatMutationResult = { readonly ok: true } | { readonly ok: false; readonly reason: 'leased' | 'missing' | 'failed' };
 
 // The stacked sections a theme's arrangement and a version 2 layout file name, in their default order; sidebar-dock.ts maps
@@ -2292,6 +2303,10 @@ export interface ShellState {
   readonly chatList?: ShellProjectChatLists;
   // the starred chats of every project `projects` lists, on any host (chat-lists.json), the first leftmost
   readonly starred: readonly ShellStarredChat[];
+  // the groups that hold a chat of `starred`, in strip order
+  readonly starredGroups: readonly ShellStarredGroup[];
+  // the tone a newGroup edit gives its group, over every saved group, those of unlisted projects included
+  readonly nextGroupTone: TagColor;
 }
 
 export interface ShellProjectChatLists {
@@ -2309,12 +2324,64 @@ export interface ShellStarredChat {
   readonly offline?: true;
   // the chat's run state, as its Chats row shows it; absent while offline
   readonly status?: ChatStatus;
+  // as ShellChat's
+  readonly draft?: true;
+  readonly draftTitle?: string;
+  // its group's id; a group's chats are contiguous in `starred`
+  readonly groupId?: string;
+}
+
+/** A group of starred tabs: its chip leads its chats in the strip. */
+export interface ShellStarredGroup {
+  readonly id: string;
+  // absent for an unnamed group, whose chip shows a dot
+  readonly name?: string;
+  readonly color: TagColor;
+  readonly collapsed: boolean;
+}
+
+/**
+ * A change to the starred chats' order or groups, by chat and group id. Main refuses, saving nothing: one naming a chat that is not
+ * starred or a group it does not hold, a `move` before itself, a `newGroup` with itself, a `removeFromGroup` of an ungrouped chat,
+ * and an `unstarGroup` naming none of the group's chats. A `before` in another group than the one the moved chats end in stands for
+ * that whole group.
+ */
+export type StarredEdit =
+  // the chat lands before `before`, or last when null, in groupId's group or in none; then its group's chats gather at the
+  // group's first chat
+  | { readonly kind: 'move'; readonly chatId: string; readonly before: string | null; readonly groupId: string | null }
+  // the group's chats go together before `before`, or last when null; a `before` of its own changes nothing and saves
+  | { readonly kind: 'moveGroup'; readonly groupId: string; readonly before: string | null }
+  // a new unnamed group of the chat, in the first TAG_TONES tone no group uses (accent when all are); a grouped chat first leaves
+  // its group to just after it. `with`: another chat that joins it just after the chat, leaving its own group (hold to group)
+  | { readonly kind: 'newGroup'; readonly chatId: string; readonly with?: string }
+  // the chat joins the group last, and the group expands
+  | { readonly kind: 'addToGroup'; readonly chatId: string; readonly groupId: string }
+  // the grouped chat goes to just after its group
+  | { readonly kind: 'removeFromGroup'; readonly chatId: string }
+  | { readonly kind: 'setCollapsed'; readonly groupId: string; readonly collapsed: boolean }
+  // the group goes and its chats stay where they are
+  | { readonly kind: 'ungroup'; readonly groupId: string }
+  // the group's chats of chatIds, which its confirm named, are unstarred; its other chats stay starred, ungrouped, and the group goes
+  | { readonly kind: 'unstarGroup'; readonly groupId: string; readonly chatIds: readonly string[] }
+  // the group's name within MAX_STAR_GROUP_NAME_CHARS; main trims it, and blank is an unnamed group; and its color
+  | { readonly kind: 'editGroup'; readonly groupId: string; readonly name: string; readonly color: TagColor };
+
+export interface StarredEditResult {
+  readonly saved: boolean;
+  // a saved newGroup's group
+  readonly groupId?: string;
 }
 
 // Worktree ids a project's saved group order holds.
 export const MAX_WORKTREE_ORDER = 200;
 // Starred chats, across every project and host.
 export const MAX_STARRED_CHATS = 100;
+// Characters of a starred group's name; a longer one is cut.
+export const MAX_STAR_GROUP_NAME_CHARS = 50;
+// Characters of a starred group's id (a randomUUID); with `addToGroup:` it stays within the overlay's MAX_OVERLAY_ID_LENGTH.
+export const MAX_STAR_GROUP_ID_LENGTH = 64;
+export const isStarGroupId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= MAX_STAR_GROUP_ID_LENGTH;
 
 // CSS px relative to the window's content area; main scales by the shell's zoom factor.
 export interface ContentBounds {
@@ -2368,7 +2435,7 @@ export interface DamoclesShellApi {
   searchChats(projectKey: string, query: string, stateRevision: number): Promise<ShellChatList | null>;
   onChatsChanged(listener: (projectKey: string) => void): () => void;
   // a chat of the selected project, or a starred chat of another listed project, which selects its project and connects its host
-  selectChat(chatId: string): Promise<SelectChatResult>;
+  selectChat(chatId: string, options?: SelectChatOptions): Promise<SelectChatResult>;
   // a new chat in projectKey, or in the selected project when omitted; worktree: the New menu's opt-in (D30), never Ctrl+N
   newChat(projectKey?: string, worktree?: NewChatWorktree): Promise<void>;
   // Chat: New Chat in This Worktree for a live chat worktree of the project; resolves once the new chat is selected
@@ -2387,12 +2454,12 @@ export interface DamoclesShellApi {
   // a listed project's worktree group order, worktree ids only, at most MAX_WORKTREE_ORDER; resolves whether main saved it, and
   // the next state's chatList, after the answer, shows it, or the saved one after a refused or failed write
   setWorktreeOrder(projectKey: string, order: readonly string[]): Promise<boolean>;
-  // a stored chat's star, a new star last; resolves once main wrote it, and the next state's starred shows it. Main tells the
-  // user why it refused a star (a host with no connection, MAX_STARRED_CHATS reached); an unstar needs no connection.
+  // a stored chat's star, or a listed new chat's by its new:<panelId> id, a new star last; resolves once main wrote it, and the
+  // next state's starred shows it. Main tells the user why it refused a star (a host with no connection, MAX_STARRED_CHATS
+  // reached); an unstar needs no connection.
   setStarred(chatId: string, starred: boolean): Promise<void>;
-  // a starred chat to toIndex among all the starred chats; resolves whether main saved it, and the next state's starred shows
-  // the saved order either way
-  moveStarred(chatId: string, toIndex: number): Promise<boolean>;
+  // resolves whether main saved the edit, and the next state's starred and starredGroups show what is saved either way
+  editStarred(edit: StarredEdit): Promise<StarredEditResult>;
   // the chat's own artifacts; undefined when its core lacks artifacts.gallery or the setting is off, and no checkbox shows
   chatArtifacts(chatId: string): Promise<SessionArtifactsSummary | undefined>;
   // a design chat row's Export design…; main resolves the row's design and runs the export

@@ -3,7 +3,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parentChannel } from '../local-services/parent-channel';
-import { NODE_PTY_ARG_PREFIX, parseHostRequest } from './protocol';
+import { hostAnswer, NODE_PTY_ARG_PREFIX, parseHostRequest } from './protocol';
 import { createPtyScreen } from './screen';
 import { consoleProcesses } from './console-processes';
 import { createPtySessions } from './sessions';
@@ -39,6 +39,8 @@ channel.on('message', (event) => {
   // A request that failed leaves the host in a state main cannot see; ending it makes main mark every terminal exited.
   sessions.handle(request).then(() => {
     if (request.type === 'shutdown') process.exit(0);
+    const answer = hostAnswer(request);
+    if (answer) channel.postMessage(answer);
   }, (error: unknown) => {
     // Main logs the end of this stderr when the host exits; exiting before the write flushes would lose it.
     const reason = error instanceof Error ? (error.stack ?? error.message) : String(error);

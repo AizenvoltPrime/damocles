@@ -1,7 +1,7 @@
 // The theme render page's sample content: what the drawn preview shows in the real components. It lives in the page bundle;
 // main sends none of it, and the page draws it in English.
 import type { ChatMessage, SessionStats } from '@shared/types/session';
-import type { ShellChat, ShellPlatform, ShellProject } from '../../preload/shell-channels';
+import type { ShellChat, ShellPlatform, ShellProject, ShellStarredChat, ShellStarredGroup } from '../../preload/shell-channels';
 import type { TerminalIcon } from '../../preload/terminal-channels';
 import type { TitleBarState } from '../components/title-bar-api';
 import type { Arrangement } from '@shared/themes/schema';
@@ -61,6 +61,31 @@ export function sampleChats(now: number): readonly ShellChat[] {
     chat(SAMPLE_SELECTED_CHAT, SAMPLE_SELECTED_TITLE, minutes(2), 'idle'),
     chat('sample-chat-tests', 'Fix the flaky upload test', minutes(18), 'running'),
     chat('sample-chat-docs', 'Write the release notes', minutes(95), 'idle'),
+  ];
+}
+
+/**
+ * The starred strip's groups: a collapsed one of another project's chats, one of which needs the user, so its chip shows its
+ * count and badge, and the open chat's, expanded.
+ */
+export const SAMPLE_STARRED_GROUPS: readonly ShellStarredGroup[] = [
+  { id: 'sample-group-release', name: 'Release', color: 'warning', collapsed: true },
+  { id: 'sample-group-theme', name: 'Theme', color: 'accent', collapsed: false },
+];
+
+/**
+ * The starred chats, first what a narrow chat pane still shows: the release group, then the open chat raised in its group beside
+ * the release notes, then the running test fix, loose.
+ */
+export function sampleStarred(now: number): readonly ShellStarredChat[] {
+  const [open, tests, docs] = sampleChats(now) as [ShellChat, ShellChat, ShellChat];
+  const star = (chat: ShellChat, groupId?: string): ShellStarredChat => ({ id: chat.id, projectKey: SAMPLE_SELECTED_PROJECT, title: chat.title, status: chat.status, ...(groupId ? { groupId } : {}) });
+  return [
+    { id: 'sample-star-keys', projectKey: 'local:/work/harbor', title: 'Rotate the deploy keys', status: 'waiting', groupId: 'sample-group-release' },
+    { id: 'sample-star-tag', projectKey: 'local:/work/harbor', title: 'Tag 2.4.1', status: 'idle', groupId: 'sample-group-release' },
+    star(open, 'sample-group-theme'),
+    star(docs, 'sample-group-theme'),
+    star(tests),
   ];
 }
 

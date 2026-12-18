@@ -38,10 +38,11 @@ import { contextWarningBands } from '@/utils/contextBands';
 import { CHARACTER_SELECTIONS, CSS_REGIONS, type CharacterSelection, type CssRegion } from '@shared/themes/schema';
 import type { ChatMessage, ChatStatus, SessionStats, ToolCall } from '@shared/types/session';
 import type { SubagentState } from '@shared/types/subagents';
-import type { ShellEditorTab, ShellProject, ShellState } from '../../preload/shell-channels';
+import type { ShellEditorTab, ShellProject, ShellStarredChat, ShellStarredGroup, ShellState } from '../../preload/shell-channels';
 import type { TerminalGroupInfo, TerminalInfo, TerminalStatus } from '../../preload/terminal-channels';
 import App from '../App.vue';
 import ChatRow from '../components/ChatRow.vue';
+import StarredTabs from '../components/StarredTabs.vue';
 import Breadcrumbs from '../editor/Breadcrumbs.vue';
 import EditorTabs from '../editor/EditorTabs.vue';
 import { createEditorStore, EDITOR_STORE } from '../editor/editor-store';
@@ -100,8 +101,9 @@ function collect(region: CssRegion, seen: Seen): void {
   }
 }
 
-function expectHooks(region: CssRegion, seen: Seen): void {
-  for (const hook of CSS_HOOKS[region]) {
+// selectors: the hooks one surface of the region carries, when others carry the rest
+function expectHooks(region: CssRegion, seen: Seen, selectors?: readonly string[]): void {
+  for (const hook of CSS_HOOKS[region].filter((each) => selectors === undefined || selectors.includes(each.selector))) {
     const values = seen.get(hook.selector);
     expect(values, `${region} ${hook.selector}`).toBeDefined();
     if (hook.values === null) expect([...values!].every((value) => value.trim() !== ''), `${region} ${hook.selector}`).toBe(true);
@@ -110,8 +112,8 @@ function expectHooks(region: CssRegion, seen: Seen): void {
 }
 
 // An attribute only Damocles' hooks use sits nowhere outside the roots of the regions that list it; a generic one (data-part,
-// data-active, data-selected, data-status, data-dirty) may mean something else elsewhere on the page.
-const GENERIC = new Set(['[data-part]', '[data-active]', '[data-selected]', '[data-status]', '[data-dirty]']);
+// data-active, data-selected, data-status, data-dirty, data-current, data-offline, data-collapsed) may mean something else elsewhere on the page.
+const GENERIC = new Set(['[data-part]', '[data-active]', '[data-selected]', '[data-status]', '[data-dirty]', '[data-current]', '[data-offline]', '[data-collapsed]']);
 function expectNoneOutside(regions: readonly CssRegion[]): void {
   for (const region of regions) {
     for (const hook of CSS_HOOKS[region]) {
@@ -345,6 +347,9 @@ describe('composer status hooks', () => {
   });
 });
 
+// the chatChrome hooks only the shell's starred strip carries; it carries [data-chat-state] too
+const STRIP_ONLY: readonly string[] = ['[data-starred-tab]', '[data-current]', '[data-offline]', '[data-starred-group]', '[data-collapsed]'];
+
 describe('chat chrome hooks', () => {
   const PINNED: ChatMessage = { id: 'u1', role: 'user', content: 'pin me', timestamp: 1 };
   // a header per chat state, showing the live worktree chip with Hand off, the deleted one and the project's folder and branch
@@ -392,7 +397,9 @@ describe('chat chrome hooks', () => {
 
     const seen: Seen = new Map();
     collect('chatChrome', seen);
-    expectHooks('chatChrome', seen);
+    expectHooks('chatChrome', seen, CSS_HOOKS.chatChrome.map((hook) => hook.selector).filter((selector) => !STRIP_ONLY.includes(selector)));
+    // the registry says these mean the strip, so the chat page's roots carry none of them, the generic ones included
+    for (const selector of STRIP_ONLY) expect(document.querySelectorAll(`[data-theme-scope~="chatChrome"] ${selector}`), selector).toHaveLength(0);
     expectNoneOutside(['chatChrome']);
     // every button of the header's toolbar is an action, each control it can show among them; the place line is a safety mark and takes none
     const headers = [...document.querySelectorAll('[data-testid="chat-header-content"]')];
@@ -407,6 +414,37 @@ describe('chat chrome hooks', () => {
     expect(shown('chat-header-hand-off'), 'hand off').toBe(1);
     expect(document.querySelectorAll('[data-theme-scope~="chatChrome"] [data-testid="chat-header-place"] [data-part]')).toHaveLength(0);
     expect([...document.querySelectorAll('[data-part="status"]')].map((dot) => dot.closest('[data-chat-state]')?.getAttribute('data-chat-state'))).toEqual(['running', 'waiting']);
+  });
+});
+
+describe('starred strip hooks', () => {
+  it('puts each tab and group hook, with each chat state, inside the chatChrome scope root of the starred strip', () => {
+    const starred: ShellStarredChat[] = [
+      ...keysOf(CHAT_STATUSES).map((status) => ({ id: `s-${status}`, projectKey: 'p1', title: status, status })),
+      { id: 's-offline', projectKey: 'p1', title: 'Deploy', offline: true },
+      { id: 's-open', projectKey: 'p1', title: 'Open group', groupId: 'g-open' },
+      { id: 's-shut', projectKey: 'p1', title: 'Collapsed group', groupId: 'g-shut' },
+    ];
+    const groups: ShellStarredGroup[] = [{ id: 'g-open', name: 'Open', color: 'success', collapsed: false }, { id: 'g-shut', color: 'danger', collapsed: true }];
+    mounted.push(mount(StarredTabs, {
+      props: { api: fakeShellApi(), starred, groups, nextGroupTone: 'accent', projectKey: 'p1', selectedChatId: 's-idle', places: new Map([['p1', { project: 'alpha' }]]) },
+      global: { plugins: [shellI18n] },
+      attachTo: document.body,
+    }));
+
+    const seen: Seen = new Map();
+    collect('chatChrome', seen);
+    expectHooks('chatChrome', seen, [...STRIP_ONLY, '[data-chat-state]']);
+    expectNoneOutside(['chatChrome']);
+    const tabs = [...document.querySelectorAll('[data-theme-scope~="chatChrome"] [data-starred-tab]')];
+    // the collapsed group's tab is hidden
+    expect(tabs).toHaveLength(starred.length - 1);
+    const boxes = [...document.querySelectorAll('[data-theme-scope~="chatChrome"] [data-starred-group]')];
+    expect(boxes.map((box) => [box.getAttribute('data-group-id'), box.hasAttribute('data-collapsed')])).toEqual([['g-open', false], ['g-shut', true]]);
+    expect(tabs.filter((tab) => tab.hasAttribute('data-current')).map((tab) => tab.getAttribute('data-chat-id'))).toEqual(['s-idle']);
+    expect(tabs.filter((tab) => tab.hasAttribute('data-offline')).map((tab) => tab.getAttribute('data-chat-id'))).toEqual(['s-offline']);
+    // no hook a chat header part takes, so a theme styling the header leaves the strip as it was
+    expect(document.querySelectorAll('[data-testid="starred-tabs"] [data-part]')).toHaveLength(0);
   });
 });
 

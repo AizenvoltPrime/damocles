@@ -51,6 +51,7 @@ import {
   type ShellLayoutScope,
   type ShellState,
   type ShellViewStateSave,
+  type StarredEditResult,
 } from './shell-channels';
 import type { UpdateSnapshot } from './updates';
 import {
@@ -197,17 +198,13 @@ const terminal: DamoclesTerminalApi = {
     switch (move.kind) {
       case 'reorder':
       case 'join':
-        ipcRenderer.send(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id, target: move.target, side: move.side });
-        return;
+        return ipcRenderer.invoke(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id, target: move.target, side: move.side }) as Promise<boolean>;
       case 'detach':
-        ipcRenderer.send(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id });
-        return;
+        return ipcRenderer.invoke(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id }) as Promise<boolean>;
       case 'toEditor':
-        ipcRenderer.send(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id, ...(move.toIndex === undefined ? {} : { toIndex: move.toIndex }) });
-        return;
+        return ipcRenderer.invoke(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id, ...(move.toIndex === undefined ? {} : { toIndex: move.toIndex }) }) as Promise<boolean>;
       case 'step':
-        ipcRenderer.send(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id, delta: move.delta });
-        return;
+        return ipcRenderer.invoke(TERMINAL_CHANNELS.move, { kind: move.kind, id: move.id, delta: move.delta }) as Promise<boolean>;
     }
   },
   joinPick: (id) => {
@@ -363,7 +360,7 @@ const api: DamoclesShellApi = {
   listChats: (projectKey, stateRevision) => ipcRenderer.invoke(SHELL_CHANNELS.chatsList, projectKey, stateRevision) as Promise<ShellChatList | null>,
   searchChats: (projectKey, query, stateRevision) => ipcRenderer.invoke(SHELL_CHANNELS.chatsSearch, projectKey, query, stateRevision) as Promise<ShellChatList | null>,
   onChatsChanged: (listener) => subscribe<string>(SHELL_CHANNELS.chatsChanged, listener),
-  selectChat: (chatId) => ipcRenderer.invoke(SHELL_CHANNELS.chatsSelect, chatId) as Promise<SelectChatResult>,
+  selectChat: (chatId, options) => ipcRenderer.invoke(SHELL_CHANNELS.chatsSelect, chatId, ...(options !== undefined ? [{ focus: options.focus }] : [])) as Promise<SelectChatResult>,
   newChat: (projectKey, worktree) => ipcRenderer.invoke(SHELL_CHANNELS.chatsNew, projectKey, ...(worktree !== undefined ? [worktree] : [])) as Promise<void>,
   newChatInWorktree: (request) => ipcRenderer.invoke(SHELL_CHANNELS.chatsNewInWorktree, { projectKey: request.projectKey, worktreeId: request.worktreeId }) as Promise<void>,
   chatsWorktreeOptions: (projectKey) => ipcRenderer.invoke(SHELL_CHANNELS.chatsWorktreeOptions, { projectKey }) as Promise<ChatsWorktreeOptions>,
@@ -375,7 +372,7 @@ const api: DamoclesShellApi = {
   deleteChat: (chatId, deleteArtifacts) => ipcRenderer.invoke(SHELL_CHANNELS.chatsDelete, chatId, ...(deleteArtifacts === true ? [true] : [])) as Promise<ChatMutationResult>,
   setWorktreeOrder: (projectKey, order) => ipcRenderer.invoke(SHELL_CHANNELS.chatsWorktreeOrder, { projectKey, order: [...order] }) as Promise<boolean>,
   setStarred: (chatId, starred) => ipcRenderer.invoke(SHELL_CHANNELS.chatsStar, { chatId, starred }) as Promise<void>,
-  moveStarred: (chatId, toIndex) => ipcRenderer.invoke(SHELL_CHANNELS.chatsMoveStarred, { chatId, toIndex }) as Promise<boolean>,
+  editStarred: (edit) => ipcRenderer.invoke(SHELL_CHANNELS.chatsEditStarred, edit) as Promise<StarredEditResult>,
   chatArtifacts: (chatId) => ipcRenderer.invoke(SHELL_CHANNELS.chatArtifacts, chatId) as Promise<SessionArtifactsSummary | undefined>,
   exportDesign: (chatId) => ipcRenderer.invoke(SHELL_CHANNELS.designExport, chatId) as Promise<void>,
   requestOverlay: (request) => ipcRenderer.invoke(SHELL_CHANNELS.overlayRequest, request) as Promise<OverlayAnswer>,

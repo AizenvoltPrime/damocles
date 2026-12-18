@@ -11,6 +11,7 @@ import ConfirmDialog from './components/ConfirmDialog.vue';
 import MessageDialog from './components/MessageDialog.vue';
 import NotificationCenter from './components/NotificationCenter.vue';
 import TagPicker from './components/TagPicker.vue';
+import StarGroupEditor from './components/StarGroupEditor.vue';
 import RefPicker from '../graph/RefPicker.vue';
 import QuickPick from './components/QuickPick.vue';
 import TerminalPick from './components/TerminalPick.vue';
@@ -143,9 +144,9 @@ function onAfterLeave(element: Element): void {
 // Kinds that handle Escape themselves, so the window's handler leaves it to them: the settings modal and the dialogs through
 // the overlay stack (a search query clears first, a dialog above the modal cancels without closing it), the Connect dialog, the dev container confirmation
 // and the Allow YOLO question through their reka dialogs, and Quick Open, New Terminal, the quick pick, the clone picker, the input box and
-// the version history (whose delete confirmation cancels first), the tag picker (whose color popover closes first) and the
-// commit card (which answers escape, so focus goes back to its history row) in their own keydown.
-const OWN_ESCAPE: ReadonlySet<OverlayRequest['kind']> = new Set(['settings', 'connect', 'closeRemote', 'gitCredentialConsent', 'devcontainerTrust', 'allowYolo', 'projectLook', 'clientCertificate', 'forgeChooseAccount', 'forgePublish', 'forgeFork', 'forgeProtectedBranch', 'confirm', 'message', 'artifactExport', 'bundleImport', 'designExport', 'worktreeDialog', 'quickOpen', 'newTerminal', 'quickPick', 'input', 'cloneFromAccount', 'artifactHistory', 'tagPicker', 'commitFlyout']);
+// the version history (whose delete confirmation cancels first), the tag picker and the group editor (whose color popovers
+// close first) and the commit card (which answers escape, so focus goes back to its history row) in their own keydown.
+const OWN_ESCAPE: ReadonlySet<OverlayRequest['kind']> = new Set(['settings', 'connect', 'closeRemote', 'gitCredentialConsent', 'devcontainerTrust', 'allowYolo', 'projectLook', 'clientCertificate', 'forgeChooseAccount', 'forgePublish', 'forgeFork', 'forgeProtectedBranch', 'confirm', 'message', 'artifactExport', 'bundleImport', 'designExport', 'worktreeDialog', 'quickOpen', 'newTerminal', 'quickPick', 'input', 'cloneFromAccount', 'artifactHistory', 'tagPicker', 'starGroupEditor', 'commitFlyout']);
 
 // Quick Open asks main for each query; the last answer names the files a pick may choose and how main parsed the query. A
 // query starting with ">" is the command palette, as in VS Code: it lists main's commands once per open request.
@@ -311,6 +312,14 @@ onBeforeUnmount(() => {
             @closed="answer(entry.id, { kind: 'settings', closed: true })"
           />
         </div>
+        <StarGroupEditor
+          v-else-if="entry.request.kind === 'starGroupEditor'"
+          :key="entry.id"
+          :data-overlay-id="entry.id"
+          :api="api"
+          :request="entry.request"
+          @answer="answer(entry.id, $event)"
+        />
         <ConfirmDialog
           v-else-if="entry.request.kind === 'confirm'"
           :key="entry.id"

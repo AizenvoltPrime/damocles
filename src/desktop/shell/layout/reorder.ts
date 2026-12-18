@@ -10,6 +10,21 @@ export interface ItemRect {
 /** Whether items laid along `axis` in `element` run right to left, so their order counts down the x axis. */
 export const runsBackward = (element: Element, axis: Axis): boolean => axis === 'x' && getComputedStyle(element).direction === 'rtl';
 
+/**
+ * `element`'s layout box in client px: its rect less the transform it is drawn with now (a gap's shift, a slide or pop-in in
+ * flight), to the fraction of a px that offsetLeft and offsetWidth round away. A computed transform is none, matrix() or
+ * matrix3d(), about the box's center (the default transform-origin), which only its translation moves.
+ */
+export function layoutBox(element: Element): ItemRect {
+  const drawn = element.getBoundingClientRect();
+  const matrix = /^matrix(3d)?\((.*)\)$/.exec(getComputedStyle(element).transform);
+  const values = matrix?.[2]?.split(',').map(Number) ?? [];
+  const [scaleX, scaleY, moveX, moveY] = matrix?.[1] ? [values[0], values[5], values[12], values[13]] : [values[0], values[3], values[4], values[5]];
+  const width = drawn.width / (scaleX || 1);
+  const height = drawn.height / (scaleY || 1);
+  return { left: drawn.left + drawn.width / 2 - (moveX ?? 0) - width / 2, top: drawn.top + drawn.height / 2 - (moveY ?? 0) - height / 2, width, height };
+}
+
 /** `rect` with x negated, so a right-to-left row's items count up the axis as a left-to-right row's do. */
 export const mirrored = (rect: ItemRect): ItemRect => ({ left: -(rect.left + rect.width), top: rect.top, width: rect.width, height: rect.height });
 
@@ -27,16 +42,6 @@ export const sameOrder = <Id extends string>(a: readonly Id[], b: readonly Id[])
 export function slotAt(rects: readonly ItemRect[], point: { readonly x: number; readonly y: number }, axis: Axis): number {
   const at = axis === 'x' ? point.x : point.y;
   return rects.filter((rect) => (axis === 'x' ? at - rect.left >= rect.width / 2 : at - rect.top >= rect.height / 2)).length;
-}
-
-/** Px along the axis where one line marks `slot` among `rects`: midway between the items either side, else at the outer edge of the one beside it. */
-export function slotLine(rects: readonly ItemRect[], slot: number, axis: Axis): number {
-  const start = (rect: ItemRect): number => (axis === 'x' ? rect.left : rect.top);
-  const end = (rect: ItemRect): number => start(rect) + (axis === 'x' ? rect.width : rect.height);
-  const before = rects[slot - 1];
-  const after = rects[slot];
-  if (before && after) return (end(before) + start(after)) / 2;
-  return after ? start(after) : before ? end(before) : 0;
 }
 
 /** The index the item at `from` takes when dropped in `slot`; null where it stays where it is. */

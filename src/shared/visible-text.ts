@@ -43,6 +43,9 @@ export function tailOfShown(shown: string, max: number): string {
   return '';
 }
 
+/** A label within max UTF-16 units, its cut end an ellipsis, cut between pieces as headOfShown cuts. */
+export const cutLabel = (shown: string, max: number): string => (shown.length > max ? `${headOfShown(shown, max - 1)}…` : shown);
+
 /** visibleText within max UTF-16 units, cut between pieces, so never inside an escape or a surrogate pair. */
 export const boundedVisible = (text: string, max: number): string => headOfShown(visibleText(text), max);
 

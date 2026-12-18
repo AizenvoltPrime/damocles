@@ -6,7 +6,7 @@ import type { RemoteSelection } from './remote/remote-state';
 export interface LastChatsStores {
   // panels.json, which names a local new chat by its saved panel
   readonly writeLocal: (entries: readonly PersistedSelection[]) => void;
-  // remote-state.json, which names only stored chats: a remote panel id does not survive a relaunch
+  // remote-state.json, which names a remote new chat by the panel its record reopens under
   readonly writeRemote: (authorityKey: string, entries: readonly RemoteSelection[]) => void;
 }
 
@@ -112,7 +112,10 @@ export class LastChats {
           return chatId.startsWith(NEW_CHAT_ID_PREFIX) ? { projectKey, panelId: chatId.slice(NEW_CHAT_ID_PREFIX.length) } : { projectKey, sessionId: chatId };
         }));
       } else {
-        this.stores.writeRemote(authority, entries.map(([projectKey, chatId]) => (chatId === null || chatId.startsWith(NEW_CHAT_ID_PREFIX) ? { projectKey } : { projectKey, sessionId: chatId })));
+        this.stores.writeRemote(authority, entries.map(([projectKey, chatId]) => {
+          if (chatId === null) return { projectKey };
+          return chatId.startsWith(NEW_CHAT_ID_PREFIX) ? { projectKey, panelId: chatId.slice(NEW_CHAT_ID_PREFIX.length) } : { projectKey, sessionId: chatId };
+        }));
       }
     }
   }

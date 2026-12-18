@@ -8,6 +8,7 @@ import ChatRow from '../components/ChatRow.vue';
 import SidebarFrame from '../components/SidebarFrame.vue';
 import { shellI18n } from '../i18n';
 import { chat } from './fakes';
+import { formatClock } from '@/utils/clock';
 
 const mounted: VueWrapper[] = [];
 
@@ -183,5 +184,68 @@ describe('a chat row\'s hover actions in the room the row has', () => {
     // a nested row's ps-6.5 leaves 171px of the default 203px row
     const { visible } = await rowAt(171, { chat: chat({ id: 'd1', title: 'Look', design: { parentId: 'c1' } }), nested: 'ends' });
     expect(visible()).toEqual(['star', 'rename', 'menu']);
+  });
+});
+
+// The unsaved dot of a chat holding a draft, in the design dot's slot at the row's end.
+describe('a chat row\'s draft', () => {
+  it('shows the dot in the design dot\'s slot, hidden while the hover actions show', () => {
+    const wrapper = mountRow({ chat: chat({ id: 'c1', title: 'Fix login', draft: true }) });
+    const dot = wrapper.get('[data-testid="chat-draft-dot"]');
+    expect(dot.attributes('aria-hidden')).toBe('true');
+    expect(dot.classes()).toEqual(expect.arrayContaining(['group-hover/row:hidden', 'bg-(--d-text)']));
+    // past the title column, before the hover actions
+    const row = wrapper.get('[role="option"]').element;
+    const actions = row.querySelector('[data-testid="chat-action-star"]')!.parentElement!;
+    expect(dot.element.parentElement).toBe(row);
+    expect(dot.element.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('hides the dot while the row\'s menu is open', () => {
+    const wrapper = mountRow({ chat: chat({ id: 'c1', title: 'Fix login', draft: true }), menuOpen: true });
+    expect(wrapper.get('[data-testid="chat-draft-dot"]').classes()).toContain('hidden');
+  });
+
+  it('shows no dot on a chat with no draft', () => {
+    const wrapper = mountRow();
+    expect(wrapper.find('[data-testid="chat-draft-dot"]').exists()).toBe(false);
+    expect(wrapper.get('[role="option"]').text()).not.toContain('Draft,');
+  });
+
+  it('says "Draft," in the screen-reader prefix, after the state and the star', () => {
+    const wrapper = mountRow({ chat: chat({ id: 'c1', title: 'OAuth scopes', status: 'waiting', draft: true }), starred: true });
+    const prefix = wrapper.findAll('[role="option"] .sr-only').map((each) => each.text());
+    expect(prefix).toEqual(['Needs you,', 'Starred,', 'Draft,']);
+  });
+
+  it('titles a new chat with a draft by the draft\'s first line, then "New chat · <time>", and says it is a new chat once', () => {
+    const timestamp = Date.now();
+    const wrapper = mountRow({ chat: chat({ id: 'new:p1', title: '', timestamp, draft: true, draftTitle: 'Add retry to the upload worker', model: { provider: 'anthropic', id: 'claude-opus-4-6', name: 'Opus 4.6' } }) });
+    expect(wrapper.get('[data-testid="chat-title"]').text()).toBe('Add retry to the upload worker');
+    const meta = wrapper.get('[data-testid="chat-new-draft-line"]');
+    expect(meta.findAll('span').map((part) => part.text())).toEqual(['New chat', '·', formatClock(timestamp, 'en')]);
+    expect(wrapper.get('[role="option"]').text()).not.toContain('Opus 4.6');
+    expect(wrapper.findAll('[role="option"] .sr-only').map((each) => each.text())).toEqual(['Draft,']);
+    expect(wrapper.get('[role="option"]').text().split('New chat')).toHaveLength(2);
+    expect(wrapper.find('[data-testid="chat-draft-dot"]').exists()).toBe(true);
+  });
+
+  it('keeps an empty new chat titled "New chat" with its time and model', () => {
+    const wrapper = mountRow({ chat: chat({ id: 'new:p1', title: '', model: { provider: 'anthropic', id: 'claude-opus-4-6', name: 'Opus 4.6' } }) });
+    expect(wrapper.get('[data-testid="chat-title"]').text()).toBe('New chat');
+    expect(wrapper.find('[data-testid="chat-new-draft-line"]').exists()).toBe(false);
+    expect(wrapper.get('[role="option"]').text()).toContain('Opus 4.6');
+  });
+
+  it('keeps a stored chat\'s own title over a draft title', () => {
+    const wrapper = mountRow({ chat: chat({ id: 'c1', title: 'Fix login', draft: true, draftTitle: 'ignored' }) });
+    expect(wrapper.get('[data-testid="chat-title"]').text()).toBe('Fix login');
+    expect(wrapper.find('[data-testid="chat-new-draft-line"]').exists()).toBe(false);
+  });
+
+  it('shows the dot on a stored chat the pool unloaded', () => {
+    const wrapper = mountRow({ chat: chat({ id: 'c1', title: 'Fix login', loaded: false, draft: true }) });
+    expect(wrapper.get('[role="option"]').attributes('data-loaded')).toBe('false');
+    expect(wrapper.find('[data-testid="chat-draft-dot"]').exists()).toBe(true);
   });
 });

@@ -339,6 +339,13 @@ describe('terminal quick picks, menu glyphs and the paste preview', () => {
     for (const color of ['#ff00ff', 'Magenta', 5, null]) expect(tinted(color), String(color)).toBeUndefined();
   });
 
+  it('lets a menu item, a submenu\'s too, carry a tag color dot, and nothing else', () => {
+    const menu = (dot: unknown) => parseOverlayRequest({ kind: 'menu', label: 'Starred tab', anchor: grid, items: [{ kind: 'submenu', id: 'addToGroup', label: 'Add to group', items: [{ kind: 'item', id: 'addToGroup:g1', label: 'Auth', dot }] }] });
+    expect(menu('success')).toMatchObject({ items: [{ items: [{ dot: 'success' }] }] });
+    expect(menu('#e0569cff')).toMatchObject({ items: [{ items: [{ dot: '#e0569cff' }] }] });
+    for (const dot of ['green', '#e0569c00', 'url(x)', 3, null]) expect(menu(dot), String(dot)).toBeUndefined();
+  });
+
   it('marks a checked item as one of exclusive choices only beside checked, and only with a boolean', () => {
     const menu = (item: Record<string, unknown>) => parseOverlayRequest({ kind: 'menu', label: 'Views', anchor: grid, items: [{ kind: 'item', id: 'tree', label: 'View as Tree', ...item }] });
     expect(menu({ checked: true, radio: true })).toMatchObject({ items: [{ checked: true, radio: true }] });

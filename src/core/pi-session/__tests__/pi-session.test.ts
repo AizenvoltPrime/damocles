@@ -8739,6 +8739,114 @@ describe('PiSession session-replacement contract (what a destructive delete is s
   });
 });
 
+describe('PiSession.clear tells its host the stored conversation it replaced', () => {
+  beforeEach(() => {
+    H.seq.length = 0;
+    H.captured.services.length = 0;
+    H.resetServices();
+  });
+  afterEach(async () => {
+    await PiRuntime.disposeInstance();
+  });
+
+  const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+  let dir: string;
+  beforeEach(async () => {
+    const fs = await import('fs');
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-cleared-'));
+  });
+  afterEach(async () => {
+    const fs = await import('fs');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // A session whose conversation pi wrote to disk at its first reply, with each clear it told recorded as [replaced, stored id then].
+  async function storedSession(): Promise<{ session: PiSession; storedId: string; cleared: Array<[string, string | null]> }> {
+    const fs = await import('fs');
+    const cleared: Array<[string, string | null]> = [];
+    const session: PiSession = new PiSession(makeOptions([], { onConversationCleared: (replaced) => void cleared.push([replaced, session.storedSessionId]) }));
+    await session.initializeEarly();
+    const live = H.getLastSession()!;
+    const file = path.join(dir, `${live.sessionId}.jsonl`);
+    (live.sessionManager.getSessionFile as ReturnType<typeof vi.fn>).mockReturnValue(file);
+    fs.writeFileSync(file, '{}\n');
+    for (const listener of [...live.listeners]) listener({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } });
+    await Promise.resolve();
+    expect(session.storedSessionId).toBe(live.sessionId);
+    return { session, storedId: live.sessionId, cleared };
+  }
+
+  it('tells it once, after the replacement installed the new conversation', async () => {
+    const { session, storedId, cleared } = await storedSession();
+    expect(session.clear()).toBe(true);
+    expect(cleared).toEqual([]);
+    await session.whenReplaced();
+    await tick();
+    expect(cleared).toEqual([[storedId, null]]);
+    await session.dispose();
+  });
+
+  it('names a start as its first binding and a clear as the binding of the conversation that replaced it', async () => {
+    const { session } = await storedSession();
+    expect(session.sessionBinding).toBe('start');
+    session.clear();
+    await session.whenReplaced();
+    expect(session.sessionBinding).toBe('clear');
+    await session.dispose();
+  });
+
+  it('tells nothing once the chat was disposed before the replacement settled', async () => {
+    const { session, cleared } = await storedSession();
+    expect(session.clear()).toBe(true);
+    const replaced = session.whenReplaced().then(() => 'installed', () => 'failed');
+    await session.dispose();
+    expect(await replaced).toBe('installed');
+    await tick();
+    expect(cleared).toEqual([]);
+  });
+
+  it('tells nothing for a design chat, a failed or a cancelled replacement, or a chat with no stored conversation', async () => {
+    const design = await storedSession();
+    vi.spyOn(design.session.design, 'isDesignChat').mockReturnValue(true);
+    expect(design.session.clear()).toBe(false);
+
+    const failed = await storedSession();
+    const failing = (failed.session as unknown as { runtime: { newSession: () => Promise<unknown> } }).runtime;
+    failing.newSession = async () => { throw new Error('factory boom'); };
+    failed.session.clear();
+    await failed.session.whenReplaced().catch(() => undefined);
+
+    const cancelled = await storedSession();
+    (cancelled.session as unknown as { runtime: { newSession: () => Promise<unknown> } }).runtime.newSession = async () => ({ cancelled: true });
+    cancelled.session.clear();
+    await cancelled.session.whenReplaced().catch(() => undefined);
+
+    const unstoredCleared: string[] = [];
+    const unstored = new PiSession(makeOptions([], { onConversationCleared: (replaced) => void unstoredCleared.push(replaced) }));
+    await unstored.initializeEarly();
+    unstored.clear();
+    await unstored.whenReplaced();
+
+    await tick();
+    expect([design.cleared, failed.cleared, cancelled.cleared, unstoredCleared]).toEqual([[], [], [], []]);
+    await Promise.all([design.session.dispose(), failed.session.dispose(), cancelled.session.dispose(), unstored.dispose()]);
+  });
+
+  it('tells nothing for a reset, a delete\'s detach or a resume, which are no clears', async () => {
+    const { session, cleared } = await storedSession();
+    session.reset();
+    await session.whenReplaced();
+    const detached = await storedSession();
+    await detached.session.detachFromDeletedSession();
+    const resumed = await storedSession();
+    resumed.session.setResumeSession('sess-other');
+    await resumed.session.whenReplaced();
+    await tick();
+    expect([cleared, detached.cleared, resumed.cleared]).toEqual([[], [], []]);
+    await Promise.all([session.dispose(), detached.session.dispose(), resumed.session.dispose()]);
+  });
+});
+
 describe('PiSession teardown order: the turn stops before anything is let go', () => {
   beforeEach(() => {
     H.seq.length = 0;
@@ -11848,6 +11956,19 @@ describe('the chat model is what pi adopted, published after every switch attemp
     messages.filter((m): m is Extract<ExtensionToWebviewMessage, { type: 'accountInfo' }> => m.type === 'accountInfo').at(-1)?.data.model;
 
   const DEEPSEEK = (id: string) => ({ id, name: id, api: 'openai-completions', provider: 'deepseek', contextWindow: 1_000_000 });
+
+  // restoreSetup's saved model takes this path (panel-setup.test.ts).
+  it('keeps the chat\'s model, and says why, when a switch names a model pi no longer serves', async () => {
+    const messages: ExtensionToWebviewMessage[] = [];
+    const { session } = await started(messages);
+    const before = testPlatform.notifications.calls.length;
+
+    await session.setModel('retired-model-9');
+
+    expect(session.currentModel).toBe('claude-opus-5-5');
+    expect(testPlatform.notifications.calls.slice(before)).toEqual([expect.objectContaining({ level: 'error', message: 'Model retired-model-9 is unavailable on the pi harness' })]);
+    await session.dispose();
+  });
 
   // A key provider's models are absent from pi's registry until its key is applied, so the catalog says it is signed out.
   it('keeps a configured model nothing signs in to as the chat\'s model and refuses its sends at its provider\'s sign-in', async () => {

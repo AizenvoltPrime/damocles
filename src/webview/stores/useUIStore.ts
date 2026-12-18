@@ -4,7 +4,7 @@ import type { AuthFailure, WorktreeStateData } from '@shared/types/messages';
 import type { UserContentBlock } from '@shared/types/content';
 import type { ChatMessage, RewindHistoryItem, IdeContextDisplayInfo, RestorePoint, SkippedFile, SkippedFilesTarget } from '@shared/types/session';
 import type { MemoryKind } from '@shared/types/memory';
-import type { ChatAttachmentInfo } from '@shared/types/chat-attachment';
+import type { ChatAttachmentInfo, RestoredAttachmentRefusal } from '@shared/types/chat-attachment';
 import type { SettingsAccountId, SettingsTarget } from '@shared/settings-sections';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { chatOffline } from '@/composables/useChatHost';
@@ -63,6 +63,8 @@ export const useUIStore = defineStore('ui', () => {
   // The composer's pending attachments (terminal output, commits, MCP resources) as core holds them; core owns the list, a conversation
   // reset keeps it.
   const terminalAttachments = shallowRef<readonly ChatAttachmentInfo[]>([]);
+  // what core refused to re-add when the chat's draft was restored, as core holds it
+  const restoreRefusals = shallowRef<readonly RestoredAttachmentRefusal[]>([]);
   const isCompacting = ref(false);
   // Set while pi waits to re-send a failed model call; the status bar names the attempt.
   const retryStatus = ref<{ attempt: number; maxAttempts: number } | null>(null);
@@ -252,8 +254,9 @@ export const useUIStore = defineStore('ui', () => {
     ideContext.value = context;
   }
 
-  function setTerminalAttachments(attachments: readonly ChatAttachmentInfo[]) {
+  function setTerminalAttachments(attachments: readonly ChatAttachmentInfo[], refusals: readonly RestoredAttachmentRefusal[] = []) {
     terminalAttachments.value = attachments;
+    restoreRefusals.value = refusals;
   }
 
   function toggleIdeContext() {
@@ -391,6 +394,7 @@ export const useUIStore = defineStore('ui', () => {
     toggleIdeContext,
     setIdeContextDefault,
     terminalAttachments,
+    restoreRefusals,
     setTerminalAttachments,
     isCompacting,
     activeHooks,

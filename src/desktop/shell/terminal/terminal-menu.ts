@@ -198,7 +198,7 @@ export function runTerminalTabAction(
   const action = TAB_ACTIONS.find((candidate) => candidate === itemId);
   if (action === undefined) return false;
   // Into the panel as a group of its own at the end, which main makes the panel's active and focuses.
-  if (action === 'moveToPanel') deps.store.move({ kind: 'detach', id });
+  if (action === 'moveToPanel') void deps.store.move({ kind: 'detach', id });
   else runTerminalAction(action, id, { api: deps.api, store: deps.store, returnTo: 'tab' });
   return true;
 }
@@ -249,7 +249,7 @@ export async function openTabMenu(
   });
   const itemId = answer.kind === 'menu' ? answer.itemId : undefined;
   if (itemId === 'moveUp' || itemId === 'moveDown') {
-    deps.store.move({ kind: 'step', id: terminal.id, delta: itemId === 'moveUp' ? -1 : 1 });
+    void deps.store.move({ kind: 'step', id: terminal.id, delta: itemId === 'moveUp' ? -1 : 1 });
     return;
   }
   if (itemId === 'joinTerminals') {
@@ -257,7 +257,7 @@ export async function openTabMenu(
     return;
   }
   if (itemId === 'moveToEditor') {
-    deps.store.move({ kind: 'toEditor', id: terminal.id });
+    void deps.store.move({ kind: 'toEditor', id: terminal.id });
     return;
   }
   const action = itemId === undefined ? undefined : terminalMenuAction(itemId);

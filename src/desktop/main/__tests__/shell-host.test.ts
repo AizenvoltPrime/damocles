@@ -18,12 +18,12 @@ vi.mock('electron', () => ({
   protocol: {},
 }));
 
-import { MAX_COPY_IN_PATH_LENGTH, MAX_COPY_IN_PATHS, MAX_EDITOR_LINK_CHARS, MAX_EDITOR_TAB_INDEX, MAX_EDITOR_TEXT_CHARS, MAX_FORMAT_ERROR_CHARS, MAX_ID_LENGTH, MAX_STARRED_CHATS, SHELL_CHANNELS, type ShellChatList, type ShellState } from '../../preload/shell-channels';
+import { MAX_COPY_IN_PATH_LENGTH, MAX_COPY_IN_PATHS, MAX_EDITOR_LINK_CHARS, MAX_EDITOR_TAB_INDEX, MAX_EDITOR_TEXT_CHARS, MAX_FORMAT_ERROR_CHARS, MAX_ID_LENGTH, MAX_STAR_GROUP_ID_LENGTH, MAX_STAR_GROUP_NAME_CHARS, MAX_STARRED_CHATS, SHELL_CHANNELS, type ShellChatList, type ShellState } from '../../preload/shell-channels';
 import { DEFAULT_SHELL_LAYOUT } from '../window-layout-store';
 import { MAX_PROJECT_KEY_LENGTH, parseRootKey, rootKey } from '../../preload/folder-root';
 import { parseFileDragPayload, serializeFileDragPayload } from '../../../shared/file-drag';
 import { SHELL_PAGE_URL, resolveAppRequest } from '../protocol';
-import { ShellHost, browserPageAreaToDip, chatName, chatTag, contentBoundsToDip, isShellId, parseFilesClipboardSet, parseFilesCopyIn, parseFilesDropRow, parseTerminalCreate, reportFailure, shellHtml, shellPoint, type ShellActions } from '../shell';
+import { ShellHost, browserPageAreaToDip, chatName, chatTag, contentBoundsToDip, isShellId, parseFilesClipboardSet, parseFilesCopyIn, parseFilesDropRow, parseSelectChatOptions, parseTerminalCreate, reportFailure, shellHtml, shellPoint, type ShellActions } from '../shell';
 import { MAX_TERMINAL_ATTACHMENT_CHARS, MAX_TERMINAL_ATTACHMENT_OMITTED_LINES } from '../../preload/terminal-attachment-cap';
 import {
   MAX_TERMINAL_GROUP_PANES,
@@ -173,7 +173,7 @@ describe('ShellHost', () => {
       setTagColor: vi.fn(async () => {}),
       setWorktreeOrder: vi.fn(async () => true),
       setStarred: vi.fn(async () => {}),
-      moveStarred: vi.fn(async () => true),
+      editStarred: vi.fn(async () => ({ saved: true })),
       searchChats: vi.fn(async () => ({ projectKey: 'p', chats: [], tags: [], worktrees: [], projectFolder: { counts: { needsYou: 0, running: 0 } } })),
       requestOverlay: vi.fn(async () => ({ kind: 'dismissed' })),
       openAppMenu: vi.fn(),
@@ -222,6 +222,21 @@ describe('ShellHost', () => {
     await selectChat(own, 's-1');
     expect(actions.selectChat).toHaveBeenCalledWith('s-1');
     expect(lines.filter((line) => line.startsWith('[shell] rejected'))).toHaveLength(3);
+  });
+
+  it('selects a chat focused unless the shell asks for exactly { focus: false }', async () => {
+    expect(parseSelectChatOptions({ focus: false })).toEqual({ focus: false });
+    expect(parseSelectChatOptions({ focus: true })).toEqual({ focus: true });
+    for (const raw of [undefined, null, {}, { focus: 'no' }, { focus: false, extra: 1 }, [false]]) expect(parseSelectChatOptions(raw)).toBeUndefined();
+    host();
+    const selectChat = (...args: unknown[]): Promise<unknown> => ipc.handlers.get(SHELL_CHANNELS.chatsSelect)!(own, ...args) as Promise<unknown>;
+    await selectChat('s-1', { focus: false });
+    expect(actions.selectChat).toHaveBeenLastCalledWith('s-1', { focus: false });
+    await selectChat('s-2');
+    expect(actions.selectChat).toHaveBeenLastCalledWith('s-2');
+    await expect(selectChat('s-3', { focus: 0 })).rejects.toThrow('Malformed chat selection');
+    await expect(selectChat('s-3', { focus: false }, 1)).rejects.toThrow('Malformed chat selection');
+    expect(actions.selectChat).toHaveBeenCalledTimes(2);
   });
 
   // Covering or minimizing the window makes Chromium mark the page hidden; the page reports it, and main pauses moving wallpapers.
@@ -412,23 +427,71 @@ describe('ShellHost', () => {
     expect(vi.mocked(actions.setWorktreeOrder).mock.calls).toEqual([['p', ['b', 'a']], ['p', ['a']]]);
   });
 
-  it('takes a star only as a chat id and a boolean, and a starred chat move only within the 100 stars a project keeps', async () => {
+  it('takes a star only as a chat id and a boolean, and a starred edit only as one of its kinds with exactly its ids', async () => {
     host();
     const star = ipc.handlers.get(SHELL_CHANNELS.chatsStar)!;
-    const move = ipc.handlers.get(SHELL_CHANNELS.chatsMoveStarred)!;
+    const edit = ipc.handlers.get(SHELL_CHANNELS.chatsEditStarred)!;
+    const edits = [
+      { kind: 'move', chatId: 's-1', before: 's-2', groupId: null },
+      { kind: 'move', chatId: 's-1', before: null, groupId: 'g' },
+      { kind: 'moveGroup', groupId: 'g', before: null },
+      { kind: 'newGroup', chatId: 's-1' },
+      { kind: 'newGroup', chatId: 's-1', with: 's-2' },
+      { kind: 'addToGroup', chatId: 's-1', groupId: 'g' },
+      { kind: 'removeFromGroup', chatId: 's-1' },
+      { kind: 'setCollapsed', groupId: 'g', collapsed: true },
+      { kind: 'ungroup', groupId: 'g' },
+      { kind: 'unstarGroup', groupId: 'g', chatIds: ['s-1'] },
+      { kind: 'unstarGroup', groupId: 'g', chatIds: Array.from({ length: MAX_STARRED_CHATS }, (_, index) => `s-${index}`) },
+      { kind: 'editGroup', groupId: 'g', name: '', color: 'info' },
+      { kind: 'editGroup', groupId: 'g', name: 'x'.repeat(MAX_STAR_GROUP_NAME_CHARS), color: '#e0569cff' },
+      { kind: 'ungroup', groupId: 'g'.repeat(MAX_STAR_GROUP_ID_LENGTH) },
+    ];
     for (const raw of [{ chatId: 's-1', starred: 'yes' }, { chatId: '', starred: true }, { chatId: 'x'.repeat(MAX_ID_LENGTH + 1), starred: true }, { chatId: 's-1' }, { chatId: 's-1', starred: true, extra: 1 }, 's-1']) {
       await expect(star(own, raw)).rejects.toThrow('Malformed star');
     }
-    for (const raw of [{ chatId: 's-1', toIndex: -1 }, { chatId: 's-1', toIndex: 1.5 }, { chatId: 's-1', toIndex: MAX_STARRED_CHATS }, { chatId: 's-1', toIndex: '1' }, { chatId: '', toIndex: 0 }, { chatId: 's-1', toIndex: 0, extra: 1 }]) {
-      await expect(move(own, raw)).rejects.toThrow('Malformed starred chat move');
+    for (const raw of [
+      { kind: 'move', chatId: 's-1', before: null },
+      { kind: 'move', chatId: '', before: null, groupId: null },
+      { kind: 'move', chatId: 's-1', before: 3, groupId: null },
+      { kind: 'move', chatId: 's-1', before: null, groupId: '' },
+      { kind: 'move', chatId: 's-1', before: null, groupId: null, extra: 1 },
+      { kind: 'moveGroup', groupId: 'g', before: undefined },
+      { kind: 'newGroup', chatId: 'x'.repeat(MAX_ID_LENGTH + 1) },
+      { kind: 'newGroup', chatId: 's-1', with: null },
+      { kind: 'newGroup', chatId: 's-1', with: 's-2', groupId: 'g' },
+      { kind: 'addToGroup', chatId: 's-1' },
+      { kind: 'removeFromGroup', chatId: 7 },
+      { kind: 'setCollapsed', groupId: 'g', collapsed: 'yes' },
+      { kind: 'ungroup' },
+      { kind: 'unstarGroup', groupId: 'g', chatId: 's-1' },
+      { kind: 'unstarGroup', groupId: 'g' },
+      { kind: 'unstarGroup', groupId: 'g', chatIds: [] },
+      { kind: 'unstarGroup', groupId: 'g', chatIds: 's-1' },
+      { kind: 'unstarGroup', groupId: 'g', chatIds: ['s-1', ''] },
+      { kind: 'unstarGroup', groupId: 'g', chatIds: ['x'.repeat(MAX_ID_LENGTH + 1)] },
+      // a hole, as a structured clone keeps it
+      { kind: 'unstarGroup', groupId: 'g', chatIds: Object.assign(new Array<string>(2), { 1: 's-1' }) },
+      { kind: 'unstarGroup', groupId: 'g', chatIds: Array.from({ length: MAX_STARRED_CHATS + 1 }, (_, index) => `s-${index}`) },
+      { kind: 'rename', groupId: 'g' },
+      { kind: 'editGroup', groupId: 'g', name: 'Auth' },
+      { kind: 'editGroup', groupId: 'g', name: 'x'.repeat(MAX_STAR_GROUP_NAME_CHARS + 1), color: 'info' },
+      { kind: 'editGroup', groupId: 'g', name: 7, color: 'info' },
+      { kind: 'editGroup', groupId: 'g', name: 'Auth', color: 'teal' },
+      { kind: 'editGroup', groupId: '', name: 'Auth', color: 'info' },
+      { kind: 'editGroup', groupId: 'g', name: 'Auth', color: 'info', collapsed: true },
+      ...(['move', 'moveGroup', 'addToGroup', 'setCollapsed', 'ungroup', 'unstarGroup', 'editGroup'] as const).map((kind) => ({ ...edits.find((each) => each.kind === kind), groupId: 'g'.repeat(MAX_STAR_GROUP_ID_LENGTH + 1) })),
+      'move',
+    ]) {
+      await expect(edit(own, raw), JSON.stringify(raw)).rejects.toThrow('Malformed starred edit');
     }
     expect(actions.setStarred).not.toHaveBeenCalled();
-    expect(actions.moveStarred).not.toHaveBeenCalled();
+    expect(actions.editStarred).not.toHaveBeenCalled();
     await star(own, { chatId: 's-1', starred: true });
     await star(own, { chatId: 's-1', starred: false });
-    await move(own, { chatId: 's-1', toIndex: MAX_STARRED_CHATS - 1 });
     expect(vi.mocked(actions.setStarred).mock.calls).toEqual([['s-1', true], ['s-1', false]]);
-    expect(vi.mocked(actions.moveStarred).mock.calls).toEqual([['s-1', MAX_STARRED_CHATS - 1]]);
+    for (const each of edits) expect(await edit(own, each)).toEqual({ saved: true });
+    expect(vi.mocked(actions.editStarred).mock.calls).toEqual(edits.map((each) => [each]));
   });
 
   it('runs only a known window control', async () => {
@@ -1463,7 +1526,8 @@ describe('terminal channels', () => {
     expect(lines.filter((line) => line.includes(TERMINAL_CHANNELS.resizePanes))).toHaveLength(1);
   });
 
-  it('passes a move only as one closed kind with exactly its fields, bounded ids, a known side and a delta of one', () => {
+  it('passes a move only as one closed kind with exactly its fields, bounded ids, a known side and a delta of one, answering whether main took it', async () => {
+    terminal['move'] = vi.fn((move: { kind: string }) => move.kind !== 'detach');
     const valid = [
       { kind: 'reorder', id: 'term-1', target: 'term-2', side: 'before' },
       { kind: 'join', id: 'term-123456789012345', target: 'term-2', side: 'after' },
@@ -1474,7 +1538,9 @@ describe('terminal channels', () => {
       { kind: 'toEditor', id: 'term-1', toIndex: 0 },
       { kind: 'toEditor', id: 'term-1', toIndex: 7 },
     ];
-    for (const payload of valid) send(TERMINAL_CHANNELS.move, payload);
+    const answers = [];
+    for (const payload of valid) answers.push(await call(TERMINAL_CHANNELS.move, payload));
+    expect(answers).toEqual(valid.map((move) => move.kind !== 'detach'));
     for (const payload of [
       { kind: 'swap', id: 'term-1', target: 'term-2', side: 'before' },
       { kind: 'reorder', id: 'term-1', target: 'term-2', side: 'left' },
@@ -1499,9 +1565,9 @@ describe('terminal channels', () => {
       { id: 'term-1' },
       'term-1',
       null,
-    ]) send(TERMINAL_CHANNELS.move, payload);
+    ]) await expect(call(TERMINAL_CHANNELS.move, payload), JSON.stringify(payload)).rejects.toThrow('Malformed terminal move');
     expect(terminal['move']!.mock.calls).toEqual(valid.map((move) => [move]));
-    expect(lines.filter((line) => line.includes(TERMINAL_CHANNELS.move))).toHaveLength(1);
+    await expect(call(TERMINAL_CHANNELS.move, valid[0], foreign)).rejects.toThrow('Rejected');
     send(TERMINAL_CHANNELS.joinPick, { id: 'term-2' });
     send(TERMINAL_CHANNELS.joinPick, { id: 'term-2', ids: ['term-3'] });
     send(TERMINAL_CHANNELS.joinPick, 'term-2');

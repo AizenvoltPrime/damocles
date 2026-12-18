@@ -23,6 +23,7 @@ import { BrowserManager } from "./managers/browser-manager";
 import { ConfigManager } from "./managers/config-manager";
 import { ModelManager } from "./managers/model-manager";
 import { ThinkingManager } from "./managers/thinking-manager";
+import type { PanelSettingsSetup } from "../chat-setup";
 import { VoiceManager } from "./managers/voice-manager";
 import { ExploreManager } from "./managers/explore-manager";
 import type { VoiceProvider, VoiceConfig, VoiceMode, GpuPreference, TtsVoiceId } from "../../../shared/types/voice";
@@ -324,6 +325,12 @@ export class SettingsManager {
 
   setActiveModelForPanel(panelId: string, model: string): boolean {
     return this.modelManager.setActiveModelForPanel(panelId, model);
+  }
+
+  /** The model, effort and thinking the panel chose for itself (ChatSetup). */
+  panelSettingsSetup(panelId: string): PanelSettingsSetup {
+    const model = this.modelManager.chosenModelForPanel(panelId);
+    return { ...(model !== undefined ? { model } : {}), ...this.thinkingManager.panelOverrides(panelId, this.modelManager.getActiveModelForPanel(panelId)) };
   }
 
   async setDefaultModel(model: string): Promise<SettingWrite> {

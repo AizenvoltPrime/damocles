@@ -57,6 +57,7 @@
   "chatInput": {
     "placeholder": "Ask Damocles anything… ({'@'} to mention, / for commands)",
     "placeholderQueued": "Type to queue your next message…",
+    "placeholderLoading": "Loading draft…",
     "willQueue": "Will queue",
     "lineCount": "{n} line | {n} lines",
     "includeContext": "Click to include context",
@@ -102,7 +103,10 @@
           "ttsUnloaded": "Low VRAM. TTS unloaded."
         }
       }
-    }
+    },
+    "attachmentCount": "{n} of {max} attachments",
+    "draftTooLarge": "This draft is too large to keep. The last draft that fit is kept; shorten the text or remove an image or attachment to keep it again.",
+    "draftReadFailed": "This chat's draft could not be read, so changes here are not kept."
   },
   "voiceModelDownload": {
     "title": "Downloading voice models",
@@ -5285,5 +5289,28 @@
     "otherDevice": "It installs on {computer}, not on this computer. Only {computer} can install it; you can cancel it here.",
     "otherDeviceUnnamed": "It installs on another computer. Only that computer can install it; you can cancel it here.",
     "cancel": "Cancel"
+  },
+  "restoreNotice": {
+    "headingMcp": "{n} attached MCP resource needs re-attaching. | {n} attached MCP resources need re-attaching.",
+    "detailMcp": "The draft kept everything else. Resources are read when the message is sent, so they were not kept.",
+    "heading": "{n} attachment could not be restored to this draft. | {n} attachments could not be restored to this draft.",
+    "detail": "The draft kept everything else. Each attachment below says why; re-attach, retry or remove it. Dismiss removes the ones left from the draft.",
+    "dismiss": "Dismiss notice",
+    "dismissTitle": "Dismiss and remove the attachments left",
+    "listLabel": "Attachments that could not be restored",
+    "reattach": "Re-attach {name} from {server}",
+    "reattachAction": "Re-attach",
+    "retry": "Retry {name}",
+    "retryAction": "Retry",
+    "retryFull": "Remove an attachment from the message first.",
+    "remove": "Remove {name}",
+    "serverRestarted": "{server} restarted after this was attached.",
+    "kind": {
+      "artifact": "artifact",
+      "ciJob": "CI job",
+      "ciPipeline": "CI pipeline",
+      "terminal": "terminal output",
+      "commit": "commit"
+    }
   }
 }

@@ -25,6 +25,8 @@ export const useSessionStore = defineStore('session', () => {
   const selectedSessionId = ref<string | null>(null);
   const selectedSessionName = ref<string | null>(null);
   const currentResumedSessionId = ref<string | null>(null);
+  // the conversation a resume switches to, from resumeAccepted until its replay or start names it as the send target
+  const resumingSessionId = ref<string | null>(null);
   const storedSessions = ref<StoredSession[]>([]);
 
   const hasMoreSessions = ref(false);
@@ -97,6 +99,10 @@ export const useSessionStore = defineStore('session', () => {
 
   function setResumedSession(id: string | null) {
     currentResumedSessionId.value = id;
+  }
+
+  function setResumingSession(id: string | null) {
+    resumingSessionId.value = id;
   }
 
   function updateStoredSessions(
@@ -251,6 +257,7 @@ export const useSessionStore = defineStore('session', () => {
     selectedSessionId.value = null;
     selectedSessionName.value = null;
     currentResumedSessionId.value = null;
+    resumingSessionId.value = null;
     storedSessions.value = [];
     hasMoreSessions.value = false;
     nextSessionsOffset.value = 0;
@@ -270,6 +277,7 @@ export const useSessionStore = defineStore('session', () => {
     selectedSessionId,
     selectedSessionName,
     currentResumedSessionId,
+    resumingSessionId,
     sendTargetSessionId,
     storedSessions,
     hasMoreSessions,
@@ -293,6 +301,7 @@ export const useSessionStore = defineStore('session', () => {
     setCurrentSession,
     setSelectedSession,
     setResumedSession,
+    setResumingSession,
     updateStoredSessions,
     setLoadingMoreSessions,
     setCheckpointMessages,

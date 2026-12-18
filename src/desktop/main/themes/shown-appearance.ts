@@ -10,7 +10,7 @@ import { stillUrl, themeBlobUrl, type FlashRecord, type ImageStats, type ShellWa
 import { APP_ORIGIN } from '../../app-urls';
 import { fontFaceCss } from '../desktop-fonts';
 import { characterSetOf, type ShownTheme } from './appearance';
-import { opaqueBackground, pageCss, pageCustomCss, scopedThemeCss, shownPalette, trustedCss, trustedPalette, type TrustedScope } from './theme-css';
+import { opaqueBackground, pageCss, pageCustomCss, previewShellCss, scopedThemeCss, shownPalette, trustedCss, trustedPalette, type TrustedScope } from './theme-css';
 import type { NamedBlob } from './theme-blobs';
 import type { RenderServed } from './theme-renderer';
 import { shownWallpapers, type ShownWallpapers, type WallpaperFlags } from './wallpapers';
@@ -89,7 +89,7 @@ export function renderedAppearance(
   platform: RenderAppearance['platform'],
 ): { readonly appearance: RenderAppearance; readonly served: RenderServed } {
   const wallpapers = look.wallpapers?.regions.map(stillWallpaper);
-  const shellCss = pageCustomCss(look.custom, 'shell');
+  const shellCss = previewShellCss(look.custom);
   const chatCss = pageCustomCss(look.custom, 'chat');
   const appearance: RenderAppearance = {
     kind: theme.kind,

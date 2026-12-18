@@ -65,8 +65,8 @@ export interface WorktreeHostServices {
   runSetup(req: SetupRunRequest, onStep: (step: SetupStep) => void): Promise<{ exitCode: number }>;
   /** Reveals the worktree's Setup terminal tab. */
   showSetupTerminal(worktreeId: WorktreeId): void;
-  /** Ends the worktree's Setup terminal process, if one runs, before its folder is removed. */
-  stopSetup(worktreeId: WorktreeId): void;
+  /** Ends every terminal of the worktree's root, its Setup included, before its folder is removed; settles once their processes ended. */
+  endTerminals(worktreeId: WorktreeId): Promise<void>;
   /** Starts another chat in the live chat worktree `worktreeId` of `projectPath` and selects it. */
   newChatInWorktree(projectPath: string, worktreeId: WorktreeId): void;
   /** Fires with the path of a listed project whose repository's refs changed, spelled as listed (the refs watcher). */

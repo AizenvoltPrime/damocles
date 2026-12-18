@@ -100,8 +100,13 @@ export type SlashInvocation = { kind: 'command' } | { kind: 'expanded'; text: st
  * deferred subsystems are still part of the contract and degrade gracefully (never throwing
  * into a live handler).
  */
+/** Why a chat's session id bound: a new conversation's start, a resume of a stored one, or a clear's replacement of one. */
+export type SessionBinding = "start" | "resume" | "clear";
+
 export interface ChatSession extends ActivitySource {
   readonly currentSessionId: string | null;
+  /** Why currentSessionId bound; null before the first bind. */
+  readonly sessionBinding: SessionBinding | null;
   readonly persistenceSessionId: string | null;
   readonly memorySessionId: string;
   readonly teamService: TeamService | undefined;
@@ -154,6 +159,11 @@ export interface ChatSession extends ActivitySource {
   hasConversation(): boolean;
   /** Whether the started session has its file on disk; pi writes none before the conversation's first prompt. */
   hasSessionFile(): boolean;
+  /**
+   * Every message Esc would give back to the composer, a send pi has not taken included, as typed with their images, taken with
+   * pi's queue dropped, each send stopped and nothing posted, for the host to keep in the chat's draft at a quit or a window close.
+   */
+  keepUndelivered(): UserContentBlock[];
   /** The stored session whose file this session is on, or opens at start (a resume or fork target); null while it has no file. */
   readonly storedSessionId: string | null;
   setResumeSession(sessionId: string | null): void;

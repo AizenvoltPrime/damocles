@@ -13,6 +13,9 @@ export const TERMINAL_CHANNELS = {
   getState: 'damocles:terminal:get-state',
   // TerminalCreateRequest → TerminalCreateResult; Shift+click on the + button, a user action the shell follows with its own focus
   create: 'damocles:terminal:create',
+  // TerminalMove → boolean: a drag's drop, Alt+Up/Down or Move Up / Move Down, which main validates against its own order;
+  // true once main published the moved state, which it sends before it answers
+  move: 'damocles:terminal:move',
   // renderer → main, send
   // no payload: the new-terminal quick pick in the overlay
   new: 'damocles:terminal:new',
@@ -36,8 +39,6 @@ export const TERMINAL_CHANNELS = {
   split: 'damocles:terminal:split',
   // TerminalRef: a pane of a multi-pane group becomes its own group at the end of the list
   unsplit: 'damocles:terminal:unsplit',
-  // TerminalMove: a drag's drop, Alt+Up/Down or Move Up / Move Down; main validates it against its own order
-  move: 'damocles:terminal:move',
   // TerminalRef: Join Terminals... from that terminal's row menu, main's multi-select quick pick of the other panel terminals
   joinPick: 'damocles:terminal:join-pick',
   // TerminalResizePanes: a sash drag's end or a keyboard step; main refuses sizes outside the bounds below
@@ -257,7 +258,7 @@ export type TerminalDropSide = (typeof TERMINAL_DROP_SIDES)[number];
 // toEditor: id leaves its group (the panel's active passes on as Kill does) for an editor tab at toIndex of the shown
 // editor tabs (EditorPane.moveTab's index, the last tab for one past them), else right of the active tab, which the editor
 // activates and focuses; refused for a task terminal and one already in the editor. target is always a panel terminal; main
-// ignores every refused move.
+// answers false for every refused move and one that changes nothing.
 export type TerminalMove =
   | { readonly kind: 'reorder'; readonly id: string; readonly target: string; readonly side: TerminalDropSide }
   | { readonly kind: 'join'; readonly id: string; readonly target: string; readonly side: TerminalDropSide }
@@ -530,7 +531,7 @@ export interface DamoclesTerminalApi {
   select(id: string): void;
   split(id: string): void;
   unsplit(id: string): void;
-  move(move: TerminalMove): void;
+  move(move: TerminalMove): Promise<boolean>;
   joinPick(id: string): void;
   resizePanes(request: TerminalResizePanes): void;
   setListWidth(rem: number): void;

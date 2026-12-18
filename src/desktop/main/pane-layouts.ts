@@ -111,14 +111,17 @@ export function chatShown(map: PaneLayouts, scope: ShellLayoutScope, pane: PaneL
   return entry.saved === newest ? map : placeChat(map, projectKey, scope.chatId, { ...entry, saved: newest + 1 }, false);
 }
 
-/** A new chat's first save gave it its stored id: its entry follows, the newer one kept when both have one. */
-export function renameChat(map: PaneLayouts, from: string, to: string): PaneLayouts {
+/**
+ * A new chat's first save gave it its stored id: its entry follows, the newer one kept when both have one. `replace`: the moved
+ * entry wins whatever `to` has, as the newest used of the two.
+ */
+export function renameChat(map: PaneLayouts, from: string, to: string, replace = false): PaneLayouts {
   if (from === to || !Object.values(map).some((project) => Object.hasOwn(project.chats, from))) return map;
   return recordOf(Object.entries(map).map(([key, project]) => {
     if (!Object.hasOwn(project.chats, from)) return [key, project];
     const moved = project.chats[from]!;
     const target = Object.hasOwn(project.chats, to) ? project.chats[to] : undefined;
-    const kept = target && target.saved > moved.saved ? target : moved;
+    const kept = replace ? { ...moved, saved: Math.max(moved.saved, target?.saved ?? 0) } : target && target.saved > moved.saved ? target : moved;
     const chats = Object.entries(project.chats).filter(([id]) => id !== from && id !== to);
     return [key, { ...project, chats: recordOf([...chats, [to, kept]]) }];
   }));

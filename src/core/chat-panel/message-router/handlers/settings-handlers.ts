@@ -795,7 +795,11 @@ export function createSettingsHandlers(deps: HandlerDependencies): Partial<Handl
     /** Holds the resource by reference (D12); a deny rule that covers it refuses the attach (D13), and nothing is read now. */
     attachMcpResource: async (msg, ctx) => {
       if (msg.type !== "attachMcpResource" || !isRequestId(msg.requestId)) return;
-      const refuse = (refused: LocalizedText) => postMessage(ctx.reply, { type: "mcpResourceAttached", requestId: msg.requestId, refused });
+      // a refused Re-attach keeps the restore notice's chip, failed, with this reason
+      const refuse = (refused: LocalizedText): void => {
+        if (typeof msg.serverName === "string" && typeof msg.uri === "string") ctx.terminalAttachments.refuseReattach(msg.serverName, msg.uri, refused);
+        postMessage(ctx.reply, { type: "mcpResourceAttached", requestId: msg.requestId, refused });
+      };
       if (!isName(msg.serverName) || !isName(msg.uri)) {
         refuse(l("This resource cannot be attached."));
         return;
@@ -839,7 +843,7 @@ export function createSettingsHandlers(deps: HandlerDependencies): Partial<Handl
         refuse(l("A message holds at most {0} attachments. Remove one to attach another.", MAX_PENDING_TERMINAL_ATTACHMENTS));
         return;
       }
-      ctx.terminalAttachments.add({ kind: "mcpResource", server: msg.serverName, uri: msg.uri, name, ...(mimeType !== undefined ? { mimeType } : {}), serverId });
+      ctx.terminalAttachments.addReattached({ kind: "mcpResource", server: msg.serverName, uri: msg.uri, name, ...(mimeType !== undefined ? { mimeType } : {}), serverId });
       postMessage(ctx.reply, { type: "mcpResourceAttached", requestId: msg.requestId });
     },
 

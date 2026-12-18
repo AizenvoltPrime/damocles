@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { applyHostTheme } from './apply-theme';
 import { PANEL_CHANNELS, type PanelConnection, type PanelHostAction, type PanelHostLabel, type PanelHostNames, type PanelInit, type PanelQueueAction, type PanelStar, type PanelTheme } from './panel-channels';
-import type { DamoclesBridge, ModalLayers } from '../../shared/damocles-bridge';
+import type { DamoclesBridge, DraftPart, DraftRecord, DraftStatus, ModalLayers } from '../../shared/damocles-bridge';
 import type { HostActionResult } from '../../shared/connect-failure';
 import type { ForgePageOpen, ForgePageTarget } from '../../shared/forge/tool-details';
 
@@ -28,6 +28,7 @@ const hostListeners = new Set<(host: PanelHostLabel) => void>();
 const connectionListeners = new Set<(connection: PanelConnection) => void>();
 const hostNamesListeners = new Set<(hostNames: PanelHostNames) => void>();
 const starListeners = new Set<(star: PanelStar | null) => void>();
+const draftStatusListeners = new Set<(status: DraftStatus) => void>();
 
 function parsed(payload: string): { readonly message: unknown } | undefined {
   try {
@@ -118,6 +119,10 @@ ipcRenderer.on(PANEL_CHANNELS.star, (_event, star: PanelStar | null) => {
   for (const listener of [...starListeners]) listener(star);
 });
 
+ipcRenderer.on(PANEL_CHANNELS.draftStatus, (_event, status: DraftStatus) => {
+  for (const listener of [...draftStatusListeners]) listener(status);
+});
+
 const bridge: DamoclesBridge = {
   postMessage: (message: unknown): void => {
     ipcRenderer.send(PANEL_CHANNELS.post, message);
@@ -192,6 +197,16 @@ const bridge: DamoclesBridge = {
   },
   toggleStar: (): void => {
     ipcRenderer.send(PANEL_CHANNELS.toggleStar);
+  },
+  saveDraft: (part: DraftPart): void => {
+    ipcRenderer.send(PANEL_CHANNELS.draft, part);
+  },
+  readDraft: (sessionId: string | null): Promise<DraftRecord | null> => ipcRenderer.invoke(PANEL_CHANNELS.readDraft, { sessionId }) as Promise<DraftRecord | null>,
+  onDraftStatus: (listener: (status: DraftStatus) => void): (() => void) => {
+    draftStatusListeners.add(listener);
+    return () => {
+      draftStatusListeners.delete(listener);
+    };
   },
 };
 

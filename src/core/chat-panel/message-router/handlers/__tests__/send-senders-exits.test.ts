@@ -36,7 +36,7 @@ function setUp(session: Record<string, unknown>) {
     },
     permissionHandler: { mcpResourceRuleFilter: async () => ({}), revokeSkillPreApproval: vi.fn() },
     ideContextManager: { getDisplayInfo: () => null },
-    terminalAttachments: { displayInfo: () => [], restore: () => 0, take: () => [] },
+    terminalAttachments: { displayInfo: () => [], restore: () => 0, take: () => [], dropRefused: () => undefined },
     folder: { key: "/w", fsPath: "/w", projectScope: true },
     panelId: "p1",
   } as unknown as HandlerContext;

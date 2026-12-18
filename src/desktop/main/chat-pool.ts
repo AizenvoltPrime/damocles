@@ -1,30 +1,42 @@
 import { holdsWorktreeSetup } from '../../shared/chat-retention';
 import type { WorktreePhase } from '../../shared/types/messages';
 
-// Which loaded chats stay loaded (plan AD8): the selected chat, every active or restoring chat, every chat holding its kept first
-// prompt and the most recently viewed idle chats that hold a stored session. Everything here is pure except ChatWorkQueue.
+// Which loaded chats stay loaded (plan AD8): the selected chat, every active or restoring chat, every chat whose composer holds a
+// change its stored draft could not keep, and the most recently viewed idle chats that hold a stored session; any other chat's
+// composer survives an unload in its stored draft. Everything here is pure except ChatWorkQueue.
 
 export const RETAINED_IDLE_CHATS = 3;
 
-export interface PooledChat {
-  readonly id: string;
-  readonly selected: boolean;
-  // streaming, waiting on the user, running subagents or a team, or holding open browser pages
+/** What retention and New Chat reuse both read of a loaded chat. */
+export interface ChatHolds {
+  // streaming, waiting on the user, running subagents or a team, or holding browser pages, design or artifact tabs
   readonly active: boolean;
   // its saved state names a stored session core has not bound yet
   readonly restoring: boolean;
-  // the chat is bound to a session file, so it resumes from disk once unloaded
-  readonly hasSession: boolean;
   // the chat has no conversation at all (a new chat the user never wrote in)
   readonly empty: boolean;
-  // higher = viewed more recently
-  readonly lastViewed: number;
   // the chat's worktree phase as core last reported it; undefined for a chat with none
   readonly worktreePhase?: WorktreePhase;
   // a remote chat's messages held while its host was away, or not sent: an unload would drop the page that shows them
   readonly holdsMessages?: boolean;
-  // a chat with no session started with the first prompt kept for it across a close (rule 6): no file can reopen that prompt
-  readonly holdsKeptPrompt?: boolean;
+  // its composer holds a change its stored draft could not keep (ChatDrafts.holdsUnsaved), which only its page holds
+  readonly holdsUnsavedDraft?: boolean;
+}
+
+export interface PooledChat extends ChatHolds {
+  readonly id: string;
+  readonly selected: boolean;
+  // the chat is bound to a session file, so it resumes from disk once unloaded
+  readonly hasSession: boolean;
+  // higher = viewed more recently
+  readonly lastViewed: number;
+}
+
+const idle = (chat: ChatHolds): boolean => !chat.active && !chat.restoring && chat.holdsMessages !== true && chat.holdsUnsavedDraft !== true && !holdsWorktreeSetup(chat.worktreePhase);
+
+/** Nothing holds the chat and it has no conversation: it parks once the selection leaves it, and New Chat may reuse it. */
+export function idleAndEmpty(chat: ChatHolds): boolean {
+  return chat.empty && idle(chat);
 }
 
 /** The ids of the chats to unload, given every loaded chat. */
@@ -32,13 +44,18 @@ export function chatsToUnload(chats: readonly PooledChat[], retainedIdle: number
   const unload: string[] = [];
   const idleWithSession: PooledChat[] = [];
   for (const chat of chats) {
-    if (chat.selected || chat.active || chat.restoring || chat.holdsMessages === true || chat.holdsKeptPrompt === true || holdsWorktreeSetup(chat.worktreePhase)) continue;
-    if (chat.empty) unload.push(chat.id);
+    if (chat.selected || !idle(chat)) continue;
+    if (idleAndEmpty(chat)) unload.push(chat.id);
     else if (chat.hasSession) idleWithSession.push(chat);
   }
   idleWithSession.sort((a, b) => b.lastViewed - a.lastViewed);
   for (const chat of idleWithSession.slice(retainedIdle)) unload.push(chat.id);
   return unload;
+}
+
+/** An unloaded chat no session file reopens parks (ParkedChats): it stays listed, with its setup, until it is closed. */
+export function parksOnUnload(chat: Pick<PooledChat, 'empty' | 'hasSession'>): boolean {
+  return chat.empty && !chat.hasSession;
 }
 
 /**

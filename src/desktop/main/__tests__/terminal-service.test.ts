@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { RemoteState, type RemoteTerminalRecord } from '../remote/remote-state';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_HOST_ENV_CHARS, MAX_HOST_ENV_ENTRIES, parseHostRequest, TERMINAL_BATCH_CHARS, TERMINAL_BATCH_MS, type HostMessage, type HostRequest } from '../../pty-host/protocol';
+import { hostAnswer, MAX_HOST_ENV_CHARS, MAX_HOST_ENV_ENTRIES, parseHostRequest, TERMINAL_BATCH_CHARS, TERMINAL_BATCH_MS, type HostMessage, type HostRequest } from '../../pty-host/protocol';
 import { CONPTY_SPACING_MS, CONPTY_THROTTLE_MS, createPtySessions, EXIT_FLUSH_MS, PROCESS_NAME_THROTTLE_MS, type Pty, type PtySpawnOptions } from '../../pty-host/sessions';
 import type { ConsoleProcesses } from '../../pty-host/console-processes';
 import {
@@ -15,6 +15,7 @@ import {
   TERMINAL_LIST_MAX_REM,
   TERMINAL_LOW_WATERMARK_CHARS,
   type TerminalData,
+  type TerminalMove,
   type TerminalScreen,
   type TerminalState,
 } from '../../preload/terminal-channels';
@@ -43,6 +44,7 @@ import {
   type TerminalProject,
   type KillListEntry,
   type TerminalServiceSettings,
+  type TerminalTaskRequest,
 } from '../terminal/terminal-service';
 
 const SCRIPTS_DIR = 'C:\\Program Files\\Damocles\\resources\\app.asar.unpacked\\resources\\shell-integration';
@@ -168,6 +170,8 @@ interface Harness {
   readonly logs: string[];
   // the environment main reads at each spawn
   env: Record<string, string>;
+  // set: each spawn's environment read waits for it, and fails the spawn when it rejects
+  envGate: Promise<void> | undefined;
   // Chromium's accessibility support, which each published state reads
   screenReader: boolean;
   // variables a root's terminals add, by root key
@@ -223,6 +227,7 @@ function harness(options: { saved?: PersistedTerminals; throttleConpty?: boolean
     hostDefaults: {},
     logs: [],
     env: { PATH: 'C:\\bin', TERM_TEST: '1' },
+    envGate: undefined,
     screenReader: false,
     rootEnv: {},
     credentialEnv: undefined,
@@ -266,6 +271,8 @@ function harness(options: { saved?: PersistedTerminals; throttleConpty?: boolean
         if (!request) throw new Error('main sent a malformed request');
         void sessions.handle(request).then(() => {
           if (request.type === 'shutdown') exit({ code: 0, reason: null, error: null });
+          const answer = hostAnswer(request);
+          if (answer && alive) onMessage(structuredClone(answer));
         });
       },
       onMessage: (listener) => { onMessage = listener; },
@@ -302,7 +309,10 @@ function harness(options: { saved?: PersistedTerminals; throttleConpty?: boolean
     currentProjectKey: () => h.current,
     rootEnv: (key) => h.rootEnv[key] ?? {},
     settings: () => ({ ...SETTINGS, defaultProfile: options.defaultProfile ?? '', ...h.settings }),
-    env: async () => h.env,
+    env: async () => {
+      await h.envGate;
+      return h.env;
+    },
     gitCredentials: async (projectKey, inherited) => {
       if (h.credentialError) throw h.credentialError;
       if (!h.credentialEnv) return undefined;
@@ -976,7 +986,7 @@ describe('exit, kill and restart', () => {
     expect(h.ptys[1]!.killed).toBe(false);
   });
 
-  it('delivers input and a resize sent while a terminal\'s own start waits once it starts, in order, and a kill sent then finds its pty', async () => {
+  it('delivers input and a resize sent while a terminal\'s own start waits once it starts, in order, and a kill sent while its spawn waits for the conpty throttle finds its pty', async () => {
     const h = harness({ throttleConpty: true });
     h.service.create({ profileId: null, target: { current: true } }, false);
     h.service.create({ profileId: null, target: { current: true } }, false);
@@ -984,6 +994,7 @@ describe('exit, kill and restart', () => {
     h.service.input('term-2', 'one');
     h.service.resize('term-2', 90, 20);
     h.service.input('term-2', 'two');
+    await settle();
     h.service.kill('term-3');
     await settle(4 * (CONPTY_THROTTLE_MS + CONPTY_SPACING_MS));
     expect(h.ptys).toHaveLength(3);
@@ -1040,6 +1051,108 @@ describe('exit, kill and restart', () => {
     expect(h.ptys[0]!.killed).toBe(true);
     expect(h.posted.at(-1)).toEqual({ type: 'shutdown' });
     expect(h.hosts.killed).toBe(0);
+  });
+
+  // a worktree's removal waits on this, since Windows refuses to remove a folder a process still runs in
+  it('settles a kill that waits for the end once the pty host ended the terminal\'s console, or once that host exited', async () => {
+    let release = (): void => undefined;
+    const consoles: ConsoleProcesses = {
+      holdShell: (pid) => ({ pid, created: 1n, terminate: () => undefined, close: () => undefined }),
+      read: () => new Promise((resolve) => { release = () => resolve('none'); }),
+      holdMembers: () => [],
+      end: (member) => member.terminate(),
+      endLate: () => Promise.resolve(),
+    };
+    const h = harness({ console: consoles });
+    h.service.create({ profileId: null, target: { current: true } }, false);
+    h.service.create({ profileId: null, target: { current: true } }, false);
+    await settle();
+    let ended = false;
+    void h.service.killEnded('term-1').then(() => { ended = true; });
+    await settle(100);
+    expect(ended).toBe(false);
+    expect(lastState(h).terminals.map((terminal) => terminal.id)).toEqual(['term-2']);
+    release();
+    await settle();
+    expect(ended).toBe(true);
+
+    let crashed = false;
+    void h.service.killEnded('term-2').then(() => { crashed = true; });
+    await settle(100);
+    expect(crashed).toBe(false);
+    h.crashHost();
+    await settle();
+    expect(crashed).toBe(true);
+  });
+
+  // the pty host answers a kill with the terminal's exit once its end is over, as a daemon's terminal host does
+  it('settles a local kill at that terminal\'s exit from its own host, and at no other terminal\'s', async () => {
+    const consoles: ConsoleProcesses = {
+      holdShell: (pid) => ({ pid, created: 1n, terminate: () => undefined, close: () => undefined }),
+      read: () => new Promise(() => undefined),
+      holdMembers: () => [],
+      end: (member) => member.terminate(),
+      endLate: () => Promise.resolve(),
+    };
+    const h = harness({ console: consoles });
+    h.service.create({ profileId: null, target: { current: true } }, false);
+    await settle();
+    let ended = false;
+    void h.service.killEnded('term-1').then(() => { ended = true; });
+    h.hostSend({ type: 'exit', id: 'term-2', exitCode: 1 });
+    await settle(100);
+    expect(ended).toBe(false);
+    h.hostSend({ type: 'exit', id: 'term-1', exitCode: 1 });
+    await settle();
+    expect(ended).toBe(true);
+  });
+
+  it('settles a kill of a terminal whose restart waits on its environment, and starts nothing when that spawn then fails', async () => {
+    const h = harness();
+    h.service.create({ profileId: null, target: { current: true } }, false);
+    await settle();
+    h.ptys[0]!.exit(0);
+    await settle(EXIT_FLUSH_MS);
+    let fail = (_: Error): void => undefined;
+    h.envGate = new Promise((_, reject) => { fail = reject; });
+    void h.service.restart('term-1');
+    await settle();
+    expect(lastState(h).terminals[0]!.status).toBe('starting');
+    let ended = false;
+    void h.service.killEnded('term-1').then(() => { ended = true; });
+    fail(new Error('the login environment could not be read'));
+    await settle(100);
+    expect(ended).toBe(true);
+    // the waiting spawn was dropped, so no kill went to the host
+    expect(h.posted.filter((message) => (message as HostRequest).type === 'kill')).toEqual([]);
+    expect(h.ptys).toHaveLength(1);
+    expect(h.data).toEqual([]);
+    await expect(h.service.killEnded('term-1')).resolves.toBeUndefined();
+  });
+
+  // the worktree's removal follows this kill, so its Setup may never start after it
+  it('starts no process for a task killed while its first spawn waits on its environment, whether that spawn then starts or fails', async () => {
+    const h = harness();
+    const exits: Array<number | null> = [];
+    const task = (key: string): TerminalTaskRequest => ({ key, name: 'Setup', file: PWSH.file, args: [], projectKey: ALPHA.key, cwd: ALPHA.fsPath, env: {}, onExit: (code) => exits.push(code), onRestart: () => undefined });
+    let start = (): void => undefined;
+    h.envGate = new Promise((resolve) => { start = resolve; });
+    const started = h.service.runTask(task('setup:a'));
+    await settle();
+    await h.service.killEnded(started);
+    start();
+    await settle(100);
+    let fail = (_: Error): void => undefined;
+    h.envGate = new Promise((_, reject) => { fail = reject; });
+    const failing = h.service.runTask(task('setup:b'));
+    await settle();
+    await h.service.killEnded(failing);
+    fail(new Error('the login environment could not be read'));
+    await settle(100);
+    expect(h.ptys).toEqual([]);
+    expect(h.posted).toEqual([]);
+    expect(exits).toEqual([null, null]);
+    expect(h.data).toEqual([]);
   });
 
   it('ends the host on quit only once a Windows pty killed before node-pty reported its shell\'s pid has had its shell ended', async () => {
@@ -1791,6 +1904,72 @@ describe('remote terminals across connections', () => {
     h.service.responding(connection.workspace.terminals, { id: created.id, hostPid: 41, responding: true });
     expect(statusOf(h, created.id)).toBe('running');
     expect(h.service.notResponding('loopback')).toEqual([]);
+  });
+
+  // the host's daemon may remove a worktree right after, which Windows refuses while a process still runs in it
+  it('settles a remote kill at its relayed exit, or once the connection drops or closes or its terminal host stops responding', async () => {
+    const connection = fakeConnection();
+    const h = harness({ remote: () => connection.workspace });
+    h.projects = [REMOTE];
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const created = h.service.create({ profileId: 'pwsh', target: { project: REMOTE.key } }, false);
+      if (!created.ok) throw new Error('no remote terminal');
+      ids.push(created.id);
+    }
+    await settle();
+    for (const id of ids) connection.daemon({ type: 'ready', id, pid: 5 });
+    const ended = new Set<string>();
+    const killEnded = (id: string): void => void h.service.killEnded(id).then(() => ended.add(id));
+    const [relayed, unanswered, dropped, closed] = ids as [string, string, string, string];
+    killEnded(relayed);
+    killEnded(unanswered);
+    await settle();
+    expect([...ended]).toEqual([]);
+    expect(connection.posts.filter((request) => request.type === 'kill').map((request) => request.id)).toEqual([relayed, unanswered]);
+    connection.daemon({ type: 'exit', id: relayed, exitCode: 1 });
+    h.service.responding(connection.workspace.terminals, { id: unanswered, hostPid: 41, responding: true });
+    await settle();
+    expect([...ended]).toEqual([relayed]);
+    h.service.responding(connection.workspace.terminals, { id: unanswered, hostPid: 41, responding: false });
+    await settle();
+    expect([...ended]).toEqual([relayed, unanswered]);
+    killEnded(dropped);
+    await settle();
+    h.service.connectionLost('loopback');
+    await settle();
+    expect([...ended]).toEqual([relayed, unanswered, dropped]);
+    h.service.connectionResumed('loopback');
+    killEnded(closed);
+    await settle();
+    expect(ended.has(closed)).toBe(false);
+    connection.close('Disconnect Host');
+    await settle();
+    expect(ended.has(closed)).toBe(true);
+  });
+
+  it('answers whether a kill reached a host: not for a placeholder with no backend, nor for a terminal whose host is gone', async () => {
+    const connection = fakeConnection();
+    const h = harness({ remote: () => connection.workspace });
+    h.projects = [REMOTE];
+    const created = h.service.create({ profileId: 'pwsh', target: { project: REMOTE.key } }, false);
+    const other = h.service.create({ profileId: 'pwsh', target: { project: REMOTE.key } }, false);
+    if (!created.ok || !other.ok) throw new Error('no remote terminal');
+    await settle();
+    connection.daemon({ type: 'ready', id: created.id, pid: 5 });
+    connection.daemon({ type: 'ready', id: other.id, pid: 6 });
+    const kept = h.remote.at(-1)!;
+    // a dropped connection that then closed: the terminal still runs on its host, which this app no longer reaches
+    h.service.connectionLost('loopback');
+    connection.close('the network went away');
+    expect(statusOf(h, created.id)).toBe('reconnecting');
+    expect(h.service.kill(created.id)).toBe(false);
+    h.service.closeWindow();
+    h.service.attach({ state: (state) => h.states.push(state), data: (data) => h.data.push(data), screen: (screen) => h.screens.push(screen), focus: (id) => h.focused.push(id) });
+    h.service.restore(kept);
+    await settle();
+    expect(statusOf(h, other.id)).toBe('reconnecting');
+    expect(h.service.kill(other.id)).toBe(false);
   });
 
   it('lets a dropped connection show reconnecting over not responding, and a resume show not responding again until the host answers', async () => {
@@ -2802,6 +2981,24 @@ describe('moves', () => {
     expect(h.states).toHaveLength(published);
   });
 
+  it('answers true for a move it published, and false for one it refused or that changed nothing', async () => {
+    const h = await grouped(2, 2);
+    const answer = (move: TerminalMove): [boolean, boolean] => {
+      const published = h.states.length;
+      return [h.service.move(move), h.states.length > published];
+    };
+    expect(answer({ kind: 'reorder', id: 'term-4', target: 'term-2', side: 'before' })).toEqual([true, true]);
+    expect(answer({ kind: 'reorder', id: 'term-4', target: 'term-1', side: 'before' })).toEqual([false, false]);
+    expect(answer({ kind: 'reorder', id: 'term-2', target: 'term-1', side: 'after' })).toEqual([false, false]);
+    expect(answer({ kind: 'join', id: 'term-3', target: 'term-1', side: 'after' })).toEqual([true, true]);
+    expect(answer({ kind: 'join', id: 'term-3', target: 'term-3', side: 'after' })).toEqual([false, false]);
+    expect(answer({ kind: 'detach', id: 'term-3' })).toEqual([true, true]);
+    expect(answer({ kind: 'detach', id: 'term-3' })).toEqual([false, false]);
+    expect(answer({ kind: 'step', id: 'term-4', delta: -1 })).toEqual([false, false]);
+    expect(answer({ kind: 'step', id: 'term-4', delta: 1 })).toEqual([true, true]);
+    expect(answer({ kind: 'detach', id: 'term-99' })).toEqual([false, false]);
+  });
+
   it('keeps the moved terminal active, handing its old group\'s active pane over', async () => {
     const h = await grouped(2, 1);
     h.service.select('term-1');
@@ -2895,6 +3092,15 @@ describe('terminals in the editor', () => {
     expect(h.service.tabSource.tabs()[0]!.title).toBe('server');
     h.service.select('term-2');
     expect(h.editorTabs).toBe(announced + 1);
+  });
+
+  it('answers true for a move into or out of the editor, and false for one it refuses', () => {
+    const h = singlesOf(2);
+    expect(h.service.move({ kind: 'toEditor', id: 'term-2' })).toBe(true);
+    expect(h.service.move({ kind: 'toEditor', id: 'term-2' })).toBe(false);
+    expect(h.service.move({ kind: 'step', id: 'term-2', delta: -1 })).toBe(false);
+    expect(h.service.move({ kind: 'reorder', id: 'term-2', target: 'term-99', side: 'after' })).toBe(false);
+    expect(h.service.move({ kind: 'detach', id: 'term-2' })).toBe(true);
   });
 
   it('hands the editor the index among its shown tabs a drop gave the terminal', () => {

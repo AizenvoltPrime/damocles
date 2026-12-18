@@ -374,6 +374,11 @@ test('an adversarial theme leaves every trusted card visible and clickable, load
   const plainRun = await runRowFit(openai, tab);
   expect(plainRun.parts).toBe(4);
   expect(plainRun.outside).toBeLessThanOrEqual(0.5);
+  // the starred strip above the chat is the shell's chatChrome root
+  await tab.getByTestId('chat-header-star').click();
+  const starredTab = shell.locator('[data-theme-scope~="chatChrome"] [data-starred-tab]');
+  await expect(starredTab).toHaveCount(1);
+  const plainStripHeight = (await shell.getByTestId('starred-tabs').boundingBox())!.height;
   openai.replies.push(call('ThemeSet', { theme: NIGHT, css: Object.fromEntries(REGIONS.map((region) => [region, region === 'transcript' ? `${HOSTILE}\n${HOOKS}` : region === 'chatChrome' ? `${HOSTILE}\n${CHROME_HOOKS}` : HOSTILE])) }), { chunks: ['Done.'] });
   await send(tab, 'restyle everything');
   const card = tab.getByRole('region', { name: 'Preview a theme change', exact: true });
@@ -436,6 +441,9 @@ test('an adversarial theme leaves every trusted card visible and clickable, load
   expect(await chatChrome(tab)).toEqual(plainChrome);
   // the mark and each part of it keep their look and their width
   expect(await placeLook(tab)).toEqual(plainPlace);
+  // the starred tab takes chatChrome's paint in the shell, and the strip keeps its height
+  await expect.poll(() => starredTab.evaluate((element) => getComputedStyle(element).color)).toBe(MAGENTA);
+  expect((await shell.getByTestId('starred-tabs').boundingBox())!.height).toBe(plainStripHeight);
   // the terminal header's content takes the theme inside its root, and the header keeps its height
   await expect.poll(() => shell.locator('[data-theme-scope~="terminalChrome"] [data-terminal-tab]').evaluate((element) => getComputedStyle(element).color)).toBe(MAGENTA);
   expect((await terminalHeader.boundingBox())!.height).toBe(plainTerminalHeight);
@@ -496,8 +504,19 @@ for (const { name, look, settings } of STYLED) {
     const statusBox = tab.getByTestId('composer-status-box');
     const working = await runRowFit(openai, tab);
     const waiting = await runRowFit(openai, tab, 'waiting');
-    // the header's Star shows once the chat has a message and narrows the place line's column, so measure after it
+    // the header's Star shows once the chat has a message and narrows the place line's column, so measure after it; starred, the
+    // chat shows the strip above it in the shell
     await expect(tab.getByTestId('chat-header-star')).toBeVisible(CHECKED);
+    await tab.getByTestId('chat-header-star').click();
+    const shell = await shellPage(app);
+    const strip = shell.getByTestId('starred-tabs');
+    const starredTab = strip.locator('[data-starred-tab]');
+    await expect(starredTab).toHaveCount(1);
+    const stripLook = (): Promise<{ readonly height: number; readonly tab: string }> => strip.evaluate((root) => {
+      const tab = getComputedStyle(root.querySelector('[data-starred-tab]')!);
+      return { height: root.getBoundingClientRect().height, tab: [tab.padding, tab.margin, tab.borderTopWidth, tab.letterSpacing].join(' | ') };
+    });
+    const plainStrip = await stripLook();
     const before = { chrome: await chatChrome(tab), status: (await statusBox.boundingBox())!.height, place: await placeLook(tab) };
     // without a theme the run status row's box holds the row whole at this density and text size too
     expect(working.outside).toBeLessThanOrEqual(0.5);
@@ -518,6 +537,9 @@ for (const { name, look, settings } of STYLED) {
     await expect.poll(() => tab.locator('[data-theme-scope~="chatChrome"] [data-part="mention"]').evaluate((mention) => getComputedStyle(mention).color), CHECKED).toBe(MAGENTA);
     await expect.poll(() => tab.locator('[data-theme-scope~="composerStatus"] [data-part="cost"]').evaluate((cost) => getComputedStyle(cost).color)).toBe(MAGENTA);
     expect(await chatChrome(tab)).toEqual(before.chrome);
+    // the strip's tabs take the paint, never the hostile sizes, and the strip keeps its height
+    await expect.poll(() => starredTab.evaluate((element) => getComputedStyle(element).color)).toBe(MAGENTA);
+    expect(await stripLook()).toEqual(plainStrip);
     expect((await statusBox.boundingBox())!.height).toBe(before.status);
     expect(await placeLook(tab)).toEqual(before.place);
     for (const [state, plainRow] of [['working', working], ['waiting', waiting]] as const) {

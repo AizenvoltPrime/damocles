@@ -155,7 +155,7 @@ export const CORE_REQUEST_ROUTES: { readonly [M in keyof CoreRequests]: CoreRequ
   'worktrees.reviewSetup': { to: 'client', noClient: answer('skip' as const) },
   'worktrees.runSetup': { to: 'client', noClient: noClientFor('run the worktree setup') },
   'worktrees.showSetupTerminal': { to: 'client', noClient: nothing },
-  'worktrees.stopSetup': { to: 'client', noClient: nothing },
+  'worktrees.endTerminals': { to: 'client', noClient: nothing, needs: 'chats.drafts' },
   'worktrees.confirmHandOff': { to: 'client', noClient: answer(false) },
   'worktrees.showRefusal': { to: 'client', noClient: nothing },
   'worktrees.showApplyConflicts': { to: 'client', noClient: nothing },
@@ -282,6 +282,8 @@ export const CORE_EVENT_ROUTES: Readonly<Record<keyof CoreEvents, CoreEventRoute
   'chat.worktreeState': 'allClients',
   'chat.allClosed': 'allClients',
   'chat.takeover': 'actingClient',
+  // each main maps the panel through its own chats mirror, which holds only the chats it views
+  'chat.cleared': { to: 'allClients', needs: 'chats.drafts' },
   'catalog.changed': 'allClients',
   'settingsView.post': 'attachmentClient',
   'settingsView.detached': 'attachmentClient',
@@ -333,6 +335,8 @@ export const CORE_MIRROR_ROUTES: Readonly<Record<keyof CoreMirrorTopics, CoreMir
   forgeAuthorAvatars: 'dropped',
   relocations: { to: 'materialized', needs: 'projects.relocate' },
   worktreeMerge: { to: 'materialized', needs: 'worktrees.merged' },
+  // only of the chats a client sees, after their entries
+  chatAttachments: { to: 'materialized', needs: 'chats.drafts' },
 };
 
 const mirrorNeeds = (topic: keyof CoreMirrorTopics): string | undefined => {
@@ -376,6 +380,10 @@ export const MAIN_REQUEST_ROUTES: Readonly<Record<keyof MainRequests, MainReques
   'chats.sessionFileExists': 'view',
   'chats.setWorktreeOptIn': 'core',
   'chats.restoreDraft': 'core',
+  'chats.restoreSetup': 'core',
+  'chats.restoreAttachments': 'core',
+  // a remote chat's run goes on on its host, which still delivers its queue
+  'chats.keepUndelivered': 'refused',
   // the browser runs on the client's own core
   'chats.restorePages': 'refused',
   'chats.reopenPages': 'refused',
@@ -887,6 +895,7 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
   let heldMemory: CoreMirrorTopics['heldMemory'] | undefined;
   let relocations: CoreMirrorTopics['relocations'] | undefined;
   let worktreeMerge: CoreMirrorTopics['worktreeMerge'] | undefined;
+  const chatAttachments = new Map<string, CoreMirrorTopics['chatAttachments']>();
   const scmViews = new Map<string, ScmPatch>();
   const scmRepositories = new Map<string, ScmPatch>();
   const scmStates = new Map<string, ScmPatch>();
@@ -1026,6 +1035,8 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
       // after the entry: main drops the activity of a panel whose entry it does not hold
       const activity = activities.get(panelId);
       if (added && activity !== undefined) deliver(session, (endpoint) => endpoint.emit('chat.activity', activityFor(session, activity)));
+      const attachments = chatAttachments.get(panelId);
+      if (added && attachments !== undefined && capable(session, mirrorNeeds('chatAttachments'))) deliver(session, (endpoint) => endpoint.publish('chatAttachments', attachments));
     } else if (session.chats.delete(panelId)) {
       deliver(session, (endpoint) => endpoint.publish('chats', { panelId }));
     }
@@ -1440,6 +1451,7 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
       if (patch.entry === undefined) {
         chats.delete(patch.panelId);
         activities.delete(patch.panelId);
+        chatAttachments.delete(patch.panelId);
         deps.registry.removePanel(patch.panelId);
       } else {
         chats.set(patch.panelId, patch.entry);
@@ -1471,6 +1483,11 @@ export function createCoreRouter(deps: CoreRouterDeps): CoreRouter {
     core.onMirror('worktreeMerge', (patch) => {
       worktreeMerge = patch;
       for (const session of sessions.values()) if (capable(session, mirrorNeeds('worktreeMerge'))) deliver(session, (endpoint) => endpoint.publish('worktreeMerge', patch));
+    }),
+    // whole per chat on every change, so the latest is the snapshot
+    core.onMirror('chatAttachments', (patch) => {
+      chatAttachments.set(patch.panelId, patch);
+      for (const session of sessions.values()) if (session.chats.has(patch.panelId) && capable(session, mirrorNeeds('chatAttachments'))) deliver(session, (endpoint) => endpoint.publish('chatAttachments', patch));
     }),
     core.onMirror('scm', (patch) => {
       scmMaps(patch);

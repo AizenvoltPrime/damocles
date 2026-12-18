@@ -5,11 +5,12 @@ import {
   MAX_CI_ATTACHMENT_LINES,
   MAX_COMMIT_ATTACHMENT_CHARS,
   MAX_COMMIT_ATTACHMENT_LINES,
+  MAX_COMMIT_LABEL_CHARS,
   MAX_TERMINAL_ATTACHMENT_CHARS,
   MAX_TERMINAL_ATTACHMENT_LINES,
   type ChatAttachmentInput,
 } from '@shared/types/chat-attachment';
-import { headOfShown, tailOfShown } from '@shared/visible-text';
+import { cutLabel, headOfShown, tailOfShown } from '@shared/visible-text';
 import { redactText } from '../forge/tools/output';
 
 interface Bounds {
@@ -55,7 +56,13 @@ export function redactAttachment(attachment: ChatAttachmentInput): ChatAttachmen
     }
     case 'commit': {
       const { text, dropped } = redactedWithin(attachment.text, COMMIT);
-      return { ...attachment, subject: redactText(attachment.subject), author: redactText(attachment.author), text, omittedLines: attachment.omittedLines + dropped };
+      return {
+        ...attachment,
+        subject: cutLabel(redactText(attachment.subject), MAX_COMMIT_LABEL_CHARS),
+        author: cutLabel(redactText(attachment.author), MAX_COMMIT_LABEL_CHARS),
+        text,
+        omittedLines: attachment.omittedLines + dropped,
+      };
     }
     case 'ci': {
       const { text, dropped } = redactedWithin(attachment.text, CI);

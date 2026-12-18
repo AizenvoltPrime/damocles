@@ -1,13 +1,14 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
-import { activeChat, expect, test } from './support/fixtures';
+import { activeChat, expect, nextChat, test } from './support/fixtures';
 import { git } from './support/git';
 import { DEFAULT_GRID_LAYOUT } from '../../src/desktop/preload/shell-channels';
 import { readUserSettings, seedStubModel, writeUserSettings, type HermeticHome } from './support/hermetic';
-import { startOpenAIStub } from './support/openai-stub';
+import { chatRequests, startOpenAIStub } from './support/openai-stub';
 import { onMainWindow, selectedProjectKey, shellState } from './support/shell';
-import { addProject, chatInput, hostMessages, postFromWebview, recordHostMessages, sendAndAwaitEcho, settledBox } from './support/ui';
+import { addProject, chatInput, clickMenu, hostMessages, postFromWebview, recordHostMessages, sendAndAwaitEcho, settledBox } from './support/ui';
 import { chatEntry, chatList, chatRow, clickChat, clickRowAction, clickSectionAction, listChats, projectKeyOf, projectRow, readyShell, renameInline, sectionAction } from './support/shell-ui';
 import { answerConfirm, answerTagPicker, confirmDialog, focusedMenuItem, overlayMenu, overlayViewState, readyOverlay, tagPicker } from './support/overlay';
 import { escapeRegExp, seedStoredChat } from './support/journeys';
@@ -318,6 +319,29 @@ test('stars: a star from the row, the row menu or the chat header shows in all t
       await (await readyOverlay(app)).locator('[data-item-id="moveLeft"]').click();
       await expect.poll(() => starredIds(app)).toEqual([first, second, third]);
 
+      // A drag: as in Edge it opens the dragged tab's chat (third is open), and its neighbour slides into its slot to open the
+      // gap it lands in, with no line drawn. The key puts it back after.
+      await expect.poll(() => selectedChatId(app)).toBe(third);
+      const firstBox = await settledBox(tab(first));
+      const secondBox = await settledBox(tab(second));
+      expect(secondBox.x - firstBox.x).toBeGreaterThan(firstBox.width / 2);
+      const y = firstBox.y + firstBox.height / 2;
+      await shell.mouse.move(firstBox.x + firstBox.width / 2, y);
+      await shell.mouse.down();
+      await shell.mouse.move(firstBox.x + firstBox.width / 2 + 8, y, { steps: 4 });
+      await expect(tab(first)).toHaveAttribute('data-dragging', 'true');
+      await expect.poll(() => selectedChatId(app)).toBe(first);
+      await shell.mouse.move(secondBox.x + secondBox.width * 0.75, y, { steps: 12 });
+      // within the px the raised tab's semibold title widened it by
+      await expect.poll(async () => Math.abs((await settledBox(tab(second))).x - firstBox.x)).toBeLessThanOrEqual(3);
+      await expect(tab(first).getByTestId('tab-contour')).toHaveCount(1);
+      await shell.mouse.up();
+      await expect.poll(() => starredIds(app)).toEqual([second, first, third]);
+      await expect(strip.getByTestId('starred-tab-announcement')).toContainText('moved to position 2 of 3');
+      await tab(first).focus();
+      await shell.keyboard.press('Control+Shift+PageUp');
+      await expect.poll(() => starredIds(app)).toEqual([first, second, third]);
+
       // A stored chat that was never opened, starred from its row.
       await clickRowAction(shell, stored, 'star');
       await expect.poll(() => starredIds(app)).toEqual([first, second, third, stored]);
@@ -360,6 +384,185 @@ test('stars: a star from the row, the row menu or the chat header shows in all t
     await expect.poll(() => starredIds(app)).toEqual([third, stored]);
     await expect(shell.getByTestId('starred-tab')).toHaveCount(2);
     await close();
+  } finally {
+    await stub.close();
+  }
+});
+
+test('stars follow every clear: /clear, New Session and a plan approval that clears the context keep a starred chat\'s tab slot, header star and draft, the conversation left goes unstarred, a resume moves nothing, a fresh new chat can be starred, and closing a starred new chat unstars it', async ({ foreground: _foreground, home, launch }) => {
+  test.setTimeout(300_000);
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    seedSidebarWithRoomForChats(home);
+    // stored chats no launch loads, so no clear reaches them
+    const before = seedStoredChat(home, home.project, { title: 'starred before', at: new Date() });
+    const after = seedStoredChat(home, home.project, { title: 'starred after', at: new Date() });
+    const resumed = seedStoredChat(home, home.project, { title: 'resumed from history', at: new Date() });
+    const starredIds = async (app: ElectronApplication): Promise<string[]> => (await shellState(app)).starred.map((star) => star.id);
+    const starOf = async (app: ElectronApplication, id: string) => (await shellState(app)).starred.find((star) => star.id === id);
+    const { app, close } = await launch();
+    const shell = await openProject(app, home.project);
+    const strip = shell.getByTestId('starred-tabs');
+    const tab = (id: string) => strip.locator(`[data-testid="starred-tab"][data-chat-id="${id}"]`);
+
+    const first = await newStoredChat(app, shell, 'before the clear');
+    await clickRowAction(shell, before, 'star');
+    await expect.poll(() => starredIds(app)).toEqual([before]);
+    let page = await activeChat(app);
+    await page.getByTestId('chat-header-star').click();
+    await clickRowAction(shell, after, 'star');
+    await expect.poll(() => starredIds(app)).toEqual([before, first, after]);
+
+    // /clear: the tab keeps its slot under the chat's new: id, named New chat, and the header star stays pressed.
+    await postFromWebview(page, { type: 'clearSession' });
+    await expect.poll(async () => (await selectedChatId(app))?.startsWith('new:')).toBe(true);
+    const cleared = (await selectedChatId(app))!;
+    await expect.poll(() => starredIds(app)).toEqual([before, cleared, after]);
+    await expect(tab(cleared)).toContainText('New chat');
+    await expect(tab(cleared)).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('chat-header-star')).toHaveAttribute('aria-pressed', 'true');
+    await expect(chatRow(shell, first).getByTestId('chat-star-mark')).toHaveCount(0);
+
+    // The first send gives the chat its session, which the star follows in place.
+    await sendAndAwaitEcho(page, 'after the clear');
+    await expect.poll(async () => (await selectedChatId(app))?.startsWith('new:')).toBe(false);
+    const second = (await selectedChatId(app))!;
+    expect(second).not.toBe(first);
+    await expect.poll(() => starredIds(app)).toEqual([before, second, after]);
+
+    // New Session: the star and the composer's draft follow the chat.
+    await chatInput(page).fill('kept across New Session');
+    await expect.poll(async () => (await starOf(app, second))?.draft).toBe(true);
+    await clickMenu(app, 'damocles.newSession');
+    await expect.poll(async () => (await selectedChatId(app))?.startsWith('new:')).toBe(true);
+    await expect.poll(() => starredIds(app)).toEqual([before, cleared, after]);
+    await expect.poll(async () => (await starOf(app, cleared))?.draft).toBe(true);
+    await expect(chatInput(page)).toHaveValue('kept across New Session');
+    await expect(page.getByTestId('chat-header-star')).toHaveAttribute('aria-pressed', 'true');
+    await chatInput(page).fill('');
+
+    // A plan approved with Clear context & auto-accept is a clear too: the star lands on the continuation's session.
+    await sendAndAwaitEcho(page, 'before the plan');
+    await expect.poll(async () => (await selectedChatId(app))?.startsWith('new:')).toBe(false);
+    const planned = (await selectedChatId(app))!;
+    await expect.poll(() => starredIds(app)).toEqual([before, planned, after]);
+    let sessionId: string | undefined;
+    await expect.poll(async () => (sessionId = await page.evaluate(() => (window.damoclesBridge?.getState() as { sessionId?: string } | null | undefined)?.sessionId))).toBeDefined();
+    const planFile = path.join(home.damoclesDir, 'plans', `plan-${crypto.createHash('sha256').update(sessionId!).digest('hex').slice(0, 8)}.md`);
+    fs.mkdirSync(path.dirname(planFile), { recursive: true });
+    fs.writeFileSync(planFile, '# Plan\n\n1. Ship it\n');
+    // the title request would otherwise take a queued reply
+    await expect.poll(() => chatRequests(stub).some((r) => JSON.stringify(r.body).includes('descriptive title') && JSON.stringify(r.body).includes('before the plan'))).toBe(true);
+    stub.replies.push({ chunks: [], toolCalls: [{ name: 'EnterPlanMode', arguments: {} }] }, { chunks: [], toolCalls: [{ name: 'ExitPlanMode', arguments: {} }] });
+    await chatInput(page).fill('plan the release');
+    await chatInput(page).press('Enter');
+    await expect(page.getByTestId('plan-ready-banner')).toBeVisible();
+    await page.getByRole('button', { name: 'Clear context & auto-accept' }).click();
+    await expect(page.getByText('Echo: Implement the following plan:', { exact: true })).toBeVisible();
+    await expect.poll(async () => {
+      const id = await selectedChatId(app);
+      return id !== planned && !id?.startsWith('new:');
+    }).toBe(true);
+    const continued = (await selectedChatId(app))!;
+    await expect.poll(() => starredIds(app)).toEqual([before, continued, after]);
+    await expect(chatRow(shell, planned).getByTestId('chat-star-mark')).toHaveCount(0);
+
+    // A resume to another conversation from the history moves no star.
+    await postFromWebview(page, { type: 'resumeSession', sessionId: resumed });
+    await expect.poll(() => selectedChatId(app)).toBe(resumed);
+    await expect.poll(() => starredIds(app)).toEqual([before, continued, after]);
+    await expect(page.getByTestId('chat-header-star')).toHaveAttribute('aria-pressed', 'false');
+
+    // A fresh new chat stars from its header before its first message, and keeps the star once it is saved.
+    const known = [page];
+    await clickSectionAction(shell, 'new-chat');
+    page = await nextChat(app, known);
+    await expect(chatInput(page)).toBeVisible();
+    const fresh = (await selectedChatId(app))!;
+    expect(fresh.startsWith('new:')).toBe(true);
+    await expect(page.getByTestId('chat-header-star')).toBeVisible();
+    await page.getByTestId('chat-header-star').click();
+    await expect.poll(() => starredIds(app)).toEqual([before, continued, after, fresh]);
+    await sendAndAwaitEcho(page, 'starred before its first message');
+    await expect.poll(async () => (await selectedChatId(app))?.startsWith('new:')).toBe(false);
+    const saved = (await selectedChatId(app))!;
+    await expect.poll(() => starredIds(app)).toEqual([before, continued, after, saved]);
+
+    // Another new chat starred from its row, then closed with no question, as it holds nothing: its star goes with it.
+    known.push(page);
+    await clickSectionAction(shell, 'new-chat');
+    page = await nextChat(app, known);
+    await expect(chatInput(page)).toBeVisible();
+    const closing = (await selectedChatId(app))!;
+    await clickRowAction(shell, closing, 'star');
+    await expect.poll(() => starredIds(app)).toEqual([before, continued, after, saved, closing]);
+    await clickRowAction(shell, closing, 'delete');
+    await expect(chatRow(shell, closing)).toHaveCount(0);
+    expect((await overlayViewState(app)).visible).toBe(false);
+    await expect.poll(() => starredIds(app)).toEqual([before, continued, after, saved]);
+    await close();
+  } finally {
+    await stub.close();
+  }
+});
+
+// A new chat starred before its first message is listed by its new:<panelId> id, which the launch's prune must keep.
+test('a new chat starred before its first message keeps its star across a relaunch, open at the quit or parked', async ({ foreground: _foreground, home, launch }) => {
+  test.setTimeout(240_000);
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    seedSidebarWithRoomForChats(home);
+    const starredIds = async (app: ElectronApplication): Promise<string[]> => (await shellState(app)).starred.map((star) => star.id);
+    let desktop = await launch();
+    let app = desktop.app;
+    let shell = await openProject(app, home.project);
+    const stored = await newStoredChat(app, shell, 'kept stored');
+
+    const known = [await activeChat(app)];
+    const starNew = async (): Promise<string> => {
+      await clickSectionAction(shell, 'new-chat');
+      const page = await nextChat(app, known);
+      known.push(page);
+      await expect(chatInput(page)).toBeVisible();
+      const id = (await selectedChatId(app))!;
+      expect(id.startsWith('new:')).toBe(true);
+      await page.getByTestId('chat-header-star').click();
+      await expect(page.getByTestId('chat-header-star')).toHaveAttribute('aria-pressed', 'true');
+      return id;
+    };
+    const parked = await starNew();
+    const open = await starNew();
+    expect(open).not.toBe(parked);
+    await expect.poll(() => starredIds(app)).toEqual([parked, open]);
+    // Leaving the first parks it; the second is open at the quit.
+    await expect.poll(async () => (await chatEntry(app, parked))?.loaded).toBe(false);
+    expect(await selectedChatId(app)).toBe(open);
+    await desktop.close();
+
+    desktop = await launch();
+    app = desktop.app;
+    shell = await readyShell(app);
+    await expect(chatRow(shell, parked)).toBeVisible();
+    await expect(chatRow(shell, open)).toBeVisible();
+    expect((await chatEntry(app, parked))?.loaded).toBe(false);
+    await expect.poll(() => selectedChatId(app)).toBe(open);
+    await expect(chatInput(await activeChat(app))).toBeVisible();
+    // the stored chat's row makes the list complete, so a prune that would drop the new chats' stars has run by now
+    await expect(chatRow(shell, stored)).toBeVisible();
+    await expect.poll(() => starredIds(app)).toEqual([parked, open]);
+    const strip = shell.getByTestId('starred-tabs');
+    await expect(strip.locator(`[data-testid="starred-tab"][data-chat-id="${parked}"]`)).toBeVisible();
+    await expect(strip.locator(`[data-testid="starred-tab"][data-chat-id="${open}"]`)).toHaveAttribute('aria-selected', 'true');
+    await expect((await activeChat(app)).getByTestId('chat-header-star')).toHaveAttribute('aria-pressed', 'true');
+    // the parked chat comes back starred
+    await clickChat(shell, parked);
+    await expect.poll(() => selectedChatId(app)).toBe(parked);
+    await expect((await activeChat(app)).getByTestId('chat-header-star')).toHaveAttribute('aria-pressed', 'true');
+    expect(await starredIds(app)).toEqual([parked, open]);
+    await desktop.close();
+    expect(JSON.parse(fs.readFileSync(path.join(home.userData, 'chat-lists.json'), 'utf8')).starred.map((star: { chatId: string }) => star.chatId)).toEqual([parked, open]);
   } finally {
     await stub.close();
   }
@@ -516,4 +719,82 @@ test("D42: main publishes each project's branch from git's HEAD, trusted or not;
   await expect.poll(async () => (await project(home.project))?.branch).toBe(shortId);
   await expect(headerBranch).toHaveText(shortId);
   await expect(projectGroup).toHaveAccessibleName(groupNames(shortId));
+});
+
+// An idle new chat parks instead of closing; it stays listed until Delete and comes back with its setup, YOLO reset.
+test('parked new chats: an idle new chat stays listed unloaded, comes back with its model and plan mode but never YOLO, survives a relaunch, and Delete closes it', async ({ foreground: _foreground, home, launch }) => {
+  test.setTimeout(240_000);
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    seedSidebarWithRoomForChats(home);
+    let desktop = await launch({ env: OTHER_MODEL_ENV });
+    let app = desktop.app;
+    let shell = await openProject(app, home.project);
+    const stored = await newStoredChat(app, shell, 'kept stored');
+
+    // A new chat with a model, plan mode and YOLO of its own.
+    const known = [await activeChat(app)];
+    await clickSectionAction(shell, 'new-chat');
+    const fresh = await nextChat(app, known);
+    const freshId = (await selectedChatId(app))!;
+    expect(freshId.startsWith('new:')).toBe(true);
+    await expect(chatInput(fresh)).toBeVisible();
+    const modelLabel = fresh.getByTestId('composer-model');
+    const defaultModel = await modelLabel.textContent();
+    await postFromWebview(fresh, { type: 'setActiveModel', model: OTHER_MODEL });
+    await expect(modelLabel).not.toHaveText(defaultModel ?? '');
+    const chosenModel = await modelLabel.textContent();
+    await postFromWebview(fresh, { type: 'setPermissionMode', mode: 'plan' });
+    await expect(fresh.getByTestId('composer-mode')).toHaveAccessibleName(/^Plan mode/);
+    await fresh.getByTestId('composer-yolo').click();
+    await expect(fresh.getByTestId('composer-yolo')).toHaveAttribute('aria-pressed', 'true');
+
+    // Leaving it parks it: its page unloads and its row stays.
+    await clickChat(shell, stored);
+    await expect.poll(() => selectedChatId(app)).toBe(stored);
+    await expect.poll(async () => (await chatEntry(app, freshId))?.loaded).toBe(false);
+    await expect(chatRow(shell, freshId)).toBeVisible();
+
+    // Selecting it re-creates it with its setup; YOLO starts off.
+    const restoredChat = async (): Promise<Page> => {
+      await clickChat(shell, freshId);
+      await expect.poll(() => selectedChatId(app)).toBe(freshId);
+      const page = await activeChat(app);
+      await expect(chatInput(page)).toBeVisible();
+      await expect(page.getByTestId('composer-mode')).toHaveAccessibleName(/^Plan mode/);
+      await expect(page.getByTestId('composer-model')).toHaveText(chosenModel ?? '');
+      await expect(page.getByTestId('composer-yolo')).toHaveAttribute('aria-pressed', 'false');
+      return page;
+    };
+    await restoredChat();
+    await expect.poll(async () => (await chatEntry(app, freshId))?.loaded).toBe(true);
+
+    // Parked again, then a relaunch: the row is still there, and selecting it brings the setup back.
+    await clickChat(shell, stored);
+    await expect.poll(async () => (await chatEntry(app, freshId))?.loaded).toBe(false);
+    await desktop.close();
+    desktop = await launch({ env: OTHER_MODEL_ENV });
+    app = desktop.app;
+    shell = await readyShell(app);
+    await expect(chatRow(shell, freshId)).toBeVisible();
+    expect((await chatEntry(app, freshId))?.loaded).toBe(false);
+    await restoredChat();
+
+    // Delete closes it for good with no question: its setup is all it holds.
+    await clickChat(shell, stored);
+    await expect.poll(async () => (await chatEntry(app, freshId))?.loaded).toBe(false);
+    await clickRowAction(shell, freshId, 'delete');
+    await expect(chatRow(shell, freshId)).toHaveCount(0);
+    expect((await overlayViewState(app)).visible).toBe(false);
+    expect((await listChats(app)).chats.map((chat) => chat.id)).not.toContain(freshId);
+    await desktop.close();
+    desktop = await launch({ env: OTHER_MODEL_ENV });
+    app = desktop.app;
+    shell = await readyShell(app);
+    await expect(chatRow(shell, stored)).toBeVisible();
+    expect((await listChats(app)).chats.map((chat) => chat.id)).not.toContain(freshId);
+  } finally {
+    await stub.close();
+  }
 });

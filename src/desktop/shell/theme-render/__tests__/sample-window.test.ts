@@ -106,8 +106,14 @@ describe('the sample window', () => {
     const tab = terminalRoots[0]!.querySelector('[data-terminal-tab]')!;
     expect([tab.hasAttribute('data-active'), tab.getAttribute('data-status'), tab.textContent]).toEqual([true, 'running', expect.stringContaining('pwsh')]);
     expect(tab.classList).toContain('bg-(--surface-terminal)');
+    // the starred strip above the sample chat, its own chatChrome root as LayoutGrid.vue draws it: under no root, holding no
+    // trusted UI, mark or root
+    const [strip, chrome, ...buttons] = document.querySelectorAll('[data-theme-scope~="chatChrome"]');
+    expect(strip!.getAttribute('data-testid')).toBe('starred-tabs');
+    expect(strip!.closest('[data-testid="sample-pane-chat"]')).not.toBeNull();
+    expect(strip!.compareDocumentPosition(document.querySelector('[data-testid="sample-chat-slot"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect([strip!.parentElement!.closest('[data-theme-scope]'), strip!.querySelectorAll('[data-theme-scope], [data-trusted], [data-trusted-mark]').length]).toEqual([null, 0]);
     // the chat header's root, in its clip box of ChatHeader.vue's class, with the title's hooks; its place line is a safety mark
-    const [chrome, ...buttons] = document.querySelectorAll('[data-theme-scope~="chatChrome"]');
     expect([...chrome!.parentElement!.classList]).toEqual(expect.arrayContaining(['header-box', 'overflow-clip']));
     expect(chrome!.querySelector('[data-chat-state="idle"] [data-part="title"]')?.textContent?.trim()).toBe(SAMPLE_SELECTED_TITLE);
     const place = chrome!.querySelector('[data-testid="sample-chat-place"]')!;
@@ -121,6 +127,23 @@ describe('the sample window', () => {
     expect(document.querySelector('[data-testid="sample-composer"]')?.textContent).toContain(SAMPLE_DRAFT);
     // the sidebar crop's region
     expect(document.querySelector('[data-render-region="sidebar"]')?.getAttribute('data-wallpaper-panel')).toBe('sidebar');
+  });
+
+  it('draws a starred strip of sample stars: the open chat raised in its group, a loose tab and a collapsed group', async () => {
+    await sampleWindow();
+    const strip = document.querySelector('[data-testid="sample-pane-chat"] [data-testid="starred-tabs"]')!;
+    const tabs = [...strip.querySelectorAll<HTMLElement>('[data-starred-tab]')];
+    expect(tabs.map((tab) => tab.dataset['chatId'])).toEqual([SAMPLE_SELECTED_CHAT, 'sample-chat-docs', 'sample-chat-tests']);
+    // the open one is raised, its contour edged in its group's tone
+    const open = tabs[0]!;
+    expect([open.hasAttribute('data-current'), open.getAttribute('aria-selected'), open.querySelector('[data-testid="tab-contour"]') !== null]).toEqual([true, 'true', true]);
+    expect(open.closest('[data-starred-group]')?.getAttribute('data-group-id')).toBe('sample-group-theme');
+    expect(tabs.filter((tab) => tab.querySelector('[data-testid="tab-contour"]'))).toEqual([open]);
+    // the release group, collapsed: its chip with its count and the badge of the chat that needs the user
+    const collapsed = strip.querySelector('[data-starred-group][data-collapsed]')!;
+    expect(collapsed.querySelector('[data-testid="starred-group-chip"]')?.getAttribute('aria-label')).toBe('Release, group, 2 chats, 1 needs you');
+    expect(collapsed.querySelector('[data-testid="starred-group-count"]')?.textContent?.trim()).toBe('2');
+    expect(collapsed.querySelector('[data-testid="starred-group-badge"]')).not.toBeNull();
   });
 
   it('marks the selected project and chat, and outlines the selected project\'s character', async () => {

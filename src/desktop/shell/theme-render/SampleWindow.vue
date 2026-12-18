@@ -22,15 +22,17 @@ import { RAIL_GROUND } from '../components/sidebar-section';
 import ProjectHeader from '../components/ProjectHeader.vue';
 import ChatRow from '../components/ChatRow.vue';
 import ChatGroupLabel from '../components/ChatGroupLabel.vue';
+import StarredTabs from '../components/StarredTabs.vue';
+import { starPlaces } from '../components/star-places';
 import Sash from '../layout/Sash.vue';
 import WallpaperLayer from '../themes/WallpaperLayer.vue';
 import { glyphLook } from '../terminal/terminal-icons';
-import { inertProjectHeaderApi, inertTitleBarApi } from './render-bridge';
-import { SAMPLE_SELECTED_CHAT, SAMPLE_SELECTED_NAME, SAMPLE_SELECTED_PROJECT, sampleChats, sampleProjects, sampleTerminal, sampleTitleBarState } from './sample-window';
+import { inertProjectHeaderApi, inertStarredTabsApi, inertTitleBarApi } from './render-bridge';
+import { SAMPLE_SELECTED_CHAT, SAMPLE_SELECTED_NAME, SAMPLE_SELECTED_PROJECT, SAMPLE_STARRED_GROUPS, sampleChats, sampleProjects, sampleStarred, sampleTerminal, sampleTitleBarState } from './sample-window';
 
 // The drawn preview's window: the shell's own title bar, sidebar, wallpaper layer and grid, with sample content, laid out in
-// the appearance's arrangement (geometry only). The editor and terminal panes are their themed surfaces; the chat pane's
-// slot takes the sample transcript, which the page mounts as its own app.
+// the appearance's arrangement (geometry only). The editor and terminal panes are their themed surfaces; the chat pane holds the
+// starred strip above its slot, which takes the sample transcript, which the page mounts as its own app.
 const props = defineProps<{ appearance: RenderAppearance; now: number }>();
 const { t } = useI18n();
 
@@ -44,6 +46,9 @@ const titleBarState = computed(() => ({
 
 const titleBarApi = inertTitleBarApi(props.appearance.platform);
 const headerApi = inertProjectHeaderApi(props.appearance.platform);
+const starredApi = inertStarredTabsApi();
+const starred = computed(() => sampleStarred(props.now));
+const places = computed(() => starPlaces(projects.value));
 const terminal = computed(() => {
   const sample = sampleTerminal(props.appearance.platform);
   return { ...sample, glyph: glyphLook(sample.icon) };
@@ -278,18 +283,30 @@ defineExpose({
           data-testid="sample-pane-chat"
           data-wallpaper-panel="chat"
           :data-slot="area('chat')"
-          class="flex min-h-0 min-w-0 overflow-hidden bg-(--d-pane-chat)"
+          class="flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--d-pane-chat)"
           :style="{ gridArea: area('chat') }"
         >
-          <!-- The chat gutter's top cell continues the chat header. -->
-          <div class="flex w-4 shrink-0 flex-col">
-            <span class="h-11.5 shrink-0 border-b border-(--d-border) bg-(--d-pane-chat-header)" />
-          </div>
-          <main
-            ref="chatSlot"
-            data-testid="sample-chat-slot"
-            class="flex min-h-0 min-w-0 flex-1 flex-col"
+          <!-- LayoutGrid.vue's strip above the chat slot, its own chatChrome root. -->
+          <StarredTabs
+            :api="starredApi"
+            :starred="starred"
+            :groups="SAMPLE_STARRED_GROUPS"
+            next-group-tone="success"
+            :project-key="SAMPLE_SELECTED_PROJECT"
+            :selected-chat-id="SAMPLE_SELECTED_CHAT"
+            :places="places"
           />
+          <div class="flex min-h-0 min-w-0 flex-1">
+            <!-- The chat gutter's top cell continues the chat header. -->
+            <div class="flex w-4 shrink-0 flex-col">
+              <span class="h-11.5 shrink-0 border-b border-(--d-border) bg-(--d-pane-chat-header)" />
+            </div>
+            <main
+              ref="chatSlot"
+              data-testid="sample-chat-slot"
+              class="flex min-h-0 min-w-0 flex-1 flex-col"
+            />
+          </div>
         </div>
         <section
           v-show="shown('editor')"

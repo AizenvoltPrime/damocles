@@ -534,36 +534,63 @@ describe('a terminal tab', () => {
     expect(tab.attributes('data-dragging')).toBeUndefined();
   });
 
-  it('takes a panel terminal dropped on the strip into the editor at the place the line marks between the tabs', async () => {
+  const shifts = (wrapper: VueWrapper): string[] => wrapper.findAll('[data-editor-tab]').map((tab) => (tab.element as HTMLElement).style.transform);
+
+  it('takes a panel terminal dropped on the strip into the editor at the gap its tabs slide aside to open, which holds until main publishes its tab', async () => {
     const { wrapper, api } = await mountTerminalTabs();
+    let answer!: (taken: boolean) => void;
+    vi.mocked(api.terminal.move).mockImplementation(() => new Promise<boolean>((resolve) => (answer = resolve)));
     layOut(wrapper);
     const strip = wrapper.get('[data-testid="editor-tabs"]');
-    const line = () => wrapper.find('[data-testid="editor-tab-drop-line"]');
     dragging('p1');
-    // the first tab's second half: between the two tabs
+    // the first tab's second half: between the two tabs, a gap as wide as a tab
     const over = dragEvent('dragover', { [TERMINAL_DRAG_MIME]: '' }, 60);
     strip.element.dispatchEvent(over);
     await flushPromises();
     expect(over.defaultPrevented).toBe(true);
     expect(over.dataTransfer!.dropEffect).toBe('move');
-    expect(line().attributes('style')).toContain('left: 100px');
+    expect(shifts(wrapper)).toEqual(['', 'translateX(100px)']);
     // the first tab's first half: before every tab, a slot an in-strip reorder of that tab would refuse
     strip.element.dispatchEvent(dragEvent('dragover', { [TERMINAL_DRAG_MIME]: '' }, 10));
     await flushPromises();
-    expect(line().attributes('style')).toContain('left: 0px');
+    expect(shifts(wrapper)).toEqual(['translateX(100px)', 'translateX(100px)']);
     strip.element.dispatchEvent(dragEvent('dragover', { [TERMINAL_DRAG_MIME]: '' }, 160));
     await flushPromises();
-    expect(line().attributes('style')).toContain('left: 200px');
+    expect(shifts(wrapper)).toEqual(['', '']);
     const drop = dragEvent('drop', { [TERMINAL_DRAG_MIME]: 'p1' }, 60);
     strip.element.dispatchEvent(drop);
     await flushPromises();
     expect(drop.defaultPrevented).toBe(true);
     expect(api.terminal.move).toHaveBeenCalledWith({ kind: 'toEditor', id: 'p1', toIndex: 1 });
-    expect(line().exists()).toBe(false);
-    // main publishes the tab where it went, which a screen reader hears as a tab dragged along the strip
+    expect(shifts(wrapper)).toEqual(['', 'translateX(100px)']);
+    // main publishes the terminal's move, then its tab where it went, which a screen reader hears as a tab dragged along the strip
+    api.terminal.pushState({ ...(await api.terminal.getState()), terminals: [terminalInfo('p1', { title: 'tests' }), ...terminals().slice(1)], groups: [{ id: 'g2', paneIds: ['task'], sizes: [1], activePaneId: 'task' }] });
+    await flushPromises();
+    expect(shifts(wrapper)).toEqual(['', 'translateX(100px)']);
     api.pushEditorState({ ...EDITOR_STATE, tabs: [codeTab('a', 'app.ts'), terminalTab('p1'), terminalTab('e1')], activeTabId: 'terminal:p1' });
     await flushPromises();
+    expect(shifts(wrapper)).toEqual(['', '', '']);
     expect(wrapper.get('[data-testid="editor-tab-announcement"]').text()).toMatch(/ moved to position 2 of 3$/);
+    answer(true);
+    await flushPromises();
+    expect(shifts(wrapper)).toEqual(['', '', '']);
+  });
+
+  it('closes the gap of a panel terminal dropped on the strip whose move main refuses', async () => {
+    const { wrapper, api } = await mountTerminalTabs();
+    let answer!: (taken: boolean) => void;
+    vi.mocked(api.terminal.move).mockImplementation(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    layOut(wrapper);
+    const strip = wrapper.get('[data-testid="editor-tabs"]');
+    dragging('p1');
+    strip.element.dispatchEvent(dragEvent('dragover', { [TERMINAL_DRAG_MIME]: '' }, 60));
+    await flushPromises();
+    strip.element.dispatchEvent(dragEvent('drop', { [TERMINAL_DRAG_MIME]: 'p1' }, 60));
+    await flushPromises();
+    expect(shifts(wrapper)).toEqual(['', 'translateX(100px)']);
+    answer(false);
+    await flushPromises();
+    expect(shifts(wrapper)).toEqual(['', '']);
   });
 
   it('places a panel terminal dropped before every tab first', async () => {
@@ -591,28 +618,27 @@ describe('a terminal tab', () => {
     strip.element.dispatchEvent(files);
     await flushPromises();
     expect(files.defaultPrevented).toBe(false);
-    expect(wrapper.find('[data-testid="editor-tab-drop-line"]').exists()).toBe(false);
+    expect(shifts(wrapper)).toEqual(['', '']);
     expect(api.terminal.move).not.toHaveBeenCalled();
   });
 
-  it('takes the line away when the drag leaves the strip, and when the panel ends the drag elsewhere', async () => {
+  it('closes the gap when the drag leaves the strip, and when the panel ends the drag elsewhere', async () => {
     const { wrapper } = await mountTerminalTabs();
     layOut(wrapper);
     const strip = wrapper.get('[data-testid="editor-tabs"]');
-    const line = () => wrapper.find('[data-testid="editor-tab-drop-line"]');
     dragging('p1');
     strip.element.dispatchEvent(dragEvent('dragover', { [TERMINAL_DRAG_MIME]: '' }, 60));
     await flushPromises();
-    expect(line().exists()).toBe(true);
+    expect(shifts(wrapper)).toEqual(['', 'translateX(100px)']);
     strip.element.dispatchEvent(Object.defineProperty(dragEvent('dragleave', { [TERMINAL_DRAG_MIME]: '' }), 'relatedTarget', { value: document.body }));
     await flushPromises();
-    expect(line().exists()).toBe(false);
+    expect(shifts(wrapper)).toEqual(['', '']);
     strip.element.dispatchEvent(dragEvent('dragover', { [TERMINAL_DRAG_MIME]: '' }, 60));
     await flushPromises();
-    expect(line().exists()).toBe(true);
+    expect(shifts(wrapper)).toEqual(['', 'translateX(100px)']);
     endTerminalDrag();
     await flushPromises();
-    expect(line().exists()).toBe(false);
+    expect(shifts(wrapper)).toEqual(['', '']);
   });
 
   it('offers the editor\'s close entries, then Move Terminal into Panel, Rename..., Change Icon..., Change Color... and Kill', async () => {
@@ -928,42 +954,82 @@ describe('reordering tabs', () => {
     expect(request.items.slice(0, 2).map((item) => (item.kind === 'item' ? [item.id, item.disabled] : []))).toEqual([['moveLeft', false], ['moveRight', true]]);
   });
 
-  it('drags a file tab as its file and its tab, draws the line where it lands, and asks main for the move on the drop', async () => {
+  it('drags a file tab as its file and its tab, lifts it out of its slot a frame on, slides the tabs aside to open its gap, and asks main for the move on the drop', async () => {
     const { wrapper, api } = await mountReorder();
     layOut(wrapper);
     const strip = wrapper.get('[data-testid="editor-tabs"]').element;
+    const tab = (id: string) => wrapper.get(`[data-tab-id="${id}"]`);
+    const shifts = (): string[] => ['a', 'b', 'l'].map((id) => (tab(id).element as HTMLElement).style.transform);
+    const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
     const start = dragEvent('dragstart', {});
-    wrapper.get('[data-tab-id="a"]').element.dispatchEvent(start);
+    tab('a').element.dispatchEvent(start);
     expect(start.dataTransfer!.types).toEqual([EDITOR_TAB_DRAG_MIME, FILE_DRAG_MIME]);
     expect(start.dataTransfer!.effectAllowed).toBe('copyMove');
 
-    // over its own place and the next tab's first half a drop moves nothing: no line, and the drag is not taken
+    // over its own place and the next tab's first half a drop moves nothing: the drag is not taken, and its gap is its own slot
     const near = dragEvent('dragover', { [EDITOR_TAB_DRAG_MIME]: '' }, 140);
     strip.dispatchEvent(near);
     await nextTick();
     expect(near.defaultPrevented).toBe(false);
-    expect(wrapper.find('[data-testid="editor-tab-drop-line"]').exists()).toBe(false);
+    expect(tab('a').attributes('data-lifted')).toBeUndefined();
+    await nextFrame();
+    await nextTick();
+    expect(tab('a').attributes('data-lifted')).toBe('true');
+    expect(shifts()).toEqual(['', '', '']);
 
     const over = dragEvent('dragover', { [EDITOR_TAB_DRAG_MIME]: '' }, 260);
     strip.dispatchEvent(over);
     await nextTick();
     expect(over.defaultPrevented).toBe(true);
     expect(over.dataTransfer!.dropEffect).toBe('move');
-    expect(wrapper.get('[data-testid="editor-tab-drop-line"]').attributes('style')).toContain('left: 300px');
+    expect(shifts()).toEqual(['translateX(200px)', 'translateX(-100px)', 'translateX(-100px)']);
+    expect(tab('b').classes()).toContain('t-gap-move');
     strip.dispatchEvent(Object.defineProperty(dragEvent('dragleave', { [EDITOR_TAB_DRAG_MIME]: '' }), 'relatedTarget', { value: document.body }));
     await nextTick();
-    expect(wrapper.find('[data-testid="editor-tab-drop-line"]').exists()).toBe(false);
+    expect(shifts()).toEqual(['', '', '']);
+    expect(tab('a').attributes('data-lifted')).toBeUndefined();
 
     strip.dispatchEvent(dragEvent('dragover', { [EDITOR_TAB_DRAG_MIME]: '' }, 160));
+    await nextFrame();
     await nextTick();
-    expect(wrapper.get('[data-testid="editor-tab-drop-line"]').attributes('style')).toContain('left: 200px');
+    expect(shifts()).toEqual(['translateX(100px)', 'translateX(-100px)', '']);
     const drop = dragEvent('drop', { [EDITOR_TAB_DRAG_MIME]: 'a', [FILE_DRAG_MIME]: '{}' }, 160);
     strip.dispatchEvent(drop);
+    tab('a').element.dispatchEvent(dragEvent('dragend', {}));
     await nextTick();
     expect(drop.defaultPrevented).toBe(true);
     expect(api.moveEditorTab).toHaveBeenCalledWith({ tabId: 'a', toIndex: 1 });
-    expect(wrapper.find('[data-testid="editor-tab-drop-line"]').exists()).toBe(false);
+    // the dropped tab waits in its gap for main's order
     expect(ids(wrapper)).toEqual(['a', 'b', 'l']);
+    expect(shifts()).toEqual(['translateX(100px)', 'translateX(-100px)', '']);
+    const [codeA, codeB] = threeTabs();
+    api.pushEditorState({ ...EDITOR_STATE, tabs: [codeB!, codeA!, logTab], activeTabId: 'a' });
+    await flushPromises();
+    expect(ids(wrapper)).toEqual(['b', 'a', 'l']);
+    expect(shifts()).toEqual(['', '', '']);
+    expect(tab('a').attributes('data-lifted')).toBeUndefined();
+    expect(tab('b').classes()).not.toContain('t-gap-move');
+  });
+
+  // no transition ends under reduced motion or a theme's transition rule, so nothing but the gap itself may move the bar
+  it('moves the active tab\'s bar with its tab\'s gap shift, and back when the gap closes', async () => {
+    const { wrapper } = await mountReorder();
+    layOut(wrapper);
+    window.dispatchEvent(new Event('animationend'));
+    await nextTick();
+    const barAt = (): string | undefined => wrapper.find<HTMLElement>('[data-testid="editor-tab-indicator"] > span').element.style.transform;
+    expect(barAt()).toBe('translate(1px, 0px)');
+    const strip = wrapper.get('[data-testid="editor-tabs"]').element;
+    wrapper.get('[data-tab-id="b"]').element.dispatchEvent(dragEvent('dragstart', {}));
+    // a's first half: b lands before a, which slides aside by b's width
+    strip.dispatchEvent(dragEvent('dragover', { [EDITOR_TAB_DRAG_MIME]: '' }, 40));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await nextTick();
+    expect((wrapper.get('[data-tab-id="a"]').element as HTMLElement).style.transform).toBe('translateX(100px)');
+    expect(barAt()).toBe('translate(101px, 0px)');
+    strip.dispatchEvent(Object.defineProperty(dragEvent('dragleave', { [EDITOR_TAB_DRAG_MIME]: '' }), 'relatedTarget', { value: document.body }));
+    await nextTick();
+    expect(barAt()).toBe('translate(1px, 0px)');
   });
 
   it('holds the strip\'s overflow hidden while a tab drag is near its edge, so Chromium\'s own drag scroll does not add to the strip\'s', async () => {
@@ -996,7 +1062,7 @@ describe('reordering tabs', () => {
     strip.dispatchEvent(files);
     await nextTick();
     expect(files.defaultPrevented).toBe(false);
-    expect(wrapper.find('[data-testid="editor-tab-drop-line"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-editor-tab]').map((each) => (each.element as HTMLElement).style.transform)).toEqual(['', '', '']);
     expect(api.moveEditorTab).not.toHaveBeenCalled();
   });
 });

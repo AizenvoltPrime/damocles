@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { ElectronApplication, Page } from '@playwright/test';
+import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { activeChat, expect, nextChat, test } from './support/fixtures';
 import { writeUserSettings, type HermeticHome } from './support/hermetic';
 import { onMainWindow, selectedProjectKey, shellPage, shellState } from './support/shell';
@@ -9,11 +9,14 @@ import { openProjectChat, settled } from './support/screenshots';
 import { setContentSize } from './support/settings';
 import { editorShows, openInEditor, toggleTerminal } from './support/editor';
 import { answerOpenDialog, clickMenu } from './support/ui';
+import { seedStoredChat } from './support/journeys';
+import { clickChat, clickRowAction, holdDraft, readyShell } from './support/shell-ui';
 import { activeTerminal, openTerminal, TEST_PROFILE } from './support/terminal';
 import { splitTool, toolPane } from './support/dock';
 import { alpha, cssToken, HOOKS, openThemeEditor, pinNativeTheme, readTheme, skipWithoutGpuCompositing, storeBlob, THEME_EDITOR_URL, themeDir, themeDockView, trustedToken, windowShowsWallpapers, writeTheme } from './support/themes';
 import { png } from '../../src/shared/themes/testing/image-fixtures';
-import { contrastOverImage, headerAlpha, PANE_TEXT, readableDim, type ImageStats } from '../../src/shared/themes/wallpapers';
+import { contrastOverHeader, contrastOverImage, headerAlpha, PANE_TEXT, readableDim, type ImageStats } from '../../src/shared/themes/wallpapers';
+import { AA } from '../../src/shared/themes/contrast';
 import { TEXT_SIZE_RANGE } from '../../src/shared/themes/style';
 
 // Still wallpapers (docs/invariants.md "Desktop themes"): one layer under the shell's panes, regions measured from the panes in
@@ -213,6 +216,7 @@ test('the chat view is see-through only while the chat panel has a wallpaper, an
   await expect.poll(() => bodyAlpha(first)).toBe(0);
 
   // a new chat replaces this one while main records, by webContents id, how every view moves
+  await holdDraft(app, first);
   const firstId = await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find((contents) => contents.getURL() === url)!.id, first.url());
   await app.evaluate(({ WebContentsView }) => {
     const log: Array<{ readonly id: number; readonly call: string; readonly x?: number; readonly visible?: boolean }> = [];
@@ -426,6 +430,74 @@ test('a header dim lays the header\'s color over its panel\'s dim, to the total 
     expect(painted, page.url()).toBeGreaterThan(0);
     expect(nested, page.url()).toEqual([]);
   }
+});
+
+// The strip shows the chat pane and its open tab the header's own color, so the two read as one surface.
+test('the starred strip shows the chat pane and its open tab the chat header\'s color at its header dim, an override too, with each text readable on its ground', async ({ foreground: _foreground, home, launch }) => {
+  test.setTimeout(240_000);
+  const image = NIGHT();
+  const chatOnly: WallpaperSet = { panels: { chat: { asset: image.sha, fit: 'fill', dim: 0, blur: 0, headerDim: 0.85 } } };
+  useWallpaper(home, image, chatOnly);
+  const ids = ['Rate-limit the /login route', 'Add a test for the 429 case'].map((title, index) => seedStoredChat(home, home.project, { title, at: new Date(Date.now() - (2 - index) * 60_000) }));
+  const { app } = await launch(HOOKS);
+  await skipWithoutGpuCompositing(app);
+  await pinNativeTheme(app, HOST_NEUTRAL);
+  await openProjectChat(app, home.project);
+  const shell = await readyShell(app);
+  for (const id of ids) await clickRowAction(shell, id, 'star');
+  await expect.poll(async () => (await shellState(app)).starred.map((star) => star.id)).toEqual(ids);
+  await clickChat(shell, ids[0]!);
+  await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(ids[0]);
+  const chat = await activeChat(app);
+  const statsFile = path.join(home.damoclesDir, 'themes', 'cache', image.sha, 'stats.json');
+  await expect.poll(() => fs.existsSync(statsFile), { timeout: 60_000 }).toBe(true);
+  const stats = JSON.parse(fs.readFileSync(statsFile, 'utf8')) as ImageStats;
+  await expect.poll(() => regions(app)).toBe(1);
+
+  const strip = shell.getByTestId('starred-tabs');
+  const open = strip.locator('[data-starred-tab][data-current]');
+  await expect(open).toHaveAttribute('data-chat-id', ids[0]!);
+  const fill = (): Promise<string> => open.getByTestId('tab-contour-fill').evaluate((path) => getComputedStyle(path).fill);
+  const headerBackground = (): Promise<string> => background(chat, '[data-testid="chat-header"]');
+  // the dims the window shows, which raiseDim may have raised from the stored ones once it read the image
+  const shown = async (): Promise<{ readonly dim: number; readonly headerDim: number }> => {
+    const region = (await shellState(app)).wallpapers!.find((each) => each.panel === 'chat')!;
+    return { dim: region.dim, headerDim: region.headerDim ?? region.dim };
+  };
+  await expect.poll(async () => {
+    const { dim, headerDim } = await shown();
+    return Math.abs(alpha(await headerBackground()) - headerAlpha(headerDim, dim));
+  }).toBeLessThan(0.01);
+  expect(alpha(await headerBackground())).toBeGreaterThan(0);
+  await expect.poll(async () => (await fill()) === (await headerBackground())).toBe(true);
+
+  // the strip paints no coat and no border of its own: the pane's ground shows, and the header's color marks where it ends
+  await shell.mouse.move(0, 0);
+  const coats = await strip.evaluate((root) => [root, ...root.querySelectorAll('[role="tablist"], [role="tablist"] > div, [data-starred-tab]')].map((element) => getComputedStyle(element).backgroundColor));
+  expect(coats.map(alpha)).toEqual(coats.map(() => 0));
+  expect(await strip.evaluate((root) => getComputedStyle(root).borderBottomWidth)).toBe('0px');
+  expect((await headerCoats(shell)).nested).toEqual([]);
+
+  // the open tab's text reads at AA over the header's ground; the flat tabs' muted and faint text and the star over the pane's
+  const { dim, headerDim } = await shown();
+  const pane = (await cssToken(shell, '--d-pane-chat')).slice(0, 7);
+  const layer = { color: (await cssToken(shell, '--d-pane-chat-header')).slice(0, 7), dimColor: pane, dim };
+  const colorOf = async (locator: Locator): Promise<string> => hexOf(shell, await locator.evaluate((element) => getComputedStyle(element).color));
+  expect(contrastOverHeader([await colorOf(open.getByTestId('starred-tab-title'))], layer, headerDim, stats)).toBeGreaterThanOrEqual(AA);
+  const flat = strip.locator('[data-starred-tab]:not([data-current])');
+  expect(contrastOverImage([await colorOf(flat.getByTestId('starred-tab-title'))], pane, dim, stats)).toBeGreaterThanOrEqual(AA);
+  const plain = await Promise.all(PANE_TEXT.chat.map((token) => cssToken(shell, token)));
+  const target = Math.min(AA, contrastOverImage(plain, pane, dim, stats));
+  const faint = await hexOf(shell, await cssToken(shell, '--d-faint-text', '[data-testid="starred-tabs"]'));
+  const star = await colorOf(strip.locator(':scope > span').first());
+  for (const [name, color] of [['faint', faint], ['star', star]] as const) expect(contrastOverImage([color], pane, dim, stats), name).toBeGreaterThanOrEqual(target);
+
+  // an override of the header's token colors the open tab with the header
+  const override = '#0e1426';
+  useWallpaper(home, image, chatOnly, { tokens: { '--d-pane-chat-header': override } });
+  const rgbOf = (color: string): string => (/^rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(color) ?? []).slice(1, 4).join(',');
+  await expect.poll(async () => rgbOf(await fill())).toBe([1, 3, 5].map((at) => Number.parseInt(override.slice(at, at + 2), 16)).join(','));
+  await expect.poll(async () => (await fill()) === (await headerBackground())).toBe(true);
 });
 
 test('pane headers and toolbars show the wallpaper, and active tabs keep the surface opacity', async ({ home, launch }, testInfo) => {

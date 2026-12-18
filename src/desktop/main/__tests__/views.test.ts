@@ -11,7 +11,7 @@ vi.mock('../theme', async (original) => ({
 import type { PanelOptions } from '../../../platform/window-service';
 import { PANEL_CHANNELS } from '../../preload/panel-channels';
 import type { PanelStateStore } from '../panel-state-store';
-import { PanelViews, type DesktopPanel, type PagesHost } from '../views';
+import { MAX_MESSAGE_JSON_CHARS, PanelViews, type DesktopPanel, type PagesHost } from '../views';
 import { ERROR_PAGE_STRINGS } from '../../../shared/panel-html';
 import type { BrowserPageStrings } from '../../../shared/browser-page-html';
 import type { HostActionResult } from '../../../shared/connect-failure';
@@ -90,6 +90,12 @@ function views(width = 1200): PanelViews {
     onDesignExport: (panel, designId) => bundleCalls.push(`${panel.authority}:design:${designId}`),
     star: (panel) => (panel.authority === 'local' ? { starred: true } : null),
     onToggleStar: (panel) => bundleCalls.push(`${panel.authority}:toggleStar`),
+    onDraft: (panel, part) => bundleCalls.push(`${panel.authority}:draft:${JSON.stringify(part)}`),
+    onDraftTooLarge: (panel, kind) => bundleCalls.push(`${panel.authority}:draftTooLarge:${kind}`),
+    readDraft: async (panel, sessionId) => {
+      bundleCalls.push(`${panel.authority}:readDraft:${String(sessionId)}`);
+      return { text: 'kept', images: [], elements: [] };
+    },
     takeCoreMessage: (_panel, type, json) => (type === 'promptReturned' ? undefined : type === 'requestThemeChange' ? JSON.stringify({ type, rebuilt: true }) : json),
     openRemoteLink: (authority, url) => remoteLinks.push(`${authority} ${url}`),
     states,
@@ -179,6 +185,19 @@ describe('PanelViews teardown', () => {
     expect(tabs.chats()).toEqual([chat]);
     expect(states.list().map((saved) => saved.panelId)).toEqual(before);
     expect(pageEvents.filter((event) => event.startsWith('added:'))).toEqual([]);
+  });
+
+  it('keeps a parked chat\'s panels.json entry when its view closes, and drops an unparked one\'s', () => {
+    const base = fakeStates();
+    states = { ...base, get: (id: string) => {
+      const saved = base.get(id);
+      return saved && id === 'parked' ? { ...saved, parked: true } : saved;
+    } } as PanelStateStore;
+    const tabs = views();
+    const [parked, other] = ['parked', 'other'].map((panelId) => tabs.create({ options: CHAT, restore: { panelId, state: null } }));
+    parked!.close();
+    other!.close();
+    expect(base.list().map((saved) => saved.panelId)).toEqual(['parked']);
   });
 
   it('refuses to open a panel id that is already open', () => {
@@ -295,6 +314,39 @@ describe('PanelViews chats', () => {
     replaced.showPage({ kind: 'chat' });
     expect(contentsOf(replaced).focus).not.toHaveBeenCalled();
     expect(tabs.selected()).toBe(first);
+  });
+
+  // A selection can land after an overlay popup opened over it, as a drag's opened chat under the group editor its drop opens.
+  it("leaves focus with an overlay popup open when a selection's chat is shown or commits, but not a focus main gives", () => {
+    const tabs = views();
+    const loaded = open(tabs);
+    loaded.showPage({ kind: 'chat' });
+    const other = tabs.create({ options: CHAT });
+    other.showPage({ kind: 'chat' });
+    contentsOf(loaded).focus.mockClear();
+    popupOpen = true;
+    tabs.show(other.panelId, { focus: true });
+    expect(contentsOf(other).focus).not.toHaveBeenCalled();
+
+    const shownUnder = tabs.create({ options: CHAT });
+    tabs.show(shownUnder.panelId, { focus: true });
+    shownUnder.showPage({ kind: 'chat' });
+    expect(contentsOf(shownUnder).focus).not.toHaveBeenCalled();
+
+    popupOpen = false;
+    const openedOver = tabs.create({ options: CHAT });
+    tabs.show(openedOver.panelId, { focus: true });
+    popupOpen = true;
+    openedOver.showPage({ kind: 'chat' });
+    expect(contentsOf(openedOver).focus).not.toHaveBeenCalled();
+
+    tabs.focusChat();
+    expect(contentsOf(openedOver).focus).toHaveBeenCalledTimes(1);
+    const added = tabs.create({ options: CHAT });
+    tabs.show(added.panelId, { focus: false });
+    tabs.focusChat();
+    added.showPage({ kind: 'chat' });
+    expect(contentsOf(added).focus).toHaveBeenCalledTimes(1);
   });
 
   // Electron focuses the window's own page as the window activates, before it reports the window's 'focus'.
@@ -819,6 +871,54 @@ describe('panel IPC', () => {
     expect(lines.filter((line) => line.includes('dropped a malformed star toggle'))).toHaveLength(2);
   });
 
+  it("takes a chat page's draft parts and reads only from its own main frame, never from a browser page, and relays none to core", async () => {
+    const tabs = views();
+    const chat = tabs.create({ options: CHAT });
+    const page = tabs.create({ options: pageOptions(chat) });
+    const relayed: unknown[] = [];
+    chat.onMessage((message) => relayed.push(message));
+    const post = (panel: DesktopPanel, payload: unknown, frame: { url: string; parent: unknown } = { url: panel.pageUrl, parent: null }): void => {
+      const contents = contentsOf(panel);
+      contents.ipc.emit(PANEL_CHANNELS.draft, { sender: contents, senderFrame: frame }, payload);
+    };
+    const part = { kind: 'text', sessionId: null, text: 'half a thought' };
+    post(chat, part);
+    post(chat, part, { url: chat.pageUrl, parent: {} });
+    post(chat, part, { url: 'https://example.com/', parent: null });
+    post(page, part);
+    expect(bundleCalls).toEqual([`local:draft:${JSON.stringify(part)}`]);
+    expect(relayed).toEqual([]);
+    expect(lines.filter((line) => line.includes('dropped a draft'))).toHaveLength(1);
+    const read = (panel: DesktopPanel, payload: unknown, frame: { url: string; parent: unknown } = { url: panel.pageUrl, parent: null }): Promise<unknown> => {
+      const contents = contentsOf(panel);
+      return contents.ipc.handlers.get(PANEL_CHANNELS.readDraft)!({ sender: contents, senderFrame: frame }, payload) as Promise<unknown>;
+    };
+    expect(await read(chat, { sessionId: null })).toEqual({ text: 'kept', images: [], elements: [] });
+    // a closing page's read at mount gets an answer rather than Electron's missing-handler error
+    const closing = tabs.create({ options: CHAT });
+    closing.close();
+    expect(await read(closing, { sessionId: null })).toBeNull();
+    await expect(read(chat, { sessionId: null }, { url: chat.pageUrl, parent: {} })).rejects.toThrow('Rejected sender');
+    await expect(read(page, { sessionId: null })).rejects.toThrow();
+    await expect(read(chat, 'not an object')).rejects.toThrow();
+    expect(bundleCalls.filter((call) => call.includes('readDraft'))).toEqual(['local:readDraft:null']);
+    chat.sendDraftStatus({ tooLarge: true });
+    expect(contentsOf(chat).send).toHaveBeenCalledWith(PANEL_CHANNELS.draftStatus, { tooLarge: true });
+  });
+
+  it("reports a chat page's draft part past the message bound by its kind, so the page hears it too large", () => {
+    const tabs = views();
+    const chat = tabs.create({ options: CHAT });
+    const contents = contentsOf(chat);
+    const post = (payload: unknown): void => {
+      contents.ipc.emit(PANEL_CHANNELS.draft, { sender: contents, senderFrame: { url: chat.pageUrl, parent: null } }, payload);
+    };
+    post({ kind: 'text', sessionId: null, text: 'x'.repeat(MAX_MESSAGE_JSON_CHARS) });
+    post({ kind: 'audio', sessionId: null, text: 'x'.repeat(MAX_MESSAGE_JSON_CHARS) });
+    expect(bundleCalls).toEqual(['local:draftTooLarge:text']);
+    expect(lines.filter((line) => line.includes('dropped a draft'))).toHaveLength(1);
+  });
+
   it("takes a page's theme acknowledgement as a non-negative safe integer from its own frame, and says when its document goes", () => {
     const tabs = views();
     const chat = tabs.create({ options: CHAT });
@@ -1172,6 +1272,11 @@ describe('panel IPC', () => {
     setState({ sessionId: 42 });
     expect(chat.savedSessionId).toBeUndefined();
     expect(savedSessionChanges).toHaveLength(3);
+    // a remote chat's record is saved by its page token, which its page keeps only once ready
+    setState({ sessionId: 42, panelToken: 't1' });
+    expect(savedSessionChanges).toHaveLength(4);
+    setState({ sessionId: 42, panelToken: 't1', workspaceFolderKey: 'k' });
+    expect(savedSessionChanges).toHaveLength(4);
   });
 });
 

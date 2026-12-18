@@ -4,7 +4,7 @@ import type { FolderTargetEntry } from '../../core-protocol';
 import type { WorktreeRecord } from '../../../core/worktrees/registry';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { homeDirectory, WorkspaceFolderRegistry } from '../../../core/workspace-folders/folder-registry';
-import { chatProjectKey, homeTargetKey, keptRemoteChatProjectKey, savedChatProjectKey, type SavedChatProjectDeps } from '../chat-project';
+import { chatProjectKey, homeTargetKey, keptRemoteChatProjectKey, parkedChatProjectKey, savedChatProjectKey, type SavedChatProjectDeps } from '../chat-project';
 
 const target = (key: string, ownerKey?: string): FolderTargetEntry => ({
   key,
@@ -91,6 +91,16 @@ describe('savedChatProjectKey', () => {
     expect(savedChatProjectKey('beta-moved', deps())).toBe('alpha');
     // a chat worktree of the moved project names the destination as its project once core re-pointed its record
     expect(savedChatProjectKey('wt-moved', { ...moved, records: [chatRecord('w5', 'beta-moved', 'wt-moved')] })).toBe('beta');
+  });
+
+  // A parked chat lists only under the project it parked in; the launch chat of the home target, which left with the first
+  // project, never lists under whatever project is core's default later.
+  it('lists a parked chat under its saved folder\'s project, never under core\'s default target', () => {
+    const { resolve: _resolve, ...parkedDeps } = deps();
+    expect(parkedChatProjectKey('removed', parkedDeps, client)).toBe('removed');
+    expect(parkedChatProjectKey('alpha', parkedDeps, client)).toBe('alpha');
+    expect(parkedChatProjectKey('wt-beta', parkedDeps, client)).toBe('beta');
+    expect(parkedChatProjectKey('w', parkedDeps, client)).toBe('alpha');
   });
 });
 

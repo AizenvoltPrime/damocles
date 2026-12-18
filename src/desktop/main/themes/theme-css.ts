@@ -76,7 +76,8 @@ export function trustedCss(palette: ThemePalette, kind: LookKind, scope: Trusted
 export type CustomCssPage = 'chat' | 'shell';
 const PAGE_REGIONS: Readonly<Record<CustomCssPage, readonly CssRegion[]>> = {
   chat: ['transcript', 'composerStatus', 'chatChrome'],
-  shell: ['sidebar', 'editorChrome', 'terminalChrome', 'titlebar'],
+  // chatChrome: the starred strip above the chat
+  shell: ['sidebar', 'editorChrome', 'terminalChrome', 'titlebar', 'chatChrome'],
 };
 
 /** What the shown look draws text on over its wallpapers: each measured panel's ground, and its --d-text, which adapted colors move toward. */
@@ -161,7 +162,16 @@ function heldBackgrounds(backgrounds: readonly CssBackground[], tokenValue: (tok
 
 /** The custom CSS one page gets: its regions' scoped CSS, or undefined when the theme styles none of them. */
 export function pageCustomCss(scoped: Partial<Record<CssRegion, string>>, page: CustomCssPage): string | undefined {
-  const parts = PAGE_REGIONS[page].flatMap((region) => (scoped[region] === undefined ? [] : [scoped[region]]));
+  return regionsCss(scoped, PAGE_REGIONS[page]);
+}
+
+/** The drawn preview's shell CSS: the shell's regions the chat page lacks, since the preview draws both in one page. */
+export function previewShellCss(scoped: Partial<Record<CssRegion, string>>): string | undefined {
+  return regionsCss(scoped, PAGE_REGIONS.shell.filter((region) => !PAGE_REGIONS.chat.includes(region)));
+}
+
+function regionsCss(scoped: Partial<Record<CssRegion, string>>, regions: readonly CssRegion[]): string | undefined {
+  const parts = regions.flatMap((region) => (scoped[region] === undefined ? [] : [scoped[region]]));
   return parts.length > 0 ? parts.join('\n') : undefined;
 }
 

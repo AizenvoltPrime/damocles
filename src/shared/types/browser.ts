@@ -1,3 +1,9 @@
+// The bounds main stores an element pick within (parseElementAttachment): each page string, each list's entries and the tag
+// name. The picker cuts every field below them, so a real pick always passes.
+export const MAX_ELEMENT_TEXT: number = 256 * 1024;
+export const MAX_ELEMENT_ENTRIES = 4096;
+export const MAX_ELEMENT_TAG_CHARS = 256;
+
 export interface ElementAttachment {
   id: string;
   selector: string;

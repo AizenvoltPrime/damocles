@@ -88,6 +88,7 @@ function makeHarness(opts: {
     },
     permissionHandler: { preApproveSkill, revokeSkillPreApproval: vi.fn() },
     ideContextManager: { buildContentBlocks: vi.fn() },
+    terminalAttachments: { dropRefused: vi.fn() },
     panelId: 'panel-1',
   } as unknown as HandlerContext;
 

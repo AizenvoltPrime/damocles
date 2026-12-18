@@ -146,7 +146,7 @@ function controller(overrides: Partial<WorktreeControllerDeps> & { readonly regi
       return finishHold({ call, stopped: () => H.engineStopped, worktreeId, hold, release: async () => holds.release(hold) });
     },
     showTask: () => true,
-    stopTask: (key) => H.trail.push(`stopTask:${key}`),
+    terminals: { idsIn: () => [], killEnded: async () => undefined },
     worktreeChats: async () => new Map(),
     openConflicts: async (folder, files, branch) => {
       H.trail.push(`conflicts:${folder === PROJECT}:${files.join(',')}:${branch ?? ''}`);
@@ -643,11 +643,28 @@ describe('WorktreeController', () => {
     expect(steps).toEqual([{ index: 1, total: 2, command: 'npm ci' }, { index: 2, total: 2, command: 'npm run build' }]);
   });
 
-  it('stops the Setup tab of the worktree it runs in, and tells a hand-off\'s conflicts as Apply tells them', async () => {
-    const host = controller({ setupShell: () => ({ file: '/bin/bash', kind: 'posix' }) }).ui();
+  // the unused worktree's discard removes the folder next, which Windows refuses while a process still runs in it
+  it('ends every terminal of the worktree\'s root, a split of its Setup tab included, settling once each one\'s processes ended, and tells a hand-off\'s conflicts as Apply tells them', async () => {
+    const ending = new Map<string, () => void>();
+    const host = controller({
+      setupShell: () => ({ file: '/bin/bash', kind: 'posix' }),
+      terminals: {
+        idsIn: (key) => (key === rootKey({ projectKey: KEY, worktreeId: record.id }) ? ['setup', 'split'] : ['elsewhere']),
+        killEnded: (id) => new Promise((resolve) => {
+          H.trail.push(`kill:${id}`);
+          ending.set(id, resolve);
+        }),
+      },
+    }).ui();
     void host.runSetup({ worktreeId: record.id, cwd: record.workingFolder, commands: ['npm ci'], env: {} }, () => undefined);
-    host.stopSetup(record.id);
-    expect(H.trail).toEqual([`stopTask:${tasks[0]!.key}`]);
+    let ended = false;
+    const end = host.endTerminals(record.id).then(() => (ended = true));
+    expect(H.trail).toEqual(['kill:setup', 'kill:split']);
+    ending.get('setup')!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(ended).toBe(false);
+    ending.get('split')!();
+    await end;
     H.trail.length = 0;
     await host.showApplyConflicts(record.id, ['a.ts']);
     expect(H.trail).toEqual(['conflicts:true:a.ts:damocles/fix']);
@@ -846,10 +863,12 @@ describe('Delete with the worktree\'s chats', () => {
 });
 
 describe('closing a worktree root', () => {
-  function closer(answers: { tabs?: boolean; terminals?: boolean; terminalsOpened?: string[] | undefined; openedWhileStopping?: string; lateTerminal?: boolean; editedWhileStopping?: boolean }) {
+  // holdEnds: each killed terminal's end waits for endTerminal
+  function closer(answers: { tabs?: boolean; terminals?: boolean; terminalsOpened?: string[] | undefined; openedWhileStopping?: string; lateTerminal?: boolean; editedWhileStopping?: boolean; holdEnds?: boolean }) {
     const trail: string[] = [];
     let terminals = ['t1'];
     let formatterExited!: () => void;
+    const ends = new Map<string, () => void>();
     const deps: CloseWorktreeDeps = {
       editor: {
         confirmCloseRoot: async (_key, answered) => {
@@ -871,7 +890,10 @@ describe('closing a worktree root', () => {
           }
           return ids.includes(answers.openedWhileStopping ?? '') ? answers.lateTerminal !== false : answers.terminals !== false;
         },
-        kill: (id) => trail.push(`kill:${id}`),
+        killEnded: (id) => {
+          trail.push(`kill:${id}`);
+          return answers.holdEnds ? new Promise((resolve) => ends.set(id, () => resolve())) : Promise.resolve();
+        },
       },
       closeChats: () => trail.push('close chats'),
       rootsChanged: () => trail.push('roots changed'),
@@ -885,7 +907,7 @@ describe('closing a worktree root', () => {
       if (answers.openedWhileStopping !== undefined) terminals = [...terminals, answers.openedWhileStopping];
       return true;
     };
-    return { trail, deps, stop, formatterExited: () => formatterExited() };
+    return { trail, deps, stop, formatterExited: () => formatterExited(), endTerminal: (id: string) => ends.get(id)!() };
   }
 
   it('asks every question before anything stops, so a Cancel at the terminal question leaves everything running', async () => {
@@ -906,6 +928,21 @@ describe('closing a worktree root', () => {
     expect(run.trail).toEqual(['tabs', 'terminals:t1', 'tabs again', 'terminals:t2', 'tabs again', 'stop', 'close tabs', 'close chats', 'kill:t1', 'kill:t2', 'roots changed', 'folder released']);
     expect(done).toBeUndefined();
     run.formatterExited();
+    await closing;
+    expect(done).toBe('closed');
+  });
+
+  // Windows refuses to remove a folder a shell or a Setup still runs in
+  it('settles only once every terminal it killed has ended', async () => {
+    const run = closer({ terminalsOpened: ['t2'], holdEnds: true });
+    let done: string | undefined;
+    const closing = closeWorktreeRoot(run.deps, 'k', run.stop).then((closed) => (done = closed));
+    await vi.waitFor(() => expect(run.trail).toContain('folder released'));
+    run.formatterExited();
+    run.endTerminal('t1');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(done).toBeUndefined();
+    run.endTerminal('t2');
     await closing;
     expect(done).toBe('closed');
   });
@@ -1007,7 +1044,7 @@ describe('Delete with a dirty editor tab of the worktree', () => {
       worktrees = controller({
         closeWorktree: (_worktreeId, key, stop) => closeWorktreeRoot({
           editor: pane,
-          terminals: { idsIn: () => [], confirmKill: async () => true, kill: () => undefined },
+          terminals: { idsIn: () => [], confirmKill: async () => true, killEnded: async () => undefined },
           closeChats: () => undefined,
           rootsChanged: () => undefined,
           releaseFormatter: async () => undefined,

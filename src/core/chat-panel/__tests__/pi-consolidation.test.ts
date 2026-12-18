@@ -34,6 +34,8 @@ function makeManager(): SessionManager {
     getPreferOpenAIApiKey: () => false,
     resolveThinkingForPanel: () => ({ thinkingDisabled: false, effort: null }),
     postMessage,
+    sessionIdChanged: vi.fn(),
+    conversationCleared: vi.fn(),
     setupSessionWatcher: setupWatcher,
     addOrUpdateSession: addOrUpdate,
     getMemoryService: () => memoryService,

@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId,
 import { useI18n } from 'vue-i18n';
 import { useVirtualList } from '@vueuse/core';
 import { Calendar, ChevronDown, GitBranch, MessageSquareDashed, Search, X } from 'lucide-vue-next';
-import { CHAT_GROUPINGS, MAX_FOLDED_GROUPS, MAX_SEARCH_LENGTH, PROJECT_GROUP_KEY, type DamoclesShellApi, type ShellChat, type ShellChatGrouping, type ShellStarredChat, type ShellTagColors, type ShellViewState, type ShellWorktreeGroup, type WorktreeFinishAction } from '../../preload/shell-channels';
+import { CHAT_GROUPINGS, MAX_FOLDED_GROUPS, MAX_SEARCH_LENGTH, NEW_CHAT_ID_PREFIX, PROJECT_GROUP_KEY, type DamoclesShellApi, type ShellChat, type ShellChatGrouping, type ShellStarredChat, type ShellTagColors, type ShellViewState, type ShellWorktreeGroup, type WorktreeFinishAction } from '../../preload/shell-channels';
 import { tagColorOf } from '@shared/tag-colors';
 import TagDot from './TagDot.vue';
 import { MAX_OVERLAY_ITEMS, tidyMenu, type OverlayMenuItem, type OverlayRect } from '../../preload/overlay-channels';
@@ -14,6 +14,7 @@ import type { ChatListStore } from '../chat-list-store';
 import ChatGroupLabel from './ChatGroupLabel.vue';
 import { TOOLBAR_BUTTON } from './sidebar-section';
 import ChatRow from './ChatRow.vue';
+import { chatName } from './chat-title';
 import WorktreeGroupRow from './WorktreeGroupRow.vue';
 import { finishActionOf, finishMenuItems } from '../worktree-menu';
 import { moveItem } from '../layout/reorder';
@@ -267,19 +268,36 @@ function toggleStar(chat: ShellChat): void {
   void props.api.setStarred(chat.id, !starredIds.value.has(chat.id));
 }
 
-// The chat's own artifacts, asked first: with none, or a core that keeps no gallery, the confirmation has no checkbox.
+// Every delete entry point comes here, and main asks nothing more: an idle new chat with no draft that holds nothing closes at
+// once. A stored chat's artifacts are asked first: with none, or a core that keeps no gallery, the confirmation has no checkbox.
 async function confirmDelete(chat: ShellChat): Promise<void> {
+  const warning = chat.status === 'idle'
+    ? {}
+    : { warning: { text: t(chat.status === 'running' ? 'chats.deleteRunning' : 'chats.deleteWaiting'), running: chat.status === 'running' } };
+  if (chat.id.startsWith(NEW_CHAT_ID_PREFIX)) {
+    const close = chat.draft || chat.holds || chat.status !== 'idle'
+      ? await props.api.requestOverlay({
+          kind: 'confirm',
+          ...(chat.draft
+            ? { title: t('chats.discardDraftTitle', { title: chatName(chat, t) }), message: t('chats.discardDraftMessage'), confirmLabel: t('chats.discardDraftConfirm') }
+            : { title: t('chats.deleteTitle'), message: t('chats.deleteMessageNew'), detail: { label: t('chats.deleteDetail'), text: chatName(chat, t) }, confirmLabel: t('chats.deleteConfirm') }),
+          ...warning,
+          cancelLabel: t('chats.cancel'),
+          danger: true,
+        })
+      : undefined;
+    if (!close || (close.kind === 'confirm' && close.confirmed)) await props.api.deleteChat(chat.id);
+    return;
+  }
   // a failed count drops only the checkbox, never the delete
   const artifacts = await props.api.chatArtifacts(chat.id).catch(() => undefined);
   const count = artifacts?.count ?? 0;
   const answer = await props.api.requestOverlay({
     kind: 'confirm',
     title: t('chats.deleteTitle'),
-    message: t('chats.deleteMessage'),
-    detail: { label: t('chats.deleteDetail'), text: chat.title || t('chats.newChat') },
-    ...(chat.status === 'idle'
-      ? {}
-      : { warning: { text: t(chat.status === 'running' ? 'chats.deleteRunning' : 'chats.deleteWaiting'), running: chat.status === 'running' } }),
+    message: t(chat.draft ? 'chats.deleteMessageDraft' : 'chats.deleteMessage'),
+    detail: { label: t('chats.deleteDetail'), text: chatName(chat, t) },
+    ...warning,
     confirmLabel: t('chats.deleteConfirm'),
     cancelLabel: t('chats.cancel'),
     danger: true,
@@ -334,7 +352,7 @@ async function openMenu(chat: ShellChat, anchor: OverlayRect, rowElement: Elemen
   menuChatId.value = chat.id;
   const answer = await props.api.requestOverlay({
     kind: 'menu',
-    label: t('chats.menuLabel', { title: chat.title || t('chats.newChat') }),
+    label: t('chats.menuLabel', { title: chatName(chat, t) }),
     anchor,
     items: tidyMenu([
       { kind: 'item', id: 'open', label: t('chats.open'), icon: 'message-square' },
@@ -425,7 +443,7 @@ const { announcement: moveAnnouncement, ...feedback } = useReorderFeedback({
 // A movable header drags among the shown ones, rendered or not; one line marks where the group lands, its chats following it.
 // The other headers stay, since the chats between them do.
 const SETTLE = 'transition-transform duration-260 ease-(--ease-spring)';
-const { drag, onPointerDown, onClickCapture, onTransitionEnd, itemAttrs, clear: clearDrag } = usePointerReorder({
+const { drag, onPointerDown, onClickCapture, itemAttrs, clear: clearDrag } = usePointerReorder({
   container: containerProps.ref,
   axis: 'y',
   slot: { kind: 'line' },
@@ -915,7 +933,6 @@ defineExpose({
         @keydown="onKeydown"
         @pointerdown="onPointerDown"
         @click.capture="onClickCapture"
-        @transitionend="onTransitionEnd"
       >
         <div v-bind="wrapperProps">
           <div

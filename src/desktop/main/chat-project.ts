@@ -42,6 +42,14 @@ export function savedChatProjectKey(folder: string, deps: SavedChatProjectDeps):
 }
 
 /**
+ * The project a parked local chat lists under: its saved folder's, as savedChatProjectKey reads it, never core's default
+ * target, so a chat whose folder left the project list lists nowhere and leaves with it (ParkedChats.forgetProjects).
+ */
+export function parkedChatProjectKey(folder: string, deps: Omit<SavedChatProjectDeps, 'resolve'>, client: Pick<CoreClient, 'projectOf'>): string {
+  return savedChatProjectKey(folder, { ...deps, resolve: (key) => client.projectOf(key)?.key ?? key });
+}
+
+/**
  * The project of a chat working in `folder`: for a chat core reported (its `ChatEntry.folder`), the owner of a working folder it
  * holds, else that folder as a project (docs/invariants.md "Worktree chats", Ownership); for a bare folder key, the project core
  * reports holding it. Then that project as core reports it, else as main lists it before core reports it, else core's default

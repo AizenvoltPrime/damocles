@@ -63,8 +63,8 @@ The sidebar's user journeys run end to end as `e2e/desktop/journey-s1-worktrees.
 
 | Journey | Item | Specs (`e2e/desktop/` unless the path names `e2e/remote/`) |
 | --- | --- | --- |
-| S1 | Starred tabs by key and tab menu | `keyboard.spec.ts`, `chats-sidebar.spec.ts` |
-| S1 | Editor tab reorder by drag, key and menu, kept across a relaunch | `editor.spec.ts` |
+| S1 | Starred tabs by key, tab menu and drag (the gap and the dragged chat opening) | `keyboard.spec.ts`, `chats-sidebar.spec.ts` |
+| S1 | Editor tab reorder by drag (the gap the other tabs slide aside to open), key and menu, kept across a relaunch | `editor.spec.ts` |
 | S1 | Worktree group reorder by menu and keys | `worktree-chat.spec.ts` |
 | S1 | Files drag, move and copy, row menus, Cut, Copy and Paste | `files-transfer.spec.ts`, `files.spec.ts` |
 | S1 | A row's Star, Rename, Tag and Delete | `chats-sidebar.spec.ts` |
@@ -82,6 +82,20 @@ The sidebar's user journeys run end to end as `e2e/desktop/journey-s1-worktrees.
 | S4 | Search results, Open in editor, replace preview, Replace All and Dismiss | `search.spec.ts`, `search-editor.spec.ts` |
 | S4 | Fold and Unfold tools | `journey-s2-by-date.spec.ts`, `layout.spec.ts` |
 | S5 | Stop moving… and the preflight behind Locate… | `project-locate.spec.ts` |
+
+The starred tab groups and drafts design has its journeys in `e2e/desktop/journey-starred-groups.spec.ts` (S1 strip, S2 group editor, S3 menus) and `e2e/desktop/journey-drafts.spec.ts` (S4 drafts). Its widths are chat-pane widths, so each runs with the chat pane alone at 480 and 1280 px (the sidebar and editor hidden, the window's minimum lowered for the narrow pane) and in both windows above. S1 seeds its strip without the offline host's tab. S4 restores a draft whose MCP resource's server restarted, whose artifact is gone and whose CI job is past the attachment cap, and asserts core's refusal text; the composer's terminal and MCP resource chips keep their full labels ("Remove Terminal: npm test · 38 lines" where the design says "Remove npm test output", and "Remove auth-flow.md · docs-server"), and Retry is clicked with `force`, since Playwright clicks no `aria-disabled` control. These items run in other specs and unit tests:
+
+| Journey | Item | Specs (`e2e/desktop/` unless the path names `e2e/remote/`) and unit tests (`*.test.ts`) |
+| --- | --- | --- |
+| S1 | Drag in a group, out of it, by its chip, onto a collapsed chip, and hold to group; Escape during a drag | `starred-groups.spec.ts`, `starred-tabs.test.ts` |
+| S1 | The unstarred-open state | `screenshots/starred-header.screenshots.ts` |
+| S1 | The dragged tab's look (the frozen drag frames), Ctrl+Shift+PageUp/PageDown across a group's edge | `starred-tabs.test.ts` |
+| S1 | An offline host's tab dragged without opening | `starred-tabs.test.ts` |
+| S2 | Rename and custom states, a click outside, arrow keys across the swatches | `star-group-editor.test.ts` |
+| S3 | F2 on a chip, the Add to group submenu, the Unstar group confirm | `starred-groups.spec.ts` |
+| S4 | Every part of a draft across a switch, an unload and a relaunch; the close confirm; queued messages at a quit | `chat-drafts.spec.ts`, `e2e/remote/remote-drafts.spec.ts` |
+| S4 | The row's draft dot under its hover actions | `chat-row.test.ts` |
+| S4 | The no-notice state, Dismiss, a refused Re-attach | `RestoreNotice.test.ts` |
 
 ## Architecture
 

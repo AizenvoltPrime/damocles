@@ -74,6 +74,12 @@ export class ModelManager {
     return this.configuredDefault() || DEFAULT_MODEL;
   }
 
+  /** The model the panel holds when it is not the configured default; undefined while it follows the default. */
+  chosenModelForPanel(panelId: string): string | undefined {
+    const model = this.perPanelModel.get(panelId);
+    return model && model !== this.configuredDefault() ? model : undefined;
+  }
+
   /** The adopted model's window; the static table applies only until the session adopts a model. */
   setContextWindowForPanel(panelId: string, contextWindow: number): void {
     this.perPanelContextWindow.set(panelId, contextWindow);

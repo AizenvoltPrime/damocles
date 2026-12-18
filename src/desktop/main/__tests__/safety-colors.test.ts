@@ -132,7 +132,8 @@ describe('host safety colors', () => {
     expect(rule).toContain('color: var(--d-text);');
     const composite = 'color-mix(in srgb, rgb(var(--host-rgb)) calc(var(--host-alpha) * 100%), var(--tone-surface, var(--d-panel)))';
     const channel = 'clamp(0, (0.179 - (0.2126 * r + 0.7152 * g + 0.0722 * b)) * 1000000, 1)';
-    expect(rule).toContain(`--tone-on: color(from ${composite} srgb-linear ${channel} ${channel} ${channel} / 1);`);
+    expect(rule).toContain(`--tone-solid: ${composite};`);
+    expect(rule).toContain(`--tone-on: color(from var(--tone-solid) srgb-linear ${channel} ${channel} ${channel} / 1);`);
   });
 
   describe.each([

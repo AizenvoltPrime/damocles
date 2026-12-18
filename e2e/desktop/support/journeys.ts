@@ -12,10 +12,11 @@ import { STUB_MODEL_ID } from './openai-stub';
 import { menuItem, overlayMenu, readyOverlay } from './overlay';
 import { settled } from './screenshots';
 import { PORTABLE_CONTENT_SIZE, setContentSize } from './settings';
-import { onMainWindow, shellPage } from './shell';
+import { onMainWindow, shellPage, shellState } from './shell';
+import { clickMenu } from './ui';
 
-// What the ports of the sidebar design's journeys (journey-s*.spec.ts) share: their window sizes, stored chats written as pi
-// writes them, a folder on a volume this computer lacks, and a pointer drag along a tab strip.
+// What the ports of the design journeys (journey-*.spec.ts) share: their window sizes and chat pane widths, stored chats written
+// as pi writes them, a folder on a volume this computer lacks, and a pointer drag along a tab strip.
 
 export interface JourneyViewport {
   readonly name: string;
@@ -44,6 +45,53 @@ export async function fitViewport(app: ElectronApplication, viewport: JourneyVie
   await (await shellPage(app)).waitForFunction(() => window.damoclesShell !== undefined);
   const width = viewport.width === 'minimum' ? await onMainWindow(app, (win) => win.getMinimumSize()[0]!) : viewport.width;
   await setContentSize(app, width, viewport.height);
+}
+
+/** A run of a design journey whose widths are chat-pane widths: the chat pane alone at `pane` CSS px, or a JOURNEY_VIEWPORTS window. */
+export type PaneJourneyRun = { readonly name: string; readonly pane: number } | { readonly name: string; readonly viewport: JourneyViewport };
+
+export const PANE_JOURNEY_RUNS: readonly PaneJourneyRun[] = [
+  ...[480, 1280].map((pane) => ({ name: `the chat pane at ${pane} px`, pane })),
+  ...JOURNEY_VIEWPORTS.map((viewport) => ({ name: viewport.name, viewport })),
+];
+
+/** Before a launch: a viewport run's text size. */
+export function seedPaneRun(home: HermeticHome, run: PaneJourneyRun): void {
+  if ('viewport' in run) seedViewport(home, run.viewport);
+}
+
+/** After a launch: the run's window, or the chat pane alone at its width, with the sidebar and the editor hidden. */
+export async function fitPaneRun(app: ElectronApplication, run: PaneJourneyRun): Promise<void> {
+  if ('viewport' in run) {
+    await fitViewport(app, run.viewport);
+    return;
+  }
+  const shell = await shellPage(app);
+  await shell.waitForFunction(() => window.damoclesShell !== undefined);
+  const layout = async () => (await shellState(app)).layout;
+  if ((await layout()).sidebarVisible) await clickMenu(app, 'damocles.toggleSidebar');
+  if ((await layout()).grid.visible.editor) await clickMenu(app, 'damocles.toggleEditor');
+  await expect.poll(async () => [(await layout()).sidebarVisible, (await layout()).grid.visible.editor]).toEqual([false, false]);
+  await fitChatPane(app, run.pane, PORTABLE_CONTENT_SIZE.height);
+}
+
+/** Sizes the window so the chat pane is `width` CSS px beside whatever else the window shows, below main's minimum width too. */
+export async function fitChatPane(app: ElectronApplication, width: number, height: number): Promise<void> {
+  const shell = await shellPage(app);
+  // main's MIN_WINDOW_WIDTH (900 DIP) is wider than the design's narrowest chat pane
+  await onMainWindow(app, (win) => win.setMinimumSize(1, win.getMinimumSize()[1]!));
+  const pane = shell.getByTestId('grid-pane-chat');
+  const paneWidth = async (): Promise<number> => (await pane.boundingBox())?.width ?? 0;
+  let content = width;
+  // a sidebar clamped to the window can take another width at each window width
+  for (let tries = 0; tries < 3; tries++) {
+    await setContentSize(app, content, height);
+    await settled(shell);
+    const off = width - await paneWidth();
+    if (Math.abs(off) < 1) break;
+    content = Math.round(content + off);
+  }
+  await expect.poll(async () => Math.abs(await paneWidth() - width)).toBeLessThan(1);
 }
 
 /**
@@ -86,6 +134,8 @@ export interface StoredChatFile {
   readonly text: string;
 }
 
+const STORED_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+
 /** A pi session file of one exchange in `folder`, the prompt and the stub model's echo at `chat.at`, tagged when `chat.tag` says. */
 export function storedChatFile(folder: string, chat: StoredChat): StoredChatFile {
   const id = randomUUID();
@@ -94,7 +144,8 @@ export function storedChatFile(folder: string, chat: StoredChat): StoredChatFile
   const entries: unknown[] = [
     { type: 'session', version: 3, id, timestamp: at, cwd: folder },
     { type: 'message', id: 'u1', parentId: null, timestamp: at, message: { role: 'user', content: [{ type: 'text', text: chat.title }], timestamp: ms } },
-    { type: 'message', id: 'a1', parentId: 'u1', timestamp: at, message: { role: 'assistant', content: [{ type: 'text', text: `Echo: ${chat.title}` }], provider: 'openai', model: STUB_MODEL_ID, timestamp: ms } },
+    // pi reads an assistant message's usage when the conversation goes on
+    { type: 'message', id: 'a1', parentId: 'u1', timestamp: at, message: { role: 'assistant', content: [{ type: 'text', text: `Echo: ${chat.title}` }], api: 'openai-completions', provider: 'openai', model: STUB_MODEL_ID, usage: STORED_USAGE, stopReason: 'stop', timestamp: ms } },
     ...(chat.tag !== undefined ? [{ type: 'custom', id: 't1', parentId: 'a1', timestamp: at, customType: DAMOCLES_TAG_ENTRY, data: { tag: chat.tag } }] : []),
   ];
   return { id, name: `${at.replace(/[:.]/g, '-')}_${id}.jsonl`, text: entries.map((entry) => `${JSON.stringify(entry)}\n`).join('') };
@@ -124,11 +175,12 @@ export function folderOnAbsentVolume(name: string): string {
 }
 
 /**
- * Drags `item` along a horizontal strip with the primary button and drops it on the start or end quarter of `target`: past
- * the drag threshold first, then in small steps, so every pointermove lands. The pointer must be the test's alone, so callers
- * hold the `foreground` fixture.
+ * Drags `item`, pressed at `grab` of its width, along a horizontal strip with the primary button and drops it on the start or
+ * end quarter of `target`: past the drag threshold first, then in small steps, so every pointermove lands; `beforeDrop` runs
+ * while the pointer rests there (the starred strip's hold to group). The pointer must be the test's alone, so callers hold the
+ * `foreground` fixture.
  */
-export async function dragAlongStrip(shell: Page, item: Locator, target: Locator, side: 'start' | 'end'): Promise<void> {
+export async function dragAlongStrip(shell: Page, item: Locator, target: Locator, side: 'start' | 'end', options: { readonly grab?: number; readonly beforeDrop?: () => Promise<void> } = {}): Promise<void> {
   await item.scrollIntoViewIfNeeded();
   await settled(shell);
   await expect(item).toBeInViewport({ ratio: 1 });
@@ -137,13 +189,14 @@ export async function dragAlongStrip(shell: Page, item: Locator, target: Locator
   const to = await target.boundingBox();
   if (!from || !to) throw new Error('the dragged item or its target is not shown');
   const y = from.y + from.height / 2;
-  const startX = from.x + from.width / 2;
+  const startX = from.x + from.width * (options.grab ?? 0.5);
   const endX = side === 'start' ? to.x + to.width * 0.25 : to.x + to.width * 0.75;
   await shell.mouse.move(startX, y);
   await shell.mouse.down();
   await shell.mouse.move(startX + Math.sign(endX - startX) * 8, y, { steps: 4 });
   await expect(item).toHaveAttribute('data-dragging', 'true');
   await shell.mouse.move(endX, y, { steps: 12 });
+  await options.beforeDrop?.();
   await shell.mouse.up();
   await expect(item).not.toHaveAttribute('data-dragging', 'true');
 }

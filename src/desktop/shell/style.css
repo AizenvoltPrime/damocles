@@ -288,6 +288,11 @@
   transition: background-color 0.15s, color 0.15s;
 }
 
+/* .editor-tab's own transition would drop motion.css's t-gap-move slide, so this restates it with the tab's. */
+.editor-tab.t-gap-move {
+  transition: transform 0.16s var(--ease-out), background-color 0.15s, color 0.15s;
+}
+
 .editor-tab:focus-visible {
   box-shadow: inset 0 0 0 1px var(--d-accent-fill);
 }
@@ -744,6 +749,17 @@
   opacity: 0.45;
 }
 
+/* .terminal-row's own transition would drop motion.css's t-gap-move slide, so this restates it with the row's. */
+.terminal-row.t-gap-move {
+  transition: transform 0.16s var(--ease-out), background-color 0.15s, color 0.15s, opacity 0.15s var(--ease-out);
+}
+
+/* A dragged tab or row whose slot closed: the drag image stands for it until the drop settles it into its gap. */
+.terminal-row[data-lifted],
+.editor-tab[data-lifted] {
+  opacity: 0;
+}
+
 .terminal-empty {
   transition: background-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
 }
@@ -800,10 +816,6 @@
 
 .terminal-header[data-drop]::after {
   transform: scaleX(1);
-}
-
-.terminal-drop-line {
-  transition: transform 0.1s var(--ease-out);
 }
 
 .terminal-row:focus-visible {

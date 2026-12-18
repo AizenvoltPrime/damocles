@@ -44,7 +44,6 @@ import {
   MAX_SEARCH_PAYLOAD_MATCHES,
   MAX_SHELL_COORDINATE,
   MAX_REORDER_KEYS,
-  MAX_STARRED_CHATS,
   MAX_WORKTREE_ORDER,
   MAX_TAG_LENGTH,
   parsePageMotion,
@@ -102,6 +101,7 @@ import {
   type ProjectsView,
   type RemoveProjectResult,
   type ProjectLookResult,
+  type SelectChatOptions,
   type SelectChatResult,
   type ShellChatList,
   type ShellFocusPart,
@@ -132,6 +132,8 @@ import {
   type ShellSidebarLayout,
   type ShellViewStateSave,
   type ShellState,
+  type StarredEdit,
+  type StarredEditResult,
   type WindowControl,
   WORKTREE_FINISH_ACTIONS,
   type ChatsWorktreeOptions,
@@ -142,6 +144,9 @@ import {
   type WorktreeFinishRequest,
   type ScreenshotNoticeHold,
   MAX_EDITOR_LINK_CHARS,
+  MAX_STAR_GROUP_NAME_CHARS,
+  MAX_STARRED_CHATS,
+  isStarGroupId,
   type EditorOpenLink,
 } from '../preload/shell-channels';
 import { isFullRefName } from '../preload/scm-channels';
@@ -251,7 +256,7 @@ export interface ShellActions {
   // undefined: projectKey is not a project of main's list
   listChats(projectKey: string): Promise<ShellChatList | undefined>;
   searchChats(projectKey: string, query: string): Promise<ShellChatList | undefined>;
-  selectChat(chatId: string): Promise<SelectChatResult>;
+  selectChat(chatId: string, options?: SelectChatOptions): Promise<SelectChatResult>;
   // worktree: the New menu's opt-in, a full refname not yet checked against the project's options
   newChat(projectKey: string | undefined, worktree?: NewChatWorktree): Promise<void>;
   // main checks the worktree is a live chat worktree of that project
@@ -271,8 +276,8 @@ export interface ShellActions {
   setWorktreeOrder(projectKey: string, order: readonly string[]): Promise<boolean>;
   // main resolves the chat's project for a star; an unstar goes by chat id alone
   setStarred(chatId: string, starred: boolean): Promise<void>;
-  // toIndex: within MAX_STARRED_CHATS; main checks it against the starred chats. Resolves whether it saved the move.
-  moveStarred(chatId: string, toIndex: number): Promise<boolean>;
+  // edit: parseStarredEdit's ids; main checks them against the starred chats and groups. Resolves whether it saved the edit.
+  editStarred(edit: StarredEdit): Promise<StarredEditResult>;
   // the chat's own artifacts; undefined when no checkbox shows (its core lacks artifacts.gallery, the setting is off)
   chatArtifacts(chatId: string): Promise<SessionArtifactsSummary | undefined>;
   // a design chat row's Export design…: the export dialog of the row's design
@@ -463,8 +468,8 @@ export interface ShellTerminalActions {
   select(id: string): void;
   split(id: string): void;
   unsplit(id: string): void;
-  // the terminal service checks the ids against its own order
-  move(move: TerminalMove): void;
+  // the terminal service checks the ids against its own order; true once it published the moved order
+  move(move: TerminalMove): boolean;
   // Join Terminals... anchored on that terminal
   joinPick(id: string): void;
   // finite numbers, one per pane at most; the terminal service checks them against the group
@@ -574,7 +579,7 @@ export interface ShellEditorActions {
   content(documentId: string): ShellDocumentContent;
   open(request: EditorOpenRequest): Promise<EditorOpenResult>;
   tab(request: EditorTabRequest): Promise<void>;
-  // false: main moved nothing, the tab or the index being gone
+  // false: main moved nothing, the tab or the index being gone or the tab already there
   moveTab(request: EditorMoveTabRequest): boolean;
   // edit: undefined for a malformed report; true asks the shell for the document's whole buffer
   edit(documentId: string, edit: EditorEdit | undefined): boolean;
@@ -820,6 +825,12 @@ export function parseWorktreeOrder(raw: unknown): { readonly projectKey: string;
   return { projectKey: call['projectKey'], order: [...new Set(order)] };
 }
 
+/** A chat selection's options from the shell: exactly a boolean focus; undefined for anything else. */
+export function parseSelectChatOptions(raw: unknown): SelectChatOptions | undefined {
+  const value = exactRecord(raw, ['focus']);
+  return value && typeof value['focus'] === 'boolean' ? { focus: value['focus'] } : undefined;
+}
+
 /** A star from the shell: a chat id and a boolean; undefined for anything else. */
 export function parseStarCall(raw: unknown): { readonly chatId: string; readonly starred: boolean } | undefined {
   const call = exactRecord(raw, ['chatId', 'starred']);
@@ -827,12 +838,60 @@ export function parseStarCall(raw: unknown): { readonly chatId: string; readonly
   return { chatId: call['chatId'], starred: call['starred'] };
 }
 
-/** A starred chat's move from the shell: a chat id and an index below MAX_STARRED_CHATS; undefined for anything else. */
-export function parseMoveStarred(raw: unknown): { readonly chatId: string; readonly toIndex: number } | undefined {
-  const call = exactRecord(raw, ['chatId', 'toIndex']);
-  const toIndex = call?.['toIndex'];
-  if (!call || !isShellId(call['chatId']) || !Number.isSafeInteger(toIndex) || (toIndex as number) < 0 || (toIndex as number) >= MAX_STARRED_CHATS) return undefined;
-  return { chatId: call['chatId'], toIndex: toIndex as number };
+const isShellIdOrNull = (value: unknown): value is string | null => value === null || isShellId(value);
+const isStarGroupIdOrNull = (value: unknown): value is string | null => value === null || isStarGroupId(value);
+
+/** A starred edit from the shell: one of StarredEdit's kinds with exactly its fields, each id an id; undefined for anything else. */
+export function parseStarredEdit(raw: unknown): StarredEdit | undefined {
+  const kind = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)['kind'] : undefined;
+  switch (kind) {
+    case 'move': {
+      const call = exactRecord(raw, ['kind', 'chatId', 'before', 'groupId']);
+      if (!call || !isShellId(call['chatId']) || !isShellIdOrNull(call['before']) || !isStarGroupIdOrNull(call['groupId'])) return undefined;
+      return { kind, chatId: call['chatId'], before: call['before'], groupId: call['groupId'] };
+    }
+    case 'moveGroup': {
+      const call = exactRecord(raw, ['kind', 'groupId', 'before']);
+      if (!call || !isStarGroupId(call['groupId']) || !isShellIdOrNull(call['before'])) return undefined;
+      return { kind, groupId: call['groupId'], before: call['before'] };
+    }
+    case 'newGroup': {
+      const alone = exactRecord(raw, ['kind', 'chatId']);
+      if (alone) return isShellId(alone['chatId']) ? { kind, chatId: alone['chatId'] } : undefined;
+      const call = exactRecord(raw, ['kind', 'chatId', 'with']);
+      return call && isShellId(call['chatId']) && isShellId(call['with']) ? { kind, chatId: call['chatId'], with: call['with'] } : undefined;
+    }
+    case 'removeFromGroup': {
+      const call = exactRecord(raw, ['kind', 'chatId']);
+      return call && isShellId(call['chatId']) ? { kind, chatId: call['chatId'] } : undefined;
+    }
+    case 'addToGroup': {
+      const call = exactRecord(raw, ['kind', 'chatId', 'groupId']);
+      return call && isShellId(call['chatId']) && isStarGroupId(call['groupId']) ? { kind, chatId: call['chatId'], groupId: call['groupId'] } : undefined;
+    }
+    case 'setCollapsed': {
+      const call = exactRecord(raw, ['kind', 'groupId', 'collapsed']);
+      return call && isStarGroupId(call['groupId']) && typeof call['collapsed'] === 'boolean' ? { kind, groupId: call['groupId'], collapsed: call['collapsed'] } : undefined;
+    }
+    case 'ungroup': {
+      const call = exactRecord(raw, ['kind', 'groupId']);
+      return call && isStarGroupId(call['groupId']) ? { kind, groupId: call['groupId'] } : undefined;
+    }
+    case 'unstarGroup': {
+      const call = exactRecord(raw, ['kind', 'groupId', 'chatIds']);
+      const chatIds = listOf(call?.['chatIds']);
+      if (!call || !isStarGroupId(call['groupId']) || !chatIds || chatIds.length === 0 || chatIds.length > MAX_STARRED_CHATS || !chatIds.every(isShellId)) return undefined;
+      return { kind, groupId: call['groupId'], chatIds };
+    }
+    case 'editGroup': {
+      const call = exactRecord(raw, ['kind', 'groupId', 'name', 'color']);
+      const name = call?.['name'];
+      if (!call || !isStarGroupId(call['groupId']) || typeof name !== 'string' || name.length > MAX_STAR_GROUP_NAME_CHARS || !isTagColor(call['color'])) return undefined;
+      return { kind, groupId: call['groupId'], name, color: call['color'] };
+    }
+    default:
+      return undefined;
+  }
 }
 
 // A screenshot notice's id as main issued it (randomUUID).
@@ -1632,7 +1691,11 @@ export class ShellHost {
       if (typeof query !== 'string' || query.length > MAX_SEARCH_LENGTH) throw new Error('Malformed search from the shell');
       return this.chatList(this.id(key), revision, (projectKey) => this.actions.searchChats(projectKey, query));
     });
-    this.handle(SHELL_CHANNELS.chatsSelect, (id) => this.actions.selectChat(this.id(id)));
+    this.handle(SHELL_CHANNELS.chatsSelect, (id, ...rest) => {
+      const options = rest.length === 1 ? parseSelectChatOptions(rest[0]) : undefined;
+      if (rest.length > 1 || (rest.length === 1 && !options)) throw new Error('Malformed chat selection from the shell');
+      return options ? this.actions.selectChat(this.id(id), options) : this.actions.selectChat(this.id(id));
+    });
     this.handle(SHELL_CHANNELS.chatsNew, (key, ...rest) => {
       if (rest.length > 1) throw new Error('Malformed new chat from the shell');
       const worktree = rest.length === 0 ? undefined : parseNewChatWorktree(rest[0]);
@@ -1684,10 +1747,10 @@ export class ShellHost {
       if (!call) throw new Error('Malformed star from the shell');
       return this.actions.setStarred(call.chatId, call.starred);
     });
-    this.handle(SHELL_CHANNELS.chatsMoveStarred, (raw) => {
-      const call = parseMoveStarred(raw);
-      if (!call) throw new Error('Malformed starred chat move from the shell');
-      return this.actions.moveStarred(call.chatId, call.toIndex);
+    this.handle(SHELL_CHANNELS.chatsEditStarred, (raw) => {
+      const edit = parseStarredEdit(raw);
+      if (!edit) throw new Error('Malformed starred edit from the shell');
+      return this.actions.editStarred(edit);
     });
     this.handle(SHELL_CHANNELS.chatsWorktreeOrder, (raw) => {
       const call = parseWorktreeOrder(raw);
@@ -2439,7 +2502,11 @@ export class ShellHost {
     this.onTerminal(TERMINAL_CHANNELS.select, parseTerminalRef, (id) => terminal.select(id));
     this.onTerminal(TERMINAL_CHANNELS.split, parseTerminalRef, (id) => terminal.split(id));
     this.onTerminal(TERMINAL_CHANNELS.unsplit, parseTerminalRef, (id) => terminal.unsplit(id));
-    this.onTerminal(TERMINAL_CHANNELS.move, parseTerminalMove, (move) => terminal.move(move));
+    this.handle(TERMINAL_CHANNELS.move, (raw) => {
+      const move = parseTerminalMove(raw);
+      if (!move) throw new Error('Malformed terminal move from the shell');
+      return terminal.move(move);
+    });
     this.onTerminal(TERMINAL_CHANNELS.joinPick, parseTerminalRef, (id) => terminal.joinPick(id));
     this.onTerminal(TERMINAL_CHANNELS.resizePanes, parseTerminalResizePanes, ({ groupId, sizes }) => terminal.resizePanes(groupId, sizes));
     this.onTerminal(TERMINAL_CHANNELS.listWidth, parseTerminalListWidth, (rem) => terminal.setListWidth(rem));

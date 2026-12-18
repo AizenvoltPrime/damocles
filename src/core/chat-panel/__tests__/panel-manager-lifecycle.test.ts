@@ -370,7 +370,7 @@ describe('design chats (PD-1, PD-50)', () => {
     ['Reload', (manager) => manager.resetConversations({ type: 'authFailureCleared' }), 'authFailureCleared'],
   ];
 
-  it.each(resets)('%s leaves a seeded design chat and a panel restored onto a stored design chat alone before either started, and resets a plain panel', async (_name, reset, cleared) => {
+  it.each(resets)('%s leaves a seeded design chat and a panel restored onto a stored design chat alone before either started, and clears a plain panel', async (_name, reset, cleared) => {
     h = createHarness([folderEntry(A)]);
     const plainHost = makeFakeHost();
     const plainId = await h.manager.initializeHost(plainHost);
@@ -384,10 +384,20 @@ describe('design chats (PD-1, PD-50)', () => {
 
     await reset(h.manager);
 
-    expect(seeded.reset).not.toHaveBeenCalled();
-    expect(restored.reset).not.toHaveBeenCalled();
-    expect(plain.reset).toHaveBeenCalledTimes(1);
+    // through clear(), which alone tells the host the conversation a clear replaced
+    for (const session of [seeded, restored]) expect([session.clear, session.reset].map((fn) => fn.mock.calls.length)).toEqual([0, 0]);
+    expect([plain.clear, plain.reset].map((fn) => fn.mock.calls.length)).toEqual([1, 0]);
     expect(plainHost.posted).toContainEqual({ type: cleared });
+  });
+
+  it('tells its listeners each conversation a loaded panel\'s clear replaced, and nothing for a panel it does not hold', async () => {
+    h = createHarness([folderEntry(A)]);
+    const panelId = await h.manager.initializeHost(makeFakeHost());
+    const heard: Array<[string, string]> = [];
+    h.manager.onConversationCleared((id, replaced) => void heard.push([id, replaced]));
+    h.manager.conversationCleared(panelId, 'stored-1');
+    h.manager.conversationCleared('gone', 'stored-2');
+    expect(heard).toEqual([[panelId, 'stored-1']]);
   });
 
   it('New Session leaves a panel alone that started on a design chat, or closed, while its check read the file', async () => {
@@ -407,8 +417,8 @@ describe('design chats (PD-1, PD-50)', () => {
 
     await h.manager.newSession();
 
-    expect(started.reset).not.toHaveBeenCalled();
-    expect(closing.reset).not.toHaveBeenCalled();
+    expect(started.clear).not.toHaveBeenCalled();
+    expect(closing.clear).not.toHaveBeenCalled();
     expect(startedHost.posted).not.toContainEqual({ type: 'sessionCleared' });
   });
 

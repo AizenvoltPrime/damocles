@@ -49,6 +49,10 @@ export interface SessionManagerConfig {
   restoreRecordedSelection: (panelId: string, model: string, thinkingLevel: string | undefined) => void;
   /** The model the panel's session shows, which becomes the panel's once the session committed it. */
   adoptSessionModel: (host: PanelHost, panelId: string, folder: FolderTarget, model: string, contextWindow: number, committed: boolean) => void;
+  /** The panel's session has another id, written or not, which its chat entry names. */
+  sessionIdChanged: (panelId: string) => void;
+  /** A clear of the panel's chat replaced the stored conversation (PiSession's onConversationCleared). */
+  conversationCleared: (panelId: string, replacedSessionId: string) => void;
   postMessage: (host: PanelHost, message: ExtensionToWebviewMessage, except?: readonly string[]) => void;
   setupSessionWatcher: (folderKey: string) => Promise<void>;
   addOrUpdateSession: (sessionId: string, folderKey: string) => Promise<void>;
@@ -74,6 +78,8 @@ export class SessionManager {
   private readonly resolveThinkingForPanel: SessionManagerConfig["resolveThinkingForPanel"];
   private readonly restoreRecordedSelection: SessionManagerConfig["restoreRecordedSelection"];
   private readonly adoptSessionModel: SessionManagerConfig["adoptSessionModel"];
+  private readonly sessionIdChanged: SessionManagerConfig["sessionIdChanged"];
+  private readonly conversationCleared: SessionManagerConfig["conversationCleared"];
   private readonly postMessage: SessionManagerConfig["postMessage"];
   private readonly setupSessionWatcher: SessionManagerConfig["setupSessionWatcher"];
   private readonly addOrUpdateSession: SessionManagerConfig["addOrUpdateSession"];
@@ -94,6 +100,8 @@ export class SessionManager {
     this.resolveThinkingForPanel = config.resolveThinkingForPanel;
     this.restoreRecordedSelection = config.restoreRecordedSelection;
     this.adoptSessionModel = config.adoptSessionModel;
+    this.sessionIdChanged = config.sessionIdChanged;
+    this.conversationCleared = config.conversationCleared;
     this.postMessage = config.postMessage;
     this.setupSessionWatcher = config.setupSessionWatcher;
     this.addOrUpdateSession = config.addOrUpdateSession;
@@ -161,6 +169,7 @@ export class SessionManager {
       onSessionIdChange: (sessionId, stored, resumed) => {
         // The router posts a resumed conversation's sessionStarted once it replayed its history, so the webview never shows it early.
         if (!resumed) this.postMessage(host, { type: "sessionStarted", sessionId: sessionId || "", stored });
+        this.sessionIdChanged(panelId);
         void this.setupSessionWatcher(folder.key);
         if (sessionId) {
           this.addOrUpdateSession(sessionId, folder.key).catch((err) => log("[SessionManager] session list update failed for %s: %O", sessionId, err));
@@ -174,6 +183,7 @@ export class SessionManager {
           }
         }
       },
+      onConversationCleared: (replacedSessionId) => this.conversationCleared(panelId, replacedSessionId),
       // Refresh the picker/header when session metadata changes out-of-band (e.g. the auto AI title),
       // without re-posting sessionStarted or re-running consolidation.
       onSessionPersisted: (sessionId) => {

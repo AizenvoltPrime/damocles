@@ -7,7 +7,7 @@ import { activeChat, expect, IPC_HANDLER_ERROR_ANNOTATION, test } from './suppor
 import { openProjectChat } from './support/screenshots';
 import { closeSettingsModal, settingsModal } from './support/settings';
 import { overlayPage, popupPage, popupToasts, selectedProjectKey, shellPage, shellState } from './support/shell';
-import { listChats, readyShell } from './support/shell-ui';
+import { holdDraft, listChats, readyShell } from './support/shell-ui';
 import { openTerminal, useTestProfile } from './support/terminal';
 import { chatInput, clickMenu } from './support/ui';
 
@@ -181,6 +181,7 @@ test('a reload lets a sidebar request already running on the old core finish bef
   const projectKey = await selectedProjectKey(app);
   const chatId = (await shellState(app)).selected.chatId!;
   const requests = (): Promise<Record<string, Settled | 'pending'> | undefined> => shell.evaluate(() => (window as RequestGlobals).__e2eRequests);
+  await holdDraft(app, await activeChat(app));
 
   // New Chat runs on the core until core restored the chat it opened.
   await holdRestores(app, false);

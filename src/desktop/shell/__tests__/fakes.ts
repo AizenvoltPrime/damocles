@@ -92,6 +92,8 @@ export const STATE: ShellState = {
     p2: { projectKey: 'p2', root: { projectKey: 'p2' }, rootKey: 'p2', fsPath: '/w/beta', canShowWorktree: false },
   },
   starred: [],
+  starredGroups: [],
+  nextGroupTone: 'accent',
 };
 
 export function chat(overrides: Partial<ShellChat> & { id: string }): ShellChat {
@@ -188,7 +190,7 @@ export function fakeTerminalApi(state: TerminalState = TERMINAL_STATE): FakeTerm
     addToChat: vi.fn(),
     split: vi.fn(),
     unsplit: vi.fn(),
-    move: vi.fn(),
+    move: vi.fn(async () => true),
     joinPick: vi.fn(),
     resizePanes: vi.fn(),
     pushState: states.emit,
@@ -461,7 +463,7 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     setTagColor: vi.fn(async () => {}),
     setWorktreeOrder: vi.fn(async () => true),
     setStarred: vi.fn(async () => {}),
-    moveStarred: vi.fn(async () => true),
+    editStarred: vi.fn(async () => ({ saved: true })),
     deleteChat: vi.fn(async () => ({ ok: true as const })),
     requestOverlay: vi.fn(async (request: OverlayRequest) => {
       overlayRequests.push(request);
@@ -891,6 +893,7 @@ export function fakeOverlayApi(): FakeOverlayApi {
     })),
     themeAction: vi.fn(async () => opened({ ok: true as const })),
     projectLookImage: vi.fn(async () => opened({ ok: false as const, cancelled: true as const })),
+    starGroupPreview: vi.fn(async () => opened(undefined)),
     onThemesChanged: vi.fn(() => () => undefined),
     importTheme: vi.fn(async () => opened({ ok: false as const, cancelled: true as const })),
     installFromUrl: vi.fn(async () => opened({ ok: false as const, error: 'No theme there.' })),

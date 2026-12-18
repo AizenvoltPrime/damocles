@@ -9,7 +9,7 @@ import { expect, vi } from 'vitest';
  */
 export async function flushAcrossHeldRename<T>(file: string, steps: {
   readonly first: () => unknown;
-  readonly flush: () => Promise<void>;
+  readonly flush: () => Promise<unknown>;
   readonly second: () => unknown;
   readonly onDisk: () => T;
 }): Promise<T> {

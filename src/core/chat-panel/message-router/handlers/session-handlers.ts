@@ -95,7 +95,8 @@ export function createViewJoin(deps: HandlerDependencies): (ctx: HandlerContext,
     if (deps.platform.capabilities.windowLayout) gate.post({ type: "terminalShown", ...deps.platform.window.terminalToggle(ctx.reply.clientId) });
     gate.post({ type: "ideContextUpdate", context: ctx.ideContextManager.getDisplayInfo(ctx.reply.clientId) });
     const pendingAttachments = ctx.terminalAttachments.displayInfo();
-    if (pendingAttachments.length > 0) gate.post({ type: "terminalAttachmentsUpdate", attachments: pendingAttachments });
+    const refusedAttachments = ctx.terminalAttachments.refusalInfo();
+    if (pendingAttachments.length > 0 || refusedAttachments.length > 0) gate.post({ type: "terminalAttachmentsUpdate", attachments: pendingAttachments, ...(refusedAttachments.length > 0 ? { refused: refusedAttachments } : {}) });
     await settingsManager.sendCurrentSettings(ctx.reply, ctx.permissionHandler, ctx.folder);
     settingsManager.sendMcpConfig(ctx.reply, ctx.folder.key);
     gate.post({ type: "toolStatus", data: ctx.session.getToolStatus() });
@@ -181,9 +182,10 @@ export function createSessionHandlers(deps: HandlerDependencies): Partial<Handle
       if (deps.platform.capabilities.windowLayout) postMessage(ctx.reply, { type: "terminalShown", ...deps.platform.window.terminalToggle(ctx.reply.clientId) });
       // the replying device's editor, which a page that loads again or a device's first view has not been told
       postMessage(ctx.reply, { type: "ideContextUpdate", context: ctx.ideContextManager.getDisplayInfo(ctx.reply.clientId) });
-      // A restarted webview starts with no chips while core still holds the composer's pending attachments.
+      // A restarted webview starts with no chips while core still holds the composer's pending attachments and restore refusals.
       const pendingAttachments = ctx.terminalAttachments.displayInfo();
-      if (pendingAttachments.length > 0) postMessage(ctx.reply, { type: "terminalAttachmentsUpdate", attachments: pendingAttachments });
+      const refusedAttachments = ctx.terminalAttachments.refusalInfo();
+      if (pendingAttachments.length > 0 || refusedAttachments.length > 0) postMessage(ctx.reply, { type: "terminalAttachmentsUpdate", attachments: pendingAttachments, ...(refusedAttachments.length > 0 ? { refused: refusedAttachments } : {}) });
       const total = perfSpan("ready.total");
       const savedFolderKey = msg.type === "ready" ? msg.savedWorkspaceFolderKey : undefined;
       // A webview that asked to restore keeps its composer unmounted until it hears the place or a started session.

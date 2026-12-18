@@ -3028,10 +3028,21 @@ describe('moving tabs', () => {
     await tick();
     states.length = 0;
     for (const [tabId, index] of [[a!, 2], [a!, -1], [a!, 0.5], ['gone', 0]] as const) expect(pane.moveTab(tabId, index), `${tabId} ${index}`).toBe(false);
-    expect(pane.moveTab(b!, 1)).toBe(true);
     await tick();
     expect(shown()).toEqual([a, b]);
     expect(paneLog.filter((line) => line.startsWith('[editor] refusing to move'))).toHaveLength(4);
+  });
+
+  // the shell keeps a dropped tab in its gap until a true answer's order arrives, so a move that publishes none answers false
+  it('answers false for a move to the tab\'s own index, publishing nothing', async () => {
+    const [a, b] = await openAll(['a.ts', 'b.ts']);
+    await tick();
+    states.length = 0;
+    expect(pane.moveTab(b!, 1)).toBe(false);
+    expect(pane.moveTab(a!, 0)).toBe(false);
+    await tick();
+    expect(shown()).toEqual([a, b]);
+    expect(states).toHaveLength(0);
   });
 
   it('moves the active tab one place with Move Tab Left and Right, and stops at either end', async () => {

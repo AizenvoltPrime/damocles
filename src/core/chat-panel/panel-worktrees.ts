@@ -243,8 +243,8 @@ export class PanelWorktrees implements Disposable {
   async setOptIn(panelId: string, optIn: WorktreeOptIn): Promise<void> {
     const host = this.host();
     const instance = this.deps.panels().get(panelId);
-    if (!host || !instance) throw new Error('Worktree chats are not available here');
-    if (instance.folder.ownerKey !== undefined || instance.session.hasConversation()) throw new Error('Only a new chat in a project folder can opt in');
+    if (!host || !instance) throw new LocalizedError(l('Worktree chats are not available here'));
+    if (instance.folder.ownerKey !== undefined || instance.session.hasConversation()) throw new LocalizedError(l('Only a new chat in a project folder can opt in'));
     const runner = host.git();
     if (!runner || !this.deps.platform.trust.isTrusted(instance.folder.fsPath)) throw new LocalizedError(l('Trust this folder to use worktrees'));
     // git alone would find a parent repository D9 has not opened
@@ -252,7 +252,7 @@ export class PanelWorktrees implements Disposable {
     const options = await worktreeOptions(runner, instance.folder.fsPath);
     if (!options.available) throw new LocalizedError(options.reason === 'notGit' ? l("This folder isn't in a git repository") : l('This repository has no commits yet'));
     const start = options.branches.find((b) => b.ref === optIn.startRef);
-    if (!start) throw new Error(`Unknown start ref ${optIn.startRef}`);
+    if (!start) throw new LocalizedError(l('The branch {0} no longer exists', optIn.startRef.replace(/^refs\/(heads|remotes|tags)\//, '')));
     const bring = optIn.bringChanges && start.current && options.uncommittedCount > 0;
     this.optIns.set(panelId, {
       startRef: optIn.startRef,
@@ -261,6 +261,13 @@ export class PanelWorktrees implements Disposable {
       unused: true,
     });
     this.publish(panelId);
+  }
+
+  /** The opt-in as a new chat's setup (ChatSetup): only while it is pending, with no first prompt held and no git work done. */
+  optInOf(panelId: string): WorktreeOptIn | undefined {
+    const state = this.optIns.get(panelId);
+    if (state?.view.phase !== 'pending' || state.held !== undefined || state.worktreeId !== undefined) return undefined;
+    return { startRef: state.startRef, bringChanges: state.bringChanges };
   }
 
   /**
@@ -402,13 +409,13 @@ export class PanelWorktrees implements Disposable {
   }
 
   // A worktree no session used: its setup goes with it. Discarded once, whichever of the closing panel and the failed creation
-  // comes first, and only after its Setup terminal and the chat's session there stopped (rule 14's close-then-remove order).
+  // comes first, and only after its terminals and the chat's session there stopped (rule 14's close-then-remove order).
   private async discardUnused(record: ChatWorktreeRecord): Promise<void> {
     const host = this.host();
     const runner = host?.git();
     if (!this.setups.delete(record.id)) return;
     if (!host || !runner) throw new Error(`Could not discard the unused worktree ${record.worktreeRoot}: git is not available`);
-    host.stopSetup(record.id);
+    await host.endTerminals(record.id);
     await this.whenFolderReleased(record.workingFolder);
     await discardChatWorktree(runner, host.registry, record);
   }

@@ -1,11 +1,11 @@
-import { computed, getCurrentScope, ref, watch, type Ref, type WatchSource } from 'vue';
+import { getCurrentScope, nextTick, ref, watch, type Ref, type WatchSource } from 'vue';
 import { useEventListener } from '@vueuse/core';
 import { useDragAutoScroll } from '@/composables/useDragAutoScroll';
 import { remPx } from '@/composables/useRemPx';
 import { prefersReducedMotion } from '@/utils/reducedMotion';
-import { mirrored, runsBackward, sameOrder, slotAt, slotLine, type Axis, type ItemRect } from './reorder';
+import { mirrored, runsBackward, sameOrder, slotAt, type Axis, type ItemRect } from './reorder';
 
-type Point = { readonly x: number; readonly y: number };
+export type Point = { readonly x: number; readonly y: number };
 
 /**
  * A pointer drag of one item among its siblings, which carry `data-drag-id`. Its px along the axis count toward the row's end:
@@ -24,9 +24,8 @@ export interface PointerDrag {
   // the siblings' and zones' rects as the drag started; the container's scroll since moves them
   rects: ItemRect[];
   zones: { key: string; rect: ItemRect }[];
-  // px the container had scrolled from its start as the drag started, and the client px of its left or top scroll origin then
+  // px the container had scrolled from its start as the drag started
   scrollStart: number;
-  origin: number;
   index: number;
   // the item's index among its siblings once dropped
   target: number;
@@ -35,13 +34,16 @@ export interface PointerDrag {
   offset: number;
   // a zone other than the item's under the pointer
   foreign?: string;
+  // what the owner's `land` keeps of the slot
+  meta?: unknown;
 }
 
 export interface PointerReorderOptions {
   // the element that holds and scrolls the items; a drag near its edges scrolls it
   readonly container: Readonly<Ref<HTMLElement | null>>;
   readonly axis: Axis;
-  // how a drag shows its slot: the siblings slide aside with `moveClass`, or they stay and `line` marks it
+  // how a drag shows its slot: the siblings slide aside with `moveClass` (none under reduced motion), or they stay and the owner
+  // marks it
   readonly slot: { readonly kind: 'room'; readonly moveClass: string } | { readonly kind: 'line' };
   // the items a drag moves among, in order, with their client rects now; by default the pressed item's rendered siblings,
   // which a virtual list holds only some of
@@ -57,10 +59,16 @@ export interface PointerReorderOptions {
   readonly published: WatchSource;
   // the dropped item's slide back
   readonly settleClass: string;
+  // once, as the press moves past the threshold and the drag starts
+  readonly onStart?: (drag: PointerDrag) => void;
+  // where the drag lands, given the point and the dragged item's rect in the coordinates of `drag.rects`: its index among the
+  // siblings once dropped, and what the drag keeps as `meta`; by default the slot past every sibling whose first half the point
+  // has passed
+  readonly land?: (drag: PointerDrag, point: Point, dragged: ItemRect) => { readonly index: number; readonly meta?: unknown };
 }
 
 /**
- * Pointer drag reorder for an in-shell list: the item follows the pointer, its siblings make room or a line marks the slot,
+ * Pointer drag reorder for an in-shell list: the item follows the pointer, its siblings make room or the owner marks the slot,
  * the container scrolls near its edges, and a drop the owner refuses slides back, as does a drag that Escape, a lost pointer
  * capture, a lost window focus or a release the page never saw ends, or one over a list that changed under it. The order
  * changes only when the owner publishes it.
@@ -101,7 +109,6 @@ export function usePointerReorder(options: PointerReorderOptions) {
       rects: [],
       zones: [],
       scrollStart: 0,
-      origin: 0,
       index: 0,
       target: 0,
       room: 0,
@@ -126,18 +133,18 @@ export function usePointerReorder(options: PointerReorderOptions) {
       return;
     }
     const rects = items.map((item) => oriented(item.rect));
-    const gap = rects.length > 1 ? startOf(rects[1]!) - startOf(rects[0]!) - sizeOf(rects[0]!) : 0;
-    const box = container.getBoundingClientRect();
+    // the least space between neighbours, so an element between two items (a group's chip) never counts as their gap
+    const gap = rects.length > 1 ? Math.min(...rects.slice(1).map((rect, at) => startOf(rect) - startOf(rects[at]!) - sizeOf(rects[at]!))) : 0;
     current.started = true;
     current.siblings = items.map((item) => item.id);
     current.rects = rects;
     current.scrollStart = scrollOf(container);
-    current.origin = axis === 'x' ? box.left + container.clientLeft - container.scrollLeft : box.top + container.clientTop - container.scrollTop;
     current.index = index;
     current.target = index;
     current.room = sizeOf(rects[index]!) + gap;
     current.zones = current.zone === undefined ? [] : (options.zones?.() ?? []).map(({ key, element: zone }) => ({ key, rect: oriented(zone.getBoundingClientRect()) }));
     container.setPointerCapture(current.pointerId);
+    options.onStart?.(current);
   }
 
   // Places the item under `point` and finds its slot and zone, in the rects measured at the start moved by the scroll since;
@@ -150,7 +157,13 @@ export function usePointerReorder(options: PointerReorderOptions) {
     const container = options.container.value;
     const at = along(point) + (container ? scrollOf(container) - current.scrollStart : 0);
     current.offset = at - current.start;
-    current.target = slotAt(current.rects.filter((_rect, index) => index !== current.index), axis === 'x' ? { x: at, y: point.y } : { x: point.x, y: at }, axis);
+    const moved = axis === 'x' ? { x: at, y: point.y } : { x: point.x, y: at };
+    if (options.land) {
+      const { left, top, width, height } = current.rects[current.index]!;
+      const landed = options.land(current, moved, axis === 'x' ? { left: left + current.offset, top, width, height } : { left, top: top + current.offset, width, height });
+      current.target = landed.index;
+      current.meta = landed.meta;
+    } else current.target = slotAt(current.rects.filter((_rect, index) => index !== current.index), moved, axis);
     const over = current.zones.find(({ rect }) => at >= startOf(rect) && at < startOf(rect) + sizeOf(rect))?.key;
     if (over !== undefined && over !== current.zone) current.foreign = over;
     else delete current.foreign;
@@ -186,25 +199,25 @@ export function usePointerReorder(options: PointerReorderOptions) {
     edge.stop();
   }
 
-  // An item the list no longer renders (scrolled out of a virtual list) has no slide to end.
+  // The drag ends once the item's transform transitions settle, finished or cancelled; with none (an item scrolled out of a
+  // virtual list, or a theme's transition rule over the settle class) it ends at once.
   function slideBack(current: PointerDrag): void {
     endPointer();
     current.phase = 'returning';
     current.offset = 0;
     delete current.foreign;
-    if (!options.container.value?.querySelector(`[data-drag-id="${CSS.escape(current.id)}"]`)) drag.value = undefined;
+    void nextTick(async () => {
+      const element = options.container.value?.querySelector(`[data-drag-id="${CSS.escape(current.id)}"]`);
+      const running = element?.getAnimations().filter((animation) => animation instanceof CSSTransition && animation.transitionProperty === 'transform') ?? [];
+      await Promise.allSettled(running.map((animation) => animation.finished));
+      if (drag.value === current) drag.value = undefined;
+    });
   }
 
   // A press that has not moved the item yet just ends.
   function cancel(current: PointerDrag): void {
     if (current.started) slideBack(current);
     else drag.value = undefined;
-  }
-
-  // The dropped item has slid back to its place.
-  function onTransitionEnd(event: TransitionEvent): void {
-    const current = drag.value;
-    if (current?.phase === 'returning' && event.propertyName === 'transform' && (event.target as HTMLElement).dataset.dragId === current.id) drag.value = undefined;
   }
 
   async function onPointerUp(event: PointerEvent): Promise<void> {
@@ -303,19 +316,10 @@ export function usePointerReorder(options: PointerReorderOptions) {
     const { slot } = options;
     if (slot.kind === 'line') return { 'data-drag-id': id };
     const { index, target, room } = current;
-    const shift = current.phase === 'returning' ? 0 : index < target && at > index && at <= target ? -room : index > target && at >= target && at < index ? room : 0;
-    return { 'data-drag-id': id, class: slot.moveClass, style: { transform: shift ? `${translate}(${sign * shift}px)` : '' } };
+    // over another zone the drop is refused, so no room opens
+    const shift = current.phase === 'returning' || current.foreign !== undefined ? 0 : index < target && at > index && at <= target ? -room : index > target && at >= target && at < index ? room : 0;
+    return { 'data-drag-id': id, class: prefersReducedMotion() ? undefined : slot.moveClass, style: { transform: shift ? `${translate}(${sign * shift}px)` : '' } };
   }
-
-  /**
-   * Px along the axis from the container's left or top scroll origin where the slot line is drawn, for an absolutely placed child
-   * of the container; null with no line, or where a drop moves nothing.
-   */
-  const line = computed((): number | null => {
-    const current = drag.value;
-    if (options.slot.kind !== 'line' || !current?.started || current.phase !== 'dragging' || current.target === current.index) return null;
-    return sign * slotLine(current.rects.filter((_rect, index) => index !== current.index), current.target, axis) - current.origin;
-  });
 
   /** Ends the drag at once, as a published order that moved the items does. */
   function clear(): void {
@@ -323,5 +327,5 @@ export function usePointerReorder(options: PointerReorderOptions) {
     drag.value = undefined;
   }
 
-  return { drag, line, onPointerDown, onClickCapture, onTransitionEnd, itemAttrs, clear };
+  return { drag, onPointerDown, onClickCapture, itemAttrs, clear };
 }

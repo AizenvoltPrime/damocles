@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 const COMPONENTS = path.resolve(__dirname, '../components');
 const FILES = [
   'ProjectRail.vue', 'RailAvatar.vue', 'RailCap.vue', 'ProjectHeader.vue', 'SidebarNotices.vue', 'FolderCard.vue', 'ChatGroupLabel.vue', 'ChatRow.vue',
-  'TagDot.vue', 'WorktreeGroupRow.vue', 'StarredTabs.vue', 'ToolsDock.vue', 'ToolTabFace.vue', 'ToolPane.vue', 'FilesBranchChip.vue', 'sidebar-section.ts',
+  'TagDot.vue', 'WorktreeGroupRow.vue', 'StarredTabs.vue', 'StarredTab.vue', 'StarredGroupChip.vue', 'TabContour.vue', 'ToolsDock.vue', 'ToolTabFace.vue', 'ToolPane.vue', 'FilesBranchChip.vue', 'sidebar-section.ts',
 ];
 
 // A Tailwind utility on a physical side, after any variants and an optional minus.

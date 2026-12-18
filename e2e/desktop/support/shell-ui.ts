@@ -2,6 +2,7 @@ import { expect, type ElectronApplication, type Locator, type Page } from '@play
 import type { ShellChat, ShellChatList } from '../../../src/desktop/preload/shell-channels';
 import { menuItem, overlayMenu } from './overlay';
 import { OVERLAY_URL, selectedProjectKey, shellPage, shellState } from './shell';
+import { chatInput } from './ui';
 
 /** Labels of every application menu item, depth first, with the item's id where it has one. */
 export async function menuLabels(app: ElectronApplication): Promise<{ id: string; label: string }[]> {
@@ -135,4 +136,11 @@ export async function renameInline(shell: Page, chatId: string, name: string): P
   const input = shell.getByTestId('chat-rename').getByRole('textbox');
   await input.fill(name);
   await input.press('Enter');
+}
+
+/** Types into the selected chat's composer until main keeps the text as its draft, so New Chat opens a fresh chat beside it. */
+export async function holdDraft(app: ElectronApplication, page: Page): Promise<void> {
+  const chatId = (await shellState(app)).selected.chatId;
+  await chatInput(page).fill('A draft New Chat leaves in place');
+  await expect.poll(async () => (await listChats(app)).chats.find((chat) => chat.id === chatId)?.draft).toBe(true);
 }

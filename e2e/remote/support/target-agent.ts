@@ -1,11 +1,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
-import { activeChat, nextChat } from '../../desktop/support/fixtures';
+import { activeChat } from '../../desktop/support/fixtures';
 import { seedStubModel, type HermeticHome } from '../../desktop/support/hermetic';
 import { startOpenAIStub, STUB_MODEL_ID, type OpenAIStub } from '../../desktop/support/openai-stub';
 import { shellPage, shellState } from '../../desktop/support/shell';
-import { clickMenu } from '../../desktop/support/ui';
 import { expect } from './remote';
 import { containerReachableAddress, HOST_FROM_CONTAINER, TARGET_USER, type SshdFixture } from './sshd';
 
@@ -49,14 +48,17 @@ export async function namedConversation(tab: Page): Promise<string> {
   return (await named())!;
 }
 
-/** Selects the project and starts a new chat there; resolves with its page once its composer shows. */
+/**
+ * Selects the project and asks it for a new chat as New Chat does, a reused empty one or a fresh one; resolves with its page
+ * once its composer shows.
+ */
 export async function newRemoteChat(app: ElectronApplication, projectKey: string): Promise<Page> {
-  const known = [await activeChat(app), ...app.windows()];
   const shell = await shellPage(app);
   await shell.evaluate((key) => window.damoclesShell!.selectProject(key), projectKey);
   await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(projectKey);
-  await clickMenu(app, 'damocles.newChat');
-  const tab = await nextChat(app, known);
+  await shell.evaluate((key) => window.damoclesShell!.newChat(key), projectKey);
+  await expect.poll(async () => (await shellState(app)).selected.chatId?.startsWith('new:')).toBe(true);
+  const tab = await activeChat(app);
   // the composer's textbox, found in any display language
   await expect(tab.getByTestId('composer').getByRole('textbox')).toBeVisible();
   return tab;

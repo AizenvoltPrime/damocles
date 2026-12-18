@@ -20,8 +20,8 @@ import { activeTerminal, openTerminal, runInTerminal } from './support/terminal'
 import { addProject, chatInput, clickMenu, hostMessages, postFromWebview, recordHostMessages } from './support/ui';
 import { holdFile, registryRecords, worktreeRepo, worktreesRoot, type RegistryRecord } from './support/worktree-repo';
 import type { HermeticHome } from './support/hermetic';
-import { clickSectionAction, listChats, projectKeyOf } from './support/shell-ui';
-import { chatRow, deleteDialog, edit, filesChip, groupHeader, HELD_SETUP, liveRecords, openRowWorktreeMenu, optIn, send, setupReview, shownFolder, withStub } from './support/worktree-chat';
+import { chatRow as chatRowOf, clickSectionAction, listChats, projectKeyOf } from './support/shell-ui';
+import { chatRow, closeNewMenu, deleteDialog, edit, filesChip, groupHeader, HELD_SETUP, liveRecords, openNewMenu, openRowWorktreeMenu, optIn, send, setupReview, shownFolder, withStub } from './support/worktree-chat';
 import { submenuItem } from './support/scm';
 
 // Worktree chats past the first send (plan slice 12a): MCP in a worktree chat, the held prompt, Delete
@@ -147,9 +147,10 @@ test('a failed creation keeps its held prompt after the chat is left and selecte
     await send(refused, 'Prompt git refuses');
     await expect(refused.getByTestId('worktree-status')).toHaveAttribute('data-phase', 'createFailed', { timeout: 60_000 });
     const shell = await shellPage(app);
-    const known = [refused];
+    const refusedId = (await shellState(app)).selected.chatId;
+    // New Chat leaves this chat, which a held first prompt keeps from reuse
     await clickSectionAction(shell, 'new-chat');
-    await nextChat(app, known);
+    await expect.poll(async () => (await shellState(app)).selected.chatId).not.toBe(refusedId);
     await selectChatPage(app, refused);
     await expect(refused.getByTestId('worktree-status')).toHaveAttribute('data-phase', 'createFailed');
     await expect(refused.getByTestId('worktree-held-prompt').last()).toContainText('Prompt git refuses');
@@ -897,5 +898,57 @@ test('a worktree merged while its project is not selected and its Source control
     expect(await projectKeyOf(desktop.app, 'acme')).toBe(acme);
     await shell.evaluate((key) => window.damoclesShell!.selectProject(key), acme);
     await expect(mergedLine(shell, record.id)).toHaveText(MERGED_INTO_MAIN, { timeout: 60_000 });
+  });
+});
+
+// A New menu worktree chat parks with its pending branch, which a relaunch keeps; a branch gone meanwhile is refused in
+// the chat with its reason and the way to choose again.
+test('a New chat in worktree chat parks and comes back with its pending branch after a relaunch, and shows why when that branch is gone', async ({ foreground: _foreground, home, launch }) => {
+  test.setTimeout(240_000);
+  const repo = await worktreeRepo(home, path.join(home.root, 'acme'), { branches: ['feature'] });
+  await withStub(home, {}, async () => {
+    let desktop = await launch();
+    await openProjectChat(desktop.app, repo.project);
+    const tab = await optIn(desktop.app, { start: 'refs/heads/feature' });
+    await expect(tab.getByTestId('worktree-chip')).toContainText('feature');
+    const chatId = (await shellState(desktop.app)).selected.chatId!;
+    expect(chatId.startsWith('new:')).toBe(true);
+
+    // another chat selected: the opt-in did no git work yet, so the chat parks with it
+    const park = async (app: ElectronApplication): Promise<void> => {
+      const shell = await shellPage(app);
+      const known = [await activeChat(app)];
+      await clickSectionAction(shell, 'new-chat');
+      await nextChat(app, known);
+      await expect.poll(async () => (await listChats(app)).chats.find((chat) => chat.id === chatId)?.loaded).toBe(false);
+    };
+    const select = async (app: ElectronApplication): Promise<Page> => {
+      const shell = await shellPage(app);
+      await expect(chatRowOf(shell, chatId)).toBeVisible();
+      await chatRowOf(shell, chatId).click();
+      await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(chatId);
+      const page = await activeChat(app);
+      await expect(chatInput(page)).toBeVisible();
+      return page;
+    };
+    await park(desktop.app);
+    await desktop.close();
+    desktop = await launch();
+    const back = await select(desktop.app);
+    await expect(back.getByTestId('worktree-chip')).toContainText('feature');
+    // nothing was created for it
+    expect(liveRecords(home)).toEqual([]);
+
+    await park(desktop.app);
+    await desktop.close();
+    await git(home, repo.root, 'branch', '-D', 'feature');
+    desktop = await launch();
+    const refused = await select(desktop.app);
+    await expect(refused.getByText(/The worktree choice of this chat was not restored: The branch feature no longer exists\. To choose again, open New chat options and turn on Run in a new worktree\./)).toBeVisible();
+    await expect(refused.getByTestId('worktree-chip')).toHaveCount(0);
+    // the New menu still offers the choice
+    const overlay = await openNewMenu(desktop.app);
+    await expect(overlay.getByTestId('new-chat-menu-worktree')).toBeVisible();
+    await closeNewMenu(overlay);
   });
 });

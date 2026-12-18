@@ -103,7 +103,8 @@
   "worktrees.merged",
   "attachments.ci",
   "chats.reopenPages",
-  "userModels.templateVars"
+  "userModels.templateVars",
+  "chats.drafts"
  ],
  "frozenFeatures": [
   "control.handOver"
@@ -24946,6 +24947,28 @@
       }
      }
     },
+    "worktrees.endTerminals": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "worktreeId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
     "worktrees.reviewSetup": {
      "optional": false,
      "type": {
@@ -25107,28 +25130,6 @@
      }
     },
     "worktrees.showSetupTerminal": {
-     "optional": false,
-     "type": {
-      "object": {
-       "params": {
-        "optional": false,
-        "type": {
-         "object": {
-          "worktreeId": {
-           "optional": false,
-           "type": "string"
-          }
-         }
-        }
-       },
-       "result": {
-        "optional": false,
-        "type": "void"
-       }
-      }
-     }
-    },
-    "worktrees.stopSetup": {
      "optional": false,
      "type": {
       "object": {
@@ -27429,7 +27430,211 @@
          "object": {
           "attachment": {
            "optional": false,
-           "type": "unknown"
+           "type": {
+            "variants": "kind",
+            "of": {
+             "\"artifact\"": {
+              "object": {
+               "artifactId": {
+                "optional": false,
+                "type": "string"
+               },
+               "kind": {
+                "optional": false,
+                "type": "\"artifact\""
+               },
+               "title": {
+                "optional": false,
+                "type": "string"
+               },
+               "version": {
+                "optional": true,
+                "type": "number"
+               }
+              }
+             },
+             "\"ci\"": {
+              "object": {
+               "job": {
+                "optional": true,
+                "type": "string"
+               },
+               "kind": {
+                "optional": false,
+                "type": "\"ci\""
+               },
+               "omittedAtLeast": {
+                "optional": true,
+                "type": "true"
+               },
+               "omittedLines": {
+                "optional": false,
+                "type": "number"
+               },
+               "pipelineNumber": {
+                "optional": false,
+                "type": "number"
+               },
+               "provider": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"github\"",
+                  "\"gitlab\""
+                 ]
+                }
+               },
+               "ref": {
+                "optional": true,
+                "type": "string"
+               },
+               "serverName": {
+                "optional": false,
+                "type": "string"
+               },
+               "sha": {
+                "optional": true,
+                "type": "string"
+               },
+               "state": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"canceled\"",
+                  "\"created\"",
+                  "\"failed\"",
+                  "\"manual\"",
+                  "\"passed\"",
+                  "\"pending\"",
+                  "\"running\"",
+                  "\"scheduled\"",
+                  "\"skipped\""
+                 ]
+                }
+               },
+               "text": {
+                "optional": false,
+                "type": "string"
+               },
+               "url": {
+                "optional": true,
+                "type": "string"
+               }
+              }
+             },
+             "\"commit\"": {
+              "object": {
+               "author": {
+                "optional": false,
+                "type": "string"
+               },
+               "authorDate": {
+                "optional": false,
+                "type": "number"
+               },
+               "hash": {
+                "optional": false,
+                "type": "string"
+               },
+               "kind": {
+                "optional": false,
+                "type": "\"commit\""
+               },
+               "omittedAtLeast": {
+                "optional": true,
+                "type": "true"
+               },
+               "omittedLines": {
+                "optional": false,
+                "type": "number"
+               },
+               "subject": {
+                "optional": false,
+                "type": "string"
+               },
+               "text": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             },
+             "\"mcpResource\"": {
+              "object": {
+               "kind": {
+                "optional": false,
+                "type": "\"mcpResource\""
+               },
+               "mimeType": {
+                "optional": true,
+                "type": "string"
+               },
+               "name": {
+                "optional": false,
+                "type": "string"
+               },
+               "server": {
+                "optional": false,
+                "type": "string"
+               },
+               "serverId": {
+                "optional": false,
+                "type": "string"
+               },
+               "uri": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             },
+             "\"terminal\"": {
+              "object": {
+               "commandLine": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "null",
+                  "string"
+                 ]
+                }
+               },
+               "exitCode": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "null",
+                  "number"
+                 ]
+                }
+               },
+               "kind": {
+                "optional": false,
+                "type": "\"terminal\""
+               },
+               "omittedLines": {
+                "optional": false,
+                "type": "number"
+               },
+               "source": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"command\"",
+                  "\"selection\""
+                 ]
+                }
+               },
+               "terminalTitle": {
+                "optional": false,
+                "type": "string"
+               },
+               "text": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
           },
           "panelId": {
            "optional": false,
@@ -27529,6 +27734,30 @@
        "result": {
         "optional": false,
         "type": "void"
+       }
+      }
+     }
+    },
+    "chats.keepUndelivered": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "array": "unknown"
+        }
        }
       }
      }
@@ -27904,6 +28133,452 @@
       }
      }
     },
+    "chats.restoreAttachments": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "pending": {
+           "optional": false,
+           "type": {
+            "array": {
+             "variants": "kind",
+             "of": {
+              "\"artifact\"": {
+               "object": {
+                "artifactId": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "kind": {
+                 "optional": false,
+                 "type": "\"artifact\""
+                },
+                "title": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "version": {
+                 "optional": true,
+                 "type": "number"
+                }
+               }
+              },
+              "\"ci\"": {
+               "object": {
+                "job": {
+                 "optional": true,
+                 "type": "string"
+                },
+                "kind": {
+                 "optional": false,
+                 "type": "\"ci\""
+                },
+                "omittedAtLeast": {
+                 "optional": true,
+                 "type": "true"
+                },
+                "omittedLines": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "pipelineNumber": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "provider": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "\"github\"",
+                   "\"gitlab\""
+                  ]
+                 }
+                },
+                "ref": {
+                 "optional": true,
+                 "type": "string"
+                },
+                "serverName": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "sha": {
+                 "optional": true,
+                 "type": "string"
+                },
+                "state": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "\"canceled\"",
+                   "\"created\"",
+                   "\"failed\"",
+                   "\"manual\"",
+                   "\"passed\"",
+                   "\"pending\"",
+                   "\"running\"",
+                   "\"scheduled\"",
+                   "\"skipped\""
+                  ]
+                 }
+                },
+                "text": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "url": {
+                 "optional": true,
+                 "type": "string"
+                }
+               }
+              },
+              "\"commit\"": {
+               "object": {
+                "author": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "authorDate": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "hash": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "kind": {
+                 "optional": false,
+                 "type": "\"commit\""
+                },
+                "omittedAtLeast": {
+                 "optional": true,
+                 "type": "true"
+                },
+                "omittedLines": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "subject": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "text": {
+                 "optional": false,
+                 "type": "string"
+                }
+               }
+              },
+              "\"mcpResource\"": {
+               "object": {
+                "kind": {
+                 "optional": false,
+                 "type": "\"mcpResource\""
+                },
+                "mimeType": {
+                 "optional": true,
+                 "type": "string"
+                },
+                "name": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "server": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "serverId": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "uri": {
+                 "optional": false,
+                 "type": "string"
+                }
+               }
+              },
+              "\"terminal\"": {
+               "object": {
+                "commandLine": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "null",
+                   "string"
+                  ]
+                 }
+                },
+                "exitCode": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "null",
+                   "number"
+                  ]
+                 }
+                },
+                "kind": {
+                 "optional": false,
+                 "type": "\"terminal\""
+                },
+                "omittedLines": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "source": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "\"command\"",
+                   "\"selection\""
+                  ]
+                 }
+                },
+                "terminalTitle": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "text": {
+                 "optional": false,
+                 "type": "string"
+                }
+               }
+              }
+             }
+            }
+           }
+          },
+          "refused": {
+           "optional": true,
+           "type": {
+            "array": {
+             "variants": "kind",
+             "of": {
+              "\"artifact\"": {
+               "object": {
+                "artifactId": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "kind": {
+                 "optional": false,
+                 "type": "\"artifact\""
+                },
+                "title": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "version": {
+                 "optional": true,
+                 "type": "number"
+                }
+               }
+              },
+              "\"ci\"": {
+               "object": {
+                "job": {
+                 "optional": true,
+                 "type": "string"
+                },
+                "kind": {
+                 "optional": false,
+                 "type": "\"ci\""
+                },
+                "omittedAtLeast": {
+                 "optional": true,
+                 "type": "true"
+                },
+                "omittedLines": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "pipelineNumber": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "provider": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "\"github\"",
+                   "\"gitlab\""
+                  ]
+                 }
+                },
+                "ref": {
+                 "optional": true,
+                 "type": "string"
+                },
+                "serverName": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "sha": {
+                 "optional": true,
+                 "type": "string"
+                },
+                "state": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "\"canceled\"",
+                   "\"created\"",
+                   "\"failed\"",
+                   "\"manual\"",
+                   "\"passed\"",
+                   "\"pending\"",
+                   "\"running\"",
+                   "\"scheduled\"",
+                   "\"skipped\""
+                  ]
+                 }
+                },
+                "text": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "url": {
+                 "optional": true,
+                 "type": "string"
+                }
+               }
+              },
+              "\"commit\"": {
+               "object": {
+                "author": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "authorDate": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "hash": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "kind": {
+                 "optional": false,
+                 "type": "\"commit\""
+                },
+                "omittedAtLeast": {
+                 "optional": true,
+                 "type": "true"
+                },
+                "omittedLines": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "subject": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "text": {
+                 "optional": false,
+                 "type": "string"
+                }
+               }
+              },
+              "\"mcpResource\"": {
+               "object": {
+                "kind": {
+                 "optional": false,
+                 "type": "\"mcpResource\""
+                },
+                "mimeType": {
+                 "optional": true,
+                 "type": "string"
+                },
+                "name": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "server": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "serverId": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "uri": {
+                 "optional": false,
+                 "type": "string"
+                }
+               }
+              },
+              "\"terminal\"": {
+               "object": {
+                "commandLine": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "null",
+                   "string"
+                  ]
+                 }
+                },
+                "exitCode": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "null",
+                   "number"
+                  ]
+                 }
+                },
+                "kind": {
+                 "optional": false,
+                 "type": "\"terminal\""
+                },
+                "omittedLines": {
+                 "optional": false,
+                 "type": "number"
+                },
+                "source": {
+                 "optional": false,
+                 "type": {
+                  "union": [
+                   "\"command\"",
+                   "\"selection\""
+                  ]
+                 }
+                },
+                "terminalTitle": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "text": {
+                 "optional": false,
+                 "type": "string"
+                }
+               }
+              }
+             }
+            }
+           }
+          },
+          "replace": {
+           "optional": true,
+           "type": "true"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": "void"
+       }
+      }
+     }
+    },
     "chats.restoreDraft": {
      "optional": false,
      "type": {
@@ -27966,6 +28641,126 @@
        "result": {
         "optional": false,
         "type": "void"
+       }
+      }
+     }
+    },
+    "chats.restoreSetup": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "setup": {
+           "optional": false,
+           "type": {
+            "object": {
+             "effort": {
+              "optional": true,
+              "type": {
+               "union": [
+                "\"high\"",
+                "\"low\"",
+                "\"max\"",
+                "\"medium\"",
+                "\"none\"",
+                "\"ultracode\"",
+                "\"xhigh\""
+               ]
+              }
+             },
+             "model": {
+              "optional": true,
+              "type": "string"
+             },
+             "thinkingDisabled": {
+              "optional": true,
+              "type": "boolean"
+             },
+             "worktreeOptIn": {
+              "optional": true,
+              "type": {
+               "object": {
+                "bringChanges": {
+                 "optional": false,
+                 "type": "boolean"
+                },
+                "startRef": {
+                 "optional": false,
+                 "type": "string"
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "object": {
+          "refused": {
+           "optional": false,
+           "type": {
+            "array": {
+             "object": {
+              "reason": {
+               "optional": false,
+               "type": {
+                "object": {
+                 "args": {
+                  "optional": true,
+                  "type": {
+                   "array": {
+                    "union": [
+                     "number",
+                     "string",
+                     {
+                      "object": {
+                       "number": {
+                        "optional": false,
+                        "type": "number"
+                       }
+                      }
+                     },
+                     {
+                      "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                     }
+                    ]
+                   }
+                  }
+                 },
+                 "message": {
+                  "optional": false,
+                  "type": "string"
+                 }
+                }
+               }
+              },
+              "setting": {
+               "optional": false,
+               "type": {
+                "union": [
+                 "\"effort\"",
+                 "\"worktreeOptIn\""
+                ]
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
        }
       }
      }
@@ -69196,6 +69991,21 @@
       }
      }
     },
+    "chat.cleared": {
+     "optional": false,
+     "type": {
+      "object": {
+       "panelId": {
+        "optional": false,
+        "type": "string"
+       },
+       "replacedSessionId": {
+        "optional": false,
+        "type": "string"
+       }
+      }
+     }
+    },
     "chat.configuredProviders": {
      "optional": false,
      "type": {
@@ -73349,6 +74159,437 @@
   },
   "CoreMirrorTopics": {
    "object": {
+    "chatAttachments": {
+     "optional": false,
+     "type": {
+      "object": {
+       "panelId": {
+        "optional": false,
+        "type": "string"
+       },
+       "pending": {
+        "optional": false,
+        "type": {
+         "array": {
+          "variants": "kind",
+          "of": {
+           "\"artifact\"": {
+            "object": {
+             "artifactId": {
+              "optional": false,
+              "type": "string"
+             },
+             "kind": {
+              "optional": false,
+              "type": "\"artifact\""
+             },
+             "title": {
+              "optional": false,
+              "type": "string"
+             },
+             "version": {
+              "optional": true,
+              "type": "number"
+             }
+            }
+           },
+           "\"ci\"": {
+            "object": {
+             "job": {
+              "optional": true,
+              "type": "string"
+             },
+             "kind": {
+              "optional": false,
+              "type": "\"ci\""
+             },
+             "omittedAtLeast": {
+              "optional": true,
+              "type": "true"
+             },
+             "omittedLines": {
+              "optional": false,
+              "type": "number"
+             },
+             "pipelineNumber": {
+              "optional": false,
+              "type": "number"
+             },
+             "provider": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"github\"",
+                "\"gitlab\""
+               ]
+              }
+             },
+             "ref": {
+              "optional": true,
+              "type": "string"
+             },
+             "serverName": {
+              "optional": false,
+              "type": "string"
+             },
+             "sha": {
+              "optional": true,
+              "type": "string"
+             },
+             "state": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"canceled\"",
+                "\"created\"",
+                "\"failed\"",
+                "\"manual\"",
+                "\"passed\"",
+                "\"pending\"",
+                "\"running\"",
+                "\"scheduled\"",
+                "\"skipped\""
+               ]
+              }
+             },
+             "text": {
+              "optional": false,
+              "type": "string"
+             },
+             "url": {
+              "optional": true,
+              "type": "string"
+             }
+            }
+           },
+           "\"commit\"": {
+            "object": {
+             "author": {
+              "optional": false,
+              "type": "string"
+             },
+             "authorDate": {
+              "optional": false,
+              "type": "number"
+             },
+             "hash": {
+              "optional": false,
+              "type": "string"
+             },
+             "kind": {
+              "optional": false,
+              "type": "\"commit\""
+             },
+             "omittedAtLeast": {
+              "optional": true,
+              "type": "true"
+             },
+             "omittedLines": {
+              "optional": false,
+              "type": "number"
+             },
+             "subject": {
+              "optional": false,
+              "type": "string"
+             },
+             "text": {
+              "optional": false,
+              "type": "string"
+             }
+            }
+           },
+           "\"mcpResource\"": {
+            "object": {
+             "kind": {
+              "optional": false,
+              "type": "\"mcpResource\""
+             },
+             "mimeType": {
+              "optional": true,
+              "type": "string"
+             },
+             "name": {
+              "optional": false,
+              "type": "string"
+             },
+             "server": {
+              "optional": false,
+              "type": "string"
+             },
+             "serverId": {
+              "optional": false,
+              "type": "string"
+             },
+             "uri": {
+              "optional": false,
+              "type": "string"
+             }
+            }
+           },
+           "\"terminal\"": {
+            "object": {
+             "commandLine": {
+              "optional": false,
+              "type": {
+               "union": [
+                "null",
+                "string"
+               ]
+              }
+             },
+             "exitCode": {
+              "optional": false,
+              "type": {
+               "union": [
+                "null",
+                "number"
+               ]
+              }
+             },
+             "kind": {
+              "optional": false,
+              "type": "\"terminal\""
+             },
+             "omittedLines": {
+              "optional": false,
+              "type": "number"
+             },
+             "source": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"command\"",
+                "\"selection\""
+               ]
+              }
+             },
+             "terminalTitle": {
+              "optional": false,
+              "type": "string"
+             },
+             "text": {
+              "optional": false,
+              "type": "string"
+             }
+            }
+           }
+          }
+         }
+        }
+       },
+       "refused": {
+        "optional": true,
+        "type": {
+         "array": {
+          "variants": "kind",
+          "of": {
+           "\"artifact\"": {
+            "object": {
+             "artifactId": {
+              "optional": false,
+              "type": "string"
+             },
+             "kind": {
+              "optional": false,
+              "type": "\"artifact\""
+             },
+             "title": {
+              "optional": false,
+              "type": "string"
+             },
+             "version": {
+              "optional": true,
+              "type": "number"
+             }
+            }
+           },
+           "\"ci\"": {
+            "object": {
+             "job": {
+              "optional": true,
+              "type": "string"
+             },
+             "kind": {
+              "optional": false,
+              "type": "\"ci\""
+             },
+             "omittedAtLeast": {
+              "optional": true,
+              "type": "true"
+             },
+             "omittedLines": {
+              "optional": false,
+              "type": "number"
+             },
+             "pipelineNumber": {
+              "optional": false,
+              "type": "number"
+             },
+             "provider": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"github\"",
+                "\"gitlab\""
+               ]
+              }
+             },
+             "ref": {
+              "optional": true,
+              "type": "string"
+             },
+             "serverName": {
+              "optional": false,
+              "type": "string"
+             },
+             "sha": {
+              "optional": true,
+              "type": "string"
+             },
+             "state": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"canceled\"",
+                "\"created\"",
+                "\"failed\"",
+                "\"manual\"",
+                "\"passed\"",
+                "\"pending\"",
+                "\"running\"",
+                "\"scheduled\"",
+                "\"skipped\""
+               ]
+              }
+             },
+             "text": {
+              "optional": false,
+              "type": "string"
+             },
+             "url": {
+              "optional": true,
+              "type": "string"
+             }
+            }
+           },
+           "\"commit\"": {
+            "object": {
+             "author": {
+              "optional": false,
+              "type": "string"
+             },
+             "authorDate": {
+              "optional": false,
+              "type": "number"
+             },
+             "hash": {
+              "optional": false,
+              "type": "string"
+             },
+             "kind": {
+              "optional": false,
+              "type": "\"commit\""
+             },
+             "omittedAtLeast": {
+              "optional": true,
+              "type": "true"
+             },
+             "omittedLines": {
+              "optional": false,
+              "type": "number"
+             },
+             "subject": {
+              "optional": false,
+              "type": "string"
+             },
+             "text": {
+              "optional": false,
+              "type": "string"
+             }
+            }
+           },
+           "\"mcpResource\"": {
+            "object": {
+             "kind": {
+              "optional": false,
+              "type": "\"mcpResource\""
+             },
+             "mimeType": {
+              "optional": true,
+              "type": "string"
+             },
+             "name": {
+              "optional": false,
+              "type": "string"
+             },
+             "server": {
+              "optional": false,
+              "type": "string"
+             },
+             "serverId": {
+              "optional": false,
+              "type": "string"
+             },
+             "uri": {
+              "optional": false,
+              "type": "string"
+             }
+            }
+           },
+           "\"terminal\"": {
+            "object": {
+             "commandLine": {
+              "optional": false,
+              "type": {
+               "union": [
+                "null",
+                "string"
+               ]
+              }
+             },
+             "exitCode": {
+              "optional": false,
+              "type": {
+               "union": [
+                "null",
+                "number"
+               ]
+              }
+             },
+             "kind": {
+              "optional": false,
+              "type": "\"terminal\""
+             },
+             "omittedLines": {
+              "optional": false,
+              "type": "number"
+             },
+             "source": {
+              "optional": false,
+              "type": {
+               "union": [
+                "\"command\"",
+                "\"selection\""
+               ]
+              }
+             },
+             "terminalTitle": {
+              "optional": false,
+              "type": "string"
+             },
+             "text": {
+              "optional": false,
+              "type": "string"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
     "chats": {
      "optional": false,
      "type": {
@@ -73402,6 +74643,10 @@
             "array": "unknown"
            }
           },
+          "liveSessionId": {
+           "optional": true,
+           "type": "string"
+          },
           "panelId": {
            "optional": false,
            "type": "string"
@@ -73431,6 +74676,16 @@
            "optional": true,
            "type": "string"
           },
+          "sessionBinding": {
+           "optional": true,
+           "type": {
+            "union": [
+             "\"clear\"",
+             "\"resume\"",
+             "\"start\""
+            ]
+           }
+          },
           "sessionId": {
            "optional": true,
            "type": "string"
@@ -73446,6 +74701,50 @@
              "personalPath": {
               "optional": true,
               "type": "string"
+             }
+            }
+           }
+          },
+          "setup": {
+           "optional": true,
+           "type": {
+            "object": {
+             "effort": {
+              "optional": true,
+              "type": {
+               "union": [
+                "\"high\"",
+                "\"low\"",
+                "\"max\"",
+                "\"medium\"",
+                "\"none\"",
+                "\"ultracode\"",
+                "\"xhigh\""
+               ]
+              }
+             },
+             "model": {
+              "optional": true,
+              "type": "string"
+             },
+             "thinkingDisabled": {
+              "optional": true,
+              "type": "boolean"
+             },
+             "worktreeOptIn": {
+              "optional": true,
+              "type": {
+               "object": {
+                "bringChanges": {
+                 "optional": false,
+                 "type": "boolean"
+                },
+                "startRef": {
+                 "optional": false,
+                 "type": "string"
+                }
+               }
+              }
              }
             }
            }
@@ -116588,6 +117887,294 @@
        "optional": true,
        "type": "true"
       },
+      "refused": {
+       "optional": true,
+       "type": {
+        "array": {
+         "object": {
+          "attachment": {
+           "optional": false,
+           "type": {
+            "variants": "kind",
+            "of": {
+             "\"artifact\"": {
+              "object": {
+               "artifactId": {
+                "optional": false,
+                "type": "string"
+               },
+               "id": {
+                "optional": false,
+                "type": "string"
+               },
+               "kind": {
+                "optional": false,
+                "type": "\"artifact\""
+               },
+               "title": {
+                "optional": false,
+                "type": "string"
+               },
+               "version": {
+                "optional": true,
+                "type": "number"
+               }
+              }
+             },
+             "\"ci\"": {
+              "object": {
+               "id": {
+                "optional": false,
+                "type": "string"
+               },
+               "job": {
+                "optional": true,
+                "type": "string"
+               },
+               "kind": {
+                "optional": false,
+                "type": "\"ci\""
+               },
+               "lineCount": {
+                "optional": false,
+                "type": "number"
+               },
+               "omittedAtLeast": {
+                "optional": true,
+                "type": "true"
+               },
+               "omittedLines": {
+                "optional": false,
+                "type": "number"
+               },
+               "pipelineNumber": {
+                "optional": false,
+                "type": "number"
+               },
+               "preview": {
+                "optional": false,
+                "type": "string"
+               },
+               "provider": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"github\"",
+                  "\"gitlab\""
+                 ]
+                }
+               },
+               "ref": {
+                "optional": true,
+                "type": "string"
+               },
+               "serverName": {
+                "optional": false,
+                "type": "string"
+               },
+               "state": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"canceled\"",
+                  "\"created\"",
+                  "\"failed\"",
+                  "\"manual\"",
+                  "\"passed\"",
+                  "\"pending\"",
+                  "\"running\"",
+                  "\"scheduled\"",
+                  "\"skipped\""
+                 ]
+                }
+               }
+              }
+             },
+             "\"commit\"": {
+              "object": {
+               "author": {
+                "optional": false,
+                "type": "string"
+               },
+               "authorDate": {
+                "optional": false,
+                "type": "number"
+               },
+               "hash": {
+                "optional": false,
+                "type": "string"
+               },
+               "id": {
+                "optional": false,
+                "type": "string"
+               },
+               "kind": {
+                "optional": false,
+                "type": "\"commit\""
+               },
+               "lineCount": {
+                "optional": false,
+                "type": "number"
+               },
+               "omittedAtLeast": {
+                "optional": true,
+                "type": "true"
+               },
+               "omittedLines": {
+                "optional": false,
+                "type": "number"
+               },
+               "preview": {
+                "optional": false,
+                "type": "string"
+               },
+               "subject": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             },
+             "\"mcpResource\"": {
+              "object": {
+               "id": {
+                "optional": false,
+                "type": "string"
+               },
+               "kind": {
+                "optional": false,
+                "type": "\"mcpResource\""
+               },
+               "mimeType": {
+                "optional": true,
+                "type": "string"
+               },
+               "name": {
+                "optional": false,
+                "type": "string"
+               },
+               "server": {
+                "optional": false,
+                "type": "string"
+               },
+               "uri": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             },
+             "\"terminal\"": {
+              "object": {
+               "commandLine": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "null",
+                  "string"
+                 ]
+                }
+               },
+               "exitCode": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "null",
+                  "number"
+                 ]
+                }
+               },
+               "id": {
+                "optional": false,
+                "type": "string"
+               },
+               "kind": {
+                "optional": false,
+                "type": "\"terminal\""
+               },
+               "lineCount": {
+                "optional": false,
+                "type": "number"
+               },
+               "omittedLines": {
+                "optional": false,
+                "type": "number"
+               },
+               "preview": {
+                "optional": false,
+                "type": "string"
+               },
+               "source": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"command\"",
+                  "\"selection\""
+                 ]
+                }
+               },
+               "terminalTitle": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          },
+          "failed": {
+           "optional": true,
+           "type": "true"
+          },
+          "id": {
+           "optional": false,
+           "type": "string"
+          },
+          "reason": {
+           "optional": true,
+           "type": {
+            "object": {
+             "args": {
+              "optional": true,
+              "type": {
+               "array": {
+                "union": [
+                 "number",
+                 "string",
+                 {
+                  "object": {
+                   "number": {
+                    "optional": false,
+                    "type": "number"
+                   }
+                  }
+                 },
+                 {
+                  "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                 }
+                ]
+               }
+              }
+             },
+             "message": {
+              "optional": false,
+              "type": "string"
+             }
+            }
+           }
+          },
+          "retry": {
+           "optional": false,
+           "type": {
+            "union": [
+             "\"reattach\"",
+             "\"retry\"",
+             "null"
+            ]
+           }
+          }
+         }
+        }
+       }
+      },
       "type": {
        "optional": false,
        "type": "\"terminalAttachmentsUpdate\""
@@ -127590,6 +129177,14 @@
       }
      }
     },
+    "\"dismissRestoreNotice\"": {
+     "object": {
+      "type": {
+       "optional": false,
+       "type": "\"dismissRestoreNotice\""
+      }
+     }
+    },
     "\"exportUserModels\"": {
      "object": {
       "requestId": {
@@ -129731,6 +131326,18 @@
       }
      }
     },
+    "\"removeRestoredAttachment\"": {
+     "object": {
+      "id": {
+       "optional": false,
+       "type": "string"
+      },
+      "type": {
+       "optional": false,
+       "type": "\"removeRestoredAttachment\""
+      }
+     }
+    },
     "\"removeTerminalAttachment\"": {
      "object": {
       "id": {
@@ -130597,6 +132204,18 @@
       "type": {
        "optional": false,
        "type": "\"resumeSession\""
+      }
+     }
+    },
+    "\"retryRestoredAttachment\"": {
+     "object": {
+      "id": {
+       "optional": false,
+       "type": "string"
+      },
+      "type": {
+       "optional": false,
+       "type": "\"retryRestoredAttachment\""
       }
      }
     },

@@ -1,5 +1,5 @@
 import type { UserContentBlock, ContentBlock, HistoryToolCall, HistoryAgentMessage, ImageBlock, ToolResultMetadata, UserImageOrigin } from './content';
-import type { ChatAttachmentInfo } from './chat-attachment';
+import type { ChatAttachmentInfo, RestoredAttachmentRefusal } from './chat-attachment';
 import type {
   McpConfigError,
   McpRenamedToolRuleNotice,
@@ -108,6 +108,10 @@ export type WebviewToExtensionMessage =
   // sessionId: the conversation the webview showed at send (its last `sessionStarted`), null while it showed none; core refuses a send for another
   | { type: "sendMessage"; content: string | UserContentBlock[]; sessionId: string | null; includeIdeContext?: boolean; terminalAttachmentIds?: string[] }
   | { type: "removeTerminalAttachment"; id: string }
+  // the restore notice's Retry, Remove and Dismiss on the refusals core holds (terminalAttachmentsUpdate.refused); Re-attach is attachMcpResource
+  | { type: "retryRestoredAttachment"; id: string }
+  | { type: "removeRestoredAttachment"; id: string }
+  | { type: "dismissRestoreNotice" }
   | { type: "cancelSession" }
   | { type: "cancelAutoCompact" }
   | { type: "resumeSession"; sessionId: string }
@@ -982,8 +986,9 @@ export type ExtensionToWebviewMessage =
   /** The wait ended: a push from the pinned device, a continue, or Stop. */
   | { type: "signInResolved"; requestId: string }
   | { type: "ideContextUpdate"; context: IdeContextDisplayInfo | null }
-  // the composer's pending attachments (terminal output, commits, MCP resources), whole list, on every change; focusComposer: the user just added one
-  | { type: "terminalAttachmentsUpdate"; attachments: ChatAttachmentInfo[]; focusComposer?: true }
+  // the composer's pending attachments (terminal output, commits, MCP resources), whole list, on every change; focusComposer: the user just added one;
+  // refused: the attachments a draft's restore refused, whole list, absent when none (a refused Re-attach or Retry sets the entry's failed and reason)
+  | { type: "terminalAttachmentsUpdate"; attachments: ChatAttachmentInfo[]; focusComposer?: true; refused?: RestoredAttachmentRefusal[] }
   | {
       type: "requestPlanApproval";
       toolUseId: string;

@@ -9,6 +9,7 @@ import { glyphLook } from '../../terminal/terminal-icons';
 import { placePopup } from '../placement';
 import { createPointerMoveFilter } from '../pointer-moved';
 import ForgeAvatar from '@/components/settings/forge/ForgeAvatar.vue';
+import TagDot from '../../components/TagDot.vue';
 
 type MenuRequest = Extract<OverlayRequest, { kind: 'menu' }>;
 type MenuEntry = Extract<OverlayMenuItem, { kind: 'item' }>;
@@ -42,7 +43,7 @@ const rows = computed<OverlayMenuItem[]>(() => {
 const items = computed(() => rows.value.filter((row): row is Focusable => row.kind !== 'separator'));
 const submenuItems = computed(() => openSubmenu.value?.entry.items.filter((row): row is MenuEntry => row.kind === 'item') ?? []);
 // A row without an icon keeps the icon column when others have one, so every label starts at the same edge.
-const hasIcon = (list: readonly OverlayMenuItem[]): boolean => list.some((item) => item.kind !== 'separator' && (item.icon !== undefined || (item.kind === 'item' && (item.glyph !== undefined || item.avatar !== undefined))));
+const hasIcon = (list: readonly OverlayMenuItem[]): boolean => list.some((item) => item.kind !== 'separator' && (item.icon !== undefined || (item.kind === 'item' && (item.glyph !== undefined || item.avatar !== undefined || item.dot !== undefined))));
 const iconColumn = computed(() => hasIcon(rows.value));
 const submenuIconColumn = computed(() => hasIcon(openSubmenu.value?.entry.items ?? []));
 // An avatar is wider than an icon, so a level holding one centres its icons in a slot of the avatar's size (ForgeAvatar's item).
@@ -343,15 +344,20 @@ const reasonClass = 'shrink-0 whitespace-nowrap text-11 text-(--d-faint) group-h
             :class="dimmed(row)"
           />
           <span
-            v-else-if="row.glyph || row.icon || iconColumn"
+            v-else-if="row.dot || row.glyph || row.icon || iconColumn"
             aria-hidden="true"
             data-menu-icon
             class="grid shrink-0 place-items-center"
             :class="avatarLevel ? 'size-5' : 'size-3.25'"
           >
+            <TagDot
+              v-if="row.dot"
+              :color="row.dot"
+              :class="dimmed(row)"
+            />
             <component
               :is="glyphLook(row.glyph, row.color).icon"
-              v-if="row.glyph"
+              v-else-if="row.glyph"
               class="size-3.25"
               :class="dimmed(row)"
               :style="{ color: glyphLook(row.glyph, row.color).color }"
@@ -450,15 +456,20 @@ const reasonClass = 'shrink-0 whitespace-nowrap text-11 text-(--d-faint) group-h
           :class="dimmed(row)"
         />
         <span
-          v-else-if="row.glyph || row.icon || submenuIconColumn"
+          v-else-if="row.dot || row.glyph || row.icon || submenuIconColumn"
           aria-hidden="true"
           data-menu-icon
           class="grid shrink-0 place-items-center"
           :class="submenuAvatarLevel ? 'size-5' : 'size-3.25'"
         >
+          <TagDot
+            v-if="row.dot"
+            :color="row.dot"
+            :class="dimmed(row)"
+          />
           <component
             :is="glyphLook(row.glyph, row.color).icon"
-            v-if="row.glyph"
+            v-else-if="row.glyph"
             class="size-3.25"
             :class="dimmed(row)"
             :style="{ color: glyphLook(row.glyph, row.color).color }"

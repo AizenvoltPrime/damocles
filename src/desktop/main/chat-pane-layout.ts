@@ -79,9 +79,18 @@ export function focusAfterSwitch(focused: FocusPart | undefined, current: ShellL
 }
 
 /**
- * A chat left memory: a new chat with no session file loses its entry unless its panel id comes back, which only a local
- * chat's kept for a restore does; a kept remote chat reopens in a new view (keptRemoteChatView).
+ * A clear (chat.cleared) replaced a conversation: its layout becomes the chat's under the chat's id (new:<panelId>, or the session
+ * a first write since gave it), replacing the one the chat took when it showed first under that id, since the entry change lands
+ * before the clear's event.
  */
-export function chatClosed(store: Pick<WindowLayoutStore, 'forgetChat'>, chatId: string, closed: { readonly local: boolean; readonly keptForRestore: boolean }): void {
-  if (chatId.startsWith(NEW_CHAT_ID_PREFIX) && !(closed.local && closed.keptForRestore)) store.forgetChat(chatId);
+export function chatCleared(store: Pick<WindowLayoutStore, 'renameChat'>, replacedSessionId: string, chatId: string): void {
+  store.renameChat(replacedSessionId, chatId, true);
+}
+
+/**
+ * A chat left memory: a new chat with no session file loses its entry unless its panel id comes back, which a chat kept for a
+ * restore or parked does, its saved entry or record reopening it under that id (keptRemoteChatView for a remote one).
+ */
+export function chatClosed(store: Pick<WindowLayoutStore, 'forgetChat'>, chatId: string, closed: { readonly keptForRestore: boolean }): void {
+  if (chatId.startsWith(NEW_CHAT_ID_PREFIX) && !closed.keptForRestore) store.forgetChat(chatId);
 }

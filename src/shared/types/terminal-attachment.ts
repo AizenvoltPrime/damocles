@@ -35,5 +35,9 @@ export interface TerminalAttachmentInfo {
   readonly preview: string;
 }
 
+// The exit codes a shell's integration reports: a signed 32-bit status, or a Windows one read as unsigned.
+export const MIN_EXIT_CODE = -2_147_483_648;
+export const MAX_EXIT_CODE = 4_294_967_295;
+
 export const TERMINAL_ATTACHMENT_PREVIEW_LINES = 40;
 export const TERMINAL_ATTACHMENT_PREVIEW_CHARS = 4000;

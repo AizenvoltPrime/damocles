@@ -54,6 +54,8 @@ export interface SessionOptions {
    * `resumed`: a stored conversation a resume opened, which the router shows itself once its history is replayed.
    */
   onSessionIdChange?: (sessionId: string | null, stored: boolean, resumed: boolean) => void;
+  /** A clear replaced the stored conversation, once its replacement is installed; no other reset, a resume or a detach tells it. */
+  onConversationCleared?: (replacedSessionId: string) => void;
   /** The conversation's file first exists, or a listed field of it changed: the host re-reads its list row. */
   onSessionPersisted?: (sessionId: string) => void;
   onAssistantTextFinal?: (text: string) => void;

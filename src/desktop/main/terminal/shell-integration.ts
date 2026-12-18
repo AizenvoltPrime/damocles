@@ -3,6 +3,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import * as path from 'node:path';
 import { MAX_SHELL_SEQUENCE_CHARS, MAX_TERMINAL_CWD_CHARS, MAX_TERMINAL_TITLE_CHARS } from '../../preload/terminal-channels';
 import type { LinkPathStyle } from './terminal-links';
+import { MAX_EXIT_CODE, MIN_EXIT_CODE } from '../../../shared/types/terminal-attachment';
 
 /** A fresh 128-bit nonce for one shell process; only main and that process's integration script ever hold it. */
 export function newShellNonce(): string {
@@ -254,8 +255,6 @@ const REFUSED_GLOBAL = new RegExp(REFUSED.source, 'gu');
 const COMMAND_LINE_REFUSED = /(?![\n\t\u200C\u200D])[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 // An exit code as the scripts print it; anything else (hex, exponent, spaces) is refused.
 const EXIT_CODE = /^-?\d{1,10}$/;
-const MIN_EXIT_CODE = -2_147_483_648;
-const MAX_EXIT_CODE = 4_294_967_295;
 const WSL_MOUNT = /^\/mnt\/([a-z])(?:\/(.*))?$/i;
 const WIN32_DRIVE_ABSOLUTE = /^[a-z]:[\\/]/i;
 

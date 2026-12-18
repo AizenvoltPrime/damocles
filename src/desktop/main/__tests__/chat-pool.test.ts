@@ -1,12 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { holdsWorktreeSetup, isActiveActivity } from '../../../shared/chat-retention';
-import { ChatUnloads, ChatWorkQueue, chatsToUnload, RETAINED_IDLE_CHATS, type PooledChat } from '../chat-pool';
+import { ChatUnloads, ChatWorkQueue, chatsToUnload, parksOnUnload, RETAINED_IDLE_CHATS, type PooledChat } from '../chat-pool';
 
 function chat(id: string, lastViewed: number, overrides: Partial<PooledChat> = {}): PooledChat {
   return { id, selected: false, active: false, restoring: false, hasSession: true, empty: false, lastViewed, ...overrides };
 }
 
 describe('chatsToUnload', () => {
+  // A new chat leaves memory parked, never closed, so it stays listed with its setup
+  it('names an empty chat for unload and parks it, while an idle stored chat unloads unparked', () => {
+    const chats = [
+      chat('fresh', 1, { empty: true, hasSession: false }),
+      ...[3, 4, 5, 6].map((n) => chat(`c${n}`, n)),
+      chat('selected', 7, { selected: true, empty: true, hasSession: false }),
+    ];
+    expect(chatsToUnload(chats).sort()).toEqual(['c3', 'fresh']);
+    expect(chats.filter((each) => chatsToUnload(chats).includes(each.id)).filter(parksOnUnload).map((each) => each.id)).toEqual(['fresh']);
+  });
+
   it('keeps an empty chat while its worktree is being created or set up or failed to be created, and drops one whose opt-in did no git work yet (rule 6)', () => {
     const chats = [
       chat('pending', 1, { empty: true, hasSession: false, worktreePhase: 'pending' }),
@@ -19,6 +30,12 @@ describe('chatsToUnload', () => {
     ];
     expect(chatsToUnload(chats).sort()).toEqual(['pending', 'ready']);
     expect(['pending', 'creating', 'settingUp', 'setupFailed', 'createFailed', 'ready', 'none', 'deleted', undefined].filter((phase) => holdsWorktreeSetup(phase as never))).toEqual(['creating', 'settingUp', 'setupFailed', 'createFailed']);
+  });
+
+  // the unload closes the page, and with it a composer change only the page holds
+  it('keeps a chat whose composer holds a change its draft could not keep, an empty new one included, outside the idle budget', () => {
+    const chats = [chat('waiting', 0, { holdsUnsavedDraft: true }), chat('waitingNew', 0, { empty: true, hasSession: false, holdsUnsavedDraft: true }), ...[1, 2, 3, 4].map((n) => chat(`c${n}`, n))];
+    expect(chatsToUnload(chats)).toEqual(['c1']);
   });
 
   // the unload closes the page; a page's held messages go only with a user's Delete
@@ -80,9 +97,9 @@ describe('chatsToUnload', () => {
     expect(chatsToUnload(chats.map((entry) => ({ ...entry, restoring: false }))).sort()).toEqual(['r1', 'r2']);
   });
 
-  it('keeps an unselected chat started with its kept first prompt, which no file holds, outside the idle budget (rule 6)', () => {
-    const chats = [chat('kept', 0, { empty: true, hasSession: false, holdsKeptPrompt: true }), ...[1, 2, 3, 4].map((n) => chat(`c${n}`, n)), chat('sel', 5, { selected: true })];
-    expect(chatsToUnload(chats)).toEqual(['c1']);
+  it('unloads an empty chat whose kept first prompt is back in its composer, which its stored draft keeps (rule 6)', () => {
+    const chats = [chat('kept', 0, { empty: true, hasSession: false }), ...[1, 2, 3, 4].map((n) => chat(`c${n}`, n)), chat('sel', 5, { selected: true })];
+    expect(chatsToUnload(chats)).toEqual(['kept', 'c1']);
   });
 
   it('never drops a restoring chat as empty, even while core reports no conversation for it', () => {

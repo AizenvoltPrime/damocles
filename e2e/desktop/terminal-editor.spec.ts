@@ -6,6 +6,7 @@ import { menuItem, overlayMenu, readyOverlay } from './support/overlay';
 import { openProjectChat } from './support/screenshots';
 import { shellPage } from './support/shell';
 import { echoCommand, openTerminal, terminalPane, terminalRows, useTestProfile } from './support/terminal';
+import { settledBox } from './support/ui';
 
 type Launch = () => Promise<{ app: ElectronApplication; close: () => Promise<void> }>;
 
@@ -117,13 +118,19 @@ test('an editor terminal dropped on the panel\'s header strip, beside the one te
   await expect(editorTab(shell, b)).toHaveCount(0);
   await expect(shell.getByTestId('terminal-move-announcement')).toHaveText(/ moved to position 2 of 2$/);
 
-  // A row dropped on the strip leaves for the end.
+  // A row dropped on the strip leaves for the end: the gap opens there, a's row lifting out and b's sliding up into its place.
+  const bRow = await settledBox(rowOf(shell, b));
+  const aRow = await settledBox(rowOf(shell, a));
+  const onHeader = await center(header, 0.7);
   await htmlDrag(app, shell, { element: rowOf(shell, a), x: 30 }, async (drag) => {
-    await drag.over(await center(header, 0.7));
+    await drag.over(onHeader);
     await expect(header).toHaveAttribute('data-drop', 'true');
-    await drag.drop(await center(header, 0.7));
+    await expect(rowOf(shell, a)).toHaveAttribute('data-lifted', 'true');
+    await expect.poll(async () => (await settledBox(rowOf(shell, b))).y - bRow.y).toBeCloseTo(-aRow.height, 0);
+    await drag.drop(onHeader);
   });
   await expect.poll(() => groups(shell)).toEqual([[b], [a]]);
+  await expect(rowOf(shell, a)).not.toHaveAttribute('data-lifted');
 });
 
 test('a row dragged onto the editor tab strip moves into the editor, and its editor tab dragged onto a pane half joins that group', async ({ foreground: _foreground, home, launch }) => {
@@ -131,13 +138,9 @@ test('a row dragged onto the editor tab strip moves into the editor, and its edi
   const [a, b] = ids as [string, string];
   const strip = shell.getByTestId('editor-tabs');
 
-  await htmlDrag(app, shell, { element: rowOf(shell, b), x: 30 }, async (drag) => {
-    await drag.over(await center(strip, 0.6));
-    await expect(shell.getByTestId('editor-tab-drop-line')).toBeVisible();
-    await drag.drop(await center(strip, 0.6));
-  });
+  // past every tab the gap opens at the strip's end, so no tab moves aside
+  await htmlDrag(app, shell, { element: rowOf(shell, b), x: 30 }, (drag) => center(strip, 0.6).then((point) => drag.drop(point)));
   await expect.poll(() => placements(shell)).toEqual({ [a]: 'panel', [b]: 'editor' });
-  await expect(shell.getByTestId('editor-tab-drop-line')).toHaveCount(0);
   await expect(editorTab(shell, b)).toBeVisible();
   await expect(editorView(shell, b)).toBeVisible();
   expect(await groups(shell)).toEqual([[a]]);
@@ -153,30 +156,28 @@ test('a row dragged onto the editor tab strip moves into the editor, and its edi
   await expect(panelView(shell, b)).toBeVisible();
 });
 
-test('a terminal dragged onto the editor tab strip lands where the drop line marks', async ({ foreground: _foreground, home, launch }) => {
+test('a terminal dragged onto the editor tab strip lands in the gap the tabs slide aside to open', async ({ foreground: _foreground, home, launch }) => {
   const { app, shell, ids } = await launchTerminals(home, launch, 3);
   const [a, b, c] = ids as [string, string, string];
   const overlay = await readyOverlay(app);
-  const line = shell.getByTestId('editor-tab-drop-line');
   const order = (): Promise<string[]> => shell.locator('[data-testid="editor-tab"][data-kind="terminal"]').evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute('data-terminal-id')!));
   await rowOf(shell, a).click({ button: 'right' });
   await menuItem(overlay, 'moveToEditor').click();
   await expect(editorTab(shell, a)).toBeVisible();
 
-  // a's first half: before it
+  // a's first half: before it, a sliding aside to open the gap
+  const aTab = await settledBox(editorTab(shell, a));
+  const beforeA = await center(editorTab(shell, a), 0.25);
   await htmlDrag(app, shell, { element: rowOf(shell, c), x: 30 }, async (drag) => {
-    await drag.over(await center(editorTab(shell, a), 0.25));
-    await expect(line).toBeVisible();
-    await drag.drop(await center(editorTab(shell, a), 0.25));
+    await drag.over(beforeA);
+    await expect.poll(async () => (await settledBox(editorTab(shell, a))).x - aTab.x).toBeGreaterThan(aTab.width / 2);
+    await drag.drop(beforeA);
   });
   await expect.poll(order).toEqual([c, a]);
-  await expect(line).toHaveCount(0);
 
   // c's second half: between c and a, from the panel's single terminal tab
-  await htmlDrag(app, shell, { element: terminalPane(shell).getByTestId('terminal-tab'), x: 20 }, async (drag) => {
-    await drag.over(await center(editorTab(shell, c), 0.75));
-    await drag.drop(await center(editorTab(shell, c), 0.75));
-  });
+  const afterC = await center(editorTab(shell, c), 0.75);
+  await htmlDrag(app, shell, { element: terminalPane(shell).getByTestId('terminal-tab'), x: 20 }, (drag) => drag.drop(afterC));
   await expect.poll(order).toEqual([c, b, a]);
   await expect(editorTab(shell, b)).toHaveAttribute('aria-selected', 'true');
   expect(await placements(shell)).toEqual({ [a]: 'editor', [b]: 'editor', [c]: 'editor' });

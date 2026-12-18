@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue';
-import { AppWindow, CircleAlert, Info, LoaderCircle, Trash2 } from 'lucide-vue-next';
+import { AppWindow, CircleAlert, Info, LoaderCircle, StarOff, Trash2 } from 'lucide-vue-next';
 import { Checkbox } from '@/components/ui/checkbox';
 import type { OverlayAnswer, OverlayRequest } from '../../../preload/overlay-channels';
 import OverlayDialog, { type DialogButton } from './OverlayDialog.vue';
@@ -12,6 +12,7 @@ const emit = defineEmits<{ answer: [answer: OverlayAnswer] }>();
 const checked = ref(false);
 const optionId = useId();
 const noteId = `${optionId}-note`;
+const detailLabelId = `${optionId}-detail`;
 
 // A destructive confirmation focuses Cancel first, so Enter alone never confirms it.
 const CANCEL = 0;
@@ -21,7 +22,7 @@ const buttons = computed((): DialogButton[] => [
     label: props.request.option && checked.value ? props.request.option.checkedConfirmLabel : props.request.confirmLabel,
     variant: 'fill',
     testId: 'overlay-confirm-accept',
-    ...(props.request.danger ? { icon: Trash2 } : {}),
+    ...(props.request.acceptIcon === 'unstar' ? { icon: StarOff } : props.request.danger ? { icon: Trash2 } : {}),
   },
 ]);
 
@@ -46,10 +47,29 @@ function choose(index: number): void {
       class="rounded-9 bg-(--d-hover) px-3 py-2.5"
     >
       <template v-if="request.detail">
-        <div class="mb-0.75 text-11 text-(--d-faint-text)">
+        <div
+          :id="detailLabelId"
+          class="mb-0.75 text-11 text-(--d-faint-text)"
+        >
           {{ request.detail.label }}
         </div>
-        <div class="max-h-40 overflow-y-auto text-13 wrap-break-word whitespace-pre-wrap">
+        <ul
+          v-if="'lines' in request.detail"
+          data-testid="overlay-confirm-detail-lines"
+          :aria-labelledby="detailLabelId"
+          class="max-h-40 list-disc overflow-y-auto ps-4 text-13 wrap-break-word"
+        >
+          <li
+            v-for="(line, index) in request.detail.lines"
+            :key="index"
+          >
+            {{ line }}
+          </li>
+        </ul>
+        <div
+          v-else
+          class="max-h-40 overflow-y-auto text-13 wrap-break-word whitespace-pre-wrap"
+        >
           {{ request.detail.text }}
         </div>
       </template>

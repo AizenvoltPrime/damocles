@@ -1414,9 +1414,9 @@ export class WindowLayoutStore {
     this.setPaneLayouts(chatPanes.chatShown(this.paneLayouts, scope, chatPanes.paneLayoutOf(this.sidebarLayout)));
   }
 
-  /** A new chat's first save gave it its stored id. */
-  renameChat(from: string, to: string): void {
-    this.setPaneLayouts(chatPanes.renameChat(this.paneLayouts, from, to));
+  /** A new chat's first save gave it its stored id; replace: a clear's move, whose entry wins over the one `to` has. */
+  renameChat(from: string, to: string, replace = false): void {
+    this.setPaneLayouts(chatPanes.renameChat(this.paneLayouts, from, to, replace));
   }
 
   /** The chat works in projectKey now. */

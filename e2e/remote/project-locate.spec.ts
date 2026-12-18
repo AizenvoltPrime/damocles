@@ -6,7 +6,7 @@ import type { ShellProject } from '../../src/desktop/preload/shell-channels';
 import { targetFolderKeyOf } from '../../src/shared/project-location';
 import { projectMirrorFolder } from '../../src/shared/remote-mirror';
 import { hostNoProjectKey } from '../../src/shared/types/usage-stats';
-import { nextChat } from '../desktop/support/fixtures';
+import { activeChat, nextChat } from '../desktop/support/fixtures';
 import { attachDaemonLogs, newLoopbackChat, sendPrompt, startLoopbackStub, targetAgentDir } from '../desktop/support/loopback-agent';
 import { cleanUp, endLeftoverDaemon, filesUnder, LOOPBACK_ENV, LOOPBACK_TAG, shutdownDaemon } from '../desktop/support/loopback';
 import { menuItem, readyOverlay } from '../desktop/support/overlay';
@@ -203,9 +203,10 @@ test('Locate of a renamed SSH project moves its chats on the target and re-point
       const shell = await shellPage(app);
       await shell.evaluate((target) => window.damoclesShell!.selectProject(target), localKey);
       await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(localKey);
-      const known = [...app.windows()];
-      await clickMenu(app, 'damocles.newChat');
-      const localTab = await nextChat(app, known);
+      // New Chat selects a new chat of the project, a reused empty one or a fresh one
+      await shell.evaluate((target) => window.damoclesShell!.newChat(target), localKey);
+      await expect.poll(async () => (await shellState(app)).selected.chatId?.startsWith('new:')).toBe(true);
+      const localTab = await activeChat(app);
       const overlay = await openStats(localTab);
       // the host's no-project row (hostNoProjectKey) holds sub-calls that name no folder, which no relocation re-keys
       const noProject = `project:${hostNoProjectKey(hostId)}`;

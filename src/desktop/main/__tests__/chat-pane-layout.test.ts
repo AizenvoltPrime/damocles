@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, type ShellLayout, type ShellLayoutScope } from '../../preload/shell-channels';
-import { applyChatLayout, chatClosed, focusAfterSwitch, layoutReported, type ChatScopes, type ChatSwitch } from '../chat-pane-layout';
+import { applyChatLayout, chatCleared, chatClosed, focusAfterSwitch, layoutReported, type ChatScopes, type ChatSwitch } from '../chat-pane-layout';
 import type { FocusPart } from '../menu';
 import { MAX_PANE_CHATS } from '../pane-layouts';
 import { DEFAULT_SHELL_LAYOUT, WindowLayoutStore } from '../window-layout-store';
@@ -196,24 +196,51 @@ describe('chatClosed', () => {
     store.setSidebar(wide(300), fresh);
     store.setSidebar(wide(400), A);
     store.setSidebar(wide(500), { projectKey: 'q', chatId: 'x' });
-    chatClosed(store, 'new:1', { local: true, keptForRestore: true });
-    chatClosed(store, 'a', { local: true, keptForRestore: false });
+    chatClosed(store, 'new:1', { keptForRestore: true });
+    chatClosed(store, 'a', { keptForRestore: false });
     expect(store.paneLayoutFor(fresh)?.sidebarWidth).toBe(300);
     expect(store.paneLayoutFor(A)?.sidebarWidth).toBe(400);
-    chatClosed(store, 'new:1', { local: true, keptForRestore: false });
+    chatClosed(store, 'new:1', { keptForRestore: false });
     // the project's last-changed layout is what a chat without its own gets
     expect(store.paneLayoutFor(fresh)?.sidebarWidth).toBe(400);
   });
 
-  // a kept remote chat reopens in a new view, at a reconnect as at a relaunch, so its `new:<panelId>` id never comes back
-  it('a remote new chat loses its entry however it closes; a remote stored chat keeps its own', () => {
+  // a kept or parked remote new chat reopens under its record's panel, so its new:<panelId> id comes back as a local one's does
+  it('a remote new chat kept for a restore or parked keeps its entry, and loses it once closed for good', () => {
     const fresh = { projectKey: 'ssh+h|/srv', chatId: 'new:2' };
     const stored = { projectKey: 'ssh+h|/srv', chatId: 's2' };
     store.setSidebar(wide(300), fresh);
     store.setSidebar(wide(400), stored);
-    chatClosed(store, 'new:2', { local: false, keptForRestore: true });
-    chatClosed(store, 's2', { local: false, keptForRestore: true });
-    expect(store.paneLayoutFor(fresh)?.sidebarWidth).toBe(400);
+    chatClosed(store, 'new:2', { keptForRestore: true });
+    chatClosed(store, 's2', { keptForRestore: false });
+    expect(store.paneLayoutFor(fresh)?.sidebarWidth).toBe(300);
     expect(store.paneLayoutFor(stored)?.sidebarWidth).toBe(400);
+    chatClosed(store, 'new:2', { keptForRestore: false });
+    expect(store.paneLayoutFor(fresh)?.sidebarWidth).toBe(400);
+  });
+});
+
+describe('chatCleared', () => {
+  it('moves the conversation\'s layout to the chat in its place, replacing the one the chat took when it showed first, once', () => {
+    const cleared = { projectKey: 'p', chatId: 'new:1' };
+    store.setSidebar(wide(300), { projectKey: 'p', chatId: 's1' });
+    store.setSidebar(wide(450), B);
+    // the entry change lands before the clear's event, and the chat shows under its new: id with the layout shown then
+    store.setSidebar(wide(500));
+    store.chatShown(cleared);
+    expect(store.paneLayoutFor(cleared)?.sidebarWidth).toBe(500);
+    chatCleared(store, 's1', 'new:1');
+    expect(store.paneLayoutFor(cleared)?.sidebarWidth).toBe(300);
+    // the left conversation has none of its own, so it shows its project's last-changed layout
+    expect(store.paneLayoutFor({ projectKey: 'p', chatId: 's1' })?.sidebarWidth).toBe(450);
+    chatCleared(store, 's1', 'new:1');
+    expect(store.paneLayoutFor(cleared)?.sidebarWidth).toBe(300);
+  });
+
+  it('leaves the chat\'s layout alone when the conversation had none', () => {
+    const cleared = { projectKey: 'p', chatId: 'new:1' };
+    store.setSidebar(wide(500), cleared);
+    chatCleared(store, 'unknown', 'new:1');
+    expect(store.paneLayoutFor(cleared)?.sidebarWidth).toBe(500);
   });
 });

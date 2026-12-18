@@ -38,6 +38,9 @@ export const MAX_IMAGE_BASE64_LENGTH = 3_932_160;
 
 export const MAX_IMAGES_PER_MESSAGE = 10;
 
+/** Longest file name a composer image's draft keeps, in UTF-16 units: display text only, never a path. */
+export const MAX_IMAGE_FILE_NAME_CHARS = 255;
+
 export function isImageMediaType(value: unknown): value is ImageMediaType {
   return (IMAGE_MEDIA_TYPES as readonly unknown[]).includes(value);
 }

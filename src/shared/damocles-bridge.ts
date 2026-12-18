@@ -3,6 +3,34 @@ import type { HostColor } from './host-colors';
 import type { AppOutdated, HostUpdate } from './host-update';
 import type { HostActionResult } from './connect-failure';
 import type { ForgePageOpen, ForgePageTarget } from './forge/tool-details';
+import type { ElementAttachment } from './types/browser';
+import type { UserImageBlock } from './types/content';
+
+/** A composer image as its draft keeps it; fileName is the chip's label, display text only, and never reaches the model. */
+export interface DraftImage extends UserImageBlock {
+  readonly fileName?: string;
+}
+
+/**
+ * One part of a chat's composer draft, posted whole on each change. sessionId: the page's send target
+ * (sessionStore.sendTargetSessionId), null for a new conversation; main files the part under that conversation's draft.
+ */
+export type DraftPart =
+  | { readonly kind: 'text'; readonly sessionId: string | null; readonly text: string }
+  | { readonly kind: 'images'; readonly sessionId: string | null; readonly images: readonly DraftImage[] }
+  | { readonly kind: 'elements'; readonly sessionId: string | null; readonly elements: readonly ElementAttachment[] };
+
+/** The page-held parts of a conversation's stored draft; core-held attachments come back through core. */
+export interface DraftRecord {
+  readonly text: string;
+  readonly images: readonly DraftImage[];
+  readonly elements: readonly ElementAttachment[];
+}
+
+/** tooLarge: main refused the last change, past the draft bound, and keeps the draft it stored before. */
+export interface DraftStatus {
+  readonly tooLarge: boolean;
+}
 
 /** A chat page's modal layers: whether one is open, and how many scrims show at the page's edge (none under an opaque cover). */
 export interface ModalLayers {
@@ -43,7 +71,7 @@ export interface BridgeHostName {
   readonly canCheckForUpdates?: true;
 }
 
-/** A stored chat's star in its project. */
+/** A chat's star in its project. */
 export interface BridgeStar {
   readonly starred: boolean;
 }
@@ -100,4 +128,10 @@ export interface DamoclesBridge {
   onStar?(listener: (star: BridgeStar | null) => void): () => void;
   // the chat header's star button: main stars or unstars the page's own chat
   toggleStar?(): void;
+  // the composer's draft, kept by main and never sent to a core: one part per change, unthrottled. Absent where the host keeps no drafts.
+  saveDraft?(part: DraftPart): void;
+  // the stored draft of a conversation the page shows (its send target), null when none; main answers once the chat holds that conversation
+  readDraft?(sessionId: string | null): Promise<DraftRecord | null>;
+  // heard on each change of the draft's status
+  onDraftStatus?(listener: (status: DraftStatus) => void): () => void;
 }

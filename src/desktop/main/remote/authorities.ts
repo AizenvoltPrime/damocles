@@ -34,6 +34,8 @@ export interface AuthoritiesDeps {
   readonly deviceName: string;
   // the hello's protocol version when the e2e hooks name another
   readonly protocolVersion?: number;
+  // e2e hooks only: every byte written to an authority's daemon
+  readonly recordSent?: (authorityKey: string, bytes: Uint8Array) => void;
   readonly terminalIdleDays: () => number;
   // a daemon of another protocol answered: the update flow holds its connection for the frozen commands
   readonly otherProtocol: (authorityKey: string, daemon: OtherProtocolDaemon) => void;
@@ -181,6 +183,7 @@ export class Authorities {
           deviceName: this.deps.deviceName,
           ...(this.deps.protocolVersion !== undefined ? { protocolVersion: this.deps.protocolVersion } : {}),
           terminalIdleDays: this.deps.terminalIdleDays(),
+          ...(this.deps.recordSent ? { recordSent: (bytes: Uint8Array) => this.deps.recordSent!(entry.authorityKey, bytes) } : {}),
           onOtherProtocol: (daemon) => {
             // a daemon answering after the quit began or a Disconnect is let go at once, or it would connect again
             if (this.disposed || superseded()) daemon.close(this.disposed ? 'the app is quitting' : 'the user disconnected');

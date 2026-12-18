@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ElementPicker } from '../element-picker';
 import { ConsoleCollector, NetworkCollector } from '../collectors';
 import * as logger from '../../logger';
+import { MAX_ELEMENT_ENTRIES, MAX_ELEMENT_TAG_CHARS, MAX_ELEMENT_TEXT } from '../../../shared/types/browser';
 
 /**
  * Slice-3 unit suite for the element picker (brief step 9 → acceptance criterion 9, plus C11).
@@ -449,6 +450,70 @@ describe('the attachment is credential-free, not merely bounded', () => {
 
     expect(JSON.stringify(attachment)).not.toContain('abc123def456');
     expect(attachment.attributes['class']).toBe('link');
+  });
+
+  it('redacts credentials in the selector, the matched rules and the computed styles, as in the inline style attribute', async () => {
+    const SECRET = 'abc123def456';
+    const cdp = fakeCdp();
+    cdp['describeNode'] = vi.fn(async () => ({
+      localName: 'div',
+      attributes: ['class', `card api_key=${SECRET}`, 'style', `background: url(/i?access_token=${SECRET})`],
+    })) as Mock;
+    cdp['callFunctionOn'] = vi.fn(async (_id: unknown, fn: unknown) => {
+      if (String(fn).includes('getComputedStyle')) return { value: { 'background-image': `url("https://cdn.test/i?access_token=${SECRET}")`, '--api-key': SECRET, color: 'red' } };
+      return { value: '' };
+    }) as Mock;
+    cdp['getMatchedStylesForNode'] = vi.fn(async () => ({
+      inlineStyle: { cssProperties: [{ name: 'background', value: `url(/i?access_token=${SECRET})` }] },
+      matchedCSSRules: [{ rule: { origin: 'regular', selectorList: { selectors: [{ text: '.card' }] }, style: { cssProperties: [{ name: '--api-key', value: SECRET }] } } }],
+    })) as Mock;
+    const { picker } = makePicker(cdp);
+
+    const pending = picker.startPicking();
+    await vi.advanceTimersByTimeAsync(0);
+    await picker.handleInspectNodeRequested(1);
+    const attachment = await pending;
+
+    expect(JSON.stringify(attachment)).not.toContain(SECRET);
+    expect(attachment.matchedRules).toContain('background: url(');
+    expect(attachment.computedStyles['color']).toBe('red');
+    expect(attachment.selector.startsWith('div.card')).toBe(true);
+  });
+});
+
+describe('a pick stays within the bounds main stores it by', () => {
+  it('cuts every page string and list of a hostile page below them', async () => {
+    const huge = 'x'.repeat(MAX_ELEMENT_TEXT + 1);
+    const many = (prefix: string, value: string): Array<[string, string]> => Array.from({ length: MAX_ELEMENT_ENTRIES + 1 }, (_, index) => [`${prefix}${index}`, value]);
+    const cdp = fakeCdp();
+    cdp['describeNode'] = vi.fn(async () => ({
+      localName: `x-${'y'.repeat(MAX_ELEMENT_TAG_CHARS)}`,
+      attributes: [['id', huge], ['class', Array.from({ length: 50_000 }, (_, index) => `c${index}`).join(' ')], [huge, 'v'], ['d', huge], ...many('data-', 'v')].flat(),
+    })) as Mock;
+    cdp['getOuterHTML'] = vi.fn(async () => huge) as Mock;
+    cdp['callFunctionOn'] = vi.fn(async (_id: unknown, fn: unknown) => {
+      if (String(fn).includes('getComputedStyle')) return { value: Object.fromEntries([[`--${huge}`, 'v'], ['grid-template-areas', huge], ...many('--p-', 'v')]) };
+      return { value: huge };
+    }) as Mock;
+    const rule = (selector: string, value: string) => ({ rule: { origin: 'regular', selectorList: { selectors: [{ text: selector }] }, style: { cssProperties: [{ name: 'color', value }] } } });
+    cdp['getMatchedStylesForNode'] = vi.fn(async () => ({
+      matchedCSSRules: [rule(huge, huge), ...Array.from({ length: 10_000 }, (_, index) => rule(`.r${index}`, 'red'))],
+      inherited: Array.from({ length: 100 }, () => ({ matchedCSSRules: [rule('.up', 'blue')] })),
+    })) as Mock;
+    const { picker } = makePicker(cdp);
+
+    const pending = picker.startPicking();
+    await vi.advanceTimersByTimeAsync(0);
+    await picker.handleInspectNodeRequested(1);
+    const attachment = await pending;
+
+    const records = [attachment.attributes, attachment.computedStyles];
+    const strings = [attachment.selector, attachment.outerHTML, attachment.htmlPath ?? '', attachment.matchedRules ?? '', attachment.innerText ?? '', ...records.flatMap((record) => Object.entries(record).flat())];
+    expect(Math.max(...strings.map((text) => text.length))).toBeLessThanOrEqual(MAX_ELEMENT_TEXT);
+    for (const record of records) expect(Object.keys(record).length).toBeLessThanOrEqual(MAX_ELEMENT_ENTRIES);
+    expect(attachment.tagName.length).toBeLessThanOrEqual(MAX_ELEMENT_TAG_CHARS);
+    expect(attachment.matchedRules).toMatch(/\(truncated\)$/);
+    expect(attachment.selector.startsWith('x-')).toBe(true);
   });
 });
 

@@ -7,8 +7,10 @@ import type { PanelHost } from "../../platform/window-service";
 import type { BrowserChatOwners } from "../browser";
 import { PermissionHandler, type ChatPermissions } from "../permission-handler";
 import { IdeContextManager } from "./ide-context-manager";
-import { artifactAttachNotice, MAX_PENDING_TERMINAL_ATTACHMENT_CHARS, TerminalAttachmentManager } from "./terminal-attachment-manager";
-import type { ArtifactAttachmentInput, ChatAttachmentInput } from "../../shared/types/chat-attachment";
+import { artifactAttachNotice, MAX_PENDING_TERMINAL_ATTACHMENT_CHARS, TerminalAttachmentManager, type RestoringAttachment } from "./terminal-attachment-manager";
+import type { ArtifactAttachmentInput, ChatAttachmentInput, McpResourceAttachmentInput } from "../../shared/types/chat-attachment";
+import { READ_MCP_RESOURCE, type McpResourceRuleFilter } from "../permission-handler/mcp-resource-rule";
+import { PermissionRulesUnreadable } from "../permission-handler/permission-settings";
 import { log } from "../logger";
 import { mentionInChat, type MentionTarget } from "./mention-resolver";
 import { errorTextOf, l } from "../l10n";
@@ -21,6 +23,7 @@ import type { PromptTarget } from "./webview-prompts";
 import { claimStoredSession } from "./session-ownership";
 import { partialStreamKey } from "./partial-stream";
 import { PanelWorktrees, type PanelWorktreeStateEvent, type WorktreeOptIn } from "./panel-worktrees";
+import { isEmptySetup, type ChatSetup, type PanelSettingsSetup, type SetupRefusal } from "./chat-setup";
 import { sessionLeaseBlocker } from "../pi-session/session-store/session-lease";
 import { resolvePiSessionFile } from "../pi-session/session-store/reading";
 import { failureNotice } from "../pi-session/folder-presence";
@@ -33,6 +36,8 @@ import { isFileBelow } from "../file-below";
 import { folderContains } from "../worktrees/records";
 import type { ChatPlace, WorktreeAction, WorktreeFinishAction } from "../../shared/types/messages";
 import type { UserContentBlock } from "../../shared/types/content";
+import type { LocalizedText } from "../../shared/localized-text";
+import type { EffortLevel } from "../../shared/types/settings";
 import { sameFolderRole, settingsFolderOf, type FolderChange, type FolderTarget, type WorkspaceFolderRegistry } from "../workspace-folders/folder-registry";
 import { chatPageHtml, errorPageHtml } from "../../shared/panel-html";
 import { readContributedConfiguration } from "../config/read-contributed-configuration";
@@ -149,7 +154,16 @@ export interface PanelManagerConfig {
   completeStoredSessionsOf: (projectKey: string) => Promise<readonly StoredSession[]>;
   /** The menu's description of a runnable skill in `folder`, from the folder's cached scan, for a skill approval prompt. */
   describeSkill: (name: string, folder: FolderTarget) => Promise<string | undefined>;
+  /** The model, effort and thinking the panel chose for itself (ChatSetup). */
+  panelSettings: (panelId: string) => PanelSettingsSetup;
+  /** The model the panel runs, which a saved effort with no model of its own is for. */
+  activeModel: (panelId: string) => string;
+  /** The chat's own effort for a model, as the page's setPanelEffort sets it; throws when the model takes no such effort. */
+  setPanelEffort: (panelId: string, model: string, effort: EffortLevel) => void;
 }
+
+// The page messages that change a ChatSetup's settings; the model's own change is told when the session commits it.
+const SETUP_MESSAGE_TYPES: ReadonlySet<WebviewToExtensionMessage["type"]> = new Set(["setPanelEffort", "setPanelThinkingDisabled"]);
 
 /** How a host is set up: a fork of a panel, a folder the webview saved, or a new chat bound to a live chat worktree. */
 interface HostSetUpOptions {
@@ -210,6 +224,13 @@ export class PanelManager {
   private readonly attachmentListeners = new Set<(panelId: string) => void>();
   private readonly restoreRetryListeners = new Set<(panelId: string) => void>();
   private readonly permissionsListeners = new Set<(panelId: string) => void>();
+  private readonly setupListeners = new Set<(panelId: string) => void>();
+  private readonly clearedListeners = new Set<(panelId: string, replacedSessionId: string) => void>();
+  private readonly draftAttachmentListeners = new Set<(panelId: string) => void>();
+  private readonly attachmentRestores = new WeakMap<HostInstance, Promise<void>>();
+  private readonly panelSettings: PanelManagerConfig["panelSettings"];
+  private readonly activeModel: PanelManagerConfig["activeModel"];
+  private readonly setPanelEffort: PanelManagerConfig["setPanelEffort"];
   /** Opt-ins, held first prompts, hand-offs and owned working folders (slice 12a). */
   readonly worktrees: PanelWorktrees;
 
@@ -218,7 +239,13 @@ export class PanelManager {
     this.languagePreference = config.languagePreference;
     this.resourceRoot = config.platform.paths.resourceRoot;
     this.createSessionForPanel = config.createSessionForPanel;
-    this.handleWebviewMessage = config.handleWebviewMessage;
+    this.handleWebviewMessage = async (message, panelId, view, viewKey) => {
+      await config.handleWebviewMessage(message, panelId, view, viewKey);
+      if (SETUP_MESSAGE_TYPES.has(message.type)) this.setupChanged(panelId);
+    };
+    this.panelSettings = config.panelSettings;
+    this.activeModel = config.activeModel;
+    this.setPanelEffort = config.setPanelEffort;
     this.joinViewOf = config.joinView;
     this.sendCurrentSettings = config.sendCurrentSettings;
     this.getStoredSessions = config.getStoredSessions;
@@ -785,8 +812,9 @@ export class PanelManager {
       const current = this.panels.get(panelId)?.folder ?? folder;
       return current.ownerKey === undefined || folderContains(current.fsPath, filePath);
     });
-    const terminalAttachments = new TerminalAttachmentManager((attachments, added) => {
-      this.postMessage(host, { type: "terminalAttachmentsUpdate", attachments, ...(added ? { focusComposer: true as const } : {}) });
+    const terminalAttachments = new TerminalAttachmentManager((attachments, added, refused) => {
+      this.postMessage(host, { type: "terminalAttachmentsUpdate", attachments, ...(added ? { focusComposer: true as const } : {}), ...(refused.length > 0 ? { refused } : {}) });
+      for (const listener of [...this.draftAttachmentListeners]) listener(panelId);
     });
 
     this.initPanelModel(panelId);
@@ -939,6 +967,78 @@ export class PanelManager {
     return this.worktrees.heldPrompt(panelId);
   }
 
+  /** What the host's stored draft keeps of the chat's attachments: the pending ones and those a restore refused. */
+  draftAttachments(panelId: string): { readonly pending: ChatAttachmentInput[]; readonly refused: ChatAttachmentInput[] } | undefined {
+    return this.panels.get(panelId)?.terminalAttachments.heldInputs();
+  }
+
+  /** Fires on every change of a chat's pending or refused attachments. */
+  onAttachmentsChanged(listener: (panelId: string) => void): Disposable {
+    this.draftAttachmentListeners.add(listener);
+    return { dispose: (): void => { this.draftAttachmentListeners.delete(listener); } };
+  }
+
+  /**
+   * Re-adds a restored draft's attachments, the refused ones after the pending ones, under the cap and redaction. An MCP
+   * resource needs the server it was attached from, still running, and no deny rule over it, else it waits for Re-attach; an
+   * artifact comes back with its title and version now, or is refused with its reason when the chat can no longer open it. Each
+   * refusal is kept, up to MAX_RESTORED_REFUSALS. `replace`: a resume's conversation, whose draft takes the place of what the panel
+   * held for the one before.
+   */
+  async restoreAttachments(panelId: string, pending: readonly ChatAttachmentInput[], refused: readonly ChatAttachmentInput[], replace = false): Promise<void> {
+    const instance = this.panels.get(panelId);
+    if (!instance) throw new Error("The chat is not loaded");
+    // in the order main sent them, so a later replace always wins
+    const restore = (this.attachmentRestores.get(instance) ?? Promise.resolve()).then(async () => {
+      const entries = await this.restoringEntries(instance, [...pending, ...refused]);
+      if (this.panels.get(panelId) === instance) instance.terminalAttachments.restoreDraft(entries, replace);
+    });
+    this.attachmentRestores.set(instance, restore.catch(() => undefined));
+    return restore;
+  }
+
+  private async restoringEntries(instance: HostInstance, attachments: readonly ChatAttachmentInput[]): Promise<RestoringAttachment[]> {
+    const rules = attachments.some((attachment) => attachment.kind === "mcpResource") ? await this.resourceRules(instance) : undefined;
+    const entries: RestoringAttachment[] = [];
+    for (const attachment of attachments) {
+      if (attachment.kind === "mcpResource") {
+        entries.push({ attachment, ...this.resourceRefusal(instance, rules!, attachment) });
+        continue;
+      }
+      if (attachment.kind !== "artifact") {
+        entries.push({ attachment });
+        continue;
+      }
+      const now = await instance.session.artifacts.attachment(attachment.artifactId);
+      entries.push(now ? { attachment: now } : { attachment, refused: { reason: l("The artifact {0} is gone, or this chat may not open it.", attachment.title), retry: null } });
+    }
+    return entries;
+  }
+
+  private async resourceRules(instance: HostInstance): Promise<McpResourceRuleFilter | LocalizedText> {
+    try {
+      return await instance.permissionHandler.mcpResourceRuleFilter(READ_MCP_RESOURCE);
+    } catch (err) {
+      if (!(err instanceof PermissionRulesUnreadable)) throw err;
+      return err.text;
+    }
+  }
+
+  // An MCP resource read at send needs the server it was attached from (the read refuses another) and no deny rule over it.
+  private resourceRefusal(instance: HostInstance, rules: McpResourceRuleFilter | LocalizedText, attachment: McpResourceAttachmentInput): Pick<RestoringAttachment, "refused"> {
+    if (instance.session.mcpUserResources()?.serverIdOf(attachment.server) !== attachment.serverId) return { refused: { retry: "reattach" } };
+    if (!("resourceDenyRule" in rules)) return { refused: { reason: rules, retry: "reattach" } };
+    const rule = rules.resourceDenyRule(attachment.server, attachment.uri);
+    return rule === undefined ? {} : { refused: { reason: l("A deny rule covers this resource: {0}", rule), retry: "reattach" } };
+  }
+
+  /** At a host's quit or window close: the messages queued in the chat that no run will deliver, taken without a word to its page. */
+  keepUndelivered(panelId: string): UserContentBlock[] {
+    const instance = this.panels.get(panelId);
+    if (!instance) throw new Error("The chat is not loaded");
+    return instance.session.keepUndelivered();
+  }
+
   /** Puts a draft the host kept back into the chat's composer, once its webview listens. */
   async restoreDraft(panelId: string, content: UserContentBlock[]): Promise<void> {
     const instance = this.panels.get(panelId);
@@ -947,6 +1047,74 @@ export class PanelManager {
     // The ready gate also settles when the panel closes, which leaves nothing to restore into.
     if (this.panels.get(panelId) !== instance) return;
     this.postMessage(instance.host, { type: "promptReturned", content, reason: "heldPromptKept" });
+  }
+
+  /** A new chat's setup while it has no stored session and chose anything of its own; YOLO is never part of it. */
+  setupOf(panelId: string): ChatSetup | undefined {
+    const instance = this.panels.get(panelId);
+    if (!instance || instance.session.storedSessionId !== null) return undefined;
+    const worktreeOptIn = this.worktrees.optInOf(panelId);
+    const setup: ChatSetup = { ...(worktreeOptIn ? { worktreeOptIn } : {}), ...this.panelSettings(panelId) };
+    return isEmptySetup(setup) ? undefined : setup;
+  }
+
+  onSetupChanged(listener: (panelId: string) => void): Disposable {
+    this.setupListeners.add(listener);
+    return { dispose: (): void => { this.setupListeners.delete(listener); } };
+  }
+
+  /** The session committed a model or took another id, or a page handler changed what setupOf reads: the chat entry is published again. */
+  setupChanged(panelId: string): void {
+    for (const listener of [...this.setupListeners]) listener(panelId);
+  }
+
+  /** A clear replaced a loaded chat's stored conversation; `clear()` is the only teller, so a resume or a folder switch tells none. */
+  onConversationCleared(listener: (panelId: string, replacedSessionId: string) => void): Disposable {
+    this.clearedListeners.add(listener);
+    return { dispose: (): void => { this.clearedListeners.delete(listener); } };
+  }
+
+  conversationCleared(panelId: string, replacedSessionId: string): void {
+    if (!this.panels.has(panelId)) return;
+    for (const listener of [...this.clearedListeners]) listener(panelId, replacedSessionId);
+  }
+
+  /**
+   * Re-applies a parked or relaunched new chat's setup, while it still has no stored conversation, through the same checks a
+   * user's choice passes: the opt-in, the page's own model handler, the effort and the page's own thinking handler. A refused
+   * opt-in or effort is shown in the chat once its page is ready; the refusals are answered for the host's log.
+   */
+  async restoreSetup(panelId: string, setup: ChatSetup): Promise<SetupRefusal[]> {
+    const instance = this.panels.get(panelId);
+    if (!instance) throw new Error("The chat is not loaded");
+    if (instance.session.storedSessionId !== null) return [];
+    const refused: SetupRefusal[] = [];
+    const refuse = (setting: SetupRefusal["setting"], err: unknown, notice: (reason: LocalizedText) => LocalizedText): void => {
+      const reason = errorTextOf(err);
+      refused.push({ setting, reason });
+      void Promise.resolve(instance.webviewReady).then(() => {
+        if (this.panels.get(panelId) !== instance) return;
+        this.postMessage(instance.host, { type: "notification", notificationType: "warning", message: notice(reason) });
+      });
+    };
+    if (setup.worktreeOptIn) {
+      try {
+        await this.worktrees.setOptIn(panelId, setup.worktreeOptIn);
+      } catch (err) {
+        refuse("worktreeOptIn", err, (reason) => l("The worktree choice of this chat was not restored: {0}. To choose again, open New chat options and turn on Run in a new worktree.", reason));
+      }
+    }
+    if (setup.model !== undefined) await this.handleWebviewMessage({ type: "setActiveModel", model: setup.model }, panelId);
+    if (setup.effort !== undefined) {
+      try {
+        this.setPanelEffort(panelId, setup.model ?? this.activeModel(panelId), setup.effort);
+      } catch (err) {
+        refuse("effort", err, (reason) => l("The effort of this chat was not restored: {0}.", reason));
+      }
+      this.sendThinkingForPanel(instance.host, panelId, instance.folder);
+    }
+    if (setup.thinkingDisabled !== undefined) await this.handleWebviewMessage({ type: "setPanelThinkingDisabled", disabled: setup.thinkingDisabled }, panelId);
+    return refused;
   }
 
   worktreeAction(panelId: string, action: WorktreeAction): Promise<void> {
@@ -1627,7 +1795,7 @@ export class PanelManager {
       if (await session.isDesignConversation()) return;
       // The check awaited a file read: the panel may have closed, replaced its session, or started on a design chat meanwhile.
       if (this.panels.get(panelId) !== instance || instance.session !== session || session.design.isDesignChat()) return;
-      session.reset();
+      session.clear();
       this.postMessage(instance.host, { type: "processing", isProcessing: false });
       this.postMessage(instance.host, cleared);
     }));

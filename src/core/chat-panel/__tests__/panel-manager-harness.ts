@@ -3,7 +3,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { vi } from 'vitest';
 import { PanelManager } from '../panel-manager';
 import { ERROR_PAGE_STRINGS } from '../../../shared/panel-html';
-import { createFakePlatform, type FakePlatform } from '../../../__mocks__/fake-platform';
+import { createFakePlatform, type FakePlatform, type FakePlatformInit } from '../../../__mocks__/fake-platform';
+import type { PanelSettingsSetup } from '../chat-setup';
 import { WorkspaceFolderRegistry } from '../../workspace-folders/folder-registry';
 import type { FolderTarget } from '../../workspace-folders/folder-registry';
 import type { ChatSession } from '../../chat-session';
@@ -12,6 +13,7 @@ import type { ChatActivity, TurnOutcome } from '../../pi-session/session-state';
 import type { AttachedView, HostInstance, ViewJoinGate } from '../types';
 import type { PanelHost } from '../../../platform/window-service';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '../../../shared/types/messages';
+import type { EffortLevel } from '../../../shared/types/settings';
 
 /** A `PanelManager` over fake webview hosts and fake sessions, with a real registry and permission handler. */
 
@@ -62,6 +64,7 @@ export interface FakeSession {
   setPermissionMode: ReturnType<typeof vi.fn>;
   hasConversation: () => boolean;
   reset: ReturnType<typeof vi.fn>;
+  clear: ReturnType<typeof vi.fn>;
   /** True for a panel created with a design seed until a test sets it otherwise. */
   isDesignConversation: ReturnType<typeof vi.fn>;
   getToolStatus: () => object;
@@ -208,11 +211,18 @@ export interface HarnessOptions {
   readonly sendThinkingForPanel?: (host: PanelHost, panelId: string) => void;
   /** The router's language for a device's views; English by default. */
   readonly languagePreference?: (clientId?: string) => string;
+  /** The model, effort and thinking a chat chose for itself, as the settings manager answers them; none by default. */
+  readonly panelSettings?: (panelId: string) => PanelSettingsSetup;
+  /** The model a chat runs; one fixed model by default. */
+  readonly activeModel?: (panelId: string) => string;
+  /** The settings manager's choice of a chat's effort for a model; it takes any by default. */
+  readonly setPanelEffort?: (panelId: string, model: string, effort: EffortLevel) => void;
+  readonly settings?: FakePlatformInit['settings'];
 }
 
 export function createHarness(initial: ReturnType<typeof folderEntry>[], options: HarnessOptions = {}): Harness {
   const openFolders = (folders: ReturnType<typeof folderEntry>[]) => folders.map((f) => ({ fsPath: f.uri.fsPath, name: f.name }));
-  const platform = createFakePlatform({ folders: openFolders(initial) });
+  const platform = createFakePlatform({ folders: openFolders(initial), ...(options.settings ? { settings: options.settings } : {}) });
   const registry = new WorkspaceFolderRegistry(platform.workspaceFolders, platform.state.workspace, platform.fileWatchers);
 
   const sessions: FakeSession[] = [];
@@ -260,6 +270,7 @@ export function createHarness(initial: ReturnType<typeof folderEntry>[], options
         setPermissionMode: vi.fn(async () => undefined),
         hasConversation: () => session.conversation,
         reset: vi.fn(),
+        clear: vi.fn(() => true),
         isDesignConversation: vi.fn(async () => session.designSeed !== undefined),
         getToolStatus: () => ({}),
         setMcpStatusListener: () => undefined,
@@ -293,6 +304,9 @@ export function createHarness(initial: ReturnType<typeof folderEntry>[], options
     storedSessionsOf: async () => [],
     completeStoredSessionsOf: async () => [],
     describeSkill: async () => undefined,
+    panelSettings: options.panelSettings ?? (() => ({})),
+    activeModel: options.activeModel ?? (() => 'anthropic/claude-sonnet-4-5'),
+    setPanelEffort: options.setPanelEffort ?? (() => undefined),
     sendFolderState: async (instance) => {
       folderStatePushes.push(instance);
       if (holdFolderState.gate) await holdFolderState.gate;

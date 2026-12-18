@@ -203,7 +203,7 @@ function onPaneDrop(event: DragEvent, paneId: string): void {
   event.preventDefault();
   endTerminalDrag();
   if (id === paneId || refusesJoin(id, paneId) !== null) return;
-  store.move({ kind: 'join', id, target: paneId, side: paneDropSide((event.currentTarget as HTMLElement).getBoundingClientRect(), event.clientX) });
+  void store.move({ kind: 'join', id, target: paneId, side: paneDropSide((event.currentTarget as HTMLElement).getBoundingClientRect(), event.clientX) });
 }
 </script>
 

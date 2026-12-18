@@ -9,7 +9,7 @@ import { browserPageHtml, type BrowserPageStrings } from '../../shared/browser-p
 import { chatPageHtml, errorPageHtml, type ErrorPageStrings, type PageSpec } from '../../shared/panel-html';
 import type { HostActionResult } from '../../shared/connect-failure';
 import { parseForgePageTarget, type ForgePageOpen, type ForgePageTarget } from '../../shared/forge/tool-details';
-import { MAX_MODAL_SCRIMS, NO_MODAL_LAYERS, type ModalLayers } from '../../shared/damocles-bridge';
+import { MAX_MODAL_SCRIMS, NO_MODAL_LAYERS, type DraftPart, type DraftRecord, type DraftStatus, type ModalLayers } from '../../shared/damocles-bridge';
 import { CHAT_WORKER_SRC } from '../app-urls';
 import { PAGE_STATE_TYPES } from '../core-protocol';
 import { HOST_ID } from '../daemon/control-messages';
@@ -24,6 +24,7 @@ import { APP_ORIGIN, isPanelId, panelPageUrl } from './protocol';
 import { loadAppPage, loggableUrl, mainFrameLoadFailed, registerPanelContents } from './security';
 import { chatSeeThrough, currentTheme, shownBackground, shownChatBackground } from './theme';
 import { parkedBounds, revealAfterPaint } from './chat-reveal';
+import { isDraftPartKind } from './draft-parts';
 
 export interface SenderEvent {
   readonly sender: unknown;
@@ -243,6 +244,12 @@ interface PanelViewsDeps {
   readonly star: (panel: DesktopPanel) => PanelStar | null;
   // a chat header's star button
   readonly onToggleStar: (panel: DesktopPanel) => void;
+  // one part of a chat page's composer draft, unchecked; main keeps it and never relays it to a core
+  readonly onDraft: (panel: DesktopPanel, part: unknown) => void;
+  // a chat page's draft part past the message bound, by its kind, which its page hears as too large to keep
+  readonly onDraftTooLarge: (panel: DesktopPanel, kind: DraftPart['kind']) => void;
+  // the stored draft of the conversation a chat page names (unchecked), once the chat holds it
+  readonly readDraft: (panel: DesktopPanel, sessionId: unknown) => Promise<DraftRecord | null>;
   // a core message on its way to a remote chat's page: the text the page gets, which main may have built again from its own
   // record (a theme card), or undefined when main took it (a held message core refused) or delivers none
   readonly takeCoreMessage: (panel: DesktopPanel, type: string, json: string) => string | undefined;
@@ -262,7 +269,7 @@ interface PanelViewsDeps {
   readonly onRendererGaveUp: (panel: DesktopPanel) => void;
   // A chat's page went away other than by a clean exit (the theme crash loop counts it); its restart follows as before.
   readonly onRendererGone: (panel: DesktopPanel) => void;
-  // The stored session a chat's saved state names changed.
+  // The stored session or the page token a chat's saved state names changed.
   readonly onSavedSessionChange: (chat: DesktopPanel) => void;
   // A page painted the theme of this revision (PANEL_CHANNELS.themeApplied).
   readonly onThemeApplied: (panel: DesktopPanel, revision: number) => void;
@@ -285,8 +292,8 @@ function modalLayersOf(payload: unknown): ModalLayers | undefined {
   return count >= 0 && count <= MAX_MODAL_SCRIMS && (open || count === 0) ? { open, scrims: count } : undefined;
 }
 
-// true moves keyboard focus into the chat's page now (once it commits); 'whenReady' once, when its page is ready in the focused
-// window, unless the user's input comes first; false leaves focus where it is.
+// true moves keyboard focus into the chat's page now (once it commits), unless an overlay popup is open then; 'whenReady' once,
+// when its page is ready in the focused window, unless the user's input comes first; false leaves focus where it is.
 export type ShowFocus = boolean | 'whenReady';
 
 export interface CreatePanelRequest {
@@ -473,6 +480,27 @@ export class DesktopPanel implements PanelHost {
       }
       deps.onToggleStar(this);
     });
+    this.onIpc(PANEL_CHANNELS.draft, (_event, payload) => {
+      const part = this.kind === 'chat' ? asJsonValue(payload, MAX_MESSAGE_JSON_CHARS) : undefined;
+      if (part) {
+        deps.onDraft(this, part.value);
+        return;
+      }
+      const kind = this.kind === 'chat' ? (payload as { kind?: unknown } | null | undefined)?.kind : undefined;
+      if (isDraftPartKind(kind) && asJsonValue(payload, Infinity)) {
+        deps.log(`[views] panel ${this.panelId}: a ${kind} draft part passed the message bound`);
+        deps.onDraftTooLarge(this, kind);
+        return;
+      }
+      deps.log(`[views] panel ${this.panelId}: dropped a draft from a page that is not a chat, or that has no JSON form`);
+    });
+    this.handleIpc(PANEL_CHANNELS.readDraft, async (payload) => {
+      const request = typeof payload === 'object' && payload !== null && !Array.isArray(payload) && Object.keys(payload).length === 1 ? payload as { sessionId?: unknown } : undefined;
+      if (this.kind !== 'chat' || request === undefined || !Object.hasOwn(request, 'sessionId')) throw new Error('This page may not read a draft');
+      // a closed chat's page reads nothing more
+      if (this.disposed) return null;
+      return deps.readDraft(this, request.sessionId);
+    });
     this.onIpc(PANEL_CHANNELS.themeApplied, (_event, payload) => {
       if (!Number.isSafeInteger(payload) || (payload as number) < 0) {
         deps.log(`[views] panel ${this.panelId}: dropped a malformed theme acknowledgement`);
@@ -496,11 +524,12 @@ export class DesktopPanel implements PanelHost {
         return;
       }
       const savedSession = this.savedSessionId;
+      const savedToken = this.panelToken;
       this.state = state ?? null;
       // A page's address persists from what core reports (observePageMessage), never from the page renderer.
       if (this.kind !== 'chat') return;
       if (this.persists) deps.states.set({ panelId: this.panelId, state: this.state });
-      if (this.savedSessionId !== savedSession) deps.onSavedSessionChange(this);
+      if (this.savedSessionId !== savedSession || this.panelToken !== savedToken) deps.onSavedSessionChange(this);
     });
 
     const contents = this.view.webContents;
@@ -703,6 +732,11 @@ export class DesktopPanel implements PanelHost {
     if (!this.webContents.isDestroyed() && !this.webContents.isCrashed()) this.webContents.send(PANEL_CHANNELS.hostNames, hostNames);
   }
 
+  // the chat's draft was refused as too large, or kept again
+  sendDraftStatus(status: DraftStatus): void {
+    if (!this.webContents.isDestroyed() && !this.webContents.isCrashed()) this.webContents.send(PANEL_CHANNELS.draftStatus, status);
+  }
+
   // the chat's star or its session changed
   sendStar(star: PanelStar | null): void {
     if (!this.webContents.isDestroyed() && !this.webContents.isCrashed()) this.webContents.send(PANEL_CHANNELS.star, star);
@@ -784,7 +818,8 @@ export class DesktopPanel implements PanelHost {
     this.yoloGesture.clear();
     if (!this.webContents.isDestroyed()) {
       for (const [channel, handler] of this.ipcHandlers) this.webContents.ipc.removeListener(channel, handler);
-      for (const channel of this.invokeChannels) this.webContents.ipc.removeHandler(channel);
+      // a page reads its draft on its own at mount, which a closing page may still do: that handler goes with the page, and answers none
+      for (const channel of this.invokeChannels) if (channel !== PANEL_CHANNELS.readDraft) this.webContents.ipc.removeHandler(channel);
     }
     this.owner.removed(this);
     if (!this.webContents.isDestroyed()) this.webContents.close();
@@ -862,7 +897,7 @@ export class PanelViews {
   // A chat asked to take keyboard focus before its page committed, whose renderer would drop it: it takes focus once committed
   // in a focused window, unless focus went anywhere else first; the window's own page taking focus as the window activates
   // does not count.
-  private focusOnCommit: { readonly panel: DesktopPanel; committed: boolean } | undefined;
+  private focusOnCommit: { readonly panel: DesktopPanel; committed: boolean; readonly selected: boolean } | undefined;
   private windowActive = false;
   // The chat a launch shows, which takes keyboard focus once. Only the user's input, another selection or focus main gives
   // drops it, never a focus change: the window's activation focuses the window's own page.
@@ -974,7 +1009,7 @@ export class PanelViews {
       this.layout();
     }
     this.deps.pages.chatSelected(next);
-    if (options.focus === true) this.focus(next);
+    if (options.focus === true) this.focus(next, true);
     else if (options.focus === 'whenReady') this.launchFocus = { panel: next, ready: false };
     next.fireViewState();
     this.deps.onChange();
@@ -1159,7 +1194,7 @@ export class PanelViews {
     const pending = this.focusOnCommit;
     if (!pending?.committed || !this.deps.window.isFocused() || this.deps.window.isMinimized()) return;
     this.focusOnCommit = undefined;
-    if (this.selected() === pending.panel && !this.deps.withholds(pending.panel)) pending.panel.webContents.focus();
+    if (this.selected() === pending.panel && !(pending.selected && this.deps.popupOpen()) && !this.deps.withholds(pending.panel)) pending.panel.webContents.focus();
   }
 
   // A popup open meanwhile keeps focus, and returns it where it was when it closes.
@@ -1170,11 +1205,12 @@ export class PanelViews {
     if (this.selected() === launch.panel && !this.deps.popupOpen() && !this.deps.withholds(launch.panel)) launch.panel.webContents.focus();
   }
 
-  private focus(panel: DesktopPanel): void {
+  // selected: a selection's focus, which can land after a popup opened and yields to it; a focus main gives (Add to Chat) does not.
+  private focus(panel: DesktopPanel, selected = false): void {
     this.launchFocus = undefined;
     this.focusOnCommit = undefined;
-    if (panel.webContents.getURL() === '') this.focusOnCommit = { panel, committed: false };
-    else panel.webContents.focus();
+    if (panel.webContents.getURL() === '') this.focusOnCommit = { panel, committed: false, selected };
+    else if (!selected || !this.deps.popupOpen()) panel.webContents.focus();
   }
 
   revealPage(page: DesktopPanel): void {
@@ -1197,7 +1233,8 @@ export class PanelViews {
     if (!this.deps.window.isDestroyed()) this.deps.window.contentView.removeChildView(panel.view);
     const index = this.order.indexOf(panel.panelId);
     if (index >= 0) this.order.splice(index, 1);
-    if (!this.retaining(panel) && panel.authority === 'local') this.deps.states.delete(panel.panelId);
+    // a parked chat keeps its entry until it is closed (ParkedChats)
+    if (!this.retaining(panel) && panel.authority === 'local' && this.deps.states.get(panel.panelId)?.parked !== true) this.deps.states.delete(panel.panelId);
     if (this.selectedId === panel.panelId) this.selectedId = undefined;
     if (panel === this.revealing?.chat) this.endReveal();
     else if (panel === this.revealing?.from) this.revealing = { chat: this.revealing.chat, from: undefined };

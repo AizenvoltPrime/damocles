@@ -40,7 +40,7 @@ export function createUIHandlers(): Partial<HandlerRegistry> {
     },
 
     terminalAttachmentsUpdate: (msg, ctx) => {
-      ctx.stores.uiStore.setTerminalAttachments(msg.attachments);
+      ctx.stores.uiStore.setTerminalAttachments(msg.attachments, msg.refused);
       // Add to Chat is the user's action, and the host has already focused this chat's page.
       if (msg.focusComposer) void nextTick(() => ctx.refs.chatInputRef.value?.focus());
     },

@@ -3,6 +3,11 @@
 
 import type { PanelWorktreeStateEvent } from '../../core/chat-panel/panel-worktrees';
 import type { ChatPermissions } from '../../core/permission-handler/types';
+import type { ChatSetup, SetupRefusal } from '../../core/chat-panel/chat-setup';
+import type { SessionBinding } from '../../core/chat-session';
+import { EFFORT_LEVELS } from '../../shared/types/constants';
+import { MAX_EXIT_CODE, MIN_EXIT_CODE } from '../../shared/types/terminal-attachment';
+import { MAX_CI_ATTACHMENT_CHARS, MAX_COMMIT_ATTACHMENT_CHARS, MAX_COMMIT_LABEL_CHARS, MAX_MCP_RESOURCE_LABEL_CHARS, MAX_TERMINAL_ATTACHMENT_CHARS, type ChatAttachmentInput } from '../../shared/types/chat-attachment';
 import type { CatalogResult } from '../../core/chat-panel/session-catalog';
 import type { ChatActivity, TurnOutcome } from '../../core/pi-session/session-state';
 import type { UsageThresholdCrossing } from '../../core/pi-session/usage-thresholds';
@@ -198,9 +203,15 @@ export interface ChatEntry {
   readonly heldPrompt?: readonly unknown[];
   // main hands them to the next core's restore of the chat after this core ends (chats.restore)
   readonly permissions: ChatPermissions;
+  // only while the chat has no stored session: what a park or a relaunch re-applies (chats.restoreSetup)
+  readonly setup?: ChatSetup;
+  // only while the chat has no stored session: the unwritten session its page names (sessionStarted), which its draft goes by
+  readonly liveSessionId?: string;
+  // why the session sessionId or liveSessionId names bound; absent before the first bind
+  readonly sessionBinding?: SessionBinding;
 }
 
-export type { ChatPermissions };
+export type { ChatPermissions, ChatSetup, SetupRefusal };
 
 export interface DiffShow {
   // the tab title with DIFF_TITLE_NAME as the argument where the file name goes
@@ -286,7 +297,8 @@ export interface CoreRequests {
   // its steps arrive as worktrees.setupStep events for the worktree
   'worktrees.runSetup': Call<{ readonly worktreeId: string; readonly cwd: string; readonly commands: readonly string[]; readonly env: Readonly<Record<string, string>> }, { readonly exitCode: number }>;
   'worktrees.showSetupTerminal': Call<{ readonly worktreeId: string }, void>;
-  'worktrees.stopSetup': Call<{ readonly worktreeId: string }, void>;
+  // feature chats.drafts: answers once every terminal of the worktree's root ended
+  'worktrees.endTerminals': Call<{ readonly worktreeId: string }, void>;
   'worktrees.confirmHandOff': Call<{ readonly direction: 'toWorktree' | 'toProject'; readonly branch?: string; readonly files: readonly HandOffFile[] }, boolean>;
   'worktrees.showRefusal': Call<{ readonly kind: 'handOff' | 'apply'; readonly files: readonly WorktreeFileEntry[] }, void>;
   'worktrees.showApplyConflicts': Call<{ readonly worktreeId: string; readonly files: readonly string[] }, void>;
@@ -530,13 +542,21 @@ export interface MainRequests {
   'chats.sessionFileExists': Call<{ readonly viewId: string; readonly sessionId: string }, boolean>;
   'chats.setWorktreeOptIn': Call<{ readonly panelId: string; readonly startRef: string; readonly bringChanges: boolean }, void>;
   'chats.restoreDraft': Call<{ readonly panelId: string; readonly content: readonly unknown[] }, void>;
+  // a parked or relaunched new chat's setup, through the page's own checks; only to a core that lists chats.drafts
+  'chats.restoreSetup': Call<{ readonly panelId: string; readonly setup: ChatSetup }, { readonly refused: readonly SetupRefusal[] }>;
+  // a restored draft's attachments, re-added under core's cap and redaction; refused: the ones a restore refused before, checked
+  // again after the pending ones; replace: a resume's, in place of what the panel held for the conversation before; only to
+  // a core that lists chats.drafts
+  'chats.restoreAttachments': Call<{ readonly panelId: string; readonly pending: readonly ChatAttachmentInput[]; readonly refused?: readonly ChatAttachmentInput[]; readonly replace?: true }, void>;
+  // this computer's core only, never routed by a daemon: the chat's queued messages as content blocks, taken with nothing posted
+  'chats.keepUndelivered': Call<{ readonly panelId: string }, readonly unknown[]>;
   // ids: each page's saved id, index-aligned with urls, which the page reopened for it carries (PanelCreate.restoreId)
   'chats.restorePages': Call<{ readonly viewId: string; readonly urls: readonly string[]; readonly activePage?: number; readonly ids?: readonly string[] }, void>;
   // chats.restorePages answering deferred: the indexes of the pages it could not try because the browser was off or did not start
   'chats.reopenPages': Call<{ readonly viewId: string; readonly urls: readonly string[]; readonly activePage?: number; readonly ids?: readonly string[] }, { readonly deferred: readonly number[] }>;
   'chats.mention': Call<{ readonly panelId: string; readonly target: MentionTargetData }, void>;
   // false: core refused it and told the user
-  'chats.addAttachment': Call<{ readonly panelId: string; readonly attachment: unknown; readonly prompt?: string }, boolean>;
+  'chats.addAttachment': Call<{ readonly panelId: string; readonly attachment: ChatAttachmentInput; readonly prompt?: string }, boolean>;
   'chats.handOff': Call<{ readonly panelId: string; readonly to: ChatPlace }, void>;
   'chats.open': Call<object, void>;
   'chats.newSession': Call<object, void>;
@@ -1082,6 +1102,9 @@ export interface CoreEvents {
   'chat.allClosed': object;
   // the user chose Open here on a lease refusal chats.leaseRefusal announced
   'chat.takeover': { readonly sessionId: string };
+  // feature chats.drafts: a clear replaced the chat's stored conversation, after the chats mirror shows its new entry; the star,
+  // pane layout and draft of the replaced conversation follow the chat, and a resume sends none
+  'chat.cleared': { readonly panelId: string; readonly replacedSessionId: string };
   'catalog.changed': { readonly projectKey?: string };
   'settingsView.post': { readonly attachment: number; readonly message: unknown };
   'settingsView.detached': { readonly attachment: number };
@@ -1163,6 +1186,9 @@ export interface CoreMirrorTopics {
   relocations: { readonly records: readonly RelocationView[] };
   // the merge facts of each live chat worktree that has a target branch, whole on every change
   worktreeMerge: { readonly facts: readonly WorktreeMergeFacts[] };
+  // a chat's pending attachments and those a restore refused, whole on each change, kept off the chats entry, which changes with
+  // every activity; the chats entry's removal ends it
+  chatAttachments: { readonly panelId: string; readonly pending: readonly ChatAttachmentInput[]; readonly refused?: readonly ChatAttachmentInput[] };
 }
 
 /** The facts main reads off an open repository; the paths and kind it acts on are parsed field by field, the snapshot as data. */
@@ -1552,6 +1578,13 @@ const chatPermissions: Parser<ChatPermissions> = obj({
   permissionMode: oneOf(['default', 'acceptEdits', 'plan'] as const),
   dangerouslySkipPermissions: bool,
 });
+const chatSetup: Parser<ChatSetup> = obj({
+  worktreeOptIn: opt(obj({ startRef: label, bringChanges: bool })),
+  model: opt(label),
+  effort: opt(oneOf(EFFORT_LEVELS)),
+  thinkingDisabled: opt(bool),
+});
+const setupRefusal: Parser<SetupRefusal> = obj({ setting: oneOf(['worktreeOptIn', 'effort'] as const), reason: localizedMessage });
 const chatEntry: Parser<ChatEntry> = obj({
   panelId: id,
   viewId: id,
@@ -1562,6 +1595,9 @@ const chatEntry: Parser<ChatEntry> = obj({
   settingsFolder: opt(obj({ path: filePath, personalPath: opt(filePath) })),
   heldPrompt: opt(arr(value, MAX_ITEMS)),
   permissions: chatPermissions,
+  setup: opt(chatSetup),
+  liveSessionId: opt(id),
+  sessionBinding: opt(oneOf(['start', 'resume', 'clear'] as const)),
 });
 // A prompt id is a provider's tool call id, of no fixed length, so it takes a key's bound.
 const pendingKind = oneOf(['approval', 'question', 'plan', 'input', 'signIn', 'designVersion', 'designApproval', 'themeChange', 'themeScreenshot', 'themeInstall', 'artifactAccess'] as const);
@@ -1579,6 +1615,28 @@ const chatActivity: Parser<ChatActivity> = obj({
   background: bool,
 });
 const count = int(0, Number.MAX_SAFE_INTEGER);
+const exitCode = int(MIN_EXIT_CODE, MAX_EXIT_CODE);
+const omitted = { omittedLines: count, omittedAtLeast: opt(yes) };
+const attachmentInputs: { readonly [K in ChatAttachmentInput['kind']]: Parser<Extract<ChatAttachmentInput, { kind: K }>> } = {
+  terminal: obj({ kind: oneOf(['terminal'] as const), source: oneOf(['selection', 'command'] as const), commandLine: either(label, nul), exitCode: either(exitCode, nul), terminalTitle: label, text: str(MAX_TERMINAL_ATTACHMENT_CHARS), omittedLines: count }),
+  commit: obj({ kind: oneOf(['commit'] as const), hash: label, subject: str(MAX_COMMIT_LABEL_CHARS), author: label, authorDate: finite, text: str(MAX_COMMIT_ATTACHMENT_CHARS), ...omitted }),
+  mcpResource: obj({ kind: oneOf(['mcpResource'] as const), server: label, uri: label, name: str(MAX_MCP_RESOURCE_LABEL_CHARS), mimeType: opt(label), serverId: label }),
+  artifact: obj({ kind: oneOf(['artifact'] as const), artifactId: id, title: label, version: opt(count) }),
+  ci: obj({
+    kind: oneOf(['ci'] as const), provider: oneOf(['github', 'gitlab'] as const), serverName: label, pipelineNumber: count, job: opt(label), state: oneOf(CI_STATES),
+    ref: opt(label), sha: opt(label), url: opt(label), text: str(MAX_CI_ATTACHMENT_CHARS), ...omitted,
+  }),
+};
+// A composer attachment a core published, field by field within its kind's bounds; core redacts it again when it takes it back.
+const chatAttachmentInput: Parser<ChatAttachmentInput> = (raw) => {
+  const kind = typeof raw === 'object' && raw !== null ? (raw as { kind?: unknown }).kind : undefined;
+  return typeof kind === 'string' && Object.hasOwn(attachmentInputs, kind) ? attachmentInputs[kind as ChatAttachmentInput['kind']](raw) : INVALID;
+};
+/** An attachment as chatAttachmentInput reads it, or undefined; main checks a stored draft's with it. */
+export function parseChatAttachmentInput(raw: unknown): ChatAttachmentInput | undefined {
+  const parsed = chatAttachmentInput(raw);
+  return parsed === INVALID ? undefined : parsed;
+}
 const no: Parser<false> = (raw) => (raw === false ? false : INVALID);
 // main renders the LocalizedText these carry, so it is parsed as such, never passed on as opaque data
 const turnOutcome: Parser<TurnOutcome> = either(
@@ -1669,7 +1727,7 @@ const worktreeStateEvent: Parser<PanelWorktreeStateEvent> = obj({
     uncommittedCount: opt(count),
     behind: opt(count),
     targetRewritten: opt(bool),
-    exitCode: opt(int(-(2 ** 31), 2 ** 32)),
+    exitCode: opt(exitCode),
     error: opt(localizedMessage),
     projectName: opt(label),
     sharedWith: opt(count),
@@ -2488,10 +2546,10 @@ const CORE_REQUESTS: Tables<CoreToMain>['requests'] = {
   'worktrees.reviewSetup': method(obj({ projectPath: filePath, projectName: label, commands: arr(text, MAX_ITEMS) }), oneOf(['run', 'skip'] as const)),
   'worktrees.runSetup': method(
     obj({ worktreeId: id, cwd: filePath, commands: arr(text, MAX_ITEMS), env: dict(message, MAX_KEY_CHARS, MAX_ACTIONS) }),
-    obj({ exitCode: int(-(2 ** 31), 2 ** 32) }),
+    obj({ exitCode }),
   ),
   'worktrees.showSetupTerminal': method(obj({ worktreeId: id }), done),
-  'worktrees.stopSetup': method(obj({ worktreeId: id }), done),
+  'worktrees.endTerminals': method(obj({ worktreeId: id }), done),
   'worktrees.confirmHandOff': method(
     obj({ direction: oneOf(['toWorktree', 'toProject'] as const), branch: opt(label), files: arr(obj({ path: filePath, letter: label, alsoUserEdits: bool }), MAX_ITEMS) }),
     bool,
@@ -2634,10 +2692,13 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'chats.sessionFileExists': method(obj({ viewId: id, sessionId: id }), bool),
   'chats.setWorktreeOptIn': method(obj({ panelId: id, startRef: label, bringChanges: bool }), done),
   'chats.restoreDraft': method(obj({ panelId: id, content: rows }), done),
+  'chats.restoreSetup': method(obj({ panelId: id, setup: chatSetup }), obj({ refused: arr(setupRefusal, MAX_ITEMS) })),
+  'chats.restoreAttachments': method(obj({ panelId: id, pending: arr(chatAttachmentInput, MAX_ITEMS), refused: opt(arr(chatAttachmentInput, MAX_ITEMS)), replace: opt(yes) }), done),
+  'chats.keepUndelivered': method(panelRef, rows),
   'chats.restorePages': method(obj({ viewId: id, urls: arr(message, MAX_ITEMS), activePage: opt(int(0, MAX_ITEMS)), ids: opt(arr(id, MAX_ITEMS)) }), done),
   'chats.reopenPages': method(obj({ viewId: id, urls: arr(message, MAX_ITEMS), activePage: opt(int(0, MAX_ITEMS)), ids: opt(arr(id, MAX_ITEMS)) }), obj({ deferred: arr(int(0, MAX_ITEMS), MAX_ITEMS) })),
   'chats.mention': method(obj({ panelId: id, target: mentionTarget }), done),
-  'chats.addAttachment': method(obj({ panelId: id, attachment: value, prompt: opt(text) }), bool),
+  'chats.addAttachment': method(obj({ panelId: id, attachment: chatAttachmentInput, prompt: opt(text) }), bool),
   'chats.handOff': method(obj({ panelId: id, to: oneOf(['project', 'worktree'] as const) }), done),
   'chats.open': method(nothing, done),
   'chats.newSession': method(nothing, done),
@@ -2990,6 +3051,7 @@ export const CORE_TO_MAIN: Tables<CoreToMain> = {
     'chat.worktreeState': obj({ event: worktreeStateEvent }),
     'chat.allClosed': nothing,
     'chat.takeover': obj({ sessionId: id }),
+    'chat.cleared': obj({ panelId: id, replacedSessionId: id }),
     'catalog.changed': obj({ projectKey: opt(filePath) }),
     'settingsView.post': obj({ attachment: int(1, Number.MAX_SAFE_INTEGER), message: value }),
     'settingsView.detached': attachmentRef,
@@ -3038,6 +3100,7 @@ export const CORE_TO_MAIN: Tables<CoreToMain> = {
     forgeAuthorAvatars: obj({ keys: arr(avatarKeyParser, MAX_AUTHOR_KEYS) }),
     relocations: obj({ records: arr(relocationView, MAX_ITEMS) }),
     worktreeMerge: obj({ facts: arr(worktreeMergeFacts, MAX_ITEMS) }),
+    chatAttachments: obj({ panelId: id, pending: arr(chatAttachmentInput, MAX_ITEMS), refused: opt(arr(chatAttachmentInput, MAX_ITEMS)) }),
   },
   panelOps: {
     create: panelCreate,

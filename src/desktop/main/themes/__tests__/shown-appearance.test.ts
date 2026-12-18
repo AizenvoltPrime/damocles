@@ -40,8 +40,8 @@ const THEME: ThemeFile = {
   css: { sidebar: '[data-project-row] { color: #ff0000; }', transcript: '[data-tool-card] { color: #00ff00; }' },
 };
 
-function library(): ThemeLibrary {
-  const entry: LibraryEntry = { status: 'ok', id: ID, builtin: false, theme: THEME };
+function library(theme: ThemeFile = THEME): ThemeLibrary {
+  const entry: LibraryEntry = { status: 'ok', id: ID, builtin: false, theme };
   return { entry: (id: string) => (id === ID ? entry : undefined), entries: () => new Map([[ID, entry]]), onDidChange: () => ({ dispose: () => undefined }) } as unknown as ThemeLibrary;
 }
 
@@ -58,10 +58,10 @@ afterEach(() => {
 });
 
 // the window shows THEME's dark look with its characters held still, as the preview draws them
-async function showTheme(values: Record<string, unknown> = {}): Promise<void> {
+async function showTheme(values: Record<string, unknown> = {}, theme: ThemeFile = THEME): Promise<void> {
   setWallpaperStatsReader(async (sha) => (sha === VIDEO || sha === IMAGE ? stats : undefined));
   setWallpaperFlashReader(async (sha) => (sha === GIF || sha === VIDEO ? { flagged: false } : undefined));
-  disposals.push(followThemeSettings(settings({ 'damocles.desktop.theme': 'dark', 'damocles.desktop.themes.dark': ID, 'damocles.desktop.reduceMotion': true, 'damocles.desktop.textSize': 15, ...values }), library()));
+  disposals.push(followThemeSettings(settings({ 'damocles.desktop.theme': 'dark', 'damocles.desktop.themes.dark': ID, 'damocles.desktop.reduceMotion': true, 'damocles.desktop.textSize': 15, ...values }), library(theme)));
   // the window reads stats and flash checks after its first paint, and paints again once they land
   if (values['damocles.desktop.themes.showWallpapers'] !== false) await vi.waitFor(() => expect(currentWallpapers()?.regions.find((region) => region.panel === 'sidebar')?.dim).not.toBe(0.1));
   await vi.waitFor(() => expect(currentCharacters()?.characters[0]?.states.running).toBeDefined());
@@ -81,6 +81,18 @@ describe('shownAppearance', () => {
     expect(appearance.characters).toEqual(currentCharacters());
     // the readable dim, from the stats read before the drawing
     expect(appearance.wallpapers!.every((region) => region.dim > 0.1)).toBe(true);
+  });
+
+  it('gives the window\'s chat and shell the chatChrome CSS, and the drawn preview, one page, exactly once', async () => {
+    const themed: ThemeFile = { ...THEME, css: { ...THEME.css, chatChrome: '[data-starred-tab] { color: #00ff00; }' } };
+    await showTheme({}, themed);
+    const count = (css: string | undefined): number => (css ?? '').match(/data-theme-scope~="chatChrome"/g)?.length ?? 0;
+    expect(count(currentTheme('region', 'shell').customCss)).toBe(1);
+    expect(count(currentTheme('region', 'chat').customCss)).toBe(1);
+    const { appearance } = await renderAppearance(themed, 'dark', DEFAULT_SHELL_LAYOUT);
+    expect(count(appearance.chatCss)).toBe(1);
+    expect(count(appearance.shellCss)).toBe(0);
+    expect(appearance.shellCss).toContain('data-project-row');
   });
 
   it('keeps each pane token opaque in trusted CSS while the page paints it see-through over a wallpaper', async () => {

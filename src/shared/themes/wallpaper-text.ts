@@ -188,7 +188,8 @@ export const CSS_REGION_PANELS: Readonly<Record<CssRegion, Panel>> = {
   transcript: 'chat', composerStatus: 'chat', chatChrome: 'chat', sidebar: 'sidebar', titlebar: 'titlebar', editorChrome: 'editor', terminalChrome: 'terminal',
 };
 // The regions with a root on a pane's header: their text reads over the header's layer as well as the pane's ground. chatChrome's
-// mention and attach button roots sit on the composer, not the header, and are held to the header's range too.
+// mention and attach button roots sit on the composer, and the starred strip's flat tabs on the chat pane above the header, not
+// on the header, and are held to the header's range too.
 const HEADER_CSS_REGIONS: ReadonlySet<CssRegion> = new Set(['chatChrome', 'editorChrome', 'terminalChrome']);
 
 /** What `region`'s text is drawn on: its panel's ground, with the header's range only for a region on the header. */

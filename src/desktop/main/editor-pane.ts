@@ -895,7 +895,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
 
   /**
    * Moves a shown tab to `toIndex` of the shown tabs, keeping the place of every tab not shown now (another chat's); false,
-   * moving nothing, for an unknown tab or an index out of range.
+   * moving and publishing nothing, for an unknown tab, an index out of range or the tab's own index.
    */
   moveTab(tabId: string, toIndex: number): boolean {
     const pageIds = this.browserTabs().map((tab) => tab.id);
@@ -908,7 +908,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
       this.deps.log(`[editor] refusing to move ${from < 0 ? 'an unknown tab' : `a tab to ${toIndex} of ${ids.length}`}`);
       return false;
     }
-    if (from === toIndex) return true;
+    if (from === toIndex) return false;
     this.tabKeys = keys;
     this.order = withinBound(movedOrder(this.order, ids.map((id) => keys.get(id)!), from, toIndex), new Set(keys.values()));
     ids.splice(from, 1);

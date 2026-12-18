@@ -9,6 +9,7 @@ import type { McpUserResourcePort } from '../pi-session/mcp/tool-source';
 import { base64ByteLength } from '../pi-session/mcp/content';
 import { isMcpAppResource, type ServerItem } from '../pi-session/tools/mcp-resource-tools';
 import { oneLine } from '../pi-session/untrusted-text';
+import { cutLabel } from '../../shared/visible-text';
 import { formatArtifactAttachmentBlock, formatAttachmentBlock, formatMcpResourceAttachmentBlock } from '../terminal-attachment';
 import type { ArtifactAttachmentRead } from '../artifacts';
 import { heldChars, MAX_PENDING_TERMINAL_ATTACHMENT_CHARS, type TakenAttachment } from './terminal-attachment-manager';
@@ -32,9 +33,9 @@ function text(value: unknown, max: number): string | undefined {
   return typeof value === 'string' ? oneLine(value, max) : undefined;
 }
 
-/** A resource name for a chip, a block attribute or a message: server or webview text, flattened and capped. */
+/** A resource name for a chip, a block attribute or a message: server or webview text, flattened and capped in UTF-16 units, as the wire bounds it. */
 export function resourceLabel(name: unknown, uri: string): string {
-  return text(name, MAX_MCP_RESOURCE_LABEL_CHARS) ?? oneLine(uri, MAX_MCP_RESOURCE_LABEL_CHARS) ?? uri;
+  return cutLabel(text(name, MAX_MCP_RESOURCE_LABEL_CHARS) ?? oneLine(uri, MAX_MCP_RESOURCE_LABEL_CHARS) ?? uri, MAX_MCP_RESOURCE_LABEL_CHARS);
 }
 
 export function mimeTypeOf(value: unknown): string | undefined {

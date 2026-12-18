@@ -108,6 +108,135 @@ describe('the mid-run queue against pi', () => {
     expect(notices(emitted).some((text) => text.includes('discarded your cancel note'))).toBe(true);
   });
 
+  it('keeps a queued message for the host as typed, with its images, posting nothing and leaving pi nothing to deliver', async () => {
+    const shell = blockingShell();
+    const emitted: ExtensionToWebviewMessage[] = [];
+    const panel = panelSession(emitted);
+    const bound: { session?: AgentSession } = {};
+    const { tool } = wire(shell, () => bound.session, panel);
+    const { session } = await boot(tool, [callPowerShell, fauxAssistantMessage('First.'), fauxAssistantMessage('Second.')]);
+    bound.session = session;
+    bindPanel(panel, session);
+
+    const run = session.prompt(PROMPT).catch(() => undefined);
+    await shell.started;
+    expect(panel.queueInput(QUEUED, 'q1')).toBe('queued');
+    expect(panel.queueInput([{ type: 'text', text: LOOK }, SCREENSHOT], 'q2')).toBe('queued');
+    await vi.waitFor(() => expect(session.pendingMessageCount).toBeGreaterThan(0));
+    const before = emitted.length;
+
+    expect(panel.keepUndelivered()).toEqual([{ type: 'text', text: QUEUED }, { type: 'text', text: LOOK }, SCREENSHOT]);
+    expect(emitted.slice(before).filter((message) => message.type === 'queueCancelled')).toEqual([]);
+    expect(session.pendingMessageCount).toBe(0);
+    expect(panel.keepUndelivered()).toEqual([]);
+
+    const stopped = panel.interrupt();
+    shell.release();
+    await stopped;
+    await run;
+    expect(userTexts(session)).toEqual([PROMPT]);
+  });
+
+  it('keeps a send pi queued in a retry or compaction window as the user typed it, its attachment block left to its chips', async () => {
+    const shell = blockingShell();
+    const emitted: ExtensionToWebviewMessage[] = [];
+    const panel = panelSession(emitted);
+    const { tool } = wire(shell, () => undefined, panel);
+    const { session } = await boot(tool, [callPowerShell, fauxAssistantMessage('Again.')]);
+    bindPanel(panel, session);
+    readyToSend(panel);
+    const withdrawn = vi.fn();
+
+    const run = session.prompt(PROMPT).catch(() => undefined);
+    await shell.started;
+    const built = [{ type: 'text' as const, text: '<terminal_output>out</terminal_output>' }, { type: 'text' as const, text: LOOK }, SCREENSHOT];
+    const typed = [{ type: 'text' as const, text: LOOK }, SCREENSHOT];
+    expect(await panel.sendMessage(built, undefined, 'c1', { content: LOOK, contentBlocks: typed }, withdrawn)).toBe('sent');
+    expect([...session.getFollowUpMessages()]).toEqual([`<terminal_output>out</terminal_output>\n${LOOK}`]);
+    const before = emitted.length;
+
+    expect(panel.keepUndelivered()).toEqual(typed);
+    // the chips go back to core's pending set, which the host's draft copies
+    expect(withdrawn).toHaveBeenCalledOnce();
+    expect(emitted.slice(before).filter((message) => message.type === 'queueCancelled')).toEqual([]);
+    expect(session.pendingMessageCount).toBe(0);
+
+    const stopped = panel.interrupt();
+    shell.release();
+    await stopped;
+    await run;
+    expect(userTexts(session)).toEqual([PROMPT]);
+  });
+
+  describe('the send of messages queued while pi settled a run, held in pi before it opens the run', () => {
+    async function heldAfterSettle(emitted: ExtensionToWebviewMessage[]) {
+      let releaseSettle!: () => void;
+      const settleReleased = new Promise<void>((resolve) => { releaseSettle = resolve; });
+      let settling!: () => void;
+      const settleReached = new Promise<void>((resolve) => { settling = resolve; });
+      let releaseStart!: () => void;
+      const startReleased = new Promise<void>((resolve) => { releaseStart = resolve; });
+      let starting!: () => void;
+      const startReached = new Promise<void>((resolve) => { starting = resolve; });
+      let held = false;
+      const extend = (pi: ExtensionAPI): void => {
+        pi.on('agent_settled', async () => {
+          if (held) return;
+          held = true;
+          settling();
+          await settleReleased;
+        });
+        pi.on('before_agent_start', async (event) => {
+          if (event.messageType !== 'user' || event.prompt !== QUEUED) return undefined;
+          starting();
+          await startReleased;
+          return undefined;
+        });
+      };
+      const panel = panelSession(emitted);
+      const { tool } = wire(blockingShell(), () => undefined, panel);
+      const { session, contexts } = await boot(tool, [fauxAssistantMessage('First.'), fauxAssistantMessage('Unused.')], extend);
+      bindPanel(panel, session);
+      readyToSend(panel);
+      const first = panel.sendMessage('first', undefined, 'c0', { content: 'first' });
+      await settleReached;
+      expect(panel.queueInput(QUEUED, 'q1')).toBe('queued');
+      releaseSettle();
+      expect(await first).toBe('sent');
+      await startReached;
+      return { panel, session, contexts, releaseStart };
+    }
+
+    it('is kept as typed at a quit and stopped, so pi never runs it', async () => {
+      const emitted: ExtensionToWebviewMessage[] = [];
+      const { panel, session, contexts, releaseStart } = await heldAfterSettle(emitted);
+      const before = emitted.length;
+
+      expect(panel.keepUndelivered()).toEqual([{ type: 'text', text: QUEUED }]);
+      expect(emitted.slice(before).filter((message) => message.type === 'interruptRecovery' || message.type === 'queueCancelled')).toEqual([]);
+      releaseStart();
+      await session.waitForIdle();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(userTexts(session)).toEqual(['first']);
+      expect(contexts).toHaveLength(1);
+      expect(panel.keepUndelivered()).toEqual([]);
+    });
+
+    it('goes back to the composer message by message with a Stop', async () => {
+      const emitted: ExtensionToWebviewMessage[] = [];
+      const { panel, session, releaseStart } = await heldAfterSettle(emitted);
+
+      // pi holds it, so the Stop leaves it to pi's verdict
+      const stopped = panel.interrupt();
+      releaseStart();
+      await stopped;
+      await session.waitForIdle();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(emitted.find((message) => message.type === 'interruptRecovery')).toMatchObject({ parts: [{ messageId: 'q1', content: [{ type: 'text', text: QUEUED }] }] });
+      expect(userTexts(session)).toEqual(['first']);
+    });
+  });
+
   it('holds one batch in pi however long an input handler keeps a re-steer in flight', async () => {
     const shell = blockingShell();
     const panel = panelSession([]);

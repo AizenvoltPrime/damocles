@@ -198,7 +198,10 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     const viewId = panels.idOf(instance.host);
     if (viewId === undefined) return undefined;
     const sessionId = instance.session.storedSessionId ?? undefined;
+    const liveSessionId = sessionId === undefined ? instance.session.currentSessionId ?? undefined : undefined;
+    const sessionBinding = instance.session.sessionBinding ?? undefined;
     const heldPrompt = panelManager.heldPrompt(panelId);
+    const setup = panelManager.setupOf(panelId);
     const settingsFolder = settingsFolderOf(instance.folder);
     return {
       panelId,
@@ -210,12 +213,27 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
       ...(settingsFolder ? { settingsFolder: { path: settingsFolder.path, ...(settingsFolder.personalPath !== undefined ? { personalPath: settingsFolder.personalPath } : {}) } } : {}),
       ...(heldPrompt !== undefined ? { heldPrompt } : {}),
       permissions: instance.permissionHandler.getPermissions(),
+      ...(setup ? { setup } : {}),
+      ...(liveSessionId !== undefined ? { liveSessionId } : {}),
+      ...(sessionBinding !== undefined ? { sessionBinding } : {}),
     };
+  };
+  // the chatAttachments mirror's last value per chat, which a change must differ from to publish
+  const publishedAttachments = new Map<string, string>();
+  const publishAttachments = (panelId: string): void => {
+    const held = panelManager.draftAttachments(panelId);
+    if (!held || !published.has(panelId)) return;
+    const patch = { panelId, pending: held.pending, ...(held.refused.length > 0 ? { refused: held.refused } : {}) };
+    const json = JSON.stringify(patch);
+    if (publishedAttachments.get(panelId) === json) return;
+    publishedAttachments.set(panelId, json);
+    endpoint.publish('chatAttachments', patch);
   };
   const forget = (panelId: string): void => {
     activities.delete(panelId);
     phases.delete(panelId);
     watched.delete(panelId);
+    publishedAttachments.delete(panelId);
     if (published.delete(panelId)) endpoint.publish('chats', { panelId });
   };
   const publishChat = (panelId: string): void => {
@@ -233,8 +251,11 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     }
     const json = JSON.stringify(entry);
     if (published.get(panelId) === json) return;
+    const added = !published.has(panelId);
     published.set(panelId, json);
     endpoint.publish('chats', { panelId, entry });
+    // after the entry, which a client's attachments of a chat follow
+    if (added) publishAttachments(panelId);
   };
   const publishHost = (host: PanelHost | undefined): void => {
     for (const [panelId, instance] of panelManager.getPanels()) if (instance.host === host) publishChat(panelId);
@@ -275,6 +296,13 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     panelManager.onRestoreRetry(publishChat),
     // published as each change lands, so a crash right after it still reopens the chat with it
     panelManager.onPermissionsChanged(publishChat),
+    panelManager.onSetupChanged(publishChat),
+    panelManager.onAttachmentsChanged(publishAttachments),
+    // after the entry naming no stored session, which main reads first
+    panelManager.onConversationCleared((panelId, replacedSessionId) => {
+      publishChat(panelId);
+      endpoint.emit('chat.cleared', { panelId, replacedSessionId });
+    }),
     catalog.onDidChange((change) => endpoint.emit('catalog.changed', change.projectKey !== undefined ? { projectKey: change.projectKey } : {})),
     followTerminalPane(platform, panelManager),
   );
@@ -351,6 +379,19 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     publishChat(panelId);
   });
   endpoint.serve('chats.restoreDraft', ({ panelId, content }) => panelManager.restoreDraft(panelId, [...content] as Parameters<typeof panelManager.restoreDraft>[1]));
+  endpoint.serve('chats.restoreAttachments', async ({ panelId, pending, refused, replace }) => {
+    requireInstance(panelId);
+    await panelManager.restoreAttachments(panelId, pending, refused ?? [], replace === true);
+  });
+  endpoint.serve('chats.keepUndelivered', async ({ panelId }) => {
+    requireInstance(panelId);
+    return panelManager.keepUndelivered(panelId);
+  });
+  endpoint.serve('chats.restoreSetup', async ({ panelId, setup }) => {
+    const refused = await panelManager.restoreSetup(panelId, setup);
+    publishChat(panelId);
+    return { refused };
+  });
   // A saved file: page of one of this core's own chats reopens through its session's served files, after the ready that
   // restores its stored conversation; a foreign view's file: page has no resolver, so isNavigableUrl skips it.
   const restoredPageTarget = async (viewId: string, url: string): Promise<{ readonly url: string } | { readonly refused: string }> => {
@@ -373,7 +414,7 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
     await panelManager.mentionFile(panelId, target);
   });
   endpoint.serve('chats.addAttachment', async ({ panelId, attachment, prompt }) => {
-    if (!panelManager.addTerminalAttachment(panelId, attachment as Parameters<typeof panelManager.addTerminalAttachment>[1])) return false;
+    if (!panelManager.addTerminalAttachment(panelId, attachment)) return false;
     if (prompt !== undefined) await panelManager.appendToComposer(panelId, prompt);
     return true;
   });

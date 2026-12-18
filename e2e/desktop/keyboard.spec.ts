@@ -23,7 +23,7 @@ import {
   shellState,
   viewFocused,
 } from './support/shell';
-import { addProject, answerDialogs, askedDialogs, chatInput, clickMenu, hostMessages, postFromWebview, recordHostMessages, sendAndAwaitEcho, TRUST_PROMPT } from './support/ui';
+import { addProject, answerDialogs, askedDialogs, chatInput, clickMenu, hostMessages, postFromWebview, recordHostMessages, sendAndAwaitEcho, settledBox, TRUST_PROMPT } from './support/ui';
 import { chatList, chatRow, clickSectionAction, listChats, projectKeyOf, projectRow, projectsList, readyShell } from './support/shell-ui';
 import { menuItem, overlayMenu, readyOverlay } from './support/overlay';
 import { storedSidebar } from './support/projects';
@@ -91,6 +91,10 @@ test('a launch focuses the selected chat\'s composer once its page is ready, and
   expect(await shellFocused(app)).toBe(false);
   expect(await chatPageFocus(app, chat)).toEqual({ gains: 1, ready: true });
 
+  // a chat holding a draft is never reused for New Chat, so New Chat opens a fresh one
+  await chatInput(chat).fill('A draft');
+  const projectKey = (await shellState(app)).selected.projectKey!;
+  await expect.poll(async () => (await listChats(app, projectKey)).chats.some((row) => row.draft === true)).toBe(true);
   await clickMenu(app, 'damocles.newChat');
   const opened = await nextChat(app, [chat]);
   await expect(chatInput(opened)).toBeVisible();
@@ -554,6 +558,22 @@ test('the project rail works by keyboard alone: arrows, Home and End move, Enter
   await expect(menuItem(overlay, 'moveUp')).toHaveAttribute('aria-disabled', 'true');
   await overlay.keyboard.press('Escape');
   await expect(overlayMenu(overlay)).toHaveCount(0);
+
+  // The pointer moves it too: beta slides down to open the gap above it that alpha drops into, with no line drawn.
+  const betaBox = await settledBox(projectRow(shell, beta));
+  const alphaBox = await settledBox(projectRow(shell, alpha));
+  const x = alphaBox.x + alphaBox.width / 2;
+  const from = alphaBox.y + alphaBox.height / 2;
+  await shell.mouse.move(x, from);
+  await shell.mouse.down();
+  await shell.mouse.move(x, from - 8, { steps: 4 });
+  await expect(projectRow(shell, alpha)).toHaveAttribute('data-dragging', 'true');
+  await shell.mouse.move(x, betaBox.y + betaBox.height * 0.25, { steps: 10 });
+  await expect.poll(async () => Math.round((await settledBox(projectRow(shell, beta))).y - betaBox.y)).toBe(Math.round(alphaBox.y - betaBox.y));
+  await shell.mouse.up();
+  await expect.poll(() => storedSidebar(home.userData).order).toEqual([alpha, beta]);
+  await expect(shell.getByTestId('projects-announcement')).toHaveText('Moved alpha up');
+  expect(Math.round((await settledBox(projectRow(shell, alpha))).y)).toBe(Math.round(betaBox.y));
 });
 
 test('the Starred tabs work by keyboard alone: Left, Right, Home and End move, Ctrl+Shift+PageUp moves the tab and never an editor tab, Shift+F10 opens its menu, Enter opens and Delete unstars', async ({ foreground: _foreground, home, launch }) => {

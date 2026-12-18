@@ -48,6 +48,14 @@ export const inertTitleBarApi = (platform: ShellPlatform): TitleBarApi => ({
   windowControl: NO_WINDOW,
 });
 
+/** The sample starred strip's api: its actions, which only a click, a key or a drag starts, reject. */
+export const inertStarredTabsApi = (): Pick<DamoclesShellApi, 'selectChat' | 'setStarred' | 'editStarred' | 'requestOverlay'> => ({
+  selectChat: NO_WINDOW,
+  setStarred: NO_WINDOW,
+  editStarred: NO_WINDOW,
+  requestOverlay: NO_WINDOW,
+});
+
 /** The sample project header's api: its actions, which only a click starts, reject. */
 export const inertProjectHeaderApi = (platform: ShellPlatform): Pick<DamoclesShellApi, 'showHostCard' | 'grantTrust' | 'newChat' | 'newChatInWorktree' | 'requestOverlay'> => ({
   ...inertTitleBarApi(platform),

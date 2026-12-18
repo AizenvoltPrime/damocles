@@ -123,7 +123,7 @@ function harness(name: string, options: HarnessOptions = {}) {
     showRefusal: vi.fn(async () => undefined),
     newChatInProject: vi.fn(),
     showSetupTerminal: vi.fn(),
-    stopSetup: vi.fn(),
+    endTerminals: vi.fn(async (_worktreeId: string): Promise<void> => undefined),
     showApplyConflicts: vi.fn(async () => undefined),
     newChatInWorktree: vi.fn(),
     onDidChangeRefs: () => ({ dispose: () => undefined }),
@@ -195,6 +195,24 @@ describe.skipIf(!HAS_GIT)('panel worktrees: opt-in and first send', { timeout: 1
     await h.worktrees.action('p1', 'cancelOptIn');
     expect(h.worktrees.viewOf('p1')).toBeUndefined();
     expect(h.registry.records()).toEqual([]);
+  });
+
+  // a parked or relaunched new chat's saved setup (ChatSetup.worktreeOptIn)
+  it('names the opt-in as a setup only while it is pending, before any git work', async () => {
+    const h = harness('opt-in-setup');
+    expect(h.worktrees.optInOf('p1')).toBeUndefined();
+    await h.worktrees.setOptIn('p1', { startRef: 'refs/heads/main', bringChanges: true });
+    // nothing uncommitted, so the opt-in brings no changes
+    expect(h.worktrees.optInOf('p1')).toEqual({ startRef: 'refs/heads/main', bringChanges: false });
+    h.worktrees.interceptSend('p1', prompt);
+    expect(h.worktrees.optInOf('p1')).toBeUndefined();
+    await settled(() => h.dispatched.length === 1);
+  });
+
+  it('refuses a start point that no longer exists with a localized reason', async () => {
+    const h = harness('opt-in-gone-ref');
+    await expect(h.worktrees.setOptIn('p1', { startRef: 'refs/heads/deleted-branch', bringChanges: false })).rejects.toMatchObject({ text: { message: 'The branch {0} no longer exists', args: ['deleted-branch'] } });
+    expect(h.worktrees.optInOf('p1')).toBeUndefined();
   });
 
   // git finds the repository from the folder, as it finds a parent repository D9 has not opened
@@ -336,7 +354,7 @@ describe.skipIf(!HAS_GIT)('panel worktrees: opt-in and first send', { timeout: 1
     expect(h.dispatched).toEqual([]);
   });
 
-  it('stops the Setup terminal and waits for the chat\'s session to close before discarding a worktree its closed chat never used', async () => {
+  it('ends the worktree\'s terminals and waits for the chat\'s session to close before discarding a worktree its closed chat never used', async () => {
     const h = harness('closed-while-setting-up', { setupResult: () => new Promise(() => undefined) });
     write(path.join(h.project, '.damocles', 'worktree.json'), JSON.stringify({ setup: ['npm ci'] }));
     await h.worktrees.setOptIn('p1', { startRef: 'refs/heads/main', bringChanges: false });
@@ -346,12 +364,35 @@ describe.skipIf(!HAS_GIT)('panel worktrees: opt-in and first send', { timeout: 1
     let closeSessions!: () => void;
     h.holdSessionsClosed(new Promise((resolve) => { closeSessions = resolve; }));
     h.worktrees.panelClosed('p1');
-    expect(h.host.stopSetup).toHaveBeenCalledWith(record.id);
+    expect(h.host.endTerminals).toHaveBeenCalledWith(record.id);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(h.registry.get(record.id)).toBeDefined();
     expect(fs.existsSync(record.workingFolder)).toBe(true);
     closeSessions();
     await settled(() => h.registry.records().length === 0);
+    expect(fs.existsSync(record.workingFolder)).toBe(false);
+  });
+
+  // Windows refuses to remove a folder a terminal's processes still run in
+  it('discards a worktree its closed chat never used only once its terminals\' processes ended', async () => {
+    const h = harness('closed-while-setup-ends', { setupResult: () => new Promise(() => undefined) });
+    write(path.join(h.project, '.damocles', 'worktree.json'), JSON.stringify({ setup: ['npm ci'] }));
+    await h.worktrees.setOptIn('p1', { startRef: 'refs/heads/main', bringChanges: false });
+    h.worktrees.interceptSend('p1', prompt);
+    await settled(() => h.worktrees.viewOf('p1')?.phase === 'settingUp');
+    const record = h.registry.liveChatRecords(h.project)[0]!;
+    let stopped!: () => void;
+    h.host.endTerminals.mockImplementation(() => new Promise<void>((resolve) => { stopped = resolve; }));
+    const released = vi.spyOn(h.worktrees, 'whenFolderReleased');
+    h.worktrees.panelClosed('p1');
+    await vi.waitFor(() => expect(h.host.endTerminals).toHaveBeenCalledWith(record.id));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // the discard's first step after the stop, which a discard that did not wait for it would already have taken
+    expect(released).not.toHaveBeenCalled();
+    stopped();
+    await h.worktrees.whenDiscarded('p1');
+    expect(released).toHaveBeenCalledWith(record.workingFolder);
+    expect(h.registry.records()).toEqual([]);
     expect(fs.existsSync(record.workingFolder)).toBe(false);
   });
 
@@ -381,7 +422,7 @@ describe.skipIf(!HAS_GIT)('panel worktrees: opt-in and first send', { timeout: 1
     void h.worktrees.whenDiscarded('p1').then(() => { discarded = true; });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(discarded).toBe(false);
-    expect(h.host.stopSetup).toHaveBeenCalledWith(record.id);
+    expect(h.host.endTerminals).toHaveBeenCalledWith(record.id);
     closeSessions();
     await h.worktrees.whenDiscarded('p1');
     expect(h.registry.records()).toEqual([]);

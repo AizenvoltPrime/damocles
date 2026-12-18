@@ -15,6 +15,7 @@ import type { UserRelays } from './user-relays';
 import { LOOPBACK_ASKER_HOST_ID, type EndpointRelay } from './endpoint-relay';
 import { CLIENT_MODEL_TEMPLATE_VARS_FEATURE, CLIENT_MODELS_FEATURE } from '../../../shared/remote-user';
 import { CI_ATTACHMENT_FEATURE } from '../../../shared/types/chat-attachment';
+import { DRAFTS_FEATURE } from '../chat-drafts';
 import type { EndpointAsker } from '../../../shared/endpoint-relay';
 import type { HostReconnect } from '../../../shared/host-connection';
 import { randomBytes } from 'node:crypto';
@@ -288,7 +289,7 @@ export class RemoteCore {
       connection.close(error.message);
     }, undefined, serviceDeps.render);
     const services: HostServices = createHostServices({ ...serviceDeps, endpoint });
-    const client = new CoreClient(endpoint, (view, attach) => services.adopt(view, attach), authorityProjectKeys(authority, (error) => connection.close(error.message)), connection.features.includes(RELOCATE_FEATURE), connection.features.includes(RELOCATION_ABANDON_FEATURE), connection.features.includes(DESIGN_INFO_MISSING_FEATURE), connection.features.includes(WORKTREES_MERGED_FEATURE), connection.features.includes(CI_ATTACHMENT_FEATURE));
+    const client = new CoreClient(endpoint, (view, attach) => services.adopt(view, attach), authorityProjectKeys(authority, (error) => connection.close(error.message)), connection.features.includes(RELOCATE_FEATURE), connection.features.includes(RELOCATION_ABANDON_FEATURE), connection.features.includes(DESIGN_INFO_MISSING_FEATURE), connection.features.includes(WORKTREES_MERGED_FEATURE), connection.features.includes(CI_ATTACHMENT_FEATURE), connection.features.includes(DRAFTS_FEATURE));
     const closed = connection.onClose((reason) => end(`the connection closed: ${reason}`));
     // a delta published before the attach opens waits in the transport, after the values the attach names
     const relayed = this.deps.relays.attach((topic, value) => endpoint.publish(topic, { value } as MirrorTopics[typeof topic]), this.deps.authority, this.deps.sharedLoopback, connection.features, asker);

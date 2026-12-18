@@ -428,6 +428,58 @@ describe('terminal store', () => {
       store.stop();
     });
 
+    const bBeforeA: TerminalState = { ...three, terminals: [{ id: 'b' }, { id: 'a' }, { id: 'c' }] as unknown as TerminalState['terminals'], groups: [group('g2', ['b']), group('g1', ['a']), group('g3', ['c'])] };
+    const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it('answers a move true once main publishes the arrangement that shows it, before main\'s own answer', async () => {
+      const { api, store } = await started();
+      let answer!: (taken: boolean) => void;
+      vi.mocked(api.terminal.move).mockImplementation(() => new Promise<boolean>((resolve) => (answer = resolve)));
+      const landed = vi.fn();
+      void store.move({ kind: 'reorder', id: 'b', target: 'a', side: 'before' }).then(landed);
+      api.terminal.pushState(bBeforeA);
+      await settled();
+      expect(landed).toHaveBeenCalledWith(true);
+      answer(true);
+      await settled();
+      expect(landed).toHaveBeenCalledTimes(1);
+      store.stop();
+    });
+
+    it('answers a move main refused false', async () => {
+      const { api, store } = await started();
+      vi.mocked(api.terminal.move).mockImplementation(async () => false);
+      expect(await store.move({ kind: 'reorder', id: 'b', target: 'a', side: 'before' })).toBe(false);
+      store.stop();
+    });
+
+    // main publishes a move it took before it answers, so an answer with no new arrangement moved nothing
+    it('answers a move main took false when no arrangement came before main\'s answer', async () => {
+      const { api, store } = await started();
+      vi.mocked(api.terminal.move).mockImplementation(async () => true);
+      expect(await store.move({ kind: 'reorder', id: 'b', target: 'a', side: 'before' })).toBe(false);
+      // a later arrangement is no landing of it
+      api.terminal.pushState(bBeforeA);
+      expect(store.moved.value).toBeNull();
+      store.stop();
+    });
+
+    it('answers a move that already landed false at once, sending nothing', async () => {
+      const { api, store } = await started();
+      expect(await store.move({ kind: 'detach', id: 'c' })).toBe(false);
+      expect(api.terminal.move).not.toHaveBeenCalled();
+      store.stop();
+    });
+
+    it('answers a move false when the arrangement main publishes next does not show it', async () => {
+      const { api, store } = await started();
+      vi.mocked(api.terminal.move).mockImplementation(() => new Promise<boolean>(() => {}));
+      const landed = store.move({ kind: 'reorder', id: 'b', target: 'a', side: 'before' });
+      api.terminal.pushState(aKilled);
+      expect(await landed).toBe(false);
+      store.stop();
+    });
+
     it('announces a join and a detach once main publishes them', async () => {
       const { api, store } = await started();
       store.move({ kind: 'join', id: 'c', target: 'a', side: 'after' });

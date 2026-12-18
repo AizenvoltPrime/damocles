@@ -389,6 +389,12 @@ interface Host {
   readonly persistent: boolean;
 }
 
+interface Ending {
+  readonly host: Host;
+  readonly authorityKey: string | undefined;
+  readonly settle: () => void;
+}
+
 function isRemoteKey(projectKey: string | null): boolean {
   return projectKey !== null && authorityKeyOfProject(projectKey) !== 'local';
 }
@@ -491,6 +497,8 @@ export class TerminalService {
   private listWidthRem: number;
   // one pty host per backend, started on its first spawn
   private readonly hosts = new Map<TerminalBackend, Host>();
+  // the terminals killEnded is ending, by id, with their host and, for a remote one, its authority (settleEnding)
+  private readonly ending = new Map<string, Ending>();
   private shell: TerminalShell | undefined;
   // dispose() ran: a credential registration that lands after it is released at once
   private disposed = false;
@@ -1054,64 +1062,55 @@ export class TerminalService {
   /**
    * A drag's drop, Alt+Up/Down or Move Up / Move Down, after VS Code's terminalGroupService moves; a move this order refuses
    * is logged and changes nothing. The active terminal stays active, and each group a pane left or joined shares its sizes
-   * again.
+   * again. True once the moved order is published; false for a refused move and one that changes nothing.
    */
-  move(move: TerminalMove): void {
+  move(move: TerminalMove): boolean {
     const terminal = this.find(move.id);
     if (!terminal) {
       this.deps.log(`[terminal] not moving ${move.id}: no such terminal`);
-      return;
+      return false;
     }
-    if (move.kind === 'toEditor') {
-      this.toEditor(terminal, move.toIndex);
-      return;
-    }
+    if (move.kind === 'toEditor') return this.toEditor(terminal, move.toIndex);
     const group = this.groupOf(move.id);
-    if (!group) {
-      this.fromEditor(move);
-      return;
-    }
+    if (!group) return this.fromEditor(move);
     switch (move.kind) {
       case 'reorder':
-        this.reorder(move.id, group, move.target, move.side);
-        return;
+        return this.reorder(move.id, group, move.target, move.side);
       case 'join':
-        this.joinAt(move.id, group, move.target, move.side);
-        return;
+        return this.joinAt(move.id, group, move.target, move.side);
       case 'detach':
-        this.toEnd(move.id, group);
-        return;
+        return this.toEnd(move.id, group);
       case 'step':
-        this.step(move.id, group, move.delta);
-        return;
+        return this.step(move.id, group, move.delta);
     }
   }
 
   // Move Terminal into Editor Area (VS Code's moveToEditor): the terminal leaves its group, the panel's active passing on as a
   // kill's does, for an editor tab at toIndex of the shown tabs, else right of the active tab, which the editor activates and
   // focuses.
-  private toEditor(terminal: Terminal, toIndex: number | undefined): void {
+  private toEditor(terminal: Terminal, toIndex: number | undefined): boolean {
     const group = this.groupOf(terminal.id);
     if (!group || terminal.task) {
       this.deps.log(`[terminal] not moving ${terminal.id} into the editor: ${group ? 'a task stays in the panel' : 'it is in the editor already'}`);
-      return;
+      return false;
     }
     this.leavePanel(terminal.id, group);
     this.editor.push(terminal.id);
     this.focused = terminal.id;
     this.moved();
     this.deps.showEditorTab(terminal.id, toIndex);
+    return true;
   }
 
   // An editor terminal back into the panel (VS Code's moveToTerminalView): detach appends a group of one, reorder places one
   // next to target's group, join joins target's group at side; step is refused. It becomes the panel's active and takes focus.
-  private fromEditor(move: Exclude<TerminalMove, { readonly kind: 'toEditor' }>): void {
+  private fromEditor(move: Exclude<TerminalMove, { readonly kind: 'toEditor' }>): boolean {
     const { id } = move;
     let group: Group;
     switch (move.kind) {
       case 'step':
         this.deps.log(`[terminal] not stepping ${id}: it is in the editor`);
-        return;
+        return false;
       case 'detach':
         group = this.newGroup([id]);
         this.groups.push(group);
@@ -1120,7 +1119,7 @@ export class TerminalService {
         const targetGroup = this.groupOf(move.target);
         if (!targetGroup) {
           this.deps.log(`[terminal] not moving ${id} next to ${move.target}: no such panel terminal`);
-          return;
+          return false;
         }
         group = this.newGroup([id]);
         this.groups.splice(this.groups.indexOf(targetGroup) + (move.side === 'after' ? 1 : 0), 0, group);
@@ -1134,7 +1133,7 @@ export class TerminalService {
           : undefined;
         if (refused !== undefined || !targetGroup) {
           this.deps.log(`[terminal] not joining ${id} to ${move.target}: ${refused}`);
-          return;
+          return false;
         }
         targetGroup.paneIds.splice(targetGroup.paneIds.indexOf(move.target) + (move.side === 'after' ? 1 : 0), 0, id);
         targetGroup.sizes = equalPaneSizes(targetGroup.paneIds.length);
@@ -1149,21 +1148,21 @@ export class TerminalService {
     this.moved();
     this.deps.showPanel();
     this.shell?.focus(id);
+    return true;
   }
 
   // VS Code's moveInstance within the target's group, else its moveGroup.
-  private reorder(id: string, group: Group, target: string, side: TerminalDropSide): void {
+  private reorder(id: string, group: Group, target: string, side: TerminalDropSide): boolean {
     const targetGroup = this.groupOf(target);
     if (!targetGroup || target === id) {
       this.deps.log(`[terminal] not moving ${id} next to ${target}: ${targetGroup ? 'it is the target' : 'no such panel terminal'}`);
-      return;
+      return false;
     }
-    if (targetGroup === group) this.placePane(id, group, target, side);
-    else this.placeGroup(group, targetGroup, side);
+    return targetGroup === group ? this.placePane(id, group, target, side) : this.placeGroup(group, targetGroup, side);
   }
 
   // A pane-half drop (VS Code's moveInstance across groups): id joins target's group on that side of target.
-  private joinAt(id: string, group: Group, target: string, side: TerminalDropSide): void {
+  private joinAt(id: string, group: Group, target: string, side: TerminalDropSide): boolean {
     const targetGroup = this.groupOf(target);
     const refused = !targetGroup ? 'no such panel terminal'
       : target === id ? 'it is the target'
@@ -1172,43 +1171,39 @@ export class TerminalService {
       : undefined;
     if (refused !== undefined || !targetGroup) {
       this.deps.log(`[terminal] not joining ${id} to ${target}: ${refused}`);
-      return;
+      return false;
     }
-    if (targetGroup === group) {
-      this.placePane(id, group, target, side);
-      return;
-    }
+    if (targetGroup === group) return this.placePane(id, group, target, side);
     this.leave(id, group);
     targetGroup.paneIds.splice(targetGroup.paneIds.indexOf(target) + (side === 'after' ? 1 : 0), 0, id);
     this.joined(id, targetGroup);
+    return true;
   }
 
   // Detach (VS Code's unsplitInstance, else moveGroupToEnd): a new group of one at the end, or a group of one moves there.
-  private toEnd(id: string, group: Group): void {
+  private toEnd(id: string, group: Group): boolean {
     if (group.paneIds.length > 1) {
       this.leave(id, group);
       this.groups.push(this.newGroup([id]));
     } else {
-      if (this.groups.at(-1) === group) return;
+      if (this.groups.at(-1) === group) return false;
       this.groups.splice(this.groups.indexOf(group), 1);
       this.groups.push(group);
     }
     this.moved();
+    return true;
   }
 
   // One place up or down: past the neighbouring pane inside the group, else the whole group past the neighbouring group.
-  private step(id: string, group: Group, delta: -1 | 1): void {
+  private step(id: string, group: Group, delta: -1 | 1): boolean {
     const index = group.paneIds.indexOf(id);
     const neighbour = group.paneIds[index + delta];
-    if (neighbour !== undefined) {
-      this.placePane(id, group, neighbour, delta < 0 ? 'before' : 'after');
-      return;
-    }
+    if (neighbour !== undefined) return this.placePane(id, group, neighbour, delta < 0 ? 'before' : 'after');
     const groupIndex = this.groups.indexOf(group);
     const next = this.groups[groupIndex + delta];
     // the first pane of the first group up, or the last of the last group down, has nowhere to go
-    if (!next) return;
-    this.placeGroup(group, next, delta < 0 ? 'before' : 'after');
+    if (!next) return false;
+    return this.placeGroup(group, next, delta < 0 ? 'before' : 'after');
   }
 
   /**
@@ -1261,22 +1256,24 @@ export class TerminalService {
 
   // VS Code's terminalGroup.moveInstance: id moves to that side of target in their group, whose remove and split each share
   // the sizes again.
-  private placePane(id: string, group: Group, target: string, side: TerminalDropSide): void {
+  private placePane(id: string, group: Group, target: string, side: TerminalDropSide): boolean {
     const without = group.paneIds.filter((pane) => pane !== id);
     without.splice(without.indexOf(target) + (side === 'after' ? 1 : 0), 0, id);
-    if (without.every((pane, index) => pane === group.paneIds[index])) return;
+    if (without.every((pane, index) => pane === group.paneIds[index])) return false;
     group.paneIds = without;
     group.sizes = equalPaneSizes(group.paneIds.length);
     this.moved();
+    return true;
   }
 
   // VS Code's moveGroup: group moves to that side of target.
-  private placeGroup(group: Group, target: Group, side: TerminalDropSide): void {
+  private placeGroup(group: Group, target: Group, side: TerminalDropSide): boolean {
     const without = this.groups.filter((candidate) => candidate !== group);
     without.splice(without.indexOf(target) + (side === 'after' ? 1 : 0), 0, group);
-    if (without.every((candidate, index) => candidate === this.groups[index])) return;
+    if (without.every((candidate, index) => candidate === this.groups[index])) return false;
     this.groups = without;
     this.moved();
+    return true;
   }
 
   // id leaves group, which goes with its last pane; an active pane hands over inside the group (removePane).
@@ -1343,16 +1340,32 @@ export class TerminalService {
    * Ends the terminal and takes it out of its group, which goes with its last pane; an active terminal hands over to its
    * group's next active pane, else to the next group's, else the previous group's. A remote terminal still running on a host
    * this app is away from (reconnecting, or exited by a closed connection) may never get the kill posted now, so its
-   * authority's next reattach kills it too.
+   * authority's next reattach kills it too. True when the kill reached a host process.
    */
-  kill(id: string): void {
+  kill(id: string): boolean {
     const terminal = this.find(id);
     if (terminal && isRemoteKey(terminal.projectKey) && !terminal.ended && (terminal.status === 'reconnecting' || terminal.status === 'exited')) {
       const authorityKey = authorityKeyOfProject(terminal.projectKey!);
       this.awayKills.set(id, authorityKey);
       this.deps.killOnReattach(authorityKey, id);
     }
-    this.removeTerminal(id, true);
+    return this.removeTerminal(id, true);
+  }
+
+  /**
+   * Kill, settling at the exit the terminal's host answers the kill with, so a folder it ran in can be removed (main's pty host:
+   * on Windows once the console's processes ended, elsewhere once the hangup was sent; a daemon relays its terminal host's), or
+   * at that host's exit, the connection's loss or the daemon's report that its terminal host stopped responding; at once when
+   * the kill reached no host process (an exited terminal, a dropped spawn, a host gone) or the host is already out of reach.
+   */
+  killEnded(id: string): Promise<void> {
+    const terminal = this.find(id);
+    const host = terminal?.backend ? this.hosts.get(terminal.backend) : undefined;
+    const reachable = terminal?.status !== 'reconnecting' && terminal?.status !== 'notResponding';
+    if (!this.kill(id) || !host || !reachable) return Promise.resolve();
+    const authorityKey = isRemoteKey(terminal!.projectKey) ? authorityKeyOfProject(terminal!.projectKey!) : undefined;
+    // the host's answer arrives over IPC or the connection, after this registration
+    return new Promise<void>((resolve) => this.ending.set(id, { host, authorityKey, settle: resolve }));
   }
 
   /** Closes the tab of a terminal on a remote host and leaves it running there, as closing the window does. */
@@ -1362,17 +1375,22 @@ export class TerminalService {
     this.removeTerminal(id, false);
   }
 
-  private removeTerminal(id: string, end: boolean): void {
+  // True when a kill reached the terminal's host process; a spawn still waiting on its environment is dropped instead, so no
+  // process of it starts.
+  private removeTerminal(id: string, end: boolean): boolean {
     const terminal = this.find(id);
-    if (!terminal) return;
+    if (!terminal) return false;
+    let killed = false;
     if (end && terminal.status !== 'exited') {
-      this.post(terminal, { type: 'kill', id });
+      if (terminal.pending) terminal.pending = undefined;
+      else killed = this.post(terminal, { type: 'kill', id });
       terminal.task?.onExit(null);
     }
     // the daemon stops sending this client the terminal its other clients may still view
     if (!end) this.post(terminal, { type: 'detach', id });
     this.closeTab(id);
     this.changed(true);
+    return killed;
   }
 
   // The terminal's tab goes, and its slot in its group or the editor; nothing reaches its host, and the caller publishes.
@@ -1614,6 +1632,7 @@ export class TerminalService {
    * input, until the connection resumes (connectionResumed) or a fresh connection reattaches them (reattach).
    */
   connectionLost(authorityKey: string): void {
+    this.settleEnding((_id, waiting) => waiting.authorityKey === authorityKey);
     let changed = false;
     for (const terminal of this.terminals) {
       if (terminal.projectKey === null || authorityKeyOfProject(terminal.projectKey) !== authorityKey) continue;
@@ -1643,6 +1662,7 @@ export class TerminalService {
    * host does not answer takes no input from the page; reconnecting shows over it, and a resume shows it again.
    */
   responding(backend: TerminalBackend, event: { readonly id: string; readonly hostPid: number; readonly responding: boolean }): void {
+    if (!event.responding) this.settleEnding((id, waiting) => id === event.id && waiting.host === this.hosts.get(backend));
     const terminal = this.find(event.id);
     if (!terminal || terminal.backend !== backend || terminal.status === 'exited') return;
     terminal.notRespondingHost = event.responding ? undefined : event.hostPid;
@@ -1835,7 +1855,7 @@ export class TerminalService {
     shell.spawned = true;
     const pending: HostRequest[] = [];
     terminal.pending = pending;
-    // a kill posted meanwhile follows the spawn, so it finds its pty; a restart or a host exit meanwhile drops the spawn
+    // a kill, a restart or a host exit meanwhile drops the spawn
     const current = (): boolean => terminal.pending === pending && terminal.shell === shell && terminal.status !== 'exited';
     // forProject throws while a remote project's host is not connected, which fails this spawn as a start error
     Promise.resolve().then(async () => {
@@ -2082,9 +2102,23 @@ export class TerminalService {
     this.changed(false);
   }
 
-  private post(terminal: Terminal, message: HostRequest): void {
-    if (terminal.pending) terminal.pending.push(message);
-    else if (terminal.backend) this.hosts.get(terminal.backend)?.process.postMessage(message);
+  // True when the message reached a host process; one held behind a pending spawn has not.
+  private post(terminal: Terminal, message: HostRequest): boolean {
+    if (terminal.pending) {
+      terminal.pending.push(message);
+      return false;
+    }
+    const host = terminal.backend ? this.hosts.get(terminal.backend) : undefined;
+    host?.process.postMessage(message);
+    return host !== undefined;
+  }
+
+  private settleEnding(matches: (id: string, waiting: Ending) => boolean): void {
+    for (const [id, waiting] of [...this.ending]) {
+      if (!matches(id, waiting)) continue;
+      this.ending.delete(id);
+      waiting.settle();
+    }
   }
 
   private ensureHost(backend: TerminalBackend, persistent: boolean): Host {
@@ -2099,6 +2133,7 @@ export class TerminalService {
     });
     process.onExit((exit) => {
       ended();
+      this.settleEnding((_id, waiting) => waiting.host === host);
       if (this.hosts.get(backend) !== host) return;
       this.hosts.delete(backend);
       const reason = exit.reason === null ? '' : ` (${exit.reason})`;
@@ -2128,6 +2163,8 @@ export class TerminalService {
       host.process.kill();
       return;
     }
+    // a spawn that failed as it was killed ends with its error alone: its host then knows no terminal to answer the kill for
+    if (message.type === 'exit' || message.type === 'error') this.settleEnding((id, waiting) => id === message.id && waiting.host === host);
     // Output, an exit or an error of a terminal that was killed meanwhile.
     const terminal = this.find(message.id);
     if (!terminal || terminal.backend !== backend || terminal.status === 'exited') return;

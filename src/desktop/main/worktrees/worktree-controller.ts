@@ -12,7 +12,7 @@ import type { ChatsContinueWorktree, ChatsWorktreeOptions, WorktreeFinishAction,
 import type { AskMessage } from '../message-dialog';
 import type { TerminalTaskRequest } from '../terminal/terminal-service';
 import { EngineStoppedError, type FinishHold, type WorktreeEngine } from './engine';
-import type { CloseOutcome } from './close-worktree';
+import { endTerminals, type CloseOutcome, type CloseWorktreeDeps } from './close-worktree';
 import type { WorktreeRecordReader } from './records';
 import type { WorktreeRoots } from './roots';
 import { setupArgs, type SetupShell } from './setup-terminal';
@@ -97,8 +97,8 @@ export interface WorktreeControllerDeps {
   readonly beginFinish: (worktreeId: string, action: 'apply' | 'merge' | 'update' | 'delete') => Promise<FinishHold | undefined>;
   // the terminal tab running the task named key shows and becomes active; false when it was closed
   readonly showTask: (key: string) => boolean;
-  // the terminal tab running the task named key, if any, is killed and closed
-  readonly stopTask: (key: string) => void;
+  // a root's terminals, each killed and closed, settling once its processes ended
+  readonly terminals: Pick<CloseWorktreeDeps['terminals'], 'idsIn' | 'killEnded'>;
   // the project's chats by the worktree their latest worktree entry names, loaded or listed
   readonly worktreeChats: (projectPath: string) => Promise<ReadonlyMap<string, { readonly count: number; readonly lastActivity: number }>>;
   // the merge editor for the conflicted files of the repository holding folder (slice 12)
@@ -141,7 +141,10 @@ export class WorktreeController {
       reviewSetup: (request, signal) => this.reviewSetup(request, signal),
       runSetup: (request, onStep) => this.runSetup(request, onStep),
       showSetupTerminal: (worktreeId) => this.showSetupTerminal(worktreeId),
-      stopSetup: (worktreeId) => this.deps.stopTask(setupTaskKey(worktreeId)),
+      endTerminals: async (worktreeId) => {
+        const record = this.liveChat(worktreeId);
+        if (record) await endTerminals(this.deps.terminals, this.rootKeyOf(record));
+      },
       confirmHandOff: (request, signal) => this.confirmHandOff(request as HandOffConfirmRequest, signal),
       showRefusal: (request, signal) => this.showRefusal(request as RefusalRequest, signal),
       showApplyConflicts: async (worktreeId, files) => {

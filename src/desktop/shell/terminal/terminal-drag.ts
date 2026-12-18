@@ -18,10 +18,16 @@ export function leavePanelEnd(part: PanelEndPart): void {
   if (panelEndDrop.value === part) panelEndDrop.value = null;
 }
 
+// The terminal dropped on the header strip or the empty panel, which the list holds in its gap at the end until main's arrangement
+// settles the move (the list releases it before that render) or the move does not land.
+export const endDropped: ShallowRef<string | null> = shallowRef(null);
+
 export function startTerminalDrag(event: DragEvent, id: string): void {
   if (!event.dataTransfer) return;
   event.dataTransfer.setData(TERMINAL_DRAG_MIME, id);
   event.dataTransfer.effectAllowed = 'move';
+  // a new drag's move supersedes the one still waiting (terminal-store's move)
+  endDropped.value = null;
   draggedTerminal.value = id;
 }
 
@@ -66,7 +72,11 @@ export function panelEndTarget(part: PanelEndPart, store: Pick<TerminalStore, 's
       if (id === null) return;
       event.preventDefault();
       endTerminalDrag();
-      store.move({ kind: 'detach', id });
+      endDropped.value = id;
+      // settled by then where a list showed the arrangement; this ends it with no list, and slides the rows home on a refusal
+      void store.move({ kind: 'detach', id }).then(() => {
+        if (endDropped.value === id) endDropped.value = null;
+      });
     },
   };
 }

@@ -72,6 +72,7 @@ Processes, remote and files:
 - Damocles' own packed files are read only through `src/core/resource-fs.ts` ("Desktop packaging and updates").
 - ssh starts only through `main/remote/ssh/ssh-args.ts`; every URL from a target goes through `main/remote/open-url.ts`.
 - A remote core never writes this computer's files or credentials except through the designed user-scope relays ("Data scopes", "Remote daemon and wire").
+- A composer draft is kept only by main (`main/chat-drafts.ts`); its text reaches no core, local or remote, before a send ("Desktop host").
 - A wire change is additive under a new `FEATURES` name, or bumps `PROTOCOL_VERSION`; run `protocol-compat.ts`.
 - Only `control.shutdownNow` (Rebuild Container, Convert to WSL 2) and `control.shutdownForRemoval` end a daemon's terminals; its other exits, a crash and a hand-over leave them running, and every later daemon adopts them through the frozen terminal-host contract ("Remote daemon and wire").
 - Forge tokens live only in Damocles Core and `SecretsStore`, never in env, argv, URLs, logs, settings or a renderer message ("GitHub and GitLab accounts").

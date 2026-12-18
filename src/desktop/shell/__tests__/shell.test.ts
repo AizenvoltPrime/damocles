@@ -1476,6 +1476,82 @@ describe('chats section', () => {
     });
   });
 
+  it('closes an idle new chat that holds nothing at once, asks before discarding a new chat\'s draft or closing one that runs or holds more, and names the draft in a stored chat\'s delete', async () => {
+    const drafted = chat({ id: 'new:p9', title: '', timestamp: NOW, draft: true, draftTitle: 'Add retry to the upload worker', actions: ['delete'] });
+    const empty = chat({ id: 'new:p8', title: '', timestamp: NOW - 10, actions: ['delete'] });
+    const running = chat({ id: 'new:p7', title: '', timestamp: NOW - 11, status: 'running', actions: ['delete'] });
+    const holding = chat({ id: 'new:p6', title: '', timestamp: NOW - 12, holds: true, actions: ['delete'] });
+    const stored = chat({ id: 'c5', title: 'Fix token refresh', timestamp: NOW - 20, draft: true });
+    const api = fakeShellApi([drafted, empty, running, holding, stored]);
+    const wrapper = mountChats(api, undefined);
+    await flushPromises();
+
+    api.answerNext({ kind: 'confirm', confirmed: false });
+    await wrapper.get('[data-chat-id="new:p9"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests[0]).toEqual({
+      kind: 'confirm',
+      title: 'Discard the draft in Add retry to the upload worker?',
+      message: 'The new chat closes, and its unsent text and attachments are discarded. This cannot be undone.',
+      confirmLabel: 'Discard',
+      cancelLabel: 'Cancel',
+      danger: true,
+    });
+    expect(api.chatArtifacts).not.toHaveBeenCalledWith('new:p9');
+    expect(api.deleteChat).not.toHaveBeenCalled();
+
+    api.answerNext({ kind: 'confirm', confirmed: true });
+    await wrapper.get('[data-chat-id="new:p9"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.deleteChat).toHaveBeenCalledWith('new:p9');
+
+    await wrapper.get('[data-chat-id="new:p8"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests).toHaveLength(2);
+    expect(api.deleteChat).toHaveBeenLastCalledWith('new:p8');
+
+    api.answerNext({ kind: 'confirm', confirmed: false });
+    await wrapper.get('[data-chat-id="new:p7"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests[2]).toEqual({
+      kind: 'confirm',
+      title: 'Delete chat?',
+      message: 'The new chat closes, and everything in it is discarded. This cannot be undone.',
+      detail: { label: 'Chat', text: 'New chat' },
+      warning: { text: 'This chat is still running. Deleting it stops the agent.', running: true },
+      confirmLabel: 'Delete',
+      cancelLabel: 'Cancel',
+      danger: true,
+    });
+
+    api.answerNext({ kind: 'confirm', confirmed: true });
+    await wrapper.get('[data-chat-id="new:p6"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests[3]).toMatchObject({ title: 'Delete chat?', message: 'The new chat closes, and everything in it is discarded. This cannot be undone.' });
+    expect(api.overlayRequests[3]).not.toHaveProperty('warning');
+    expect(api.deleteChat).toHaveBeenLastCalledWith('new:p6');
+    expect(api.chatArtifacts).not.toHaveBeenCalled();
+
+    api.answerNext({ kind: 'confirm', confirmed: false });
+    await wrapper.get('[data-chat-id="c5"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests[4]).toMatchObject({
+      title: 'Delete chat?',
+      message: 'Its conversation, checkpoints and unsent draft are deleted. This cannot be undone.',
+      detail: { label: 'Chat', text: 'Fix token refresh' },
+    });
+
+    shellI18n.global.locale.value = 'el';
+    api.answerNext({ kind: 'confirm', confirmed: false });
+    await wrapper.get('[data-chat-id="new:p9"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests[5]).toMatchObject({ title: 'Απόρριψη του πρόχειρου στη συνομιλία Add retry to the upload worker;', confirmLabel: 'Απόρριψη' });
+    api.answerNext({ kind: 'confirm', confirmed: false });
+    await wrapper.get('[data-chat-id="new:p7"] [data-testid="chat-action-delete"]').trigger('click');
+    await flushPromises();
+    expect(api.overlayRequests[6]).toMatchObject({ title: 'Διαγραφή συνομιλίας;', message: 'Η νέα συνομιλία κλείνει και ό,τι περιέχει απορρίπτεται. Η ενέργεια δεν αναιρείται.' });
+  });
+
   it("asks for a chat's artifacts before its delete confirmation, offers the checkbox only when it has some, and passes the choice", async () => {
     const api = fakeShellApi(CHATS);
     const order: string[] = [];

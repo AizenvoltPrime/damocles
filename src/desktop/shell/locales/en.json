@@ -256,7 +256,45 @@
       "unstarTitle": "Unstar {title}",
       "moved": "{name} moved to position {position} of {count}",
       "place": "{project} on {host}",
-      "offline": "{host} is not connected"
+      "offline": "{host} is not connected",
+      "draft": "draft",
+      "running": "running",
+      "needsYou": "needs you"
+    },
+    "starredGroups": {
+      "chip": "{name}, group, {n} chat | {name}, group, {n} chats",
+      "unnamed": {
+        "blue": "Unnamed blue group",
+        "green": "Unnamed green group",
+        "amber": "Unnamed amber group",
+        "red": "Unnamed red group",
+        "indigo": "Unnamed indigo group",
+        "purple": "Unnamed purple group",
+        "gray": "Unnamed gray group",
+        "custom": "Unnamed custom-color group"
+      },
+      "unnamedItem": "Unnamed group",
+      "inGroup": "In group {name}",
+      "collapsed": "{name} collapsed, {n} chat | {name} collapsed, {n} chats",
+      "expanded": "{name} expanded, {n} chat | {name} expanded, {n} chats",
+      "movedToGroup": "{name} moved to group {group}",
+      "leftGroup": "{name} left the group",
+      "ungrouped": "{group} ungrouped",
+      "groupMoved": "{group} moved",
+      "releaseToGroup": "Release to make a group with {title}",
+      "newGroup": "Add to new group",
+      "addToGroup": "Add to group",
+      "removeFromGroup": "Remove from group",
+      "menuLabel": "Actions for group {name}",
+      "edit": "Edit group…",
+      "collapse": "Collapse",
+      "expand": "Expand",
+      "ungroup": "Ungroup",
+      "unstarGroup": "Unstar group…",
+      "unstarTitle": "Unstar the {n} chat in {name}? | Unstar the {n} chats in {name}?",
+      "unstarMessage": "They leave the starred strip and the group is removed. The chats themselves stay in their projects. Starring them again does not bring the group back.",
+      "unstarDetail": "Chats",
+      "unstarConfirm": "Unstar {n} chat | Unstar {n} chats"
     },
     "menuLabel": "Actions for {title}",
     "tagPlaceholder": "Enter tag…",
@@ -303,7 +341,13 @@
       "merged": "Merged into {branch}",
       "mergedLabel": "merged into {branch}",
       "cleanUp": "Clean up…"
-    }
+    },
+    "draft": "Draft",
+    "discardDraftTitle": "Discard the draft in {title}?",
+    "discardDraftMessage": "The new chat closes, and its unsent text and attachments are discarded. This cannot be undone.",
+    "discardDraftConfirm": "Discard",
+    "deleteMessageDraft": "Its conversation, checkpoints and unsent draft are deleted. This cannot be undone.",
+    "deleteMessageNew": "The new chat closes, and everything in it is discarded. This cannot be undone."
   },
   "content": {
     "empty": "No chat selected",
@@ -339,6 +383,15 @@
       "customValue": "{hex} at {opacity}% opacity",
       "opensPicker": "Opens a color picker",
       "transparent": "At 0% opacity the tag keeps its color."
+    },
+    "starGroup": {
+      "label": "Edit group",
+      "name": "Group name",
+      "placeholder": "Name this group",
+      "done": "Done",
+      "color": "Group color",
+      "hint": "Esc or a click outside keeps the group.",
+      "transparent": "At 0% opacity the group keeps its color."
     }
   },
   "toasts": {

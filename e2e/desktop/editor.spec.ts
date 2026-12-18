@@ -6,11 +6,11 @@ import { activeChat, chatIdOf, expect, test } from './support/fixtures';
 import { seedStubModel, writeUserSettings, type HermeticHome } from './support/hermetic';
 import { startOpenAIStub, type OpenAIStub } from './support/openai-stub';
 import { chooseMenuItem, menuItem, overlayMenu, readyOverlay } from './support/overlay';
-import { overlayPage, pressKeys, selectedProjectKey, SHELL_URL, shellPage, viewFocused } from './support/shell';
+import { overlayPage, pressKeys, selectedProjectKey, SHELL_URL, shellPage, shellState, viewFocused } from './support/shell';
 import { openProjectChat } from './support/screenshots';
 import { dragAndDrop, htmlDrag, type DragPoint } from './support/html-drag';
 import { openTerminal, terminalPane, useTestProfile } from './support/terminal';
-import { awaitTurnEnd, chatInput, clickMenu, postFromWebview, sendAndAwaitEcho } from './support/ui';
+import { awaitTurnEnd, chatInput, clickMenu, postFromWebview, sendAndAwaitEcho, settledBox } from './support/ui';
 import { initRepo } from './support/git';
 import { openTool } from './support/dock';
 import { scmSection } from './support/scm';
@@ -427,9 +427,11 @@ test('a dirty buffer survives quit and relaunch with "Reopen where I left off" o
 
   writeUserSettings(home, { 'damocles.desktop.restoreLayout': false });
   const { app, close } = await launch();
-  await openProjectChat(app, home.project);
+  // the project is listed since the first launch, so the launch's empty chat is the one Add Project would reuse
+  await expect(chatInput(await activeChat(app))).toBeVisible();
   const shell = await shellPage(app);
   const projectKey = await selectedProjectKey(app);
+  expect((await shellState(app)).projects.find((project) => project.key === projectKey)?.fsPath).toBe(home.project);
   expect(await openInEditor(app, { projectKey, relativePath: 'draft.ts' })).toMatchObject({ ok: true });
   await editorShows(shell, 'draft = 1');
   await shell.keyboard.press(DOCUMENT_END);
@@ -726,27 +728,31 @@ async function openReorderFiles(app: ElectronApplication, home: HermeticHome): P
   return shell;
 }
 
-test('a tab dragged along the strip lands on the half it is dropped on, marked by a line on the way, and the move is announced', async ({ foreground: _foreground, home, launch }) => {
+test('a tab dragged along the strip lifts out of its slot, its neighbours slide aside to open its gap, it lands there, and the move is announced', async ({ foreground: _foreground, home, launch }) => {
   for (const name of REORDER_FILES) fs.writeFileSync(path.join(home.project, name), `export const n = '${name}';\n`);
   const { app } = await launch();
   const shell = await openReorderFiles(app, home);
-  const line = shell.getByTestId('editor-tab-drop-line');
+  const one = await settledBox(editorTab(shell, 'one.ts'));
+  const three = await settledBox(editorTab(shell, 'three.ts'));
+  // the points are taken before the drag, as the slide moves the tabs from under them
+  const ownPlace = await tabPoint(editorTab(shell, 'three.ts'), 0.3);
+  const beforeOne = await tabPoint(editorTab(shell, 'one.ts'), 0.3);
   await htmlDrag(app, shell, { element: editorTab(shell, 'three.ts'), x: 30 }, async (drag) => {
-    // over its own place a drop would move nothing
-    await drag.over(await tabPoint(editorTab(shell, 'three.ts'), 0.3));
-    await expect(line).toHaveCount(0);
-    await drag.over(await tabPoint(editorTab(shell, 'one.ts'), 0.3));
-    await expect(line).toBeVisible();
-    const lineBox = (await line.boundingBox())!;
-    const oneBox = (await editorTab(shell, 'one.ts').boundingBox())!;
-    expect(Math.abs(lineBox.x + lineBox.width / 2 - oneBox.x)).toBeLessThanOrEqual(2);
-    // nothing moves before main publishes the order
+    // over its own place a drop would move nothing: its slot closes and nothing else moves
+    await drag.over(ownPlace);
+    await expect(editorTab(shell, 'three.ts')).toHaveAttribute('data-lifted', 'true');
+    expect((await settledBox(editorTab(shell, 'one.ts'))).x).toBeCloseTo(one.x, 0);
+    await drag.over(beforeOne);
+    // one.ts slides right by three.ts's width
+    await expect.poll(async () => Math.round((await settledBox(editorTab(shell, 'one.ts'))).x - one.x)).toBe(Math.round(three.width));
+    // nothing moves in main's order before it publishes one
     expect(await tabTitles(app)).toEqual(REORDER_FILES);
-    await drag.drop(await tabPoint(editorTab(shell, 'one.ts'), 0.3));
+    await drag.drop(beforeOne);
   });
   await expect.poll(() => tabTitles(app)).toEqual(['three.ts', 'one.ts', 'two.ts']);
-  await expect(line).toHaveCount(0);
   await expect(shell.getByTestId('editor-tab')).toHaveText([/three\.ts/, /one\.ts/, /two\.ts/]);
+  await expect(editorTab(shell, 'three.ts')).not.toHaveAttribute('data-lifted');
+  expect(Math.round((await settledBox(editorTab(shell, 'three.ts'))).x)).toBe(Math.round(one.x));
   await expect(shell.getByTestId('editor-tab-announcement')).toHaveText('three.ts moved to position 1 of 3');
 });
 
@@ -755,9 +761,9 @@ const ARTIFACT_TITLE = 'Order board';
 // The editor's tabs by title, a terminal's as its kind, since its title is its profile's.
 const arrangement = async (app: ElectronApplication): Promise<string[]> => (await editorState(app)).tabs.map((tab) => (tab.kind === 'terminal' ? 'terminal' : tab.title));
 
-// A drop on the strip asks main the same way.
-async function moveTab(shell: Page, tabId: string, toIndex: number): Promise<void> {
-  expect(await shell.evaluate((request) => window.damoclesShell!.moveEditorTab(request), { tabId, toIndex })).toBe(true);
+// A drop on the strip asks main the same way; main answers false for a tab already at that index.
+async function moveTab(shell: Page, tabId: string, toIndex: number, moves = true): Promise<void> {
+  expect(await shell.evaluate((request) => window.damoclesShell!.moveEditorTab(request), { tabId, toIndex })).toBe(moves);
 }
 
 /** Seeds an artifact of the chat, which then has a session, and opens it as the chat's page tab. */
@@ -853,7 +859,8 @@ test('Ctrl+Shift+PageUp and PageDown move a focused tab and, from the editor\'s 
     await expect.poll(async () => (await editorState(app)).tabs.some((tab) => tab.kind === 'timeline')).toBe(true);
     const withScm = (await editorState(app)).tabs;
     await moveTab(shell, withScm.find((tab) => tab.kind === 'diff')!.id, 0);
-    await moveTab(shell, withScm.find((tab) => tab.kind === 'timeline')!.id, 4);
+    // the timeline opened right of three.ts, which the diff's move left at 4
+    await moveTab(shell, withScm.find((tab) => tab.kind === 'timeline')!.id, 4, false);
     const arrangedWithScm = ['one.ts (Working Tree)', 'two.ts', ARTIFACT_TITLE, 'three.ts', 'Timeline: three.ts', 'terminal', 'one.ts'];
     await expect.poll(() => arrangement(app)).toEqual(arrangedWithScm);
     await close();

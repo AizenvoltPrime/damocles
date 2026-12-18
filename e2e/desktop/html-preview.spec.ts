@@ -9,6 +9,7 @@ import { activeTab, codeEditor, editorShows, filesRow, replaceText, saveWithKeyb
 import { chooseMenuItem } from './support/overlay';
 import { openProjectChat } from './support/screenshots';
 import { pressKeys, SHELL_URL, shellPage, shellState } from './support/shell';
+import { holdDraft } from './support/shell-ui';
 import { addProject, answerDialogs, chatInput, clickMenu, TRUST_PROMPT } from './support/ui';
 
 // An HTML file of a project previews in a chat-less editor tab served on main's damocles-preview scheme, and Open in browser
@@ -238,6 +239,7 @@ test('Open preview on index.html shows the page in a chat-less tab, with its fil
   expect(await onScreenWindows()).toBe(windows);
 
   // No chat holds the tab: a new chat leaves it open and shown.
+  await holdDraft(app, chat);
   await clickMenu(app, 'damocles.newChat');
   await expect.poll(async () => (await activeChat(app)).url()).not.toBe(chat.url());
   await expect(previewTab(shell)).toHaveCount(1);

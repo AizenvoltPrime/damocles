@@ -22,6 +22,8 @@ export {
   type ClientUser,
   type ChatEntry,
   type ChatPermissions,
+  type ChatSetup,
+  type SetupRefusal,
   type CoreInit,
   type CoreMirrorTopics,
   type CoreRequests,
@@ -44,7 +46,7 @@ export {
   type StateScope,
 } from './messages';
 export { REPOSITORY_CALLS, SCM_CALLS, WORKTREE_CALLS, type FinishCall, type RepositoryCall, type ScmCall, type WorktreeCall, type WorktreeCalls, type WorktreeRepository } from './scm-calls';
-export { PAGE_STATE_TYPES } from './messages';
+export { PAGE_STATE_TYPES, parseChatAttachmentInput } from './messages';
 export { parsedCallText, SCM_CALL_LOCALIZED_TEXT, WORKTREE_CALL_LOCALIZED_TEXT } from './call-results';
 export { INVALID } from './schema';
 

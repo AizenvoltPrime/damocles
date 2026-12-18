@@ -1,18 +1,19 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, nextTick, useId, type Component } from "vue";
+import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick, useId, type Component } from "vue";
 import { toast } from "vue-sonner";
 import { storeToRefs } from "pinia";
 import { useI18n } from "vue-i18n";
 import type { PermissionMode } from "@shared/types/settings";
 import type { UserContentBlock, UserImageOrigin } from "@shared/types/content";
 import type { DesignPreviewImage } from "@shared/types/design";
-import { ArrowUp, AtSign, CheckCheck, ClipboardList, Code, Eye, LoaderCircle, Lock, LockOpen, Mic, Palette, Paperclip, Pencil } from "lucide-vue-next";
+import { ArrowUp, AtSign, CheckCheck, CircleAlert, ClipboardList, Code, Eye, LoaderCircle, Lock, LockOpen, Mic, Palette, Paperclip, Pencil } from "lucide-vue-next";
 import { FILE_DRAG_MIME, parseFileDragPayload } from "@shared/file-drag";
 import { usePromptHistory } from "@/composables/usePromptHistory";
 import { useAtMentionAutocomplete } from "@/composables/useAtMentionAutocomplete";
 import { useSlashCommandAutocomplete } from "@/composables/useSlashCommandAutocomplete";
-import { useImageAttachments, type ImageAttachment } from "@/composables/useImageAttachments";
+import { imageFromBlock, useImageAttachments, type ImageAttachment } from "@/composables/useImageAttachments";
 import { useElementAttachments, elementAttachmentBus } from "@/composables/useElementAttachments";
+import { useComposerDraft } from "@/composables/useComposerDraft";
 import { takeCapturedImages } from "@/composables/capturedImageQueue";
 import { useVoiceInput } from "@/composables/useVoiceInput";
 import { usePlatformBridge } from "@/composables/usePlatformBridge";
@@ -24,6 +25,7 @@ import type { CpuFallbackReason } from "@/stores/useVoiceJarvisStore";
 import { useStreamingStore } from "@/stores/useStreamingStore";
 import { useDesignStore } from "@/stores/useDesignStore";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { MAX_PENDING_TERMINAL_ATTACHMENTS } from "@shared/types/chat-attachment";
 import { parseSteerCommand, type SteerRequest } from "@/utils/steer-command";
 import { visibleRect } from "@/utils/visible-rect";
 import AtMentionPopup from "./AtMentionPopup.vue";
@@ -32,6 +34,8 @@ import ImageThumbnailStrip from "./ImageThumbnailStrip.vue";
 import ElementAttachmentStrip from "./ElementAttachmentStrip.vue";
 import TerminalAttachmentStrip from "./TerminalAttachmentStrip.vue";
 import ModelEffortPopover from "./composer/ModelEffortPopover.vue";
+import RestoreNotice from "./composer/RestoreNotice.vue";
+import { refusalHeading, refusalNews, type RefusalNews } from "./composer/restore-notice";
 import HostBadge from "./HostBadge.vue";
 import { useChatHost } from "@/composables/useChatHost";
 import { useYoloRefusal } from "@/composables/useYoloRefusal";
@@ -105,6 +109,7 @@ const {
   remove: removeImage,
   clear: clearImages,
   toContentBlocks: imagesToContentBlocks,
+  toDraftImages,
 } = useImageAttachments();
 
 const {
@@ -115,6 +120,29 @@ const {
   clear: clearElements,
   toContentBlocks: elementsToContentBlocks,
 } = useElementAttachments();
+
+// Main keeps the text, images and picks as the conversation's draft; the box takes no input until it has read it.
+const draft = useComposerDraft({
+  text: inputText,
+  images: imageAttachments,
+  elements: elementAttachments,
+  draftImages: toDraftImages,
+  decodeImage: imageFromBlock,
+  addElement,
+});
+// Core holds the cap of pending attachments, so a Retry or Re-attach is refused until one is removed.
+const attachmentsFull = computed(() => uiStore.terminalAttachments.length >= MAX_PENDING_TERMINAL_ATTACHMENTS);
+// The status region says the restore notice's heading as it appears and core's reason for a refused Retry or Re-attach, never the
+// notice itself, whose controls a live region would read again on every change.
+const restoreNews = shallowRef<RefusalNews | undefined>();
+watch(() => uiStore.restoreRefusals, (after, before) => {
+  restoreNews.value = refusalNews(before, after);
+});
+const restoreAnnouncement = computed(() => {
+  const news = restoreNews.value;
+  if (news === undefined) return "";
+  return "appeared" in news ? refusalHeading(news.appeared, t).heading : rt(news.refused);
+});
 
 const {
   status: voiceStatus,
@@ -324,11 +352,14 @@ function settleSteer(requestId: string, delivered: boolean): void {
   imageAttachments.value = draft.images;
 }
 
-/** Put an unsent queued message back after whatever the box already holds, so nothing typed since is lost. */
+/**
+ * Put an unsent queued message back after whatever the box already holds, so nothing typed since is lost. Its text and images land
+ * in one step, so a resume right after keeps both in the draft of the conversation they were typed for.
+ */
 function restoreQueued(blocks: readonly UserContentBlock[]): void {
   const text = blocks.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n\n");
   if (text) inputText.value = inputText.value ? `${inputText.value}\n\n${text}` : text;
-  for (const block of blocks) if (block.type === "image") void addImageFromBlock(block);
+  for (const block of blocks) if (block.type === "image") addImageFromBlock(block);
   nextTick(() => {
     textareaRef.value?.focus();
   });
@@ -462,6 +493,8 @@ async function attachChosenImages(event: Event) {
   const input = event.target as HTMLInputElement;
   const files = Array.from(input.files ?? []);
   input.value = "";
+  // as a paste: a draft still being read takes no image
+  if (draft.readOnly.value) return;
   for (const file of files) {
     const result = await addImageFromFile(file);
     if (result.error) toast.error(result.error);
@@ -470,8 +503,9 @@ async function attachChosenImages(event: Event) {
 }
 
 function handleSend() {
-  // A prompt sent mid-switch would land in a fresh session in another folder; the draft stays in the box.
-  if (!canSend.value || settingsStore.workspaceFolderSwitchPending || props.sendBlocked) return;
+  // A prompt sent mid-switch would land in a fresh session in another folder; the draft stays in the box. A draft still being
+  // read would send without its stored part.
+  if (!canSend.value || settingsStore.workspaceFolderSwitchPending || props.sendBlocked || draft.readOnly.value) return;
   const text = inputText.value.trim();
 
   const imageBlocks = imagesToContentBlocks();
@@ -536,6 +570,13 @@ function handleKeydown(event: KeyboardEvent) {
     if (designChat.value) return;
     event.preventDefault();
     cycleMode();
+    return;
+  }
+
+  // readonly stops typing only: Enter (a newline or a send) and the arrows' prompt history would still change a draft being read
+  if (draft.readOnly.value && (event.key === "Enter" || event.key === "ArrowUp" || event.key === "ArrowDown")) {
+    if (event.key === "Enter") event.preventDefault();
+    event.stopPropagation();
     return;
   }
 
@@ -611,7 +652,7 @@ function handleInput() {
 }
 
 async function handlePaste(event: ClipboardEvent) {
-  if (!event.clipboardData) return;
+  if (!event.clipboardData || draft.readOnly.value) return;
 
   const hasImages = Array.from(event.clipboardData.items).some((item) => item.kind === "file" && item.type.startsWith("image/"));
 
@@ -680,7 +721,7 @@ onUnmounted(() => {
       @close="closeSlashCommand"
     />
 
-    <!-- the live region stays in the page, so a screen reader announces the notice that appears in it -->
+    <!-- the live region stays in the page, so a screen reader announces a line that appears in it; it holds short text only -->
     <div role="status">
       <p
         v-if="yoloRefused"
@@ -707,7 +748,39 @@ onUnmounted(() => {
         </i18n-t>
         <span v-else>{{ t("chatInput.yolo.refused") }}</span>
       </p>
+      <p
+        v-if="draft.tooLarge.value"
+        data-testid="composer-draft-too-large"
+        class="mb-1.5 flex min-w-0 items-center gap-1.5 px-1 text-xs text-(--d-warning-text) d-fade-in"
+      >
+        <CircleAlert
+          class="size-3 shrink-0"
+          aria-hidden="true"
+        />
+        <span class="min-w-0 text-pretty">{{ t("chatInput.draftTooLarge") }}</span>
+      </p>
+      <p
+        v-if="draft.readFailed.value"
+        data-testid="composer-draft-read-failed"
+        class="mb-1.5 flex min-w-0 items-center gap-1.5 px-1 text-xs text-(--d-warning-text) d-fade-in"
+      >
+        <CircleAlert
+          class="size-3 shrink-0"
+          aria-hidden="true"
+        />
+        <span class="min-w-0 text-pretty">{{ t("chatInput.draftReadFailed") }}</span>
+      </p>
+      <span
+        v-if="restoreAnnouncement"
+        class="sr-only"
+        data-testid="restore-notice-announcement"
+      >{{ restoreAnnouncement }}</span>
     </div>
+    <RestoreNotice
+      :refusals="uiStore.restoreRefusals"
+      :full="attachmentsFull"
+      @focus-composer="focus"
+    />
 
     <div
       ref="cardRef"
@@ -756,12 +829,14 @@ onUnmounted(() => {
       <textarea
         ref="textareaRef"
         v-model="inputText"
-        :placeholder="isProcessing ? t('chatInput.placeholderQueued') : t('chatInput.placeholder')"
+        :placeholder="draft.readOnly.value ? t('chatInput.placeholderLoading') : isProcessing ? t('chatInput.placeholderQueued') : t('chatInput.placeholder')"
         :aria-label="t('composer.inputLabel')"
         aria-autocomplete="list"
         :aria-controls="autocompleteListId"
         :aria-activedescendant="activeOptionId"
         rows="2"
+        :readonly="draft.readOnly.value"
+        :aria-busy="draft.readOnly.value || undefined"
         class="relative block max-h-50 min-h-[round(calc(2lh+var(--spacing)*4.5),0.0625rem)] w-full resize-none overflow-x-hidden overflow-y-auto bg-transparent px-3.5 pb-1.5 pt-3 text-13.5/draft text-(--d-text) field-sizing-content placeholder:text-(--d-faint) focus-visible:outline-hidden"
         @keydown="handleKeydown"
         @input="handleInput"
@@ -941,6 +1016,7 @@ onUnmounted(() => {
               class="d-tool-btn size-7 min-w-7 rounded-full px-0"
               :title="t('composer.attachImage')"
               :aria-label="t('composer.attachImage')"
+              :disabled="draft.readOnly.value"
               data-testid="composer-attach"
               data-part="attach"
               @click="fileInputRef?.click()"
@@ -962,6 +1038,11 @@ onUnmounted(() => {
           aria-hidden="true"
           @change="attachChosenImages"
         >
+        <span
+          v-if="attachmentsFull"
+          data-testid="composer-attachment-count"
+          class="ms-1 shrink-0 text-11 text-(--d-warning-text)"
+        >{{ t("chatInput.attachmentCount", { n: uiStore.terminalAttachments.length, max: MAX_PENDING_TERMINAL_ATTACHMENTS }) }}</span>
 
         <div class="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
           <Transition name="t-fade">
@@ -1015,7 +1096,7 @@ onUnmounted(() => {
                 : canSend
                   ? 'bg-(--d-accent-fill) text-(--d-on-accent)'
                   : 'bg-(--d-hover) text-(--d-faint)'"
-              :disabled="canSend ? settingsStore.workspaceFolderSwitchPending || sendBlocked !== undefined : !isProcessing"
+              :disabled="canSend ? settingsStore.workspaceFolderSwitchPending || sendBlocked !== undefined || draft.readOnly.value : !isProcessing"
               :title="isProcessing && !canSend ? t('composer.stop') : canSend && sendBlocked ? sendBlocked : t('composer.send')"
               :aria-label="isProcessing && !canSend ? t('composer.stop') : t('composer.send')"
               data-testid="composer-send"

@@ -126,7 +126,8 @@ const artifactsOpen = ref(false);
 watch(() => artifactList.value === null, (gone) => {
   if (gone) artifactsOpen.value = false;
 });
-// The desktop host's star for a stored chat, as main publishes it; VS Code's bridge has none, so it shows no star.
+// The desktop host's star for a chat, a new one's before its first message included, as main publishes it; VS Code's bridge has
+// none, so it shows no star.
 const desktopBridge = typeof window === 'undefined' ? undefined : window.damoclesBridge;
 const star = shallowRef<BridgeStar | null>(null);
 let stopStar: (() => void) | undefined;

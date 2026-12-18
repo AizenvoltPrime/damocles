@@ -328,7 +328,7 @@ async function openMore(event: MouseEvent): Promise<void> {
 
 // Drag a tab along the strip; a drop moves it next to the same neighbour in the whole order.
 const SETTLE = 'transition-transform duration-260 ease-(--ease-spring)';
-const { onPointerDown, onClickCapture, onTransitionEnd, itemAttrs, clear } = usePointerReorder({
+const { onPointerDown, onClickCapture, itemAttrs, clear } = usePointerReorder({
   container: strip,
   axis: 'x',
   slot: { kind: 'room', moveClass: 't-row-move' },
@@ -395,7 +395,6 @@ const headers = computed(() => (shown.value.folded ? 0 : 1 + shown.value.splits.
         class="flex min-w-0 flex-1 gap-0.5 overflow-hidden"
         @pointerdown="onPointerDown"
         @click.capture="onClickCapture"
-        @transitionend="onTransitionEnd"
       >
         <button
           v-for="tool in fitted"

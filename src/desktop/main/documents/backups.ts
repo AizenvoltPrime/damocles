@@ -1,18 +1,13 @@
-import { randomBytes } from 'node:crypto';
-import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { renameWithRetry } from '../../../core/config/json-config-write';
 import { isAbsoluteFolderKey } from '../../../shared/project-location';
 import { isRelativeFilePath } from '../../../shared/relative-path';
-import { settlePending } from '../../../shared/settle-pending';
 import type { SettingsFileScope } from '../../../shared/types/messages';
 import { MAX_ID_LENGTH, MAX_RELATIVE_PATH_LENGTH } from '../../preload/shell-channels';
 import type { TextEncoding } from '../../workspace/search/types';
+import { HOT_EXIT_DELAY_MS, HotExitStore } from '../hot-exit-store';
 import { savedText, type Backups, type TextDocument } from './document-service';
 
 export const BACKUP_DIR = 'backups';
-// VS Code backs a dirty buffer up a second after its last change (workingCopyBackupTracker).
-export const BACKUP_DELAY_MS = 1000;
 const BACKUP_VERSION = 1;
 // Backup ids are main's randomUUIDs; a file named otherwise is not a backup.
 const BACKUP_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/;
@@ -129,140 +124,64 @@ function targetOf(document: TextDocument): BackupRecord['target'] | undefined {
   return undefined;
 }
 
+// The backup file, made when its write runs, so a burst of edits is serialized once.
+function backupText(document: TextDocument): string {
+  const target = targetOf(document);
+  if (!target) throw new Error('the buffer has no place to restore to');
+  return JSON.stringify({
+    version: BACKUP_VERSION,
+    backupId: document.backupId,
+    name: document.name,
+    languageId: document.languageId,
+    encoding: document.encoding,
+    bom: document.bom,
+    eol: document.eol,
+    text: savedText(document),
+    target,
+  });
+}
+
+const fileOf = (backupId: string): string => `${backupId}.json`;
+
 /**
  * Hot exit: each dirty buffer is written to `<userData>/backups/<backupId>.json` a second after its last change,
  * through a temp file renamed into place, so a crash leaves the old backup or the new one, never a torn one.
  */
 export class BackupStore implements Backups {
-  private readonly dir: string;
+  private readonly store: HotExitStore;
   private readonly log: Log;
-  private readonly delayMs: number;
-  private readonly timers = new Map<string, { timer: NodeJS.Timeout; document: TextDocument }>();
-  private readonly writes = new Map<string, Promise<boolean>>();
 
-  constructor(userDataDir: string, log: Log, delayMs: number = BACKUP_DELAY_MS) {
-    this.dir = path.join(userDataDir, BACKUP_DIR);
+  constructor(userDataDir: string, log: Log, delayMs: number = HOT_EXIT_DELAY_MS) {
+    this.store = new HotExitStore(path.join(userDataDir, BACKUP_DIR), log, 'backups', delayMs);
     this.log = log;
-    this.delayMs = delayMs;
   }
 
   changed(document: TextDocument, now = false): void {
-    if (!targetOf(document)) return;
-    const pending = this.timers.get(document.backupId);
-    if (pending) clearTimeout(pending.timer);
-    if (now) {
-      this.timers.delete(document.backupId);
-      void this.write(document);
-      return;
-    }
-    const timer = setTimeout(() => {
-      this.timers.delete(document.backupId);
-      void this.write(document);
-    }, this.delayMs);
-    this.timers.set(document.backupId, { timer, document });
-  }
-
-  writeNow(document: TextDocument): Promise<boolean> {
-    const pending = this.timers.get(document.backupId);
-    if (pending) clearTimeout(pending.timer);
-    this.timers.delete(document.backupId);
-    return this.write(document);
-  }
-
-  remove(backupId: string): void {
-    const pending = this.timers.get(backupId);
-    if (pending) clearTimeout(pending.timer);
-    this.timers.delete(backupId);
-    void this.chain(backupId, async () => {
-      await fs.rm(this.fileOf(backupId), { force: true });
-    });
-  }
-
-  /** Writes every pending backup now and settles once every write and removal, one queued meanwhile included, has landed; quit awaits it. */
-  async flush(): Promise<void> {
-    for (const [backupId, { timer, document }] of this.timers) {
-      clearTimeout(timer);
-      this.timers.delete(backupId);
-      void this.write(document);
-    }
-    await settlePending(() => this.writes.values());
-  }
-
-  /** Every readable backup, at launch before any write; a malformed file is logged and left alone. */
-  async list(): Promise<BackupRecord[]> {
-    let names: string[];
-    try {
-      names = await fs.readdir(this.dir);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw err;
-    }
-    const records: BackupRecord[] = [];
-    for (const name of names) {
-      // A temp file is a write a crash cut short; the backup it would have replaced is still whole.
-      if (name.endsWith('.tmp')) {
-        await fs.rm(path.join(this.dir, name), { force: true });
-        continue;
-      }
-      const backupId = BACKUP_FILE.exec(name)?.[1];
-      if (backupId === undefined) continue;
-      const file = path.join(this.dir, name);
-      const stat = await fs.lstat(file);
-      if (!stat.isFile() || stat.size > MAX_BACKUP_FILE_BYTES) {
-        this.log(`[backups] ignoring ${name}: not a backup file`);
-        continue;
-      }
-      const record = parseBackup(await fs.readFile(file, 'utf8'), backupId);
-      if (record) records.push(record);
-      else this.log(`[backups] ignoring malformed ${name}`);
-    }
-    return records;
+    if (targetOf(document)) this.store.changed(fileOf(document.backupId), () => backupText(document), now);
   }
 
   // Resolves whether the backup landed; a document with no place to restore to has none.
-  private write(document: TextDocument): Promise<boolean> {
-    const target = targetOf(document);
-    if (!target) return Promise.resolve(false);
-    const record = {
-      version: BACKUP_VERSION,
-      backupId: document.backupId,
-      name: document.name,
-      languageId: document.languageId,
-      encoding: document.encoding,
-      bom: document.bom,
-      eol: document.eol,
-      text: savedText(document),
-      target,
-    };
-    return this.chain(document.backupId, async () => {
-      await fs.mkdir(this.dir, { recursive: true });
-      const temp = path.join(this.dir, `${document.backupId}.${randomBytes(6).toString('hex')}.tmp`);
-      const handle = await fs.open(temp, 'wx', 0o600);
-      try {
-        await handle.writeFile(JSON.stringify(record), 'utf8');
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      await renameWithRetry(temp, this.fileOf(document.backupId));
-    });
+  writeNow(document: TextDocument): Promise<boolean> {
+    return targetOf(document) ? this.store.write(fileOf(document.backupId), () => backupText(document)) : Promise.resolve(false);
   }
 
-  // One backup's writes and removal run in order, so a removal never lands before a write it follows.
-  private chain(backupId: string, step: () => Promise<void>): Promise<boolean> {
-    const previous = this.writes.get(backupId) ?? Promise.resolve(true);
-    const next = previous.then(step).then(() => true, (err: unknown) => {
-      this.log(`[backups] ${backupId}: ${err instanceof Error ? err.message : String(err)}`);
-      return false;
-    });
-    this.writes.set(backupId, next);
-    void next.then(() => {
-      if (this.writes.get(backupId) === next) this.writes.delete(backupId);
-    });
-    return next;
+  remove(backupId: string): void {
+    this.store.remove(fileOf(backupId));
   }
 
-  private fileOf(backupId: string): string {
-    return path.join(this.dir, `${backupId}.json`);
+  /** Writes every pending backup now, a failed one again, and settles once every write and removal, one queued meanwhile included, has settled; quit awaits it. */
+  async flush(): Promise<void> {
+    await this.store.flush();
+  }
+
+  /** Every readable backup, at launch before any write; a malformed file is logged and left alone, as is one that could not be read. */
+  async list(): Promise<BackupRecord[]> {
+    const records: BackupRecord[] = [];
+    for (const { name, text } of await this.store.list((name) => BACKUP_FILE.test(name), MAX_BACKUP_FILE_BYTES)) {
+      const record = text === undefined ? undefined : parseBackup(text, BACKUP_FILE.exec(name)?.[1] ?? '');
+      if (record) records.push(record);
+      else this.log(text === undefined ? `[backups] ignoring ${name}: not a backup file` : `[backups] ignoring malformed ${name}`);
+    }
+    return records;
   }
 }

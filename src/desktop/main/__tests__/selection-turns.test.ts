@@ -48,4 +48,18 @@ describe('SelectionTurns', () => {
     await lateRecheck;
     expect(selected).toEqual(['B', 'C']);
   });
+
+  // a parked chat chosen while its host is offline opens once that host connects, after the close of the transcript shown meanwhile reselected its project
+  it('keeps a selection the user started the user\'s latest through a selection that follows another action, until the user starts another', () => {
+    const turns = new SelectionTurns();
+    const chosen = turns.begin();
+    chosen.settle();
+    const afterClose = turns.begin(false);
+    afterClose.settle();
+    expect(chosen.current()).toBe(false);
+    expect(chosen.userCurrent()).toBe(true);
+    expect(afterClose.userCurrent()).toBe(false);
+    turns.begin().settle();
+    expect(chosen.userCurrent()).toBe(false);
+  });
 });

@@ -99,6 +99,9 @@ export const OVERLAY_CHANNELS = {
   themesAct: 'damocles:overlay:themes:act',
   // {} → ProjectLookImageResult: the project look dialog's Choose image…, picked in main's file dialog; answers closed unless that dialog is open
   projectLookImage: 'damocles:overlay:project-look:image',
+  // { name, color } → void: the group editor's edit, which main shows on the strip until the editor's request ends and main
+  // commits what it kept; answers closed unless the editor is open
+  starGroupPreview: 'damocles:overlay:star-group:preview',
   // Settings › Appearance's sharing; each answers closed unless the settings modal is open, and one install card shows at a time
   // {} → ThemeInstallStart: Import, picked in main's file dialog, then core's prepare
   themesImport: 'damocles:overlay:themes:import',
@@ -1192,6 +1195,8 @@ export type OverlayMenuItem =
       readonly color?: TerminalColor;
       // a Git hosting account's picture, drawn instead of icon: key is main's avatar key (SHA-256 hex), absent for the initial alone
       readonly avatar?: { readonly login: string; readonly key?: string };
+      // a tag color drawn as a TagDot instead of icon (a starred group's color)
+      readonly dot?: TagColor;
       readonly shortcut?: string;
       // a second line under the label, within MAX_OVERLAY_LABEL_LENGTH
       readonly hint?: string;
@@ -1242,6 +1247,8 @@ export interface ConfirmOption {
 }
 // Lines one confirm option lists.
 export const MAX_CONFIRM_OPTION_LINES = 20;
+// Lines a confirm's detail lists, as many as the starred chats a group can hold.
+export const MAX_CONFIRM_DETAIL_LINES = 100;
 
 // Labels are localized by the sender.
 export type OverlayRequest =
@@ -1262,11 +1269,14 @@ export type OverlayRequest =
       readonly message: string;
       // running: the warning is about work in progress, marked with a spinner
       readonly warning?: { readonly text: string; readonly running: boolean };
-      // a labelled box under the message, e.g. "Chat" and the chat title
-      readonly detail?: { readonly label: string; readonly text: string };
+      // a labelled box under the message: "Chat" and the chat title, or "Chats" and their titles, each line within
+      // MAX_OVERLAY_LABEL_LENGTH
+      readonly detail?: { readonly label: string; readonly text: string } | { readonly label: string; readonly lines: readonly string[] };
       readonly confirmLabel: string;
       readonly cancelLabel: string;
       readonly danger: boolean;
+      // the confirm button's icon in place of a danger confirm's trash
+      readonly acceptIcon?: 'unstar';
       // a checkbox, unchecked at first, over a list of lines; checked, the confirm button reads checkedConfirmLabel
       readonly option?: ConfirmOption;
     }
@@ -1409,6 +1419,9 @@ export type OverlayRequest =
   // The CI chip's job list, end-aligned to the chip; it reads the repository's CI through FORGE_CHANNELS.ciStatus and
   // follows forgeCiChanged. It answers only dismissed. addToChatRefusal: why its Add to Chat is off.
   | { readonly kind: 'pipeline'; readonly repoId: string; readonly anchor: OverlayRect; readonly addToChatRefusal?: string }
+  // A starred group's editor, its start at the anchor's and its top at the anchor's bottom; name is '' for an unnamed
+  // group, within MAX_STAR_GROUP_NAME_CHARS. Each edit goes to main through starGroupPreview.
+  | { readonly kind: 'starGroupEditor'; readonly anchor: OverlayRect; readonly groupId: string; readonly name: string; readonly color: TagColor }
   // the Graph's commit card, only from the shell's commitFlyout: the overlay's panel mode, which neither covers the window nor
   // takes focus as it opens
   | ({ readonly kind: 'commitFlyout' } & CommitFlyoutRequest)
@@ -1777,6 +1790,8 @@ export type OverlayAnswer =
   | { readonly kind: 'confirm'; readonly confirmed: boolean; readonly checked?: boolean }
   // null removes the tag; color: the user picked one for every chat with the tag, only with a tag
   | { readonly kind: 'tagPicker'; readonly tag: string | null; readonly color?: TagColor }
+  // what the group editor holds as it closes, whichever way it closes; the name is within MAX_STAR_GROUP_NAME_CHARS; main trims it
+  | { readonly kind: 'starGroupEditor'; readonly name: string; readonly color: TagColor }
   // the Graph's ref choice; an empty selection is 'auto'
   | { readonly kind: 'refPicker'; readonly choice: OverlayRefChoice }
   // sent once the modal's exit animation ended
@@ -2495,6 +2510,8 @@ export interface DamoclesOverlayApi {
   themeAction(action: OverlayThemeAction): Promise<PopupAnswer<OverlayThemeResult>>;
   // the project look dialog's Choose image…: main's file dialog, then core stores and analyzes the image
   projectLookImage(): Promise<PopupAnswer<ProjectLookImageResult>>;
+  // the open group editor's name and color (OVERLAY_CHANNELS.starGroupPreview)
+  starGroupPreview(name: string, color: TagColor): Promise<PopupAnswer<void>>;
   // the theme files changed while the settings modal shows; returns the unsubscribe
   onThemesChanged(listener: () => void): () => void;
   // Settings › Appearance's sharing; each answers closed unless the settings modal is open

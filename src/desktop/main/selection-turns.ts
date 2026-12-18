@@ -1,6 +1,8 @@
 /** A selection's turn: `current` tells, after each await, whether a later selection overtook it; `settle` ends it. */
 export interface SelectionTurn {
   readonly current: () => boolean;
+  // no selection the user started began after this one; one that follows another action (a close's) does not count
+  readonly userCurrent: () => boolean;
   readonly settle: () => void;
 }
 
@@ -11,11 +13,15 @@ export const UNTRACKED = (): boolean => true;
 export class SelectionTurns {
   private latest = 0;
   private settled = 0;
+  private latestByUser = 0;
 
-  begin(): SelectionTurn {
+  // userStarted false: a selection that follows another action, as selectProject's userStarted names it
+  begin(userStarted = true): SelectionTurn {
     const turn = ++this.latest;
+    if (userStarted) this.latestByUser = turn;
     return {
       current: () => turn === this.latest,
+      userCurrent: () => turn === this.latestByUser,
       settle: () => { if (turn === this.latest) this.settled = turn; },
     };
   }

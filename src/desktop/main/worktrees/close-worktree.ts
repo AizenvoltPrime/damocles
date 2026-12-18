@@ -12,7 +12,8 @@ export interface CloseWorktreeDeps {
     idsIn(rootKey: string): string[];
     // asks only when one of them runs a process; false: the user kept them
     confirmKill(ids: readonly string[]): Promise<boolean>;
-    kill(id: string): void;
+    // settles once the terminal's processes ended (TerminalService.killEnded)
+    killEnded(id: string): Promise<void>;
   };
   // unloads the chats using the worktree
   readonly closeChats: () => void;
@@ -54,8 +55,13 @@ export async function closeWorktreeRoot(deps: CloseWorktreeDeps, rootKey: string
   // nothing awaits from the last terminal check to the kills, so every terminal killed was asked about
   if (!deps.editor.closeRoot(rootKey, answers)) return 'edited';
   deps.closeChats();
-  for (const id of deps.terminals.idsIn(rootKey)) deps.terminals.kill(id);
+  const ended = endTerminals(deps.terminals, rootKey);
   deps.rootsChanged();
-  await Promise.all([deps.releaseFormatter(rootKey), deps.whenFolderReleased()]);
+  await Promise.all([ended, deps.releaseFormatter(rootKey), deps.whenFolderReleased()]);
   return 'closed';
+}
+
+/** Kills every terminal of the root, settling once each one's processes ended: Windows refuses to remove a folder they run in. */
+export async function endTerminals(terminals: Pick<CloseWorktreeDeps['terminals'], 'idsIn' | 'killEnded'>, rootKey: string): Promise<void> {
+  await Promise.all(terminals.idsIn(rootKey).map((id) => terminals.killEnded(id)));
 }

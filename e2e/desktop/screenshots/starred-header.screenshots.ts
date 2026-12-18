@@ -18,6 +18,7 @@ const FONTS = [13, 16] as const;
 // CHIP_FOLD_REM); one capture inside each band, in rem of the pass's font.
 const HEADER_BANDS = [['wide', 60], ['roomy', 48], ['narrow', 36]] as const;
 const STARRED = ['Rate-limit the /login route', 'Add a test for the 429 case', 'Write the release notes for the rate limiter and its settings'] as const;
+const UNSTARRED = 'Profile the session store';
 
 const passes = (): Array<{ theme: Theme; font: number }> => THEMES.flatMap((theme) => FONTS.map((font) => ({ theme, font })));
 
@@ -51,9 +52,11 @@ async function stripPlace(app: ElectronApplication, shell: Page, strip: Locator,
   return place!;
 }
 
-test('the Starred strip with an open and a hovered tab keeps one height and the chat view under it', async ({ foreground: _foreground, home, launch }, testInfo) => {
-  test.setTimeout(480_000);
+// The open chat's tab is raised in the header's color and joins it; with an unstarred chat open every tab is flat.
+test('the Starred strip with an open, a hovered and no raised tab keeps one height and the chat view under it', async ({ foreground: _foreground, home, launch }, testInfo) => {
+  test.setTimeout(600_000);
   const ids = STARRED.map((title, index) => seedStoredChat(home, home.project, { title, at: new Date(Date.now() - (STARRED.length - index) * 60_000) }));
+  const unstarred = seedStoredChat(home, home.project, { title: UNSTARRED, at: new Date(Date.now() - (STARRED.length + 1) * 60_000) });
   await withStub(home, {}, async () => {
     const { app } = await launch();
     await setContentSize(app, WIDTH, HEIGHT);
@@ -82,6 +85,16 @@ test('the Starred strip with an open and a hovered tab keeps one height and the 
       expect(await stripPlace(app, shell, strip, chat)).toEqual(atRest);
       await windowShot(app, testInfo, `starred-strip-hover-${theme}-${font}`);
       await shot(shell, testInfo, `starred-strip-hover-element-${theme}-${font}`, strip);
+
+      await clickChat(shell, unstarred);
+      await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(unstarred);
+      await expect(tabs.locator('[aria-selected="true"]')).toHaveCount(0);
+      await expect(strip.getByTestId('tab-contour')).toHaveCount(0);
+      await rest(shell);
+      await windowShot(app, testInfo, `starred-strip-unstarred-open-${theme}-${font}`);
+      await shot(shell, testInfo, `starred-strip-unstarred-open-element-${theme}-${font}`, strip);
+      await clickChat(shell, ids[0]!);
+      await expect(open).toHaveAttribute('aria-selected', 'true');
     }
 
     await look(app, 'dark', 13);

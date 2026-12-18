@@ -314,6 +314,8 @@ defineExpose({ chatSlot, root });
         <StarredTabs
           :api="api"
           :starred="state.starred"
+          :groups="state.starredGroups"
+          :next-group-tone="state.nextGroupTone"
           :project-key="state.selected.projectKey"
           :selected-chat-id="state.selected.chatId"
           :places="places"

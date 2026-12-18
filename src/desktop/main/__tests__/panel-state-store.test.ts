@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_BROWSER_URL_LENGTH } from '../../../shared/typed-address';
 import { MAX_DESIGN_ID_CHARS } from '../../../shared/design-paths';
 import { MAX_ARTIFACT_TABS, MAX_DESIGN_TABS } from '../../preload/shell-channels';
-import { NO_PAGES, PANEL_STATE_FILE, PanelStateStore } from '../panel-state-store';
+import { NO_PAGES, PANEL_STATE_FILE, PanelStateStore, parseHeldPrompt } from '../panel-state-store';
 import { flushAcrossHeldRename } from '../../../__mocks__/held-rename';
 
 const CHAT = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
@@ -155,6 +155,11 @@ describe('PanelStateStore v2', () => {
     // a block keeps only the fields of its kind
     writeFile({ version: 2, chats: [{ panelId: 'c', state: null, pages: [], heldPrompt: [{ type: 'text', text: 'x', extra: 1 }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA', url: 'u' }, cache: true }] }] });
     expect(new PanelStateStore(dir, log).get('c')?.heldPrompt).toEqual([{ type: 'text', text: 'x' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }]);
+  });
+
+  it('keeps a design preview screenshot\'s origin in a held prompt, which keeps it out of the design references, and drops one it does not know', () => {
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } } as const;
+    expect(parseHeldPrompt([{ ...image, origin: 'designPreview' }, { ...image, origin: 'upload' }])).toEqual([{ ...image, origin: 'designPreview' }, image]);
   });
 
   it('keeps a chat\'s design tabs and held prompt across a state update, and its tabs across a reopen', async () => {
@@ -364,6 +369,66 @@ describe('PanelStateStore across a quit or a window close', () => {
     store.unseal();
     store.select({ projectKey: 'k2', panelId: 'a' });
     expect((await reopened()).selected()).toEqual({ projectKey: 'k2', panelId: 'a' });
+  });
+});
+
+describe('PanelStateStore parked new chats', () => {
+  const SETUP = { worktreeOptIn: { startRef: 'refs/heads/main', bringChanges: true }, model: 'openai/gpt-5', effort: 'high', thinkingDisabled: true } as const;
+
+  it('keeps a parked chat with its setup and mode across a state update and a reopen, and unparking keeps the entry', async () => {
+    const store = new PanelStateStore(dir, log);
+    store.set({ panelId: 'n', state: { workspaceFolderKey: 'k1' } });
+    store.setSetup('n', SETUP, 'plan');
+    store.park('n', 1_700_000_000_000, 'a1b2c3d4');
+    store.set({ panelId: 'n', state: { workspaceFolderKey: 'k1' } });
+    const next = await reopened();
+    expect(next.get('n')).toEqual({ panelId: 'n', state: { workspaceFolderKey: 'k1' }, browser: NO_PAGES, parked: true, parkedAt: 1_700_000_000_000, worktreeId: 'a1b2c3d4', setup: SETUP, permissionMode: 'plan' });
+    next.unpark('n');
+    expect(next.get('n')).toEqual({ panelId: 'n', state: { workspaceFolderKey: 'k1' }, browser: NO_PAGES, setup: SETUP, permissionMode: 'plan' });
+    next.setSetup('n', undefined, undefined);
+    expect((await reopened()).get('n')).toEqual({ panelId: 'n', state: { workspaceFolderKey: 'k1' }, browser: NO_PAGES });
+  });
+
+  it('reads an older file with neither field, and parks or sets up no chat it does not hold', async () => {
+    writeFile({ version: 2, chats: [{ panelId: 'a', state: null, pages: [] }] });
+    const store = new PanelStateStore(dir, log);
+    expect(store.get('a')).toEqual({ panelId: 'a', state: null, browser: NO_PAGES });
+    store.park('missing', 1);
+    store.setSetup('missing', SETUP, 'plan');
+    expect(store.list().map((chat) => chat.panelId)).toEqual(['a']);
+  });
+
+  it('keeps nothing parked once the chat is deleted', async () => {
+    const store = new PanelStateStore(dir, log);
+    store.set({ panelId: 'n', state: null });
+    store.park('n', 5);
+    store.delete('n');
+    expect((await reopened()).list()).toEqual([]);
+  });
+
+  it('drops each malformed setup field and an unknown mode, and keeps no YOLO', () => {
+    writeFile({ version: 2, chats: [{ panelId: 'a', state: null, pages: [], parked: true, parkedAt: 'soon', setup: { worktreeOptIn: { startRef: 5 }, model: 'm', effort: 'turbo', thinkingDisabled: true, dangerouslySkipPermissions: true }, permissionMode: 'bypassPermissions' }] });
+    expect(new PanelStateStore(dir, log).get('a')).toEqual({ panelId: 'a', state: null, browser: NO_PAGES, parked: true, parkedAt: 0, setup: { model: 'm', thinkingDisabled: true } });
+  });
+
+  // a stored chat restores from its session, never parked or with a new chat's setup
+  it('keeps no new chat fields on a chat whose state names a session, read or set', async () => {
+    writeFile({ version: 2, chats: [{ panelId: 'a', state: { sessionId: 's-1' }, pages: [], parked: true, parkedAt: 5, worktreeId: 'a1b2c3d4', setup: { model: 'm' }, permissionMode: 'plan' }] });
+    const store = new PanelStateStore(dir, log);
+    expect(store.get('a')).toEqual({ panelId: 'a', state: { sessionId: 's-1' }, browser: NO_PAGES });
+    store.setSetup('a', SETUP, 'plan');
+    store.park('a', 7, 'a1b2c3d4');
+    expect(store.get('a')).toEqual({ panelId: 'a', state: { sessionId: 's-1' }, browser: NO_PAGES });
+    expect((await reopened()).get('a')).toEqual({ panelId: 'a', state: { sessionId: 's-1' }, browser: NO_PAGES });
+  });
+
+  // LastChats names a local new chat by its saved panel, which a parked chat keeps
+  it('keeps a parked chat as its project\'s last chat across a reopen', async () => {
+    const store = new PanelStateStore(dir, log);
+    store.set({ panelId: 'n', state: { workspaceFolderKey: 'k1' } });
+    store.park('n', 5);
+    store.setLastChats([{ projectKey: 'k1', panelId: 'n' }]);
+    expect((await reopened()).lastChats()).toEqual([{ projectKey: 'k1', panelId: 'n' }]);
   });
 });
 

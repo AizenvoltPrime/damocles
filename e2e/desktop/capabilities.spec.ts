@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Page } from '@playwright/test';
 import { activeChat, expect, nextChat, test } from './support/fixtures';
+import { holdDraft } from './support/shell-ui';
 import { seedStubModel } from './support/hermetic';
 import { chatRequests, startOpenAIStub } from './support/openai-stub';
 import { chatInput, clickMenu } from './support/ui';
@@ -32,6 +33,7 @@ test('voice controls are absent when the host reports macOS', async ({ launch })
   const realPlatform = await app.evaluate(() => (globalThis as PlatformHook).__damoclesE2e.setCorePlatform('darwin'));
   expect(realPlatform).toBe(process.platform);
   try {
+    await holdDraft(app, tab);
     const opened = nextChat(app, [tab]);
     await clickMenu(app, 'damocles.newChat');
     const macTab = await opened;

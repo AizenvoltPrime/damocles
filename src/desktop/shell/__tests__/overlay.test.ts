@@ -287,6 +287,31 @@ describe('overlay requests', () => {
     await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('r1', { kind: 'confirm', confirmed: true }));
   });
 
+  it('lists a detail\'s lines under its label, as text, Cancel focused before the danger action', async () => {
+    const wrapper = mountOverlay();
+    await flushPromises();
+    await open(wrapper, 'r1', {
+      kind: 'confirm',
+      title: 'Unstar the 3 chats in Infra?',
+      message: 'They leave the starred strip and the group is removed.',
+      detail: { label: 'Chats', lines: ['Flaky e2e retries', 'CI cache keys', '<b>Docker build</b>'] },
+      confirmLabel: 'Unstar 3 chats',
+      cancelLabel: 'Cancel',
+      danger: true,
+      acceptIcon: 'unstar',
+    });
+    const accept = wrapper.get('[data-testid="overlay-confirm-accept"]');
+    expect(accept.find('svg.lucide-star-off').exists()).toBe(true);
+    expect(accept.find('svg.lucide-trash-2').exists()).toBe(false);
+    const list = wrapper.get('[data-testid="overlay-confirm-detail-lines"]');
+    expect(list.element.tagName).toBe('UL');
+    expect(list.findAll('li').map((item) => item.text())).toEqual(['Flaky e2e retries', 'CI cache keys', '<b>Docker build</b>']);
+    expect(list.find('b').exists()).toBe(false);
+    expect(document.getElementById(list.attributes('aria-labelledby')!)!.textContent!.trim()).toBe('Chats');
+    expect(document.activeElement).toBe(wrapper.get('[data-testid="overlay-confirm-cancel"]').element);
+    expect(wrapper.get('[data-testid="overlay-confirm-accept"]').text()).toBe('Unstar 3 chats');
+  });
+
   it('focuses Confirm first when the confirmation is not destructive, and Escape or the scrim answers not confirmed', async () => {
     const wrapper = mountOverlay();
     await flushPromises();
@@ -542,6 +567,22 @@ describe('menu submenus', () => {
     expect(shell.attributes('style')).toContain('var(--terminal-tint-5)');
     await pressNow('Enter');
     await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('r1', { kind: 'menu', itemId: 'shell-0' }));
+  });
+
+  it('draws an item\'s tag color as a TagDot in its icon column', async () => {
+    const wrapper = mountOverlay();
+    await flushPromises();
+    await open(wrapper, 'r1', {
+      kind: 'menu',
+      label: 'Fix login tab',
+      anchor: ANCHOR,
+      items: [{ kind: 'submenu', id: 'addToGroup', label: 'Add to group', items: [{ kind: 'item', id: 'addToGroup:g1', label: 'Auth', dot: 'success' }, { kind: 'item', id: 'addToGroup:g2', label: 'Unnamed group', dot: '#e0569cff' as never }] }],
+    });
+    await pressNow('ArrowRight');
+    const dots = submenu(wrapper).findAll('[data-testid="tag-dot"]');
+    expect(dots.map((dot) => dot.attributes('data-tag-color'))).toEqual(['success', '#e0569cff']);
+    expect(dots[0]!.classes()).toContain('d-hue-green');
+    expect(dots[0]!.element.closest('[data-item-id]')?.getAttribute('data-item-id')).toBe('addToGroup:g1');
   });
 
   it('marks mutually exclusive choices as radio items', async () => {

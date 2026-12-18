@@ -457,15 +457,16 @@ describe('the composer taking back queued messages a stop never sent', () => {
     return () => vi.unstubAllGlobals();
   });
 
-  it('appends the text after what the box already holds and re-attaches the images', async () => {
+  it('appends the text after what the box already holds and re-attaches the images in the same step, their size once probed', async () => {
     const wrapper = composer();
     const textarea = await type(wrapper, 'a draft typed since');
 
     (wrapper.vm as unknown as { restoreQueued: (blocks: unknown[]) => void }).restoreQueued([IMAGE_BLOCK, { type: 'text', text: 'rerun the spec' }]);
-    await vi.waitFor(() => expect(imageStrip(wrapper)).toHaveLength(1));
+    await wrapper.vm.$nextTick();
 
     expect(textarea.value).toBe('a draft typed since\n\nrerun the spec');
-    expect(imageStrip(wrapper)[0]).toMatchObject({ base64Data: 'AAAA', mediaType: 'image/png', dataUrl: 'data:image/png;base64,AAAA', width: 3, height: 2 });
+    expect(imageStrip(wrapper)).toHaveLength(1);
+    await vi.waitFor(() => expect(imageStrip(wrapper)[0]).toMatchObject({ base64Data: 'AAAA', mediaType: 'image/png', dataUrl: 'data:image/png;base64,AAAA', width: 3, height: 2 }));
   });
 });
 

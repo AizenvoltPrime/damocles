@@ -151,6 +151,20 @@ describe('connect', () => {
     connection.close('done');
   });
 
+  it('records every byte written to the daemon for the e2e hooks, a resumed transport\'s included', async () => {
+    const sent: Buffer[] = [];
+    const connection = await connect({ ...options, clientId: 'recorded', stream: await daemon.connect(), recordSent: (bytes) => sent.push(Buffer.from(bytes)) });
+    const lost = new Promise<string>((resolve) => connection.onLost(resolve));
+    connection.cutTransport();
+    await lost;
+    expect(await connection.resume(await daemon.connect())).toBe('resumed');
+    const before = sent.length;
+    await connection.control.request('listRuns', {});
+    expect(sent.length).toBeGreaterThan(before);
+    expect(Buffer.concat(sent.slice(before)).includes(Buffer.from('listRuns'))).toBe(true);
+    connection.close('done');
+  });
+
   it('measures the clock skew again when it resumes, so the mirror reads the host clock as it is now', async () => {
     await daemon.shutdown();
     let offsetMs = 600_000;

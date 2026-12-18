@@ -47,7 +47,7 @@ export function hostExtras(overrides: { readonly ui?: Partial<HostUi>; readonly 
         reviewSetup: refuse,
         runSetup: refuse,
         showSetupTerminal: refuse,
-        stopSetup: refuse,
+        endTerminals: refuse,
         confirmHandOff: refuse,
         showRefusal: refuse,
         showApplyConflicts: refuse,

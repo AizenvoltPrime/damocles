@@ -13,6 +13,7 @@ import { checkProjectLook } from '../../shared/themes/project-looks';
 import {
   MAX_OVERLAY_COORDINATE,
   MAX_COMMAND_ID_LENGTH,
+  MAX_CONFIRM_DETAIL_LINES,
   MAX_CONFIRM_OPTION_LINES,
   MAX_CONNECT_QUERY_LENGTH,
   MAX_OVERLAY_ID_LENGTH,
@@ -133,7 +134,7 @@ import { MAX_INPUT_VALUE_LENGTH } from '../../shared/input-validation';
 import type { PanelTheme } from '../preload/panel-channels';
 import { TERMINAL_COLORS, TERMINAL_CUSTOM_ICONS, TERMINAL_ICONS, type TerminalColor, type TerminalGlyph } from '../preload/terminal-channels';
 import { isTerminalId } from '../pty-host/protocol';
-import { DEFAULT_GRID_LAYOUT, GRID_PANES, GRID_SLOTS, MAX_EDITOR_LINE, MAX_TAG_LENGTH, PROJECT_CONNECTIONS, type GridPane, type GridSlot, type ProjectConnection, type ShellLocale, type ShellPlatform } from '../preload/shell-channels';
+import { DEFAULT_GRID_LAYOUT, GRID_PANES, GRID_SLOTS, isStarGroupId, MAX_EDITOR_LINE, MAX_STAR_GROUP_NAME_CHARS, MAX_TAG_LENGTH, PROJECT_CONNECTIONS, type GridPane, type GridSlot, type ProjectConnection, type ShellLocale, type ShellPlatform } from '../preload/shell-channels';
 import { isRelativeFilePath } from '../../shared/relative-path';
 import { isWorktreeId } from '../../shared/worktree-id';
 import { boundedVisible, headOfShown, visibleLines, visibleText } from '../../shared/visible-text';
@@ -259,6 +260,7 @@ function parseMenuItem(raw: unknown): OverlayMenuItem | undefined {
   const glyph = field(raw, 'glyph');
   const color = field(raw, 'color');
   const avatar = field(raw, 'avatar') === undefined ? undefined : parseMenuAvatar(field(raw, 'avatar'));
+  const dot = field(raw, 'dot');
   const shortcut = field(raw, 'shortcut');
   const clipboard = field(raw, 'clipboard');
   const hint = field(raw, 'hint') === undefined ? undefined : shownLabel(field(raw, 'hint'));
@@ -269,6 +271,7 @@ function parseMenuItem(raw: unknown): OverlayMenuItem | undefined {
   if (glyph !== undefined && !(typeof glyph === 'string' && GLYPHS.has(glyph))) return undefined;
   if (color !== undefined && !(TERMINAL_COLORS as readonly unknown[]).includes(color)) return undefined;
   if (field(raw, 'avatar') !== undefined && !avatar) return undefined;
+  if (dot !== undefined && !isTagColor(dot)) return undefined;
   if (shortcut !== undefined && !isText(shortcut, MAX_OVERLAY_LABEL_LENGTH)) return undefined;
   const disabledReason = field(raw, 'disabledReason');
   const danger = optionalFlag(raw, 'danger');
@@ -287,6 +290,7 @@ function parseMenuItem(raw: unknown): OverlayMenuItem | undefined {
     ...(glyph !== undefined ? { glyph: glyph as TerminalGlyph } : {}),
     ...(color !== undefined ? { color: color as TerminalColor } : {}),
     ...(avatar !== undefined ? { avatar } : {}),
+    ...(dot !== undefined ? { dot } : {}),
     ...(shortcut !== undefined ? { shortcut } : {}),
     ...(hint !== undefined ? { hint } : {}),
     ...(danger.value !== undefined ? { danger: danger.value } : {}),
@@ -381,9 +385,11 @@ function parseConfirm(raw: Record<string, unknown>): OverlayRequest | undefined 
   const confirmLabel = field(raw, 'confirmLabel');
   const cancelLabel = field(raw, 'cancelLabel');
   const danger = field(raw, 'danger');
+  const acceptIcon = field(raw, 'acceptIcon');
   if (!isNonEmptyText(title, MAX_OVERLAY_LABEL_LENGTH) || !isText(message, MAX_OVERLAY_TEXT_LENGTH)) return undefined;
   if (!isNonEmptyText(confirmLabel, MAX_OVERLAY_LABEL_LENGTH) || !isNonEmptyText(cancelLabel, MAX_OVERLAY_LABEL_LENGTH)) return undefined;
   if (typeof danger !== 'boolean') return undefined;
+  if (acceptIcon !== undefined && acceptIcon !== 'unstar') return undefined;
   let parsedWarning: { text: string; running: boolean } | undefined;
   if (warning !== undefined) {
     if (!isRecord(warning)) return undefined;
@@ -392,14 +398,8 @@ function parseConfirm(raw: Record<string, unknown>): OverlayRequest | undefined 
     if (!isNonEmptyText(text, MAX_OVERLAY_TEXT_LENGTH) || typeof running !== 'boolean') return undefined;
     parsedWarning = { text, running };
   }
-  let parsedDetail: { label: string; text: string } | undefined;
-  if (detail !== undefined) {
-    if (!isRecord(detail)) return undefined;
-    const label = field(detail, 'label');
-    const text = field(detail, 'text');
-    if (!isText(label, MAX_OVERLAY_LABEL_LENGTH) || !isText(text, MAX_OVERLAY_TEXT_LENGTH)) return undefined;
-    parsedDetail = { label, text };
-  }
+  const parsedDetail = detail === undefined ? undefined : parseConfirmDetail(detail);
+  if (detail !== undefined && !parsedDetail) return undefined;
   const option = field(raw, 'option');
   const parsedOption = option === undefined ? undefined : parseConfirmOption(option);
   if (option !== undefined && !parsedOption) return undefined;
@@ -412,8 +412,22 @@ function parseConfirm(raw: Record<string, unknown>): OverlayRequest | undefined 
     confirmLabel,
     cancelLabel,
     danger,
+    ...(acceptIcon !== undefined ? { acceptIcon } : {}),
     ...(parsedOption ? { option: parsedOption } : {}),
   };
+}
+
+// A label with either its text or at most MAX_CONFIRM_DETAIL_LINES lines, each cut to MAX_OVERLAY_LABEL_LENGTH.
+function parseConfirmDetail(raw: unknown): Extract<OverlayRequest, { kind: 'confirm' }>['detail'] {
+  if (!isRecord(raw)) return undefined;
+  const label = field(raw, 'label');
+  const text = field(raw, 'text');
+  const lines = field(raw, 'lines');
+  if (!isText(label, MAX_OVERLAY_LABEL_LENGTH) || (text === undefined) === (lines === undefined)) return undefined;
+  if (text !== undefined) return isText(text, MAX_OVERLAY_TEXT_LENGTH) ? { label, text } : undefined;
+  if (!Array.isArray(lines) || lines.length > MAX_CONFIRM_DETAIL_LINES) return undefined;
+  const shown = Array.from(lines as unknown[], headLabel);
+  return shown.every((line): line is string => line !== undefined) ? { label, lines: shown } : undefined;
 }
 
 function parseConfirmOption(raw: unknown): ConfirmOption | undefined {
@@ -524,8 +538,21 @@ export function parseOverlayRequest(raw: unknown): OverlayRequest | undefined {
     case 'dropZones': return parseDropZones(raw);
     case 'newChatMenu': return parseNewChatMenu(raw);
     case 'artifactHistory': return parseArtifactHistory(raw);
+    case 'starGroupEditor': return parseStarGroupEditor(raw);
     default: return undefined;
   }
+}
+
+const isStarGroupName = (value: unknown): value is string => typeof value === 'string' && value.length <= MAX_STAR_GROUP_NAME_CHARS;
+
+function parseStarGroupEditor(raw: Record<string, unknown>): OverlayRequest | undefined {
+  if (Object.keys(raw).length !== 5) return undefined;
+  const anchor = parseRect(field(raw, 'anchor'));
+  const groupId = field(raw, 'groupId');
+  const name = field(raw, 'name');
+  const color = field(raw, 'color');
+  if (!anchor || !isStarGroupId(groupId) || !isStarGroupName(name) || !isTagColor(color)) return undefined;
+  return { kind: 'starGroupEditor', anchor, groupId, name, color };
 }
 
 function parseArtifactHistory(raw: Record<string, unknown>): OverlayRequest | undefined {
@@ -1850,6 +1877,11 @@ export function parseOverlayAnswer(raw: unknown, request: OverlayRequest): Overl
   if (request.kind === 'forgePublish') return undefined;
   if (request.kind === 'forgeFork') return field(raw, 'openMergeRequest') === true && Object.keys(raw).length === 2 ? { kind: 'forgeFork', openMergeRequest: true } : undefined;
   if (request.kind === 'forgeProtectedBranch') return field(raw, 'openMergeRequest') === true && Object.keys(raw).length === 2 ? { kind: 'forgeProtectedBranch', openMergeRequest: true } : undefined;
+  if (request.kind === 'starGroupEditor') {
+    const name = field(raw, 'name');
+    const color = field(raw, 'color');
+    return Object.keys(raw).length === 3 && isStarGroupName(name) && isTagColor(color) ? { kind: 'starGroupEditor', name, color } : undefined;
+  }
   if (request.kind === 'projectLook') {
     const look = field(raw, 'look');
     if (Object.keys(raw).length !== 2) return undefined;
@@ -2918,6 +2950,22 @@ export class OverlayHost {
     this.view.webContents.ipc.on(channel, guarded);
     this.sendHandlers.push([channel, guarded]);
   }
+}
+
+export interface StarGroupOverlay {
+  handleWhileOpen<T>(channel: string, isOpen: () => boolean, handler: (...args: unknown[]) => T | Promise<T>): void;
+  openRequestOf(kind: 'starGroupEditor'): Extract<OverlayRequest, { kind: 'starGroupEditor' }> | undefined;
+}
+
+/** The group editor's live edits, each for the group of the editor that is open, as exactly a bounded name and a tag color. */
+export function registerStarGroupPreview(overlay: StarGroupOverlay, preview: (groupId: string, name: string, color: TagColor) => void): void {
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.starGroupPreview, () => overlay.openRequestOf('starGroupEditor') !== undefined, (raw) => {
+    const open = overlay.openRequestOf('starGroupEditor');
+    const name = isRecord(raw) ? field(raw, 'name') : undefined;
+    const color = isRecord(raw) ? field(raw, 'color') : undefined;
+    if (!open || !isRecord(raw) || Object.keys(raw).length !== 2 || !isStarGroupName(name) || !isTagColor(color)) throw new Error('Malformed group preview from the overlay');
+    preview(open.groupId, name, color);
+  });
 }
 
 export interface ArtifactHistoryOverlay {

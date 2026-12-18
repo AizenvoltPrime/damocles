@@ -357,3 +357,35 @@ describe("attachMcpResource", () => {
     expect(t.posted).toEqual([{ type: "mcpResourceAttached", requestId: "a1" }]);
   });
 });
+
+describe("attachMcpResource from the restore notice", () => {
+  const stale = { kind: "mcpResource" as const, server: "docs", uri: "docs://guide", name: "Guide", serverId: "mcp0/docs" };
+  const refusalsOf = (t: ReturnType<typeof setup>) => t.terminalAttachments.refusalInfo();
+
+  it("re-attaches a resource the restore listed: the chip leaves the notice and the resource joins the composer, bound to the server running now", async () => {
+    const t = setup();
+    t.terminalAttachments.restoreDraft([{ attachment: stale, refused: { retry: "reattach" } }]);
+    await t.send({ type: "attachMcpResource", requestId: "a1", serverName: "docs", uri: "docs://guide", name: "Guide" });
+    expect(t.posted).toEqual([{ type: "mcpResourceAttached", requestId: "a1" }]);
+    expect(refusalsOf(t)).toEqual([]);
+    expect(t.terminalAttachments.heldInputs()).toEqual({ pending: [{ ...stale, serverId: "mcp1/docs" }], refused: [] });
+  });
+
+  it("keeps the chip on a refusal, failed, with core's own text", async () => {
+    const t = setup({ servers: [] });
+    t.terminalAttachments.restoreDraft([{ attachment: stale, refused: { retry: "reattach" } }]);
+    await t.send({ type: "attachMcpResource", requestId: "a1", serverName: "docs", uri: "docs://guide", name: "Guide" });
+    const refused = (t.posted[0] as { refused: LocalizedText }).refused;
+    expect(englishText(refused)).toBe("MCP server docs is not available in this chat.");
+    expect(refusalsOf(t)).toEqual([expect.objectContaining({ retry: "reattach", failed: true, reason: refused })]);
+    expect(t.terminalAttachments.heldInputs().refused).toEqual([stale]);
+  });
+
+  it("leaves the notice alone for a resource it does not list", async () => {
+    const t = setup();
+    t.terminalAttachments.restoreDraft([{ attachment: stale, refused: { retry: "reattach" } }]);
+    await t.send({ type: "attachMcpResource", requestId: "a1", serverName: "docs", uri: "docs://other", name: "Other" });
+    expect(refusalsOf(t)).toEqual([expect.objectContaining({ retry: "reattach" })]);
+    expect(refusalsOf(t)[0]!.failed).toBeUndefined();
+  });
+});

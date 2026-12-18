@@ -170,8 +170,7 @@ export function isSensitiveElement(attributes: Record<string, string>): boolean 
  * can recognise a password), and every other attribute still goes through the text rules, because a
  * credential rides just as often in a `data-token` or an `href` query string.
  */
-export function redactAttributes(attributes: Record<string, string>): Record<string, string> {
-  const sensitive = isSensitiveElement(attributes);
+export function redactAttributes(attributes: Record<string, string>, sensitive: boolean = isSensitiveElement(attributes)): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(attributes)) {
     out[key] = sensitive && key.toLowerCase() === 'value' ? REDACTED : redactSecrets(value);

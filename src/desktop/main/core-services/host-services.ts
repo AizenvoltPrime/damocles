@@ -65,7 +65,8 @@ export interface HostWorktreeUi {
     onStep: (step: { readonly index: number; readonly total: number; readonly command: string }) => void,
   ): Promise<{ readonly exitCode: number }>;
   showSetupTerminal(worktreeId: string): void;
-  stopSetup(worktreeId: string): void;
+  // kills every terminal of the worktree's root, settling once their processes ended
+  endTerminals(worktreeId: string): Promise<void>;
   confirmHandOff(
     request: { readonly direction: 'toWorktree' | 'toProject'; readonly branch?: string; readonly files: readonly { readonly path: string; readonly letter: string; readonly alsoUserEdits: boolean }[] },
     signal: AbortSignal,
@@ -452,7 +453,7 @@ export function createHostServices(deps: HostServicesDeps): HostServices {
     endpoint.serve('worktrees.reviewSetup', (request, signal) => ui.worktrees.reviewSetup(request, signal));
     endpoint.serve('worktrees.runSetup', (request) => ui.worktrees.runSetup(request, (step) => endpoint.emit('worktrees.setupStep', { worktreeId: request.worktreeId, ...step })));
     endpoint.serve('worktrees.showSetupTerminal', ({ worktreeId }) => ui.worktrees.showSetupTerminal(worktreeId));
-    endpoint.serve('worktrees.stopSetup', ({ worktreeId }) => ui.worktrees.stopSetup(worktreeId));
+    endpoint.serve('worktrees.endTerminals', ({ worktreeId }) => ui.worktrees.endTerminals(worktreeId));
     endpoint.serve('worktrees.confirmHandOff', (request, signal) => ui.worktrees.confirmHandOff(request, signal));
     endpoint.serve('worktrees.showRefusal', (request, signal) => ui.worktrees.showRefusal(request, signal));
     endpoint.serve('user.credentials', ({ provider }) => deps.user.credentials(provider));

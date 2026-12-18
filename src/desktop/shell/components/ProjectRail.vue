@@ -531,11 +531,12 @@ async function dropRow(current: PointerDrag): Promise<boolean> {
   return saved;
 }
 
-// In the grouped view a project stays in its host's group; one line marks where the dragged item lands.
-const { drag, line, onPointerDown, onClickCapture, onTransitionEnd: onDragEnd, itemAttrs, clear: clearDrag } = usePointerReorder({
+// In the grouped view a project stays in its host's group; the items between the dragged one's place and where it lands slide
+// aside to open its gap, which closes over another host's group.
+const { drag, onPointerDown, onClickCapture, itemAttrs, clear: clearDrag } = usePointerReorder({
   container: listbox,
   axis: 'y',
-  slot: { kind: 'line' },
+  slot: { kind: 'room', moveClass: 't-gap-move' },
   pressed: (target) => {
     const cap = target.closest('[data-testid="project-group-header"]');
     const id = dragIdOf(cap ? cap.closest('[data-testid="project-group"]') : target);
@@ -548,8 +549,6 @@ const { drag, line, onPointerDown, onClickCapture, onTransitionEnd: onDragEnd, i
   published: () => [props.projects, props.groups],
   settleClass: SETTLE,
 });
-// a drop over another host's group is refused, so no slot there
-const dropLine = computed(() => (drag.value?.foreign === undefined ? line.value : null));
 // A dragged item stacks above the caps' marks, so theme CSS stops at it while it does (data-theme-stop:z-5).
 function dragAttrs(id: string): Record<string, unknown> {
   const attrs = itemAttrs(id);
@@ -673,7 +672,6 @@ defineExpose({
         @blur="keyboardFocus = false"
         @pointerdown="onPointerDown"
         @click.capture="onClickCapture"
-        @transitionend="onDragEnd"
       >
         <template v-if="!grouped">
           <RailAvatar
@@ -739,14 +737,6 @@ defineExpose({
             />
           </RailCap>
         </template>
-        <div
-          v-if="dropLine !== null"
-          aria-hidden="true"
-          data-testid="projects-drop-line"
-          data-theme-stop
-          class="pointer-events-none absolute inset-x-1.5 z-6 h-0.5 -translate-y-1/2 rounded-full bg-(--d-accent-fill)"
-          :style="{ insetBlockStart: `${dropLine}px` }"
-        />
       </div>
       <div
         v-else

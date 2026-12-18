@@ -215,6 +215,15 @@ describe('ready handler — releases dialogs the restarted webview can no longer
     await createSessionHandlers(recording).ready!({ type: 'ready' } as never, ctx);
     expect(sent.filter((message) => message.type === 'terminalAttachmentsUpdate').map((message) => message.attachments?.length)).toEqual([1]);
   });
+
+  it('gives a restarted webview the attachments a draft\'s restore refused, so its notice comes back', async () => {
+    const { deps, ctx } = harness();
+    const sent: Array<{ type: string; attachments?: unknown[]; refused?: unknown[] }> = [];
+    const recording = { ...deps, postMessage: (_host: unknown, m: { type: string }) => sent.push(m) } as unknown as Parameters<typeof createSessionHandlers>[0];
+    (ctx as { terminalAttachments: TerminalAttachmentManager }).terminalAttachments.restoreDraft([{ attachment: { kind: 'mcpResource', server: 'docs', uri: 'docs://a', name: 'a', serverId: 'mcp0/docs' }, refused: { retry: 'reattach' } }]);
+    await createSessionHandlers(recording).ready!({ type: 'ready' } as never, ctx);
+    expect(sent.filter((message) => message.type === 'terminalAttachmentsUpdate')).toEqual([{ type: 'terminalAttachmentsUpdate', attachments: [], refused: [expect.objectContaining({ retry: 'reattach' })] }]);
+  });
 });
 
 /**

@@ -467,9 +467,7 @@ export function startCoreWorktrees(platform: CorePlatform, scm: CoreScm, holds: 
     showSetupTerminal: (worktreeId) => {
       endpoint.request('worktrees.showSetupTerminal', { worktreeId }).catch((err: unknown) => log(`[worktrees] showing the Setup terminal failed: ${String(err)}`));
     },
-    stopSetup: (worktreeId) => {
-      endpoint.request('worktrees.stopSetup', { worktreeId }).catch((err: unknown) => log(`[worktrees] stopping the setup failed: ${String(err)}`));
-    },
+    endTerminals: (worktreeId) => endpoint.request('worktrees.endTerminals', { worktreeId }).catch((err: unknown) => log(`[worktrees] ending the worktree's terminals failed: ${String(err)}`)),
     newChatInWorktree: (projectPath, worktreeId) => endpoint.emit('worktrees.newChatInWorktree', { projectPath, worktreeId }),
     onDidChangeRefs: (listener) => scm.onDidChangeRefs(listener),
     projectRepository: (projectPath) => scm.projectRepository(projectPath),

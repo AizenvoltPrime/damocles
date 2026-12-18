@@ -262,6 +262,7 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'ExtensionToWebviewMessage[type="assistantReplay"].tools[].metadata.artifact.title': NAME,
   'ExtensionToWebviewMessage[type="teamAgentToolMetadata"].metadata.artifact.title': NAME,
   'ExtensionToWebviewMessage[type="terminalAttachmentsUpdate"].attachments[][kind="artifact"].title': NAME,
+  'ExtensionToWebviewMessage[type="terminalAttachmentsUpdate"].refused[].attachment[kind="artifact"].title': NAME,
   'ExtensionToWebviewMessage[type="toolMetadata"].metadata.artifact.title': NAME,
   'ExtensionToWebviewMessage[type="userMessage"].terminalAttachments[][kind="artifact"].title': NAME,
   'ExtensionToWebviewMessage[type="userReplay"].terminalAttachments[][kind="artifact"].title': NAME,
@@ -355,6 +356,15 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'CoreEvents.chat.worktreeState.event.state.heldPrompt.text': USER,
   'CoreMirrorTopics.chats.entry.folder.label': NAME,
   'CoreMirrorTopics.folderTargets.targets[].label': NAME,
+  // a draft's attachments as the user attached them: the artifact's title and the terminal, commit or CI output
+  'CoreMirrorTopics.chatAttachments.pending[][kind="artifact"].title': NAME,
+  'CoreMirrorTopics.chatAttachments.pending[][kind="ci"].text': THIRD_PARTY,
+  'CoreMirrorTopics.chatAttachments.pending[][kind="commit"].text': THIRD_PARTY,
+  'CoreMirrorTopics.chatAttachments.pending[][kind="terminal"].text': THIRD_PARTY,
+  'CoreMirrorTopics.chatAttachments.refused[][kind="artifact"].title': NAME,
+  'CoreMirrorTopics.chatAttachments.refused[][kind="ci"].text': THIRD_PARTY,
+  'CoreMirrorTopics.chatAttachments.refused[][kind="commit"].text': THIRD_PARTY,
+  'CoreMirrorTopics.chatAttachments.refused[][kind="terminal"].text': THIRD_PARTY,
 };
 
 interface Root {

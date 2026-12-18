@@ -64,11 +64,12 @@ describe('motion source', () => {
 
   // d-draw moves a sparkline's stroke-dashoffset, the one way an SVG line draws itself (the mockup's keyframe); a trusted strip
   // under the title bar opens and closes by its height, since a fade or a scale would hold its visibility check and the rows
-  // under it would jump, and a settings panel the user toggles reuses those keyframes
-  it('animates only opacity and transform, except the reference shimmer, the sparkline draw and the strip height', () => {
+  // under it would jump, and a settings panel the user toggles reuses those keyframes; a collapsing starred group's tabs, and an
+  // expanding one's count, fold by their width, so what follows closes up as they go
+  it('animates only opacity and transform, except the reference shimmer, the sparkline draw, the strip height and the starred group\'s fold', () => {
     const motion = read('src/webview/styles/motion.css');
     const offenders = [...motion.matchAll(/@keyframes ([\w-]+)\{(.*)\}\s*$/gm)]
-      .filter(([, name]) => !['d-shimmer', 'd-draw', 'd-strip-open', 'd-strip-close'].includes(name!))
+      .filter(([, name]) => !['d-shimmer', 'd-draw', 'd-strip-open', 'd-strip-close', 'd-fold-out', 'd-fold-in', 'd-count-out'].includes(name!))
       .flatMap(([, name, body = '']) => [...body.matchAll(/([a-z-]+):/g)].map(([, prop]) => prop).filter((prop) => prop !== 'opacity' && prop !== 'transform').map((prop) => `${name}: ${prop}`));
     expect(offenders).toEqual([]);
   });

@@ -127,6 +127,7 @@ export const WEBVIEW_LOCALIZED_TEXT: Readonly<Record<string, readonly string[]>>
   deleteUserModelProviderAck: ['.errors[].message'],
   saveUserModelsTextAck: ['.errors[].message', '.saved'],
   userModelsText: ['.error'],
+  terminalAttachmentsUpdate: ['.refused[].reason'],
   userModelsTextCheck: ['.problems[].message'],
   exportUserModelsResult: ['.outcome[kind="failed"].message'],
   importUserModelsPreviewResult: ['.outcome[kind="invalid"].reason'],

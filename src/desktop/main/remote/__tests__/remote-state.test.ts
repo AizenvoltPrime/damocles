@@ -117,6 +117,61 @@ describe('RemoteState', () => {
     ]);
   });
 
+  // A remote new chat, parked or loaded, comes back after a relaunch with its panel, setup and mode
+  it('keeps a new chat\'s panel, parking, setup and mode across a relaunch, and drops each malformed one and any YOLO', async () => {
+    const tokens = ['0b9e4c1a-7f2d-4e3b-8c5a-2d1e0f9a8b7c', '6f1c2a9e-0d4b-4c1e-9a1f-1b2c3d4e5f60', '1a2b3c4d-0d4b-4c1e-9a1f-1b2c3d4e5f60'];
+    const projectKey = 'ssh+h1|/home/dev/acme';
+    const setup = { worktreeOptIn: { startRef: 'refs/heads/main', bringChanges: false }, model: 'openai/gpt-5', effort: 'low', thinkingDisabled: true } as const;
+    const parked = { authority: 'ssh+h1', panelToken: tokens[0]!, projectKey, panelId: 'b2c1a0f9-7e6d-4c5b-8a3f-2e1d0c9b8a7f', parked: true as const, parkedAt: 42, setup, permissionMode: 'plan' as const };
+    const state = await RemoteState.open(userData, () => undefined);
+    await state.setChats('ssh+h1', [
+      parked,
+      { authority: 'ssh+h1', panelToken: tokens[1]!, projectKey, panelId: 'c3d2', permissionMode: 'acceptEdits' },
+      { authority: 'ssh+h1', sessionId: 's-1', panelToken: tokens[2]!, projectKey, panelId: 'd4e3', parked: true, setup },
+    ], null);
+    expect((await RemoteState.open(userData, () => undefined)).chats('ssh+h1')).toEqual([
+      parked,
+      { authority: 'ssh+h1', panelToken: tokens[1], projectKey, panelId: 'c3d2', permissionMode: 'acceptEdits' },
+      // a stored chat reopens from its session, never as a new chat
+      { authority: 'ssh+h1', sessionId: 's-1', panelToken: tokens[2], projectKey },
+    ]);
+
+    fs.writeFileSync(path.join(userData, REMOTE_STATE_FILE), JSON.stringify({ version: 1, authorities: { 'ssh+h1': { chats: [
+      { authority: 'ssh+h1', panelToken: tokens[0], projectKey, panelId: '../x', parked: 'yes', parkedAt: 3, setup: { model: 7, effort: 'turbo', thinkingDisabled: false, dangerouslySkipPermissions: true }, permissionMode: 'yolo' },
+    ] } } }));
+    expect((await RemoteState.open(userData, () => undefined)).chats('ssh+h1')).toEqual([{ authority: 'ssh+h1', panelToken: tokens[0], projectKey, setup: { thinkingDisabled: false } }]);
+  });
+
+  // a kept chat reopens under its own page token and new chat panel, which a second record would open twice
+  it('keeps the first of the records naming one page token or one new chat panel', async () => {
+    const tokens = ['0b9e4c1a-7f2d-4e3b-8c5a-2d1e0f9a8b7c', '6f1c2a9e-0d4b-4c1e-9a1f-1b2c3d4e5f60', '1a2b3c4d-0d4b-4c1e-9a1f-1b2c3d4e5f60'];
+    const projectKey = 'ssh+h1|/srv/app';
+    const first = { authority: 'ssh+h1', panelToken: tokens[0]!, projectKey, panelId: 'p1' };
+    fs.writeFileSync(path.join(userData, REMOTE_STATE_FILE), JSON.stringify({ version: 1, authorities: { 'ssh+h1': { chats: [
+      first,
+      { authority: 'ssh+h1', panelToken: tokens[1], projectKey, panelId: 'p1', parked: true, parkedAt: 2 },
+      { authority: 'ssh+h1', sessionId: 's-1', panelToken: tokens[0], projectKey },
+      { authority: 'ssh+h1', sessionId: 's-2', panelToken: tokens[2], projectKey },
+    ] }, 'ssh+h2': { chats: [{ authority: 'ssh+h2', panelToken: tokens[0], projectKey: 'ssh+h2|/srv/app', panelId: 'p1' }] } } }));
+    const state = await RemoteState.open(userData, () => undefined);
+    expect(state.chats('ssh+h1')).toEqual([first, { authority: 'ssh+h1', sessionId: 's-2', panelToken: tokens[2], projectKey }]);
+    expect(state.chats('ssh+h2')).toEqual([{ authority: 'ssh+h2', panelToken: tokens[0], projectKey: 'ssh+h2|/srv/app', panelId: 'p1' }]);
+  });
+
+  it('every authority\'s chats are listed together, and forgetting one new chat keeps the rest and the epoch', async () => {
+    const tokens = ['0b9e4c1a-7f2d-4e3b-8c5a-2d1e0f9a8b7c', '6f1c2a9e-0d4b-4c1e-9a1f-1b2c3d4e5f60'];
+    const state = await RemoteState.open(userData, () => undefined);
+    const first = { authority: 'ssh+h1', panelToken: tokens[0]!, projectKey: 'ssh+h1|/srv/a', panelId: 'p1', parked: true as const, parkedAt: 1 };
+    const second = { authority: 'ssh+h2', panelToken: tokens[1]!, projectKey: 'ssh+h2|/srv/b', panelId: 'p2', parked: true as const, parkedAt: 2 };
+    await state.setChats('ssh+h1', [first], '0123456789abcdef0123456789abcdef');
+    await state.setChats('ssh+h2', [second], null);
+    expect(state.allChats()).toEqual([first, second]);
+    await state.forgetChat('ssh+h1', tokens[0]!);
+    const reread = await RemoteState.open(userData, () => undefined);
+    expect(reread.allChats()).toEqual([second]);
+    expect(reread.coreEpoch('ssh+h1')).toBe('0123456789abcdef0123456789abcdef');
+  });
+
   it('keeps the project a chat was open in, and drops a project key of another authority while keeping the chat', async () => {
     const token = '6f1c2a9e-0d4b-4c1e-9a1f-1b2c3d4e5f60';
     const other = '0b9e4c1a-7f2d-4e3b-8c5a-2d1e0f9a8b7c';
@@ -314,6 +369,13 @@ describe('the last chats', () => {
     const forgotten = await RemoteState.open(userData, () => undefined);
     expect(forgotten.lastChats('ssh+h1')).toEqual([]);
     expect(forgotten.lastChats('loopback')).toEqual([{ projectKey: 'loopback|c:\\work\\app', sessionId: 's-3' }]);
+  });
+
+  // a remote new chat's panel survives a relaunch with its record, so it stays its project's last chat
+  it('keeps a new chat\'s panel as a project\'s last chat across a relaunch', async () => {
+    const state = await RemoteState.open(userData, () => undefined);
+    await state.setLastChats('ssh+h1', [{ projectKey: 'ssh+h1|/srv/app', panelId: 'b2c1a0f9-7e6d-4c5b-8a3f-2e1d0c9b8a7f' }]);
+    expect((await RemoteState.open(userData, () => undefined)).lastChats('ssh+h1')).toEqual([{ projectKey: 'ssh+h1|/srv/app', panelId: 'b2c1a0f9-7e6d-4c5b-8a3f-2e1d0c9b8a7f' }]);
   });
 
   it('lands the writes a batch makes as one write of remote-state.json, each settling once it landed', async () => {

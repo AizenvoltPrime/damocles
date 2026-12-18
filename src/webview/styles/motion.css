@@ -104,6 +104,11 @@
 /* A review comment box or card unfolds from its top edge and folds away before it is removed (.review-comment-in/-out, desktop shell style.css). */
 @keyframes d-expand-in{from{opacity:0;transform:translateY(-.25rem) scaleY(.82)}to{opacity:1;transform:none}}
 @keyframes d-expand-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-.125rem) scaleY(.88)}}
+/* A collapsing starred group's tabs fold to no width as they fade; an expanding group's unfold. */
+@keyframes d-fold-out{to{opacity:0;min-width:0;max-width:0;padding-inline:0}}
+@keyframes d-fold-in{from{opacity:0;min-width:0;max-width:0;padding-inline:0}}
+/* An expanding starred group's count shrinks out, folding its width and margin so the chip closes up as it goes. */
+@keyframes d-count-out{to{opacity:0;transform:scale(.4);width:0;min-width:0;padding-inline:0;margin-inline:0}}
 
 /* Vue <Transition name="t-…"> classes. Leave animations hold their last frame so nothing flashes before removal. */
 .t-fade-enter-active{animation:o-fade .2s var(--ease-out)}
@@ -157,6 +162,8 @@
 .t-chip-enter-active{animation:d-scale-in .22s var(--ease-spring) both}
 .t-chip-leave-active{animation:d-scale-out .14s ease-in both}
 .t-chip-move{transition:transform .2s var(--ease-out)}
+/* A starred group chip's count leaving as the group's tabs unfold, at .d-fold-in's timing. */
+.t-count-leave-active{interpolate-size:allow-keywords;overflow:clip;animation:d-count-out .22s var(--ease-out) both}
 /* A count badge pops in with its first item and shrinks out with its last; the number inside swaps with t-swap. */
 .t-badge-enter-active{animation:d-badge-pop .34s var(--ease-spring) both}
 .t-badge-leave-active{animation:d-scale-out .14s ease-in both}
@@ -186,6 +193,10 @@
  */
 .t-row-leave-active{position:absolute;inset-inline:0;pointer-events:none;animation:d-pane-out .14s ease-in both}
 .t-row-move{transition:transform .22s var(--ease-out)}
+/* Items sliding aside to open a drag's gap, and home when it closes; GAP_SLIDE_MS (useReorderFeedback) and shell style.css's .editor-tab.t-gap-move and .terminal-row.t-gap-move restate its .16s. */
+.t-gap-move{transition:transform .16s var(--ease-out)}
+/* A group's line (its ::after) stretching over a gap that opens inside the group, or shrinking as a dragged tab leaves it. */
+.t-gap-line::after{transition:inset-inline-end .16s var(--ease-out)}
 .d-row-arrive{animation:d-slide .22s var(--ease-out) .06s both}
 /* A row that came back rather than moved (an undone commit's files) grows in where it sits: the reverse of .t-row-leave-active. */
 .d-row-return{animation:d-pane-return .22s var(--ease-out) .06s both}
@@ -285,6 +296,9 @@
 /* A checkbox's tick springs in as the box checks; the indicator mounts only while checked. */
 .d-check-pop svg{animation:d-scale-in .22s var(--ease-spring) both}
 .d-badge-pop{animation:d-badge-pop .34s var(--ease-spring) both}
+/* StarredTabs' FOLD_OUT_MS matches the fold out and its FOLD_IN_MS the fold in, whose .22s .t-count-leave-active shares. */
+.d-fold-out{overflow:clip;animation:d-fold-out .18s ease-in both}
+.d-fold-in{overflow:clip;animation:d-fold-in .22s var(--ease-out) both}
 .d-pop-in{animation:d-pop .16s var(--ease-out)}
 .d-pop-spring{animation:d-pop .26s var(--ease-spring) both}
 /* A floating panel that zooms in when shown and back out before it is removed. */

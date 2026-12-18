@@ -1,10 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CloseRelease } from '../close-release';
 
-function harness(answers: { terminals?: boolean[]; editors?: boolean[]; settings?: boolean[]; remote?: Array<'act' | 'cancel'> } = {}) {
+function harness(answers: { terminals?: boolean[]; editors?: boolean[]; settings?: boolean[]; remote?: Array<'act' | 'cancel'> } = {}, keepQueued?: () => Promise<void>) {
   const events: string[] = [];
   const asked: boolean[] = [];
+  const kept: string[] = [];
+  const lines: string[] = [];
   const release = new CloseRelease({
+    keepQueued: keepQueued ?? (async () => {
+      kept.push(events.at(-1) ?? 'nothing asked');
+    }),
+    keepQueuedMs: 3_000,
+    flushDrafts: async () => {
+      kept.push('drafts written');
+    },
+    log: (line) => lines.push(line),
     remote: async (unattended) => {
       asked.push(unattended);
       events.push('remote asked');
@@ -26,10 +36,32 @@ function harness(answers: { terminals?: boolean[]; editors?: boolean[]; settings
       return answers.settings?.shift() ?? true;
     },
   });
-  return { release, events, asked };
+  return { release, events, asked, kept, lines };
 }
 
 describe('a close\'s questions', () => {
+  it('keeps the local chats\' queued messages only once the close goes on, after every question and the remote answer', async () => {
+    const { release, kept } = harness({ editors: [false, true] });
+    expect(await release.release()).toBe(false);
+    expect(kept).toEqual([]);
+    expect(await release.release()).toBe(true);
+    expect(kept).toEqual(['remote acted', 'drafts written']);
+  });
+
+  it('waits for a core that never answers at most its bound, then writes the drafts and goes on', async () => {
+    vi.useFakeTimers();
+    try {
+      const { release, kept, lines } = harness({}, () => new Promise(() => undefined));
+      const closing = release.release();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await closing).toBe(true);
+      expect(kept).toEqual(['drafts written']);
+      expect(lines).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks remote agents, terminals, the Settings page's unsaved edits, then editors, and acts on the remote answer only once all passed", async () => {
     const { release, events } = harness();
     expect(await release.release()).toBe(true);

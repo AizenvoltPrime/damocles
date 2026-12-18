@@ -65,6 +65,12 @@ describe('CoreClient', () => {
     expect(client.chatOfView('view-1')).toBeUndefined();
   });
 
+  it('reads why a chat\'s session bound from its entry', () => {
+    const { client, core } = connect();
+    core.publish('chats', { panelId: 'host-1', entry: { ...chat, sessionBinding: 'resume' } });
+    expect(client.chat('host-1')?.sessionBinding).toBe('resume');
+  });
+
   it("tells when a chat's entry names another session than the entry before it, and not for its first entry or its removal", () => {
     const { client, core } = connect();
     const changed = vi.fn();
@@ -79,6 +85,18 @@ describe('CoreClient', () => {
     expect(changed.mock.calls).toEqual([['view-1', 's2'], ['view-1', undefined]]);
     core.publish('chats', { panelId: 'host-1' });
     expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  // two computers on one host each hear every clear, and each maps only the chats its own mirror holds
+  it("tells a clear of a chat its mirror holds by the chat's view, and nothing for another computer's chat", async () => {
+    const { client, core } = connect();
+    const cleared = vi.fn();
+    client.onChatCleared(cleared);
+    core.publish('chats', { panelId: 'host-1', entry: chat });
+    core.emit('chat.cleared', { panelId: 'host-2', replacedSessionId: 's9' });
+    core.emit('chat.cleared', { panelId: 'host-1', replacedSessionId: 's1' });
+    await vi.waitFor(() => expect(cleared).toHaveBeenCalled());
+    expect(cleared.mock.calls).toEqual([['view-1', 's1']]);
   });
 
   it("names the projects whose branch a folder targets change moved, a checkout or a detach made outside the app included, and no working folder", () => {

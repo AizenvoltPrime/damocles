@@ -5,6 +5,10 @@ import { createCoreEndpoint, createLoopback, createMainEndpoint, processActor, t
 import { createActorContext, type ActorContext } from '../../core-protocol/actor';
 import type { CorePlatform } from '../platform';
 import { ARTIFACT_THEME_VARS } from '../../../shared/artifact-theme-vars';
+import { MAX_CI_ATTACHMENT_CHARS, MAX_COMMIT_ATTACHMENT_CHARS, MAX_COMMIT_LABEL_CHARS, MAX_MCP_RESOURCE_LABEL_CHARS, MAX_TERMINAL_ATTACHMENT_CHARS, type ChatAttachmentInput } from '../../../shared/types/chat-attachment';
+import { redactAttachment } from '../../../core/chat-panel/attachment-redaction';
+import { resourceLabel } from '../../../core/chat-panel/mcp-resource-attachments';
+import { redactText } from '../../../core/forge/tools/output';
 
 const H = vi.hoisted(() => ({
   order: [] as string[],
@@ -40,6 +44,16 @@ const H = vi.hoisted(() => ({
   sessionFiles: new Map<string, Set<string>>(),
   // settles when the panels' first ready was handled
   readied: Promise.resolve() as Promise<void>,
+  // by core panel id: the setup PanelManager.setupOf answers
+  setups: new Map<string, unknown>(),
+  setupListeners: [] as Array<(panelId: string) => void>,
+  restoredSetups: [] as unknown[][],
+  held: new Map<string, { pending: unknown[]; refused: unknown[] }>(),
+  attachmentListeners: [] as Array<(panelId: string) => void>,
+  restoredAttachments: [] as unknown[][],
+  added: [] as unknown[][],
+  kept: [] as string[],
+  clearedListeners: [] as Array<(panelId: string, replacedSessionId: string) => void>,
 }));
 
 vi.mock('../../../core/chat-panel/session-file-presence', () => ({
@@ -116,6 +130,27 @@ vi.mock('../../../core/chat-panel', () => {
       await H.readied;
     },
     heldPrompt: () => undefined,
+    setupOf: (panelId: string) => H.setups.get(panelId),
+    onSetupChanged: (listener: (panelId: string) => void) => {
+      H.setupListeners.push(listener);
+      return none();
+    },
+    draftAttachments: (panelId: string) => (H.panels.has(panelId) ? H.held.get(panelId) ?? { pending: [], refused: [] } : undefined),
+    onAttachmentsChanged: (listener: (panelId: string) => void) => {
+      H.attachmentListeners.push(listener);
+      return none();
+    },
+    restoreAttachments: async (panelId: string, pending: unknown[], refused: unknown[], replace?: boolean) => void H.restoredAttachments.push([panelId, pending, refused, replace === true]),
+    addTerminalAttachment: (panelId: string, attachment: unknown) => H.added.push([panelId, attachment]) > 0,
+    keepUndelivered: (panelId: string) => {
+      H.kept.push(panelId);
+      return [{ type: 'text', text: 'queued' }];
+    },
+    restoreSetup: async (panelId: string, setup: unknown) => {
+      H.restoredSetups.push([panelId, setup]);
+      H.setups.set(panelId, setup);
+      return [{ setting: 'worktreeOptIn', reason: { message: 'The branch {0} no longer exists', args: ['refs/heads/gone'] } }];
+    },
     appendToComposer: async (panelId: string, text: string) => void H.order.push(`composer ${panelId} ${text}`),
     onActivity: (listener: (panelId: string, activity: unknown) => void) => {
       H.activity.push(listener);
@@ -130,6 +165,10 @@ vi.mock('../../../core/chat-panel', () => {
     onUsageThreshold: none,
     onAllPanelsClosed: none,
     onRestoreRetry: none,
+    onConversationCleared: (listener: (panelId: string, replacedSessionId: string) => void) => {
+      H.clearedListeners.push(listener);
+      return none();
+    },
     onPermissionsChanged: (listener: (panelId: string) => void) => {
       H.permissions.push(listener);
       return none();
@@ -199,7 +238,7 @@ interface Chat {
     host: PanelHost;
     folder: typeof FOLDER;
     restoreRetry?: string;
-    session: { storedSessionId: string | null; hasConversation(): boolean; processing: boolean; browserRestoreTarget?(url: string): Promise<unknown> };
+    session: { storedSessionId: string | null; currentSessionId?: string | null; sessionBinding?: string | null; hasConversation(): boolean; processing: boolean; browserRestoreTarget?(url: string): Promise<unknown> };
     permissionHandler: { permissions: ChatPermissions; getPermissions(): ChatPermissions };
   };
 }
@@ -210,6 +249,15 @@ afterEach(() => {
   H.activity.length = 0;
   H.worktree.length = 0;
   H.permissions.length = 0;
+  H.setups.clear();
+  H.setupListeners.length = 0;
+  H.restoredSetups.length = 0;
+  H.held.clear();
+  H.attachmentListeners.length = 0;
+  H.restoredAttachments.length = 0;
+  H.added.length = 0;
+  H.kept.length = 0;
+  H.clearedListeners.length = 0;
   H.restored.length = 0;
   H.foreignDispatched.length = 0;
   H.foreignViews.length = 0;
@@ -370,6 +418,150 @@ describe('a chat\'s permissions', () => {
     await main.request('chats.restore', { viewId: 'view-1', folderKey: '/p', permissions: ASK_NO_YOLO });
     await main.request('chats.restore', { viewId: 'view-1' });
     expect(H.restored).toEqual([[chat.host, '/p', ASK_NO_YOLO], [chat.host, undefined, undefined]]);
+  });
+});
+
+describe('a new chat\'s setup', () => {
+  const SETUP = { worktreeOptIn: { startRef: 'refs/heads/main', bringChanges: false }, model: 'openai/gpt-5', effort: 'low', thinkingDisabled: true } as const;
+
+  it('is on its entry, published again when it changes, while the panel manager names one', async () => {
+    const { main, addChat } = start();
+    addChat('panel-1', 'view-1');
+    const entries: Array<ChatEntry | undefined> = [];
+    main.onMirror('chats', ({ entry }) => entries.push(entry));
+    await main.request('chats.setWorktreeOptIn', { panelId: 'panel-1', startRef: 'refs/heads/main', bringChanges: false });
+    expect(entries.at(-1)?.setup).toBeUndefined();
+
+    H.setups.set('panel-1', SETUP);
+    for (const listener of H.setupListeners) listener('panel-1');
+    // a round trip, so the mirror publish has reached main
+    await main.request('chats.whenReady', { panelId: 'none' });
+    expect(entries.at(-1)?.setup).toEqual(SETUP);
+  });
+
+  it('is restored through the panel manager, whose refusals are the answer, with the entry published before the reply', async () => {
+    const { main, addChat } = start();
+    addChat('panel-1', 'view-1');
+    const order: string[] = [];
+    main.onMirror('chats', ({ entry }) => order.push(entry?.setup ? 'entry with setup' : 'entry'));
+    const answer = await main.request('chats.restoreSetup', { panelId: 'panel-1', setup: SETUP });
+    order.push('reply');
+    expect(H.restoredSetups).toEqual([['panel-1', SETUP]]);
+    expect(answer).toEqual({ refused: [{ setting: 'worktreeOptIn', reason: { message: 'The branch {0} no longer exists', args: ['refs/heads/gone'] } }] });
+    expect(order).toEqual(['entry with setup', 'reply']);
+  });
+});
+
+describe('a clear', () => {
+  it('emits chat.cleared with the conversation it replaced, after the entry that names none', async () => {
+    const { main, addChat } = start();
+    const { instance } = addChat('panel-1', 'view-1');
+    const order: unknown[] = [];
+    main.onMirror('chats', ({ entry }) => order.push(entry?.sessionId ?? 'unstored'));
+    main.onEvent('chat.cleared', (event) => order.push(event));
+    instance.session.storedSessionId = null;
+    for (const listener of H.clearedListeners) listener('panel-1', 's-1');
+    await main.request('chats.whenReady', { panelId: 'none' });
+    expect(order).toEqual(['unstored', { panelId: 'panel-1', replacedSessionId: 's-1' }]);
+  });
+});
+
+describe('a chat\'s draft attachments', () => {
+  const TERMINAL = { kind: 'terminal', source: 'selection', commandLine: null, exitCode: null, terminalTitle: 'pwsh', text: 'out', omittedLines: 0 } as const;
+  const MCP = { kind: 'mcpResource', server: 'docs', uri: 'docs://a', name: 'a', serverId: 'mcp1/docs' } as const;
+
+  it('publishes the chatAttachments topic after the chat\'s entry and again only when the set changed, never on the chats entry', async () => {
+    const { main, addChat } = start();
+    const topics: unknown[] = [];
+    main.onMirror('chats', ({ entry }) => topics.push(entry ? 'entry' : 'gone'));
+    main.onMirror('chatAttachments', (patch) => topics.push(patch));
+    H.held.set('panel-1', { pending: [TERMINAL], refused: [] });
+    addChat('panel-1', 'view-1');
+    await main.request('chats.setWorktreeOptIn', { panelId: 'panel-1', startRef: 'refs/heads/main', bringChanges: false });
+    for (const listener of H.attachmentListeners) listener('panel-1');
+    H.held.set('panel-1', { pending: [], refused: [MCP] });
+    for (const listener of H.attachmentListeners) listener('panel-1');
+    for (const listener of H.attachmentListeners) listener('panel-1');
+    await main.request('chats.whenReady', { panelId: 'none' });
+    expect(topics).toEqual(['entry', { panelId: 'panel-1', pending: [TERMINAL] }, { panelId: 'panel-1', pending: [], refused: [MCP] }]);
+  });
+
+  it('publishes a maximal attachment of each kind as core holds it, which main\'s parser takes', async () => {
+    const { main, addChat } = start();
+    const topics: unknown[] = [];
+    main.onMirror('chatAttachments', (patch) => topics.push(patch));
+    // redaction lengthens it past the bound the capture cut it to
+    const secretAtBound = `token=v ${'x'.repeat(MAX_COMMIT_LABEL_CHARS - 8)}`;
+    expect(redactText(secretAtBound).length).toBeGreaterThan(MAX_COMMIT_LABEL_CHARS);
+    const blank = ' '.repeat(MAX_MCP_RESOURCE_LABEL_CHARS + 1);
+    const held = [
+      { ...TERMINAL, exitCode: 2 ** 32 - 1, terminalTitle: secretAtBound, text: 'x'.repeat(MAX_TERMINAL_ATTACHMENT_CHARS) },
+      { kind: 'commit', hash: 'a'.repeat(40), subject: secretAtBound, author: secretAtBound, authorDate: 0, text: 'x'.repeat(MAX_COMMIT_ATTACHMENT_CHARS), omittedLines: 0 },
+      { ...MCP, name: resourceLabel('\u{1F600}'.repeat(MAX_MCP_RESOURCE_LABEL_CHARS), MCP.uri) },
+      { ...MCP, uri: blank, name: resourceLabel(' \t ', blank) },
+      { kind: 'artifact', artifactId: 'artifact-1', title: secretAtBound, version: 3 },
+      { kind: 'ci', provider: 'gitlab', serverName: secretAtBound, pipelineNumber: 7, job: secretAtBound, state: 'failed', ref: secretAtBound, text: 'x'.repeat(MAX_CI_ATTACHMENT_CHARS), omittedLines: 0 },
+    ].map((attachment) => redactAttachment(attachment as ChatAttachmentInput));
+    H.held.set('panel-1', { pending: held, refused: [] });
+    addChat('panel-1', 'view-1');
+    await main.request('chats.setWorktreeOptIn', { panelId: 'panel-1', startRef: 'refs/heads/main', bringChanges: false });
+    for (const listener of H.attachmentListeners) listener('panel-1');
+    await main.request('chats.whenReady', { panelId: 'none' });
+    expect(topics).toEqual([{ panelId: 'panel-1', pending: held }]);
+  });
+
+  it('refuses an added attachment its own mirror parser would refuse, before the panel manager sees it', async () => {
+    const { main, addChat } = start();
+    addChat('panel-1', 'view-1');
+    await expect(main.request('chats.addAttachment', { panelId: 'panel-1', attachment: { ...TERMINAL, exitCode: 2 ** 32 } })).rejects.toThrow();
+    expect(await main.request('chats.addAttachment', { panelId: 'panel-1', attachment: TERMINAL })).toBe(true);
+    expect(H.added).toEqual([['panel-1', TERMINAL]]);
+  });
+
+  it('names a new chat\'s unwritten session on its entry, which its page names in its posts, and none once it is written', async () => {
+    const { main, addChat } = start();
+    const { instance } = addChat('panel-1', 'view-1');
+    instance.session.storedSessionId = null;
+    instance.session.currentSessionId = 'live-1';
+    const entries: Array<ChatEntry | undefined> = [];
+    main.onMirror('chats', ({ entry }) => entries.push(entry));
+    for (const listener of H.setupListeners) listener('panel-1');
+    await main.request('chats.whenReady', { panelId: 'none' });
+    expect(entries.at(-1)?.liveSessionId).toBe('live-1');
+    instance.session.storedSessionId = 'live-1';
+    for (const listener of H.setupListeners) listener('panel-1');
+    await main.request('chats.whenReady', { panelId: 'none' });
+    expect(entries.at(-1)).toMatchObject({ sessionId: 'live-1' });
+    expect(entries.at(-1)?.liveSessionId).toBeUndefined();
+  });
+
+  it('names why the chat\'s session bound, a start, a resume or a clear, on its entry', async () => {
+    const { main, addChat } = start();
+    const { instance } = addChat('panel-1', 'view-1');
+    const entries: Array<ChatEntry | undefined> = [];
+    main.onMirror('chats', ({ entry }) => entries.push(entry));
+    for (const binding of ['start', 'resume', 'clear', null]) {
+      instance.session.sessionBinding = binding;
+      for (const listener of H.setupListeners) listener('panel-1');
+      await main.request('chats.whenReady', { panelId: 'none' });
+    }
+    expect(entries.map((entry) => entry?.sessionBinding)).toEqual(['start', 'resume', 'clear', undefined]);
+  });
+
+  it('re-adds a restored draft\'s attachments through the panel manager, the refused ones after', async () => {
+    const { main, addChat } = start();
+    addChat('panel-1', 'view-1');
+    await main.request('chats.restoreAttachments', { panelId: 'panel-1', pending: [TERMINAL], refused: [MCP] });
+    await main.request('chats.restoreAttachments', { panelId: 'panel-1', pending: [], replace: true });
+    expect(H.restoredAttachments).toEqual([['panel-1', [TERMINAL], [MCP], false], ['panel-1', [], [], true]]);
+    await expect(main.request('chats.restoreAttachments', { panelId: 'gone', pending: [] })).rejects.toThrow();
+  });
+
+  it('answers chats.keepUndelivered with the chat\'s queue', async () => {
+    const { main, addChat } = start();
+    addChat('panel-1', 'view-1');
+    expect(await main.request('chats.keepUndelivered', { panelId: 'panel-1' })).toEqual([{ type: 'text', text: 'queued' }]);
+    expect(H.kept).toEqual(['panel-1']);
   });
 });
 

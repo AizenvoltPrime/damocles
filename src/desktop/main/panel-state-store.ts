@@ -8,6 +8,10 @@ import { isArtifactId } from '../../shared/types/artifacts';
 import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../shared/relative-path';
 import { isImageBlock, type UserContentBlock } from '../../shared/types/content';
 import { isUuid } from '../../shared/uuid';
+import { isWorktreeId } from '../../shared/worktree-id';
+import { EFFORT_LEVELS } from '../../shared/types/constants';
+import { PERMISSION_MODES, type PermissionMode } from '../../shared/types/settings';
+import type { ChatSetup } from '../core-protocol';
 
 const SCHEMA_VERSION = 2;
 const LEGACY_SCHEMA_VERSION = 1;
@@ -50,6 +54,46 @@ export interface PersistedChat {
   readonly artifactTabs?: readonly PersistedArtifactTab[];
   // the first prompt the chat held for its worktree when the window closed (rule 6), which the next start puts in its composer
   readonly heldPrompt?: readonly UserContentBlock[];
+  // a new chat the pool unloaded idle (ParkedChats), which stays listed and keeps this entry until it is closed; epoch ms
+  readonly parked?: true;
+  readonly parkedAt?: number;
+  // the live chat worktree a parked chat worked in, where it starts again
+  readonly worktreeId?: string;
+  // a new chat's setup and mode while it has no stored session; YOLO is never kept
+  readonly setup?: ChatSetup;
+  readonly permissionMode?: PermissionMode;
+}
+
+// A setup's model or start ref; a longer one is dropped.
+const MAX_SETUP_TEXT = 1024;
+
+const setupText = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= MAX_SETUP_TEXT;
+
+/** A saved ChatSetup rebuilt from its own fields, each malformed one dropped; undefined when none is left. */
+export function parseSavedSetup(raw: unknown): ChatSetup | undefined {
+  if (!isRecord(raw)) return undefined;
+  const optIn = field(raw, 'worktreeOptIn');
+  const startRef = isRecord(optIn) ? field(optIn, 'startRef') : undefined;
+  const bringChanges = isRecord(optIn) ? field(optIn, 'bringChanges') : undefined;
+  const model = field(raw, 'model');
+  const effort = field(raw, 'effort');
+  const thinkingDisabled = field(raw, 'thinkingDisabled');
+  const setup: ChatSetup = {
+    ...(setupText(startRef) && typeof bringChanges === 'boolean' ? { worktreeOptIn: { startRef, bringChanges } } : {}),
+    ...(setupText(model) ? { model } : {}),
+    ...((EFFORT_LEVELS as readonly unknown[]).includes(effort) ? { effort: effort as NonNullable<ChatSetup['effort']> } : {}),
+    ...(typeof thinkingDisabled === 'boolean' ? { thinkingDisabled } : {}),
+  };
+  return Object.keys(setup).length > 0 ? setup : undefined;
+}
+
+export function parseSavedMode(raw: unknown): PermissionMode | undefined {
+  return (PERMISSION_MODES as readonly unknown[]).includes(raw) ? raw as PermissionMode : undefined;
+}
+
+// A parked chat's time, 0 when the file holds none it can read.
+export function parseParkedAt(raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : 0;
 }
 
 // Characters of a kept held prompt, images' base64 included; a larger one is not kept.
@@ -185,7 +229,9 @@ function parseDesignTabs(raw: unknown, panelId: string, log: Log): PersistedDesi
 function contentBlock(value: unknown): UserContentBlock | undefined {
   if (isRecord(value) && value['type'] === 'text' && typeof value['text'] === 'string') return { type: 'text', text: value['text'] };
   if (!isImageBlock(value)) return undefined;
-  return { type: 'image', source: { type: 'base64', media_type: value.source.media_type, data: value.source.data } };
+  const image: UserContentBlock = { type: 'image', source: { type: 'base64', media_type: value.source.media_type, data: value.source.data } };
+  // the only origin core knows (withKnownImageOrigins): a design preview's Screenshot, never saved as a design reference
+  return (value as { readonly origin?: unknown }).origin === 'designPreview' ? { ...image, origin: 'designPreview' } : image;
 }
 
 /** A held prompt as text and base64 image blocks within MAX_HELD_PROMPT_CHARS; undefined for anything else. */
@@ -215,6 +261,9 @@ function stateString(state: unknown, key: string): string | undefined {
   const value = field(state, key);
   return isKey(value) ? value : undefined;
 }
+
+// a stored chat, which restores from its session: never parked, and with no new chat's setup or mode
+const namesSession = (chat: PersistedChat): boolean => stateString(chat.state, 'sessionId') !== undefined;
 
 // noun names the entry in log lines, adjective its chat
 const SELECTION = { noun: 'selection', adjective: 'selected' };
@@ -272,7 +321,19 @@ function parseV2(file: Record<string, unknown>, log: Log): ParsedPanels {
     const rawHeld = field(entry, 'heldPrompt');
     const heldPrompt = parseHeldPrompt(rawHeld);
     if (rawHeld !== undefined && !heldPrompt) log(`[panels] chat ${panelId}: dropping a malformed held prompt`);
-    chats.push(chatEntry(panelId, parseState(field(entry, 'state'), panelId, log), pages, heldPrompt, parseDesignTabs(field(entry, 'designTabs'), panelId, log), parseArtifactTabs(field(entry, 'artifactTabs'), panelId, log)));
+    const chat = chatEntry(panelId, parseState(field(entry, 'state'), panelId, log), pages, heldPrompt, parseDesignTabs(field(entry, 'designTabs'), panelId, log), parseArtifactTabs(field(entry, 'artifactTabs'), panelId, log));
+    if (namesSession(chat)) {
+      chats.push(chat);
+      continue;
+    }
+    const setup = parseSavedSetup(field(entry, 'setup'));
+    const permissionMode = parseSavedMode(field(entry, 'permissionMode'));
+    chats.push({
+      ...chat,
+      ...(field(entry, 'parked') === true ? { parked: true as const, parkedAt: parseParkedAt(field(entry, 'parkedAt')), ...(isWorktreeId(field(entry, 'worktreeId')) ? { worktreeId: field(entry, 'worktreeId') as string } : {}) } : {}),
+      ...(setup ? { setup } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+    });
   }
   return { chats, selected: parseSelection(field(file, 'selected'), chats, log), lastChats: parseLastChats(field(file, 'lastChats'), chats, log) };
 }
@@ -436,6 +497,40 @@ export class PanelStateStore {
     this.persist();
   }
 
+  /** A new chat the pool unloads idle stays saved, so the Chats list shows it and a relaunch keeps it; ignored for a chat it does not hold. */
+  park(panelId: string, at: number, worktreeId?: string): void {
+    if (this.sealed) return;
+    const chat = this.chats.get(panelId);
+    if (!chat || namesSession(chat)) return;
+    this.chats.set(panelId, { ...chat, parked: true, parkedAt: at, ...(worktreeId !== undefined ? { worktreeId } : {}) });
+    this.persist();
+  }
+
+  // The chat is loaded again; its entry stays as any loaded chat's.
+  unpark(panelId: string): void {
+    if (this.sealed) return;
+    const chat = this.chats.get(panelId);
+    if (!chat?.parked) return;
+    const { parked: _parked, parkedAt: _at, worktreeId: _worktree, ...rest } = chat;
+    this.chats.set(panelId, rest);
+    this.persist();
+  }
+
+  // A new chat's setup and mode as its core published them, none once its state names a stored session; ignored for a chat it
+  // does not hold.
+  setSetup(panelId: string, setup: ChatSetup | undefined, permissionMode: PermissionMode | undefined): void {
+    if (this.sealed) return;
+    const chat = this.chats.get(panelId);
+    if (!chat) return;
+    const stored = namesSession(chat);
+    const kept = setup === undefined || stored ? undefined : parseSavedSetup(setup);
+    const mode = stored ? undefined : permissionMode;
+    if (JSON.stringify(chat.setup) === JSON.stringify(kept) && chat.permissionMode === mode) return;
+    const { setup: _setup, permissionMode: _mode, ...rest } = chat;
+    this.chats.set(panelId, { ...rest, ...(kept ? { setup: kept } : {}), ...(mode ? { permissionMode: mode } : {}) });
+    this.persist();
+  }
+
   // Ignored for a chat the store does not hold.
   setPages(panelId: string, browser: PersistedPages): void {
     if (this.sealed) return;
@@ -548,6 +643,9 @@ export class PanelStateStore {
         ...(chat.heldPrompt ? { heldPrompt: chat.heldPrompt } : {}),
         ...(chat.designTabs ? { designTabs: chat.designTabs } : {}),
         ...(chat.artifactTabs ? { artifactTabs: chat.artifactTabs } : {}),
+        ...(chat.parked ? { parked: true, parkedAt: chat.parkedAt ?? 0, ...(chat.worktreeId !== undefined ? { worktreeId: chat.worktreeId } : {}) } : {}),
+        ...(chat.setup ? { setup: chat.setup } : {}),
+        ...(chat.permissionMode ? { permissionMode: chat.permissionMode } : {}),
       })),
     };
   }

@@ -22,7 +22,8 @@ function fakeStore(state: TerminalState): TerminalStore {
     focusRequest: shallowRef(null),
     renaming: shallowRef(null),
     requestFocus: vi.fn(),
-    move: vi.fn(),
+    // resolves whether main's arrangement shows the move landed (TerminalStore.move)
+    move: vi.fn(() => Promise.resolve(true)),
     moved: shallowRef(null),
     attach: () => () => undefined,
     start: async () => undefined,

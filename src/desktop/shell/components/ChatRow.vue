@@ -16,6 +16,7 @@ import { visibleText } from '@shared/visible-text';
 import { DESIGN_TILE } from '@/components/design/design-tone';
 import { defaultTagColor, type TagColor } from '@shared/tag-colors';
 import TagDot from './TagDot.vue';
+import { chatName } from './chat-title';
 
 const props = defineProps<{
   chat: ShellChat;
@@ -55,7 +56,9 @@ const ROW_ACTION = 'size-5.5 rounded-md text-(--d-muted) hover:bg-(--d-border2) 
 // the amber star before a starred chat's title
 const STAR_MARK = 'me-1 inline size-2.5 fill-current align-[-0.0625rem] text-(--d-warning-text)';
 
-const title = computed(() => props.chat.title || t('chats.newChat'));
+// A new chat holding a draft is titled by the draft's first line
+const draftTitled = computed(() => !props.chat.title && !!props.chat.draftTitle);
+const title = computed(() => chatName(props.chat, t));
 // The hover actions take the status dot's place, so the dot hides only when there are actions to show.
 const offersActions = computed(() => props.chat.design !== undefined || (['star', 'rename', 'tag', 'delete'] as const).some((action) => chatOffers(props.chat, action)));
 
@@ -119,11 +122,11 @@ const worktreeLine = computed(() => {
 });
 const worktreeGone = computed(() => props.chat.worktree?.status === 'deleted' || props.chat.readOnly);
 
-const draft = ref(props.chat.title);
+const renameText = ref(props.chat.title);
 const input = ref<HTMLInputElement | null>(null);
 watch(() => props.renaming, (renaming) => {
   if (!renaming) return;
-  draft.value = props.chat.title;
+  renameText.value = props.chat.title;
   void nextTick(() => {
     input.value?.focus();
     input.value?.select();
@@ -133,7 +136,7 @@ watch(() => props.renaming, (renaming) => {
 function onRenameKeydown(event: KeyboardEvent): void {
   if (event.key === 'Enter') {
     event.preventDefault();
-    emit('commitRename', draft.value);
+    emit('commitRename', renameText.value);
   } else if (event.key === 'Escape') {
     event.preventDefault();
     event.stopPropagation();
@@ -159,7 +162,7 @@ function onRenameKeydown(event: KeyboardEvent): void {
     />
     <input
       ref="input"
-      v-model="draft"
+      v-model="renameText"
       type="text"
       :maxlength="MAX_CHAT_NAME_LENGTH"
       :aria-label="t('chats.rename')"
@@ -173,7 +176,7 @@ function onRenameKeydown(event: KeyboardEvent): void {
       class="size-5.5 rounded-md hover:bg-primary [&_svg]:size-3"
       :aria-label="t('chats.save')"
       :title="t('chats.save')"
-      @click="emit('commitRename', draft)"
+      @click="emit('commitRename', renameText)"
     >
       <Check
         aria-hidden="true"
@@ -304,6 +307,10 @@ function onRenameKeydown(event: KeyboardEvent): void {
         v-if="starred"
         class="sr-only"
       >{{ t('chats.starred') }},</span>
+      <span
+        v-if="chat.draft"
+        class="sr-only"
+      >{{ t('chats.draft') }},</span>
     </span>
     <!-- A nested row is one line: its title, then its tag; the time and model line is left out. -->
     <span
@@ -366,6 +373,18 @@ function onRenameKeydown(event: KeyboardEvent): void {
             :title="worktreeLine.title"
           >{{ worktreeLine.text }}</span>
           <span
+            v-else-if="draftTitled"
+            data-testid="chat-new-draft-line"
+            class="flex min-w-0 items-center gap-1.25 overflow-hidden"
+          >
+            <span class="min-w-0 truncate">{{ t('chats.newChat') }}</span>
+            <span
+              aria-hidden="true"
+              class="shrink-0"
+            >·</span>
+            <span class="shrink-0">{{ when }}</span>
+          </span>
+          <span
             v-else
             class="flex min-w-0 items-center gap-1.25 overflow-hidden"
           >
@@ -412,6 +431,14 @@ function onRenameKeydown(event: KeyboardEvent): void {
       :data-state="designDot"
       class="me-1 size-1.5 shrink-0 rounded-full transition-colors duration-300 ease-out"
       :class="[DESIGN_DOT[designDot], menuOpen ? 'hidden' : offersActions ? 'group-hover/row:hidden' : '']"
+    />
+    <!-- The unsaved dot; forced colors would drop its background, so it keeps one in CanvasText -->
+    <span
+      v-if="chat.draft"
+      aria-hidden="true"
+      data-testid="chat-draft-dot"
+      class="me-1 size-1.75 shrink-0 rounded-full bg-(--d-text) opacity-75 forced-color-adjust-none forced-colors:bg-[CanvasText]"
+      :class="menuOpen ? 'hidden' : offersActions ? 'group-hover/row:hidden' : ''"
     />
     <!-- Mouse shortcuts, out of the Tab order and hidden, since an option's children are presentational; keyboard and screen
          reader users reach the same actions through the context menu, F2 and Delete. -->

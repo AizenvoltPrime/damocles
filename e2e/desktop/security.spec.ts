@@ -80,8 +80,9 @@ test.describe('renderer security at runtime', () => {
     // page's own frame, and importBundle, exportArtifact and exportDesign, which main takes only from a chat page with an exact
     // payload and core checks against the chat (views.ts), and toggleStar, which main takes only from a chat page with no payload and
     // applies to that page's own chat, and openForgePage, which main takes only from a chat page on a user gesture as a parsed
-    // ForgePageTarget whose address this computer's core builds from a server's web URL and main opens only on that web origin;
-    // pathsForFiles calls no main and names only files the user dropped or picked; the getters and on* listeners only read what
+    // ForgePageTarget whose address this computer's core builds from a server's web URL and main opens only on that web origin,
+    // and saveDraft and readDraft, which main takes only from a chat page and keeps for, or reads from, only the conversations
+    // core bound for that page (chat-drafts.ts); pathsForFiles calls no main and names only files the user dropped or picked; the getters and on* listeners only read what
     // main's init and pushes name
     expect(await tab.evaluate(() => Object.keys(window.damoclesBridge ?? {}).sort())).toEqual([
       'allowYolo',
@@ -96,6 +97,7 @@ test.describe('renderer security at runtime', () => {
       'hostAction',
       'importBundle',
       'onConnection',
+      'onDraftStatus',
       'onHost',
       'onHostNames',
       'onMessage',
@@ -104,6 +106,8 @@ test.describe('renderer security at runtime', () => {
       'pathsForFiles',
       'postMessage',
       'queueAction',
+      'readDraft',
+      'saveDraft',
       'setModalLayers',
       'setState',
       'toggleStar',

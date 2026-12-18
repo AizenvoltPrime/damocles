@@ -2,8 +2,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatAttachmentInput } from '../../../../shared/types/chat-attachment';
+import { ChatDrafts } from '../../chat-drafts';
+import { DraftAttachments, type DraftAttachmentsCore } from '../../draft-attachments';
+import { emptyDraft, pageParts, type StoredDraft } from '../../draft-parts';
 import { ProjectPresences, type CheckedProject } from '../../project-presence';
-import { keptChatFate, oncePerConversation, openThenRestore, reopenKeptChat, startKeptNewChat, type KeptChatProjects, type KeptNewChatStart } from '../kept-remote-chats';
+import { keepsNewChat, keptChatFate, keptChatPanelId, newChatRecord, oncePerConversation, openThenRestore, reopenedAtAttach, reopenKeptChat, startKeptNewChat, type KeptChatProjects, type KeptNewChatStart } from '../kept-remote-chats';
 import { RemoteState, type RemoteChatRecord } from '../remote-state';
 
 const AUTHORITY = 'ssh+h1';
@@ -61,6 +65,50 @@ describe('a kept remote chat reopening on its host\'s core', () => {
     join: vi.fn(async (_viewKey: string | undefined, _sessionId: string | undefined) => joined),
     restoreJoining: vi.fn(async () => undefined),
     restore: vi.fn(async () => undefined),
+    freshPanel: vi.fn(async (restore: () => Promise<void>) => restore()),
+  });
+
+  // G2-H2: a failed join restores the chat into a fresh core panel, which lacks the attachments the draft kept
+  it('hands a stored chat\'s attachments back to the fresh panel a failed join restores it into, as a restore does', async () => {
+    const pending: ChatAttachmentInput[] = [{ kind: 'terminal', source: 'selection', commandLine: null, exitCode: null, terminalTitle: 'pwsh', text: 'kept', omittedLines: 0 }];
+    const stored = new Map<string, StoredDraft>();
+    const drafts = new ChatDrafts({
+      store: { changed: (draft) => void stored.set(draft.chatKey, draft), remove: (_authority, chatKey) => void stored.delete(chatKey), flush: async () => true, keepBlobs: () => undefined, page: async (draft) => pageParts(draft, new Map()) },
+      publish: () => undefined,
+      frame: (run) => run(),
+      sendStatus: () => undefined,
+      projectOf: () => APP.key,
+      log: () => undefined,
+    });
+    drafts.load([{ ...emptyDraft(AUTHORITY, 's-a1', APP.key), pending }]);
+    const view = { panelId: 'view-1', authority: AUTHORITY, isDisposed: false };
+    const attachments = new DraftAttachments({ drafts, log: () => undefined });
+    let held: { pending: ChatAttachmentInput[]; refused: ChatAttachmentInput[] } = { pending: [], refused: [] };
+    const requests: unknown[] = [];
+    const core: DraftAttachmentsCore = {
+      servesDrafts: true,
+      takesCiAttachments: true,
+      chatOfView: () => ({ panelId: 'core-1' }),
+      chatAttachments: () => held,
+      restoreAttachments: async (_panelId, restored, refused, replace) => {
+        requests.push({ restored, refused, replace: replace === true });
+        held = { pending: [...held.pending, ...restored], refused: [...held.refused, ...refused] };
+        await attachments.copy(core, view);
+      },
+    };
+    await reopenKeptChat(chat('a1'), false, {
+      join: async () => false,
+      // the fresh panel binds the conversation and publishes the empty set it starts with
+      restoreJoining: async () => {
+        drafts.bound(view, 's-a1', { sessionBinding: 'resume' });
+        await attachments.copy(core, view);
+      },
+      restore: async () => undefined,
+      freshPanel: (restore) => attachments.open(core, view, 's-a1', restore),
+    });
+    expect(requests).toEqual([{ restored: pending, refused: [], replace: false }]);
+    expect(stored.get('s-a1')?.pending ?? pending).toEqual(pending);
+    expect(drafts.storedAttachments(AUTHORITY, 's-a1').pending).toEqual(pending);
   });
 
   it('under a new epoch joins the panel another device restored its conversation into, by that conversation, and creates no panel', async () => {
@@ -205,8 +253,50 @@ describe('a kept new remote chat starting again on a new core', () => {
       join,
       restoreJoining: () => start({ projectKey: APP.key, worktreeId: undefined, liveWorktree: undefined, relayed: true }),
       restore: () => start({ projectKey: APP.key, worktreeId: undefined, liveWorktree: undefined, relayed: false }),
+      freshPanel: (restore) => restore(),
     });
     expect(join).toHaveBeenCalledWith('n1', undefined);
     expect(calls).toEqual([['restoreRelayed', 'view-1', APP.key, PERMISSIONS]]);
+  });
+});
+
+// A remote new chat, parked or loaded, keeps its panel, setup and mode across a relaunch
+describe('a kept new remote chat\'s record', () => {
+  const TOKEN = '0b9e4c1a-7f2d-4e3b-8c5a-2d1e0f9a8b7c';
+  const SETUP = { worktreeOptIn: { startRef: 'refs/heads/main', bringChanges: false }, effort: 'high' } as const;
+
+  it('keeps its panel, setup and mode, never YOLO, and round-trips through remote-state.json', async () => {
+    const record = newChatRecord({
+      authority: AUTHORITY,
+      panelToken: TOKEN,
+      panelId: 'p-1',
+      projectKey: APP.key,
+      worktreeId: undefined,
+      kept: { setup: SETUP, permissionMode: 'plan' },
+    });
+    expect(record).toEqual({ authority: AUTHORITY, panelToken: TOKEN, panelId: 'p-1', projectKey: APP.key, setup: SETUP, permissionMode: 'plan' });
+    const state = await RemoteState.open(userData, () => undefined);
+    const parked = { ...record, parked: true as const, parkedAt: 7 };
+    await state.setChats(AUTHORITY, [parked], null);
+    expect((await RemoteState.open(userData, () => undefined)).chats(AUTHORITY)).toEqual([parked]);
+  });
+
+  it('reopens under the panel its record names, a record from before it had one under a new panel', () => {
+    expect(keptChatPanelId({ panelId: 'p-1' }, () => 'fresh')).toBe('p-1');
+    expect(keptChatPanelId({}, () => 'fresh')).toBe('fresh');
+  });
+
+  it('reopens a loaded new chat at the attach and leaves a parked one parked', () => {
+    const loaded: RemoteChatRecord = { authority: AUTHORITY, panelToken: TOKEN, projectKey: APP.key, panelId: 'p-1' };
+    const parked: RemoteChatRecord = { ...loaded, panelToken: '6f1c2a9e-0d4b-4c1e-9a1f-1b2c3d4e5f60', panelId: 'p-2', parked: true, parkedAt: 3 };
+    expect(reopenedAtAttach([loaded, parked, chat('t1', APP.key)])).toEqual([loaded, chat('t1', APP.key)]);
+  });
+
+  // a star of it is no gone chat while its host reattaches, before the record reopens it
+  it('keeps a new chat by its panel in a record with no session, loaded, parked or skipped', () => {
+    const loaded: RemoteChatRecord = { authority: AUTHORITY, panelToken: TOKEN, projectKey: APP.key, panelId: 'p-1' };
+    const parked: RemoteChatRecord = { ...loaded, panelId: 'p-2', parked: true, parkedAt: 3 };
+    const records = [loaded, parked, { ...chat('t1', APP.key), panelId: 'p-3' }];
+    expect(['p-1', 'p-2', 'p-3', 'p-4'].filter((panelId) => keepsNewChat(records, panelId))).toEqual(['p-1', 'p-2']);
   });
 });

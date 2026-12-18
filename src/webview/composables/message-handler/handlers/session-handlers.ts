@@ -44,6 +44,7 @@ function resetConversationState(ctx: HandlerContext): void {
   // The next session publishes its own design state once it binds.
   useDesignStore().setState(null, null);
   sessionStore.setResumedSession(null);
+  sessionStore.setResumingSession(null);
   sessionStore.setSelectedSession(null);
   bridge.setState({ ...bridge.getState<{ sessionId?: string; sessionName?: string }>(), sessionId: undefined, sessionName: undefined });
   uiStore.setProcessing(false);
@@ -57,6 +58,7 @@ export function createSessionHandlers(): Partial<HandlerRegistry> {
       ctx.stores.uiStore.placePending = false;
       sessionStore.setCurrentSession(msg.sessionId);
       sessionStore.setResumedSession(msg.sessionId);
+      sessionStore.setResumingSession(null);
       if (sessionStore.selectedSessionId !== msg.sessionId) sessionStore.setSelectedSession(msg.sessionId);
       // The persisted id is what a restart or reload asks the host to replay from disk, so it names only a stored conversation.
       const saved = bridge.getState<{ sessionId?: string; sessionName?: string }>();
@@ -81,6 +83,8 @@ export function createSessionHandlers(): Partial<HandlerRegistry> {
         if (ctx.stores.settingsStore.hostCapabilities.worktrees) ctx.stores.uiStore.placePending = true;
       }
       sessionStore.setResumedSession(msg.sessionId);
+      // the composer swaps to the resumed conversation's draft at once, ahead of the replay that names it
+      if (!msg.continued) sessionStore.setResumingSession(msg.sessionId);
       sessionStore.setSelectedSession(msg.sessionId, sessionName);
       bridge.setState({ ...bridge.getState<{ sessionId?: string; sessionName?: string | null }>(), sessionId: msg.sessionId, sessionName });
     },
@@ -114,6 +118,7 @@ export function createSessionHandlers(): Partial<HandlerRegistry> {
       }
       // A replay names the conversation it shows next, which a send names until its session starts; unnamed, the panel shows none.
       sessionStore.setResumedSession(msg.sessionId ?? null);
+      sessionStore.setResumingSession(null);
 
       // Another session's transcript starts at its bottom, wherever the reader left the last one.
       if (msg.pendingMessage) {

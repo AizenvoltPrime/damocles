@@ -4,7 +4,7 @@ import { channelTransport } from '../../../remote/channel-transport';
 import { listeners } from '../../../remote/listeners';
 import { HANDSHAKE_MAX_BYTES, sayHello, type HostFacts } from '../../../remote/handshake';
 import { CHANNEL, createMux, MAX_FRAME_BYTES, type StreamChannel } from '../../../remote/mux';
-import { createPersistentProtocol } from '../../../remote/persistent-protocol';
+import { createPersistentProtocol, type ByteSocket } from '../../../remote/persistent-protocol';
 import { holdStream, MAX_UNCLAIMED_STREAM_BYTES } from '../../../remote/tunnel-pipe';
 import { PROTOCOL_VERSION } from '../../../remote/protocol-version';
 import { streamSocket } from '../../../remote/stream-transport';
@@ -38,6 +38,8 @@ export interface ConnectOptions {
   // a daemon of another protocol refused the hello: its connection stays open for the frozen control commands, handed here
   // before the connect rejects with OtherProtocolError; without it that connection closes
   readonly onOtherProtocol?: (daemon: OtherProtocolDaemon) => void;
+  // e2e hooks only: every byte this computer writes to the daemon, as written
+  readonly recordSent?: (bytes: Uint8Array) => void;
   readonly log: (line: string) => void;
 }
 
@@ -146,7 +148,13 @@ export interface RemoteConnection {
  */
 export async function connect(options: ConnectOptions): Promise<RemoteConnection> {
   const { log } = options;
-  const protocol = createPersistentProtocol({ socket: streamSocket(options.stream), maxBodyBytes: MAX_FRAME_BYTES, log });
+  const record = options.recordSent;
+  // every stream the connection writes, a resume's included, so a recording misses no byte
+  const socketOf = (stream: Duplex): ByteSocket => {
+    const socket = streamSocket(stream);
+    return record ? { ...socket, write: (bytes: Uint8Array) => { record(bytes); return socket.write(bytes); } } : socket;
+  };
+  const protocol = createPersistentProtocol({ socket: socketOf(options.stream), maxBodyBytes: MAX_FRAME_BYTES, log });
   const close = (reason: string): void => protocol.close(reason);
   const mux = createMux({ protocol, side: 'client', acceptStreams: true, onOverflow: () => close('held frames over the bound'), onViolation: close, log });
   const controlChannel = mux.messageChannel(CHANNEL.control, CONTROL_MAX_MESSAGE_BYTES);
@@ -271,7 +279,7 @@ export async function connect(options: ConnectOptions): Promise<RemoteConnection
   const resume = async (stream: Duplex): Promise<ResumeOutcome> => {
     if (closedWith !== undefined) throw new Error(`The connection closed: ${closedWith}`);
     if (!protocol.lost()) throw new Error('Only a dropped connection resumes');
-    const handshake = createPersistentProtocol({ socket: streamSocket(stream), maxBodyBytes: HANDSHAKE_MAX_BYTES, log });
+    const handshake = createPersistentProtocol({ socket: socketOf(stream), maxBodyBytes: HANDSHAKE_MAX_BYTES, log });
     const answer = await sayHello(handshake, { appVersion: options.appVersion, protocolVersion, clientId: options.clientId, deviceName: options.deviceName, reconnectionToken }).catch((err: unknown) => {
       handshake.close(err instanceof Error ? err.message : String(err));
       throw err;
@@ -290,7 +298,7 @@ export async function connect(options: ConnectOptions): Promise<RemoteConnection
       throw new Error(`The connection closed: ${closedWith}`);
     }
     transport = stream;
-    protocol.resume(streamSocket(stream), answer.resumedRest);
+    protocol.resume(socketOf(stream), answer.resumedRest);
     suspectSince = undefined;
     skewMs = answer.skewMs;
     log(`[remote] the connection resumed, clock skew ${Math.round(answer.skewMs)} ms`);

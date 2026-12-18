@@ -106,6 +106,15 @@ export const CSS_HOOKS: Readonly<Record<CssHookRegion, readonly CssHook[]>> = {
       values: ['title', 'status', 'action', 'mention', 'attach'],
       meaning: 'In the chat header: `title` (the chat\'s title), `status` (the dot beside it while the chat runs or waits for you) and `action` (each button of the header\'s toolbar). In the message box: `mention` (the @ button) and `attach` (the attach image button).',
     },
-    { selector: '[data-chat-state]', values: ['idle', 'running', 'waiting'], meaning: 'In the chat header, on the row of the `title` and `status` parts: `waiting` while the chat waits on you, `running` while it runs, else `idle`.' },
+    {
+      selector: '[data-chat-state]',
+      values: ['idle', 'running', 'waiting'],
+      meaning: 'In the chat header, on the row of the `title` and `status` parts, and on each starred tab: `waiting` while the chat waits on you, `running` while it runs, else `idle`. A starred tab whose chat\'s state is not known has none.',
+    },
+    { selector: '[data-starred-tab]', values: [], meaning: 'On each tab of the starred chats strip above the chat.' },
+    { selector: '[data-current]', values: [], meaning: 'On the starred tab of the open chat.' },
+    { selector: '[data-offline]', values: [], meaning: 'On a starred tab whose host is not connected.' },
+    { selector: '[data-starred-group]', values: [], meaning: 'On each group of the starred chats strip, around its chip and its shown tabs.' },
+    { selector: '[data-collapsed]', values: [], meaning: 'On a collapsed starred group, which shows its chip and, when it holds the open chat, that chat\'s tab.' },
   ],
 };

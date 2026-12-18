@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mount, type VueWrapper } from '@vue/test-utils';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { nextTick, shallowRef } from 'vue';
 import type { TerminalGroupInfo, TerminalInfo, TerminalState } from '../../preload/terminal-channels';
 import TerminalList from '../terminal/TerminalList.vue';
-import { endTerminalDrag, panelEndDrop, startTerminalDrag, TERMINAL_DRAG_MIME } from '../terminal/terminal-drag';
+import { endDropped, endTerminalDrag, panelEndDrop, panelEndTarget, startTerminalDrag, TERMINAL_DRAG_MIME } from '../terminal/terminal-drag';
 import { TERMINAL_STORE, type TerminalStore } from '../terminal/terminal-store';
 import { shellI18n } from '../i18n';
 import { TERMINAL_STATE, fakeShellApi, type FakeShellApi } from './fakes';
@@ -21,20 +21,24 @@ let wrapper: VueWrapper | undefined;
 afterEach(() => {
   wrapper?.unmount();
   endTerminalDrag();
+  endDropped.value = null;
   vi.useRealTimers();
 });
 
 const listState = (activeId: string): TerminalState => ({ ...TERMINAL_STATE, terminals, groups, activeId });
 
-function mountList(activeId = 'term-2', attachTo?: HTMLElement): { api: FakeShellApi; wrapper: VueWrapper; store: TerminalStore } {
+function mountList(activeId = 'term-2', attachTo?: HTMLElement): { api: FakeShellApi; wrapper: VueWrapper; store: TerminalStore; answer: (landed: boolean) => void } {
   const api = fakeShellApi();
-  const store = { renaming: shallowRef(null), startRename: vi.fn(), state: shallowRef(listState(activeId)), moved: shallowRef(null), move: vi.fn() } as unknown as TerminalStore;
+  // the store's answer to each move, which the test gives
+  const answers: Array<(landed: boolean) => void> = [];
+  const move = vi.fn(() => new Promise<boolean>((resolve) => answers.push(resolve)));
+  const store = { renaming: shallowRef(null), startRename: vi.fn(), state: shallowRef(listState(activeId)), moved: shallowRef(null), move } as unknown as TerminalStore;
   wrapper = mount(TerminalList, {
     props: { api, platform: 'win32', terminals, groups, activeId, splitShortcut: 'Ctrl+Shift+5', widthRem: 12, panelWidth: 1200 },
     global: { plugins: [shellI18n], provide: { [TERMINAL_STORE as symbol]: store }, stubs: { transition: true, 'transition-group': false } },
     ...(attachTo ? { attachTo } : {}),
   });
-  return { api, wrapper, store };
+  return { api, wrapper, store, answer: (landed) => answers.shift()?.(landed) };
 }
 
 const row = (w: VueWrapper, id: string) => w.get(`[data-testid="terminal-row"][data-terminal-id="${id}"]`);
@@ -66,7 +70,10 @@ function dragEvent(type: string, data: Record<string, string>, point: { clientX?
 }
 
 const list = (w: VueWrapper) => w.get('[role="tablist"]');
-const dropLine = (w: VueWrapper) => w.find('[data-testid="terminal-list-drop-line"]');
+// each row's transform, in list order
+const shifts = (w: VueWrapper): string[] => w.findAll('[data-testid="terminal-row"]').map((found) => (found.element as HTMLElement).style.transform);
+const lifted = (w: VueWrapper): Array<string | undefined> => w.findAll('[data-testid="terminal-row"][data-lifted]').map((found) => found.attributes('data-terminal-id'));
+const NO_GAP = ['', '', '', '', ''];
 
 /** Starts dragging `id`'s row and returns the payload its dragstart set. */
 async function startDrag(w: VueWrapper, id: string): Promise<Record<string, string>> {
@@ -180,25 +187,77 @@ describe('arranging terminals in the list', () => {
     await nextTick();
     expect(over.defaultPrevented).toBe(true);
     expect(over.dataTransfer!.dropEffect).toBe('move');
-    // term-2's upper half, but the line stands at the top of its group, where term-5's group lands
-    expect(dropLine(w).attributes('data-drop')).toBe('reorder');
-    expect(dropLine(w).attributes('style')).toContain('translateY(3px)');
+    // term-2's upper half, but the gap opens at the top of its group, where term-5's group lands, and term-5 waits in it
+    expect(shifts(w)).toEqual(['translateY(26px)', 'translateY(26px)', 'translateY(26px)', 'translateY(26px)', 'translateY(-104px)']);
+    expect(lifted(w)).toEqual(['term-5']);
+    expect(row(w, 'term-1').classes()).toContain('t-gap-move');
     const drop = dragEvent('drop', payload, { clientY: 40 });
     list(w).element.dispatchEvent(drop);
     await nextTick();
     expect(drop.defaultPrevented).toBe(true);
     expect(store.move).toHaveBeenCalledWith({ kind: 'reorder', id: 'term-5', target: 'term-2', side: 'before' });
-    expect(dropLine(w).exists()).toBe(false);
     expect(row(w, 'term-5').attributes('data-dragging')).toBeUndefined();
   });
 
-  it('reorders a pane among its own group\'s rows, the line beside the target row', async () => {
+  const GAP_BEFORE_TERM_2 = ['translateY(26px)', 'translateY(26px)', 'translateY(26px)', 'translateY(26px)', 'translateY(-104px)'];
+
+  async function dropTerm5BeforeTerm2(): Promise<{ w: VueWrapper; answer: (landed: boolean) => void }> {
+    const { wrapper: w, answer } = mountList();
+    layOut(w);
+    const payload = await startDrag(w, 'term-5');
+    list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 40 }));
+    await nextTick();
+    list(w).element.dispatchEvent(dragEvent('drop', payload, { clientY: 40 }));
+    row(w, 'term-5').element.dispatchEvent(dragEvent('dragend', MIME));
+    await nextTick();
+    return { w, answer };
+  }
+
+  it('holds a dropped row in its gap until main publishes the arrangement, which takes the gap away with no slide', async () => {
+    const { w, answer } = await dropTerm5BeforeTerm2();
+    expect(shifts(w)).toEqual(GAP_BEFORE_TERM_2);
+    expect(lifted(w)).toEqual(['term-5']);
+    await w.setProps({ terminals: [terminals[4]!, ...terminals.slice(0, 4)], groups: [groups[2]!, groups[0]!, groups[1]!] });
+    expect(shifts(w)).toEqual(NO_GAP);
+    expect(lifted(w)).toEqual([]);
+    expect(row(w, 'term-1').classes()).not.toContain('t-gap-move');
+    // main's answer after its arrangement changes nothing
+    answer(true);
+    await flushPromises();
+    expect(lifted(w)).toEqual([]);
+  });
+
+  it('slides the rows home and shows the dropped row again when the move does not land', async () => {
+    const { w, answer } = await dropTerm5BeforeTerm2();
+    answer(false);
+    await flushPromises();
+    expect(shifts(w)).toEqual(NO_GAP);
+    expect(lifted(w)).toEqual([]);
+    // the rows keep their slide until they are home
+    expect(row(w, 'term-1').classes()).toContain('t-gap-move');
+  });
+
+  it('keeps one gap through dragovers that land in the same place, so the rows are not drawn again', async () => {
+    const { wrapper: w } = mountList();
+    layOut(w);
+    await startDrag(w, 'term-5');
+    list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 40 }));
+    await nextTick();
+    const reads = vi.spyOn(list(w).element, 'querySelectorAll');
+    list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 42 }));
+    await nextTick();
+    // the dragover's own reads of the rows: where it lands and which row it is over
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(shifts(w)).toEqual(GAP_BEFORE_TERM_2);
+  });
+
+  it('reorders a pane among its own group\'s rows, the gap beside the target row', async () => {
     const { wrapper: w, store } = mountList();
     layOut(w);
     const payload = await startDrag(w, 'term-1');
     list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 70 }));
     await nextTick();
-    expect(dropLine(w).attributes('style')).toContain('translateY(81px)');
+    expect(shifts(w)).toEqual(['translateY(52px)', 'translateY(-26px)', 'translateY(-26px)', '', '']);
     list(w).element.dispatchEvent(dragEvent('drop', payload, { clientY: 70 }));
     expect(store.move).toHaveBeenCalledWith({ kind: 'reorder', id: 'term-1', target: 'term-3', side: 'after' });
   });
@@ -211,8 +270,9 @@ describe('arranging terminals in the list', () => {
     startTerminalDrag(start, 'term-9');
     list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 40 }));
     await nextTick();
-    // term-2's upper half; it lands as a group of its own before term-2's group
-    expect(dropLine(w).attributes('style')).toContain('translateY(3px)');
+    // term-2's upper half; it lands as a group of its own before term-2's group, in a gap a row tall
+    expect(shifts(w)).toEqual(Array(5).fill('translateY(26px)'));
+    expect(lifted(w)).toEqual([]);
     list(w).element.dispatchEvent(dragEvent('drop', { [TERMINAL_DRAG_MIME]: 'term-9' }, { clientY: 40 }));
     expect(store.move).toHaveBeenLastCalledWith({ kind: 'reorder', id: 'term-9', target: 'term-2', side: 'before' });
     startTerminalDrag(start, 'term-9');
@@ -226,39 +286,43 @@ describe('arranging terminals in the list', () => {
     const payload = await startDrag(w, 'term-2');
     list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 200 }));
     await nextTick();
-    expect(dropLine(w).attributes('data-drop')).toBe('detach');
-    expect(dropLine(w).attributes('style')).toContain('translateY(133px)');
+    expect(shifts(w)).toEqual(['', 'translateY(78px)', 'translateY(-26px)', 'translateY(-26px)', 'translateY(-26px)']);
     list(w).element.dispatchEvent(dragEvent('drop', payload, { clientY: 200 }));
     expect(store.move).toHaveBeenCalledWith({ kind: 'detach', id: 'term-2' });
   });
 
-  it('shows no line over the dragged row itself, sends nothing for it, and leaves other drags alone', async () => {
+  it('shows the gap at the dragged row\'s own place over the row itself, the row lifted, sends nothing for it, and leaves other drags alone', async () => {
     const { wrapper: w, store } = mountList();
     layOut(w);
     const payload = await startDrag(w, 'term-4');
     list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 90 }));
     await nextTick();
-    expect(dropLine(w).exists()).toBe(false);
+    expect(shifts(w)).toEqual(NO_GAP);
+    expect(lifted(w)).toEqual(['term-4']);
     list(w).element.dispatchEvent(dragEvent('drop', payload, { clientY: 90 }));
+    await nextTick();
     expect(store.move).not.toHaveBeenCalled();
+    expect(lifted(w)).toEqual([]);
     const files = dragEvent('dragover', { Files: '' }, { clientY: 40 });
     list(w).element.dispatchEvent(files);
     await nextTick();
     expect(files.defaultPrevented).toBe(false);
-    expect(dropLine(w).exists()).toBe(false);
+    expect(shifts(w)).toEqual(NO_GAP);
   });
 
   it('takes no drop where the terminal already is: the halves beside its own place, and below the rows for one alone at the end', async () => {
     const { wrapper: w, store } = mountList();
     layOut(w);
     // term-4's group of one stands between term-3's group and term-5's
-    const payload = await startDrag(w, 'term-4');
     for (const clientY of [4 + 2 * ROW_PX + 20, 4 + 4 * ROW_PX + 5]) {
+      const payload = await startDrag(w, 'term-4');
       const over = dragEvent('dragover', MIME, { clientY });
       list(w).element.dispatchEvent(over);
       await nextTick();
       expect(over.defaultPrevented).toBe(false);
-      expect(dropLine(w).exists()).toBe(false);
+      expect(shifts(w)).toEqual(NO_GAP);
+      // the row stays lifted between a slot that moves it and one that does not
+      expect(lifted(w)).toEqual(['term-4']);
       list(w).element.dispatchEvent(dragEvent('drop', payload, { clientY }));
     }
     // within a group: term-1 over term-2's upper half
@@ -275,13 +339,13 @@ describe('arranging terminals in the list', () => {
     list(w).element.dispatchEvent(below);
     await nextTick();
     expect(below.defaultPrevented).toBe(false);
-    expect(dropLine(w).exists()).toBe(false);
+    expect(shifts(w)).toEqual(NO_GAP);
     expect(list(w).attributes('data-drop')).toBeUndefined();
     list(w).element.dispatchEvent(dragEvent('drop', last, { clientY: 200 }));
     expect(store.move).not.toHaveBeenCalled();
   });
 
-  it('lights the list with the header strip as one end target, the line at the list\'s end', async () => {
+  it('lights the list with the header strip as one end target, the gap at the list\'s end', async () => {
     const { wrapper: w } = mountList();
     layOut(w);
     await startDrag(w, 'term-2');
@@ -292,32 +356,98 @@ describe('arranging terminals in the list', () => {
     list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 40 }));
     await nextTick();
     expect(list(w).attributes('data-drop')).toBeUndefined();
-    // over the header strip: the list lights too and its line marks the end
+    // over the header strip: the list lights too and its gap opens at the end
     panelEndDrop.value = 'header';
     list(w).element.dispatchEvent(Object.defineProperty(dragEvent('dragleave', MIME), 'relatedTarget', { value: null }));
     await nextTick();
     expect(list(w).attributes('data-drop')).toBe('true');
-    expect(dropLine(w).attributes('data-drop')).toBe('detach');
-    expect(dropLine(w).attributes('style')).toContain('translateY(133px)');
+    expect(shifts(w)).toEqual(['', 'translateY(78px)', 'translateY(-26px)', 'translateY(-26px)', 'translateY(-26px)']);
     row(w, 'term-2').element.dispatchEvent(dragEvent('dragend', MIME));
     await nextTick();
     expect(list(w).attributes('data-drop')).toBeUndefined();
-    expect(dropLine(w).exists()).toBe(false);
+    expect(shifts(w)).toEqual(NO_GAP);
   });
 
-  it('hides the line when the drag leaves the list, and when it ends', async () => {
+  const END_GAP_FOR_TERM_2 = ['', 'translateY(78px)', 'translateY(-26px)', 'translateY(-26px)', 'translateY(-26px)'];
+
+  async function dropTerm2OnHeader(): Promise<{ w: VueWrapper; answer: (landed: boolean) => void }> {
+    const { wrapper: w, store, answer } = mountList();
+    layOut(w);
+    const payload = await startDrag(w, 'term-2');
+    const header = panelEndTarget('header', store);
+    header.over(dragEvent('dragover', MIME));
+    header.drop(dragEvent('drop', payload));
+    row(w, 'term-2').element.dispatchEvent(dragEvent('dragend', MIME));
+    await nextTick();
+    return { w, answer };
+  }
+
+  it('holds a row dropped on the header strip in its gap at the end until main publishes the arrangement, with no slide', async () => {
+    const { w, answer } = await dropTerm2OnHeader();
+    expect(shifts(w)).toEqual(END_GAP_FOR_TERM_2);
+    expect(lifted(w)).toEqual(['term-2']);
+    await w.setProps({
+      terminals: [terminals[0]!, terminals[2]!, terminals[3]!, terminals[4]!, terminals[1]!],
+      groups: [group('group-1', ['term-1', 'term-3']), groups[1]!, groups[2]!, group('group-4', ['term-2'])],
+    });
+    expect(shifts(w)).toEqual(NO_GAP);
+    expect(lifted(w)).toEqual([]);
+    expect(row(w, 'term-1').classes()).not.toContain('t-gap-move');
+    answer(true);
+    await flushPromises();
+    expect(lifted(w)).toEqual([]);
+  });
+
+  it('slides the rows home when a row dropped on the header strip does not land', async () => {
+    const { w, answer } = await dropTerm2OnHeader();
+    answer(false);
+    await flushPromises();
+    expect(shifts(w)).toEqual(NO_GAP);
+    expect(lifted(w)).toEqual([]);
+    expect(row(w, 'term-1').classes()).toContain('t-gap-move');
+  });
+
+  it('closes the gap when the drag leaves the list, and when it ends', async () => {
     const { wrapper: w } = mountList();
     layOut(w);
     await startDrag(w, 'term-5');
     list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 40 }));
     await nextTick();
+    expect(shifts(w)).not.toEqual(NO_GAP);
     list(w).element.dispatchEvent(dragEvent('dragleave', MIME));
     await nextTick();
-    expect(dropLine(w).exists()).toBe(false);
+    expect(shifts(w)).toEqual(NO_GAP);
+    expect(lifted(w)).toEqual([]);
     list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 40 }));
     row(w, 'term-5').element.dispatchEvent(dragEvent('dragend', MIME));
     await nextTick();
-    expect(dropLine(w).exists()).toBe(false);
+    expect(shifts(w)).toEqual(NO_GAP);
+  });
+
+  it('slides a split group aside as one block when one of its panes leaves for another group\'s place', async () => {
+    const { wrapper: w } = mountList();
+    layOut(w);
+    await startDrag(w, 'term-2');
+    // term-5's lower half: term-2's whole group lands after term-5's
+    list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 4 + 4 * ROW_PX + 20 }));
+    await nextTick();
+    expect(shifts(w)).toEqual(['translateY(52px)', 'translateY(52px)', 'translateY(52px)', 'translateY(-78px)', 'translateY(-78px)']);
+    expect(lifted(w)).toEqual(['term-2']);
+  });
+
+  it('slides the rows with no motion when motion is reduced', async () => {
+    document.documentElement.setAttribute('data-reduced-motion', '');
+    try {
+      const { wrapper: w } = mountList();
+      layOut(w);
+      await startDrag(w, 'term-5');
+      list(w).element.dispatchEvent(dragEvent('dragover', MIME, { clientY: 40 }));
+      await nextTick();
+      expect(shifts(w)[0]).toBe('translateY(26px)');
+      expect(row(w, 'term-1').classes()).not.toContain('t-gap-move');
+    } finally {
+      document.documentElement.removeAttribute('data-reduced-motion');
+    }
   });
 
   // VS Code's list shows a hovered terminal after 500 ms, so a pane of another group can take the drop.

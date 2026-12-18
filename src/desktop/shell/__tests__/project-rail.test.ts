@@ -262,9 +262,9 @@ describe('a rail drag', () => {
     vi.spyOn(Element.prototype, 'setPointerCapture').mockImplementation(() => {});
   }
   const pointer = (type: string, clientY: number): PointerEvent => new PointerEvent(type, { bubbles: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, clientY });
-  const dropLine = (wrapper: VueWrapper) => wrapper.find('[data-testid="projects-drop-line"]');
+  const shift = (element: Element): string => (element as HTMLElement).style.transform;
 
-  it('marks the slot with one line hidden from assistive tech, the other avatars staying put, and announces the drop', async () => {
+  it('slides the avatars between the dragged one\'s place and its slot aside, with no line, and announces the drop', async () => {
     const { wrapper, api } = mountRail({ view: 'flat' });
     const avatars = ['api', 'web', 'relay'].map((key) => avatar(wrapper, key).element as HTMLElement);
     layout(new Map(avatars.map((element, index) => [element, { top: index * 42, height: 36 }])));
@@ -272,42 +272,40 @@ describe('a rail drag', () => {
     avatars[2]!.dispatchEvent(pointer('pointerdown', 100));
     window.dispatchEvent(pointer('pointermove', 50));
     await flushPromises();
-    const line = dropLine(wrapper);
-    // midway between api (0 to 36) and web (42 to 78)
-    expect([line.attributes('aria-hidden'), (line.element as HTMLElement).style.insetBlockStart]).toEqual(['true', '39px']);
-    expect(avatars.slice(0, 2).map((element) => [element.style.transform, element.classList.contains('t-row-move')])).toEqual([['', false], ['', false]]);
+    // past web's middle (60) going up: web makes room by relay's height and the gap between them
+    expect(avatars.slice(0, 2).map((element) => [shift(element), element.classList.contains('t-gap-move')])).toEqual([['', true], ['translateY(42px)', true]]);
 
     window.dispatchEvent(pointer('pointerup', 50));
     await flushPromises();
     expect(api.reorderProjects).toHaveBeenCalledWith(['api', 'relay', 'web']);
-    expect(dropLine(wrapper).exists()).toBe(false);
     expect(wrapper.get('[data-testid="projects-announcement"]').text()).toBe('Moved relay up');
   });
 
-  it('draws no line where the drop moves nothing, once cancelled, or over another host\'s group', async () => {
+  it('opens no gap where the drop moves nothing, once cancelled, or over another host\'s group', async () => {
     const { wrapper } = mountRail();
     const local = wrapper.get('[data-testid="project-group"][data-group="local"]').element;
     const prod = wrapper.get('[data-testid="project-group"][data-group="ssh+h1"]').element;
     const api = avatar(wrapper, 'api').element;
-    layout(new Map([[local, { top: 0, height: 90 }], [api, { top: 10, height: 36 }], [avatar(wrapper, 'web').element, { top: 52, height: 36 }], [prod, { top: 96, height: 50 }]]));
+    const web = avatar(wrapper, 'web').element;
+    layout(new Map([[local, { top: 0, height: 90 }], [api, { top: 10, height: 36 }], [web, { top: 52, height: 36 }], [prod, { top: 96, height: 50 }]]));
 
     api.dispatchEvent(pointer('pointerdown', 20));
     window.dispatchEvent(pointer('pointermove', 30));
     await flushPromises();
-    expect(dropLine(wrapper).exists()).toBe(false);
+    expect(shift(web)).toBe('');
     window.dispatchEvent(pointer('pointermove', 80));
     await flushPromises();
-    expect(dropLine(wrapper).exists()).toBe(true);
+    expect(shift(web)).toBe('translateY(-42px)');
     window.dispatchEvent(pointer('pointermove', 120));
     await flushPromises();
     expect(prod.getAttribute('data-refuse')).toBe('true');
-    expect(dropLine(wrapper).exists()).toBe(false);
+    expect(shift(web)).toBe('');
     window.dispatchEvent(pointer('pointermove', 80));
     await flushPromises();
-    expect(dropLine(wrapper).exists()).toBe(true);
+    expect(shift(web)).toBe('translateY(-42px)');
     window.dispatchEvent(pointer('pointercancel', 80));
     await flushPromises();
-    expect(dropLine(wrapper).exists()).toBe(false);
+    expect(shift(web)).toBe('');
   });
 });
 

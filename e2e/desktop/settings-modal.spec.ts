@@ -5,7 +5,7 @@ import { activeChat, expect, nextChat, test } from './support/fixtures';
 import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT } from '../../src/desktop/preload/shell-channels';
 import { readSettingsFile, readUserSettings, seedStubModel, writeAuth, writeUserSettings, type HermeticHome } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
-import { listChats, projectKeyOf } from './support/shell-ui';
+import { holdDraft, listChats, projectKeyOf } from './support/shell-ui';
 import { addProject, answerDialogs, askHostPassword, chatInput, askedDialogs, hostPromptAnswer, sendAndAwaitEcho } from './support/ui';
 import { overlayViewState } from './support/overlay';
 import { OVERLAY_URL, overlayPage, pressKeys, PRIMARY, shellPage, shellState, viewFocused } from './support/shell';
@@ -193,6 +193,7 @@ test('Appearance applies live, and the modal re-attaches to the chat the user se
   await chooseSegment(mode, 'Plan mode');
   const firstId = (await shellState(app)).selected.chatId;
   const shell = await shellPage(app);
+  await holdDraft(app, first);
   const second = nextChat(app, [first]);
   await shell.evaluate(async () => window.damoclesShell!.newChat((await window.damoclesShell!.getState()).selected.projectKey));
   await expect(chatInput(await second)).toBeVisible();

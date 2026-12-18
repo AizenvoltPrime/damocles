@@ -73,7 +73,7 @@ describe('panel preload', () => {
     expect(bridge.getState()).toBeNull();
     expect(heard).toEqual(['prod-1']);
     expect(bridge.getHost()).toEqual({ hostId: 'h1', name: 'prod-1', computer: 'laptop' });
-    expect([...H.handlers.keys()].sort()).toEqual([PANEL_CHANNELS.message, PANEL_CHANNELS.theme, PANEL_CHANNELS.host, PANEL_CHANNELS.connection, PANEL_CHANNELS.hostNames, PANEL_CHANNELS.star].sort());
+    expect([...H.handlers.keys()].sort()).toEqual([PANEL_CHANNELS.message, PANEL_CHANNELS.theme, PANEL_CHANNELS.host, PANEL_CHANNELS.connection, PANEL_CHANNELS.hostNames, PANEL_CHANNELS.star, PANEL_CHANNELS.draftStatus].sort());
   });
 
   it('takes a renamed host main pushes, telling the page, and reads the offline transcript flag from the init', async () => {
@@ -146,6 +146,30 @@ describe('panel preload', () => {
 
     bridge.toggleStar();
     expect(H.sent).toEqual([[PANEL_CHANNELS.toggleStar, undefined]]);
+  });
+
+  it('sends a draft part on its own channel, reads a draft by the conversation it names, and tells a draft status listener until it unsubscribes', async () => {
+    vi.resetModules();
+    await import('../panel');
+    const record = { text: 'kept', images: [], elements: [] };
+    H.invokeAnswers.set(PANEL_CHANNELS.readDraft, record);
+    const bridge = H.exposed! as NonNullable<typeof H.exposed> & {
+      saveDraft(part: unknown): void;
+      readDraft(sessionId: string | null): Promise<unknown>;
+      onDraftStatus(listener: (status: unknown) => void): () => void;
+    };
+    const part = { kind: 'text', sessionId: null, text: 'half a thought' };
+    bridge.saveDraft(part);
+    await expect(bridge.readDraft('s1')).resolves.toEqual(record);
+    H.invokeAnswers.clear();
+    expect(H.sent).toEqual([[PANEL_CHANNELS.draft, part], [PANEL_CHANNELS.readDraft, { sessionId: 's1' }]]);
+    const heard: unknown[] = [];
+    const stop = bridge.onDraftStatus((status) => heard.push(status));
+    const push = H.handlers.get(PANEL_CHANNELS.draftStatus)!;
+    push({}, { tooLarge: true });
+    stop();
+    push({}, { tooLarge: false });
+    expect(heard).toEqual([{ tooLarge: true }]);
   });
 
   it("sends the banner's Reconnect or Sign in to main on its own channel", async () => {

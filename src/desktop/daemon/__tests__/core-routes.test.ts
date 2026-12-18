@@ -317,6 +317,21 @@ describe('core routes', () => {
     expect(older.close).not.toHaveBeenCalled();
   });
 
+  // each main maps the panel through its own chats mirror, which holds only the chats it views
+  it('send chat.cleared to every client whose attach listed it, whichever views the chat', async () => {
+    const h = setUp();
+    const older = h.client('c-old', { features: RENDER_FEATURES });
+    const viewing = h.client('c1', { features: ['chats.drafts'] });
+    const other = h.client('c2', { features: ['chats.drafts'] });
+    const cleared: Array<[string, unknown]> = [];
+    for (const [name, client] of [['c-old', older], ['c1', viewing], ['c2', other]] as const) client.main.onEvent('chat.cleared', (event) => cleared.push([name, event]));
+    h.core.emit('chat.cleared', { panelId: 'panel-1', replacedSessionId: 's-1' });
+    await flush();
+    expect(cleared).toEqual([['c1', { panelId: 'panel-1', replacedSessionId: 's-1' }], ['c2', { panelId: 'panel-1', replacedSessionId: 's-1' }]]);
+    expect(CORE_EVENT_ROUTES['chat.cleared']).toEqual({ to: 'allClients', needs: 'chats.drafts' });
+    expect(older.close).not.toHaveBeenCalled();
+  });
+
   it('name only features the app has in every route\'s needs', () => {
     // a route that reads its needs from the request names one for plain journey steps and one for scroll steps
     const asked = [{ steps: [] }, { steps: [{ action: 'scroll', to: 'end' }] }] as never[];
@@ -490,6 +505,50 @@ describe('core routes', () => {
     expect(current.close).not.toHaveBeenCalled();
     expect(CORE_MIRROR_ROUTES.worktreeMerge).toEqual({ to: 'materialized', needs: 'worktrees.merged' });
     expect(FEATURES).toContain('worktrees.merged');
+  });
+
+  it('give a chat\'s draft attachments only to an app that lists chats.drafts and shows the chat, after its entry, and never route chats.keepUndelivered', async () => {
+    const h = setUp();
+    h.core.serve('chats.restore', () => undefined);
+    h.core.serve('views.join', () => ({ panelId: 'panel-1' }));
+    const attachments = (name: string) => ({ panelId: 'panel-1', pending: [{ kind: 'mcpResource' as const, server: 'docs', uri: 'docs://a', name, serverId: 'mcp1/docs' }] });
+    h.core.publish('chats', { panelId: 'panel-1', entry: entry('panel-1', 'view-1') });
+    h.core.publish('chatAttachments', attachments('first'));
+    h.core.publish('chatAttachments', { panelId: 'panel-2', pending: [] });
+    await flush();
+    const seen: string[] = [];
+    // an app that predates the topic would close its connection on its name
+    const older = h.client('c-old', { features: [], before: (main) => {
+      main.onMirror('chats', ({ panelId, entry: shown }) => void seen.push(`c-old chats ${panelId} ${shown ? 'entry' : 'gone'}`));
+      main.onMirror('chatAttachments', () => void seen.push('c-old'));
+    } });
+    const current = h.client('c1', { features: ['chats.drafts'], before: (main) => {
+      main.onMirror('chats', ({ panelId, entry: shown }) => void seen.push(`c1 chats ${panelId} ${shown ? 'entry' : 'gone'}`));
+      main.onMirror('chatAttachments', ({ panelId, pending }) => void seen.push(`c1 ${panelId} ${pending.map((input) => (input.kind === 'mcpResource' ? input.name : input.kind)).join()}`));
+    } });
+    await flush();
+    expect(seen).toEqual([]);
+    await current.main.request('chats.restore', { viewId: 'view-1' });
+    current.main.postPanel('view-1', 'message', { message: { type: 'ready', panelToken: 'token-1' } });
+    await flush();
+    // the older app views the chat too, under a view of its own
+    expect(await older.main.request('views.join', { viewId: 'view-old', viewKey: 'token-1' })).toEqual({ panelId: 'panel-1' });
+    h.core.publish('chatAttachments', attachments('second'));
+    await flush();
+    expect(seen).toEqual(['c1 chats panel-1 entry', 'c1 panel-1 first', 'c-old chats panel-1 entry', 'c1 panel-1 second']);
+    expect(older.close).not.toHaveBeenCalled();
+    expect(CORE_MIRROR_ROUTES.chatAttachments).toEqual({ to: 'materialized', needs: 'chats.drafts' });
+    expect(FEATURES).toContain('chats.drafts');
+    expect(MAIN_REQUEST_ROUTES['chats.restoreAttachments']).toBe('core');
+    expect(MAIN_REQUEST_ROUTES['chats.keepUndelivered']).toBe('refused');
+    let kept = false;
+    h.core.serve('chats.keepUndelivered', () => {
+      kept = true;
+      return [];
+    });
+    await expect(current.main.request('chats.keepUndelivered', { panelId: 'panel-1' })).rejects.toThrow();
+    expect(kept).toBe(false);
+    expect(FEATURES).not.toContain('chats.keepUndelivered');
   });
 
   it('pass squashMerged and forgeRepository to a daemon\'s core over worktrees.call, and never serve forge.branchChange there', async () => {

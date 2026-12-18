@@ -21,7 +21,8 @@ function lastChats() {
 }
 
 describe('LastChats', () => {
-  it('writes each project\'s chat to its own file, a local new chat by its panel and a remote one as gone', () => {
+  // a new chat keeps its panel across a relaunch on either host, parked or not
+  it('writes each project\'s chat to its own file, a new chat by its panel', () => {
     const { chats, local, remote } = lastChats();
     chats.remember(P, 's-1');
     chats.remember(Q, 'new:panel-q');
@@ -29,7 +30,17 @@ describe('LastChats', () => {
     chats.remember(REMOTE, 'new:panel-r');
     chats.remember(P, 's-1');
     expect(local).toEqual([[{ projectKey: P, sessionId: 's-1' }], [{ projectKey: P, sessionId: 's-1' }, { projectKey: Q, panelId: 'panel-q' }]]);
-    expect(remote).toEqual([['ssh+h1', [{ projectKey: REMOTE, sessionId: 's-r' }]], ['ssh+h1', [{ projectKey: REMOTE }]]]);
+    expect(remote).toEqual([['ssh+h1', [{ projectKey: REMOTE, sessionId: 's-r' }]], ['ssh+h1', [{ projectKey: REMOTE, panelId: 'panel-r' }]]]);
+  });
+
+  it('a parked new chat stays its project\'s last chat, seeded back after a relaunch', () => {
+    const { chats } = lastChats();
+    chats.seed([{ projectKey: Q, panelId: 'panel-q' }, { projectKey: REMOTE, panelId: 'panel-r' }]);
+    expect(chats.remembered(Q)).toBe('new:panel-q');
+    expect(chats.remembered(REMOTE)).toBe('new:panel-r');
+    // a chat that closes for good is gone, as a parked one that is not closed never is
+    chats.forgetChat('new:panel-q');
+    expect([chats.remembered(Q), chats.remembered(REMOTE)]).toEqual([null, 'new:panel-r']);
   });
 
   it('seeds from both files without writing, the first entry of a project winning and one naming no chat as gone', () => {

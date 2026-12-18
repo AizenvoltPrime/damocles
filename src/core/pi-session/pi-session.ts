@@ -7,7 +7,7 @@ import { readNoticeSettings } from "../config/chat-settings";
 import type { AgentSession, AgentSessionRuntime, BuildSystemPromptOptions, CreateAgentSessionRuntimeFactory, ToolDefinition, AgentBeforeSettleEvent, CustomMessageEntryDraft, SessionEntry, InputEventResult } from "@earendil-works/pi-coding-agent";
 import type { Model, Api, ImageContent } from "@earendil-works/pi-ai";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { ChatSession, LiveConversation, QueueDisposition, ResumeOutcome, SendOutcome, SendTicket, SlashInvocation, UserBroadcast } from "../chat-session";
+import type { ChatSession, LiveConversation, QueueDisposition, ResumeOutcome, SendOutcome, SendTicket, SessionBinding, SlashInvocation, UserBroadcast } from "../chat-session";
 import type { SessionOptions, ContentInput, McpScope, RewindOption } from "../session-types";
 import type { Disposable } from "../../platform/disposable";
 import type { FileWatcherFactory } from "../../platform/file-watcher";
@@ -433,6 +433,9 @@ function queuedPart(input: QueuedInput): QueuedPart {
   return { messageId: input.id, content: typeof input.content === "string" ? [{ type: "text", text: input.typed ?? input.text }] : input.content };
 }
 
+/** A send's message as the user typed it, never the prompt core built around it. */
+const typedContent = (shown: Pick<UserBroadcast, "content" | "contentBlocks">): UserContentBlock[] => shown.contentBlocks ?? [{ type: "text", text: shown.content }];
+
 /** A preview's markup core accepted, from its F<n> until its files are written or it is dropped unsent. */
 interface PendingMarkup {
   readonly kind: "markup";
@@ -787,6 +790,7 @@ export class PiSession implements ChatSession {
   private turnStartedAt = 0;
   /** The session last announced with `stored`, so its file's first write is announced once. */
   private announcedStoredId: string | null = null;
+  private boundAs: SessionBinding | null = null;
   private activityListener: ((activity: ChatActivity) => void) | null = null;
   private turnSettledListener: ((outcome: TurnOutcome) => void) | null = null;
   /** The last activity reported, keyed with the stored session id, so a change to that id reports too. */
@@ -927,6 +931,8 @@ export class PiSession implements ChatSession {
   private screeningRunning = false;
   /** How many leading `queuedInputs` the batch pi holds carries, so its delivery consumes exactly those; null counts them all. */
   private steeredCount: number | null = null;
+  /** Set while `keepUndelivered` takes the queue: what giveBack would give back to the composer lands here instead. */
+  private keptQueue: UserContentBlock[][] | undefined;
   /** Set while `resteerQueuedInputs` runs; a request meanwhile sets `resteerRequested` for one more pass. */
   private resteerRunning = false;
   private resteerRequested = false;
@@ -1410,7 +1416,7 @@ export class PiSession implements ChatSession {
       this.applyActiveToolsForMode(this.permissionMode);
       // A replacement session (reset/clear → newSession) carries a fresh sessionId; the consumer
       // re-arms the watcher and re-registers the session off this callback, so it must fire here too.
-      this.announceSessionId(session.sessionId, this.runningSwitch !== null);
+      this.announceSessionId(session.sessionId, this.runningSwitch !== null ? "resume" : "clear");
       // Both paths that reach here, a reset/clear and a resume switch, make the webview reset its own
       // store, so the cached key describes a state nothing on screen is showing any more.
       this.lastSessionState = null;
@@ -1419,7 +1425,7 @@ export class PiSession implements ChatSession {
       if (!this.runningSwitch?.cancelled) this.adoptBuiltSelection(session);
     });
 
-    this.announceSessionId(this.runtime.session.sessionId, resumingStored && openedPath !== null);
+    this.announceSessionId(this.runtime.session.sessionId, resumingStored && openedPath !== null ? "resume" : "start");
     await this.deliverWorkingFolderNote().catch((err: unknown) => log("[PiSession] the working-folder note waits for the next prompt: %O", err));
     // resolveInitialModel may have moved a factory default to a signed-in model, and the panel has had no
     // account state before this point.
@@ -2027,9 +2033,7 @@ export class PiSession implements ChatSession {
 
   /** Give a send core refused back to the composer, with why; `correlationId` names the echo the transcript drops. */
   private returnPrompt(prompt: ContentInput, userBroadcast: UserBroadcast | undefined, reason: PromptReturnReason, refusal?: Omit<ModelRefusal, "reason">, correlationId?: string): void {
-    const content: UserContentBlock[] = userBroadcast
-      ? userBroadcast.contentBlocks ?? [{ type: "text", text: userBroadcast.content }]
-      : typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt;
+    const content: UserContentBlock[] = userBroadcast ? typedContent(userBroadcast) : typeof prompt === "string" ? [{ type: "text", text: prompt }] : prompt;
     const detail = refusal?.detail !== undefined ? { detail: refusal.detail } : {};
     const account = refusal?.account !== undefined ? { account: refusal.account } : {};
     const credential = refusal?.credential !== undefined ? { credential: refusal.credential } : {};
@@ -2406,7 +2410,8 @@ export class PiSession implements ChatSession {
                 // a prompt that never commits saves no reference, and its numbers stay unused
                 if (correlationId !== undefined) this.plannedReferences.delete(correlationId);
                 outgoing.withdraw(() => {
-                  if (correlationId && userBroadcast) this.emit({ type: "queueCancelled", messageId: correlationId, returnToInput: true });
+                  if (!correlationId || !userBroadcast) return;
+                  this.giveBack([typedContent(userBroadcast)], () => this.emit({ type: "queueCancelled", messageId: correlationId, returnToInput: true }));
                 });
               },
               onRefused: (returnRefused) => {
@@ -2636,20 +2641,29 @@ export class PiSession implements ChatSession {
   /** A message cancelled or orphaned before its turn started never reached the model, so it goes back
    *  to the composer. */
   private returnUnsentMessage(correlationId: string | undefined, userBroadcast: UserBroadcast | undefined, prompt?: ContentInput): void {
-    log("[PiSession] message not sent: cancelled or session replaced before its turn started");
-    this.emit({ type: "processing", isProcessing: false });
     // A send core wrote has no broadcast; the plan's fresh start shows its echo from `sessionCleared.pendingMessage`.
     const shown = userBroadcast ?? (prompt === undefined ? undefined : typeof prompt === "string" ? { content: prompt } : { content: extractText(prompt), contentBlocks: prompt });
-    if (correlationId && shown) {
+    const { parts } = this.partsOf(correlationId);
+    const typed = correlationId && shown ? parts?.map((part) => part.content) ?? [typedContent(shown)] : [];
+    this.giveBack(typed, () => {
+      log("[PiSession] message not sent: cancelled or session replaced before its turn started");
+      this.emit({ type: "processing", isProcessing: false });
+      if (!correlationId || !shown) return;
       this.adapter.withdrawEcho(correlationId);
       this.emit({
         type: "interruptRecovery",
         correlationId,
         promptContent: shown.content,
         ...(shown.contentBlocks ? { contentBlocks: shown.contentBlocks } : {}),
-        ...this.partsOf(correlationId),
+        ...(parts ? { parts } : {}),
       });
-    }
+    });
+  }
+
+  /** Gives messages no run delivers back to the composer through `tell`; while `keepUndelivered` runs, keeps what the user typed instead. */
+  private giveBack(typed: readonly UserContentBlock[][], tell: () => void): void {
+    if (this.keptQueue) this.keptQueue.push(...typed);
+    else tell();
   }
 
   /**
@@ -3377,7 +3391,8 @@ export class PiSession implements ChatSession {
     this.screening = new AbortController();
     for (const input of queued) {
       if (input.design) this.dropDesignPrompt(input.design, designStopped(input.design));
-      else if (!this.stoppedBatch?.includes(input)) this.emit({ type: "queueCancelled", messageId: input.id, returnToInput: true });
+      else if (this.stoppedBatch?.includes(input)) continue;
+      else this.giveBack([queuedPart(input).content], () => this.emit({ type: "queueCancelled", messageId: input.id, returnToInput: true }));
     }
     for (const input of designs) {
       if (input !== this.stoppedDesign) this.dropDesignPrompt(input.design, designStopped(input.design));
@@ -4026,7 +4041,14 @@ export class PiSession implements ChatSession {
       this.emit({ type: "notification", message: l("A design chat keeps its conversation. Use Rewind in this chat to go back, or StartDesign in the main chat for a fresh design."), notificationType: "info" });
       return false;
     }
+    const replaced = this.storedSessionId;
     this.reset();
+    // a failed or cancelled replacement leaves the conversation installed, and reset's own handle logs it
+    if (replaced !== null) {
+      void this.whenReplaced().then(() => {
+        if (!this._disposed && this.storedSessionId !== replaced) this.options.onConversationCleared?.(replaced);
+      }, () => undefined);
+    }
     return true;
   }
 
@@ -4785,8 +4807,25 @@ export class PiSession implements ChatSession {
     return file !== undefined && existsSync(file);
   }
 
-  /** `resumed`: the session is a stored conversation a resume opened. */
-  private announceSessionId(sessionId: string, resumed: boolean): void {
+  keepUndelivered(): UserContentBlock[] {
+    const kept: UserContentBlock[][] = [];
+    this.keptQueue = kept;
+    try {
+      // stopped, so pi never runs a send it is kept for
+      for (const outgoing of this.outgoingSends) {
+        if (outgoing.accepted) continue;
+        outgoing.stop();
+        outgoing.returnUnsent();
+      }
+      this.returnQueue(this.runtime?.session, true);
+    } finally {
+      this.keptQueue = undefined;
+    }
+    return kept.flat();
+  }
+
+  private announceSessionId(sessionId: string, binding: SessionBinding): void {
+    this.boundAs = binding;
     this.worktree.ensureEntry();
     this.worktree.refreshGit();
     this.worktree.publish();
@@ -4800,7 +4839,7 @@ export class PiSession implements ChatSession {
     if (this.design.role()) void this.setPermissionMode(this.options.permissionHandler.getPermissionMode());
     const stored = this.hasSessionFile();
     this.announcedStoredId = stored ? sessionId : null;
-    this.options.onSessionIdChange?.(sessionId, stored, resumed);
+    this.options.onSessionIdChange?.(sessionId, stored, binding === "resume");
   }
 
   /** pi writes a new conversation's file at its first user or assistant message, a run no prompt opened (a design brief's) included. */
@@ -4812,6 +4851,10 @@ export class PiSession implements ChatSession {
     this.publishSessionState();
     // the list hears of its writer's new file here, since a session-dir watch can miss it
     this.options.onSessionPersisted?.(sessionId);
+  }
+
+  get sessionBinding(): SessionBinding | null {
+    return this.boundAs;
   }
 
   get storedSessionId(): string | null {

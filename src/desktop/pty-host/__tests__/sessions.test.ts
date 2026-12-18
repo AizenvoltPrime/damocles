@@ -5,7 +5,7 @@ import { SHUTDOWN_TIMEOUT_MS } from '../../terminal-host/host';
 import type { HostMessage, HostRequest } from '../protocol';
 import { consoleProcessesOf, HELPER_ANSWER_MS, type ConsoleProcesses } from '../console-processes';
 import { createPtyScreen } from '../screen';
-import { createPtySessions, LATE_ATTACH_WAIT_MS, type Pty, type PtySessions } from '../sessions';
+import { createPtySessions, LATE_ATTACH_WAIT_MS, SHELL_PID_WAIT_MS, type Pty, type PtySessions } from '../sessions';
 import { FakeConsoles, FakeProcesses, KILLED } from './fake-processes';
 
 class FakePty implements Pty {
@@ -350,6 +350,20 @@ describe('ending a Windows pty', () => {
     expect(events).toEqual([]);
   });
 
+  it('answers a kill of a pty that never gets a pid SHELL_PID_WAIT_MS after its end began, only closing its pseudoconsole, and stops polling for that pid', async () => {
+    const { sessions, ptys, events, processes } = windowsSessions();
+    await sessions.handle(SPAWN);
+    const began = Date.now();
+    await sessions.handle({ type: 'kill', id: 'term-1' });
+    expect(Date.now() - began).toBeGreaterThanOrEqual(SHELL_PID_WAIT_MS - 1);
+    expect(events).toEqual(['close 0']);
+    processes.start('shell', 101, HOST);
+    ptys[0]!.pid = 101;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(events).toEqual(['close 0']);
+    expect(processes.openHandles).toBe(0);
+  });
+
   it('ends the shell alone when the helper fails or the shell has not connected to its console yet, and looks for no late attacher', async () => {
     const failing = windowsSessions();
     failing.helper.failing = new Error('the console helper exited with 1');
@@ -386,30 +400,52 @@ describe('ending a Windows pty', () => {
     expect(processes.openHandles).toBe(0);
   });
 
-  it('ends one terminal\'s console at its kill the same way, without holding the next spawn, and the shutdown waits for that end', async () => {
+  // a worktree's removal waits for this answer, since Windows refuses to remove a folder a process still runs in
+  it('ends one terminal\'s console at its kill the same way, answering the kill only once that end is over, without holding the next spawn, and the shutdown waits for that end', async () => {
     const { sessions, ptys, events, processes, helper, release } = windowsSessions();
     helper.windows.set('pty', 7n);
     helper.consoles.set('shell', 'pty');
     await sessions.handle(SPAWN);
     processes.start('shell', 101, HOST);
     ptys[0]!.pid = 101;
-    await sessions.handle({ type: 'kill', id: 'term-1' });
+    let killed = false;
+    const kill = sessions.handle({ type: 'kill', id: 'term-1' }).then(() => (killed = true));
     await until(() => events.at(-1)?.startsWith('endLate') === true);
     expect(events).toEqual(['hold 101', 'read 101', 'hold members ', 'close 101', 'end 101', 'endLate 101']);
     await sessions.handle({ ...SPAWN, id: 'term-2' });
     expect(ptys).toHaveLength(2);
+    expect(killed).toBe(false);
     ptys[1]!.exit(0);
     let done = false;
     const shutdown = sessions.handle({ type: 'shutdown' }).then(() => (done = true));
     await turn();
     expect(done).toBe(false);
     release();
-    await shutdown;
+    await Promise.all([shutdown, kill]);
     expect(events.at(-1)).toBe('endLate done');
     expect(processes.openHandles).toBe(0);
   });
 
-  it('bounds one end within both 2 s shutdown bounds: the helper\'s answer and the wait for late attachers', () => {
-    expect(HELPER_ANSWER_MS + LATE_ATTACH_WAIT_MS).toBeLessThan(Math.min(HOST_SHUTDOWN_TIMEOUT_MS, SHUTDOWN_TIMEOUT_MS));
+  it('answers a kill that a killAll overtook only once the killAll ended that terminal\'s console', async () => {
+    const { sessions, ptys, events, processes, helper, release } = windowsSessions();
+    helper.windows.set('pty', 7n);
+    helper.consoles.set('shell', 'pty');
+    await sessions.handle(SPAWN);
+    processes.start('shell', 101, HOST);
+    ptys[0]!.pid = 101;
+    let killed = false;
+    const kill = sessions.handle({ type: 'kill', id: 'term-1' }).then(() => (killed = true));
+    await sessions.handle({ type: 'killAll' });
+    await until(() => events.at(-1)?.startsWith('endLate') === true);
+    await turn();
+    expect(killed).toBe(false);
+    release();
+    await kill;
+    expect(events.at(-1)).toBe('endLate done');
+    expect(processes.openHandles).toBe(0);
+  });
+
+  it('bounds one end within both 2 s shutdown bounds: the wait for the shell\'s pid, the helper\'s answer and the wait for late attachers', () => {
+    expect(SHELL_PID_WAIT_MS + HELPER_ANSWER_MS + LATE_ATTACH_WAIT_MS).toBeLessThan(Math.min(HOST_SHUTDOWN_TIMEOUT_MS, SHUTDOWN_TIMEOUT_MS));
   });
 });

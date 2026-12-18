@@ -25,8 +25,9 @@ export interface TerminalStore {
   readonly actionRequest: ShallowRef<(TerminalRunAction & { readonly seq: number }) | null>;
   // the terminal of the user's last move, set once main's state shows it landed
   readonly moved: ShallowRef<{ readonly id: string; readonly seq: number } | null>;
-  // main applies the move and publishes; the shell never reorders on its own, and sends no move that changes nothing
-  move(move: TerminalMove): void;
+  // main applies the move and publishes; the shell never reorders on its own, and sends no move that changes nothing. Resolves
+  // at the next arrangement change, true where it shows the move landed, or false at main's answer while none came.
+  move(move: TerminalMove): Promise<boolean>;
   // the editor pane's host element of each terminal tab, which that terminal's view is teleported into
   readonly editorHosts: ShallowRef<ReadonlyMap<string, HTMLElement>>;
   // the editor terminal whose tab is active while the editor pane shows
@@ -100,8 +101,9 @@ export function createTerminalStore(api: DamoclesShellApi): TerminalStore {
   const editorShown = shallowRef<string | null>(null);
   // The move sent, the arrangement and row it was sent against. Main publishes nothing for a move it refuses, and a state it
   // published before taking the move can still arrive after the send, so the first arrangement change settles it, reporting
-  // it moved only if that state shows the move landed.
-  let pendingMove: { readonly move: TerminalMove; readonly arrangement: string; readonly from: number } | null = null;
+  // it moved only if that state shows the move landed. Main publishes a move it took before it answers, so a move still
+  // pending at main's answer moved nothing.
+  let pendingMove: { readonly move: TerminalMove; readonly arrangement: string; readonly from: number; readonly settle: (landed: boolean) => void } | null = null;
   const sinks = new Map<string, TerminalSink>();
   // Bounded by flow control: the host pauses a pty whose output no view acknowledges.
   const pending = new Map<string, TerminalBatch[]>();
@@ -120,9 +122,16 @@ export function createTerminalStore(api: DamoclesShellApi): TerminalStore {
     if (renaming.value && !ids.has(renaming.value.id)) renaming.value = null;
     state.value = next;
     if (pendingMove && arrangementOf(next) !== pendingMove.arrangement) {
-      if (moveLanded(next, pendingMove.move, pendingMove.from)) moved.value = { id: pendingMove.move.id, seq: ++seq };
-      pendingMove = null;
+      const landed = moveLanded(next, pendingMove.move, pendingMove.from);
+      if (landed) moved.value = { id: pendingMove.move.id, seq: ++seq };
+      settleMove(landed);
     }
+  }
+
+  function settleMove(landed: boolean): void {
+    const settled = pendingMove;
+    pendingMove = null;
+    settled?.settle(landed);
   }
 
   function onData({ id, data, events }: TerminalData): void {
@@ -160,9 +169,20 @@ export function createTerminalStore(api: DamoclesShellApi): TerminalStore {
     editorHosts,
     editorShown,
     move(request) {
-      if (moveLanded(state.value, request)) return;
-      pendingMove = { move: request, arrangement: arrangementOf(state.value), from: rowOf(state.value, request.id) };
-      api.terminal.move(request);
+      if (moveLanded(state.value, request)) return Promise.resolve(false);
+      // a move sent before the last one settled supersedes it
+      settleMove(false);
+      return new Promise<boolean>((settle) => {
+        const sent = { move: request, arrangement: arrangementOf(state.value), from: rowOf(state.value, request.id), settle };
+        pendingMove = sent;
+        const answered = (): void => {
+          if (pendingMove === sent) settleMove(false);
+        };
+        void api.terminal.move(request).then(answered, (error: unknown) => {
+          console.error('[terminal] a move failed', error);
+          answered();
+        });
+      });
     },
     screenWaits: (id) => (pending.get(id) ?? []).some((batch) => 'screen' in batch),
     attach(id, sink) {

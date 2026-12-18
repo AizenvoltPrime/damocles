@@ -19,6 +19,8 @@ export const PROCESS_NAME_THROTTLE_MS = 200;
 // node-pty reports a Windows shell's pid only through pty.pid, set once its connect created the shell, with no event; a spawn
 // polls it.
 const SHELL_PID_POLL_MS = 10;
+// how long ending a Windows pty waits at most for its shell's pid, after which it only closes the pseudoconsole
+export const SHELL_PID_WAIT_MS = 400;
 // how long ending a Windows pty waits at most, after its pseudoconsole closed, for a late attacher still connecting
 export const LATE_ATTACH_WAIT_MS = 1000;
 
@@ -108,7 +110,8 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
   const running = new Set<Pty>();
   // Windows: each shell's handle, held from the moment its pid is known until its pty's exit and end are both over, so its pid
   // names no other process meanwhile (node-pty closes its own handle as the shell exits and reports that exit up to a second
-  // later); null when the shell had ended or could not be opened. `identified` settles once it is set or the pty exited.
+  // later); null when the shell had ended or could not be opened. `identified` settles once it is set, the pty exited or its
+  // end stopped waiting for it.
   const shells = new Map<Pty, OpenedProcess | null>();
   const identified = new Map<Pty, Promise<void>>();
   // Windows ptys being ended, each settled once its console's processes ended; shutdown waits for them
@@ -128,7 +131,11 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
       return true;
     };
     return (async () => {
-      while (!settled()) await new Promise((resolve) => setTimeout(resolve, SHELL_PID_POLL_MS));
+      while (!settled()) {
+        await new Promise((resolve) => setTimeout(resolve, SHELL_PID_POLL_MS));
+        // released: the pty's end stopped waiting for the pid
+        if (!identified.has(pty)) return;
+      }
     })();
   };
 
@@ -141,9 +148,12 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
   // Ends a Windows pty as closing its console would end every process attached to it (docs/invariants.md "The terminal runs
   // in one pty host process"): the list is read before the pseudoconsole closes and each listed process held open at once,
   // they and the shell are ended through those handles after it, then each process that connected to the console after the
-  // list. A console that cannot be read ends the shell alone.
+  // list. A console that cannot be read ends the shell alone, and a shell without a pid after SHELL_PID_WAIT_MS only has its
+  // pseudoconsole closed, so the end takes at most SHELL_PID_WAIT_MS, HELPER_ANSWER_MS and LATE_ATTACH_WAIT_MS.
   const endConsole = async (pty: Pty, consoles: ConsoleProcesses): Promise<void> => {
-    await identified.get(pty);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([identified.get(pty), new Promise((resolve) => { timer = setTimeout(resolve, SHELL_PID_WAIT_MS); })]);
+    clearTimeout(timer);
     if (!running.has(pty)) return;
     const shell = shells.get(pty);
     if (!shell) {
@@ -168,11 +178,13 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
     }
   };
 
-  const end = (pty: Pty): void => {
+  // On Windows settles once the console's processes ended (endConsole); elsewhere once pty.kill() sent the hangup, before the
+  // processes it reaches have exited.
+  const end = (pty: Pty): Promise<void> => {
     const consoles = deps.console;
     if (!consoles) {
       pty.kill();
-      return;
+      return Promise.resolve();
     }
     endingPtys.add(pty);
     const ended = endConsole(pty, consoles).catch((err: unknown) => deps.log(`ending a terminal's console failed: ${errorText(err)}`)).finally(() => {
@@ -181,6 +193,7 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
     });
     ending.add(ended);
     void ended.then(() => ending.delete(ended));
+    return ended;
   };
 
   const throttle = async (): Promise<void> => {
@@ -306,20 +319,37 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
     }
   };
 
-  // ptys whose kill waits for the conpty throttle
-  const dying = new Set<Pty>();
+  // ptys whose kill waits for the conpty throttle, with their terminal's id
+  const dying = new Map<Pty, string>();
+  // each terminal's end in flight, by id, so a kill that a killAll overtook answers only once it is over
+  const endingIds = new Map<string, Promise<void>>();
 
-  const kill = async (id: string): Promise<void> => {
+  const endTerminal = (id: string, pty: Pty): Promise<void> => {
+    const ended = end(pty);
+    endingIds.set(id, ended);
+    void ended.then(() => {
+      if (endingIds.get(id) === ended) endingIds.delete(id);
+    });
+    return ended;
+  };
+
+  const endInFlight = (id: string): { readonly ended: Promise<void> } | undefined => {
+    const ended = endingIds.get(id);
+    return ended ? { ended } : undefined;
+  };
+
+  // The pty's end once it started, held in an object so the lifecycle chain does not wait for it.
+  const kill = async (id: string): Promise<{ readonly ended: Promise<void> } | undefined> => {
     const session = sessions.get(id);
-    if (!session) return;
+    if (!session) return endInFlight(id);
     sessions.delete(id);
     session.screen.dispose();
     clearTimeout(session.timer);
     clearTimeout(session.processTimer);
-    if (session.exited) return;
-    dying.add(session.pty);
+    if (session.exited) return undefined;
+    dying.set(session.pty, id);
     await throttle();
-    if (dying.delete(session.pty)) end(session.pty);
+    return dying.delete(session.pty) ? { ended: endTerminal(id, session.pty) } : endInFlight(id);
   };
 
   // Every pty at once, unthrottled, as a quit always did; a spawn still waiting is cancelled by the caller's epoch.
@@ -329,9 +359,9 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
       session.screen.dispose();
       clearTimeout(session.timer);
       clearTimeout(session.processTimer);
-      if (!session.exited) end(session.pty);
+      if (!session.exited) void endTerminal(id, session.pty);
     }
-    for (const pty of dying) end(pty);
+    for (const [pty, id] of dying) void endTerminal(id, pty);
     dying.clear();
   };
 
@@ -411,10 +441,11 @@ export function createPtySessions(deps: PtySessionsDeps): PtySessions {
           lifecycle = settled(handled);
           return queueBehind(request.id, handled);
         }
+        // answers once the pty's end is over (end), after the throttle queue; the next spawn or kill does not wait for that end
         case 'kill': {
           const handled = lifecycle.then(() => kill(request.id));
-          lifecycle = settled(handled);
-          return handled;
+          lifecycle = settled(handled.then(() => undefined));
+          return handled.then((killed) => killed?.ended);
         }
         case 'killAll':
           epoch++;

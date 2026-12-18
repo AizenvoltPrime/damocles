@@ -31,6 +31,7 @@ import { terminalGlyph } from '../terminal/terminal-icons';
 import { runTerminalTabAction, terminalProjectLabel, terminalStatusLabel, terminalTabMenuItems } from '../terminal/terminal-menu';
 import TerminalRename from '../terminal/TerminalRename.vue';
 import { ciLook, ciStateWord } from '@/components/forge/ci-look';
+import { layoutBox } from '../layout/reorder';
 import { useReorderFeedback } from '../layout/useReorderFeedback';
 
 const props = defineProps<{
@@ -65,8 +66,8 @@ const ACTIVE_TAB = '[data-editor-tab][aria-selected="true"]:not(.editor-tab-leav
 const { box, animate, measure } = useSlidingIndicator(content, ACTIVE_TAB, 0);
 // The reference's selected tab: a 2px accent bar along its top edge, as wide as the tab without its right-hand separator
 // (its border), sliding between tabs by transform. Its ends are the tab's painted edges: Chromium paints a tab with a
-// fractional width on device-pixel-snapped edges, so the bar snaps the same way, from the tab's rendered box rather than its
-// rounded offset size. SlidingIndicator's middle reaches 1px past each end to hide its seams, so the bar is drawn 1px in.
+// fractional width on device-pixel-snapped edges, so the bar snaps the same way, from the tab's fractional layout box rather
+// than its rounded offset size. SlidingIndicator's middle reaches 1px past each end to hide its seams, so the bar is drawn 1px in.
 const barBox = shallowRef<IndicatorBox | null>(null);
 function measureBar(): void {
   const row = content.value;
@@ -77,19 +78,17 @@ function measureBar(): void {
   }
   // In device px: the tab's snapped edges, its separator as painted (a border is floored to whole device px, at least one),
   // and the row's snapped origin, which the indicator's layer is drawn from.
+  const edges = layoutBox(tab);
   const scale = window.devicePixelRatio;
-  const edges = tab.getBoundingClientRect();
   const separator = Math.max(1, Math.floor(Number.parseFloat(getComputedStyle(tab).borderRightWidth) * scale));
   const origin = Math.round(row.getBoundingClientRect().left * scale);
   const left = (Math.round(edges.left * scale) - origin) / scale;
-  const right = (Math.round(edges.right * scale) - separator - origin) / scale;
+  const right = (Math.round((edges.left + edges.width) * scale) - separator - origin) / scale;
   barBox.value = { x: left + 1, y: 0, width: Math.max(0, right - left - 2), height: remPx(0.125) };
 }
 watch(box, measureBar);
-// A tab's rendered box settles only when an animation or transition around it ends (a new tab's pop-in, the pane's zoom into
-// the focus overlay, a pane swap), and those end events never reach the row from its ancestors, so the window hears them.
+// The pane's zoom into the focus overlay scales the row with it, and its end never reaches the row, so the window hears it.
 useEventListener(window, 'animationend', measureBar, { capture: true });
-useEventListener(window, 'transitionend', measureBar, { capture: true });
 // Opening, closing, reordering and activating tabs move the active tab without resizing the row, so each re-measures.
 watch([() => store.state.value?.activeTabId, () => store.tabs.value.map((tab) => tab.id).join('\n')], () => void nextTick(measure));
 
@@ -218,8 +217,8 @@ function tabElement(tabId: string | undefined): HTMLElement | null {
 const EDITOR_TAB_DRAG_MIME = 'application/x-damocles-editor-tab';
 // the tab this page is dragging; dragover cannot read the payload, only its type
 const draggedTab = shallowRef<string | null>(null);
-// Main owns the order: a move shows once main publishes it.
-const { line: reorderLine, announcement: reorderAnnouncement, holding: reorderHolding, ...reorder } = useReorderFeedback({
+// Main owns the order: a move shows once main publishes it, a dropped tab waiting in its gap until then.
+const { announcement: reorderAnnouncement, holding: reorderHolding, shiftOf, collapsedId: liftedTab, sliding: gapSliding, ...reorder } = useReorderFeedback({
   scroller: strip,
   axis: 'x',
   order: () => store.tabs.value.map((tab) => tab.id),
@@ -232,6 +231,15 @@ const { line: reorderLine, announcement: reorderAnnouncement, holding: reorderHo
   announce: (name, position, count) => t('editor.tab.moved', { name, position, count }),
   // the tabs' TransitionGroup slides them (.editor-tab-move)
   slide: false,
+});
+// The active tab's bar moves with its tab's gap shift, and leaves with it while the drag image stands for it.
+const shownBar = computed((): IndicatorBox | null => {
+  const id = store.state.value?.activeTabId;
+  const bar = barBox.value;
+  if (!bar || !id) return bar;
+  if (liftedTab.value === id) return null;
+  const shift = shiftOf(id);
+  return shift ? { ...bar, x: bar.x + shift } : bar;
 });
 
 watch(() => store.state.value?.activeTabId, (tabId) => void nextTick(() => {
@@ -436,9 +444,9 @@ function tabDragOf(event: DragEvent): string | null {
   return event.dataTransfer?.types.includes(EDITOR_TAB_DRAG_MIME) === true ? draggedTab.value : null;
 }
 
-// A panel terminal dragged over the strip moves into the editor area at the place the drop line marks, as a tab dragged
+// A panel terminal dragged over the strip moves into the editor area at the gap the tabs slide aside to open, as a tab dragged
 // along the strip does. A task terminal stays in the panel, and an editor terminal is in the strip already. The panel ends
-// its own drag, so the line goes with it.
+// its own drag, so the gap closes with it.
 watch(draggedTerminal, (id) => {
   if (id === null) reorder.leave();
 });
@@ -480,9 +488,8 @@ function onStripDrop(event: DragEvent): void {
     return;
   }
   event.preventDefault();
-  const toIndex = reorder.dropInsert(terminalTabId(terminal.id), point);
+  reorder.dropInsert(terminalTabId(terminal.id), point, (toIndex) => terminals.move({ kind: 'toEditor', id: terminal.id, ...(toIndex === null ? {} : { toIndex }) }));
   endTerminalDrag();
-  terminals.move({ kind: 'toEditor', id: terminal.id, ...(toIndex === null ? {} : { toIndex }) });
 }
 
 // A closing tab keeps its last render while its leave plays, so the active mark comes off by hand: one tab is active at a time.
@@ -548,8 +555,10 @@ function onContextMenu(event: MouseEvent, tab: ShellEditorTab): void {
             :data-terminal-id="tab.terminal?.id"
             :data-status="terminalOf(tab)?.status"
             :data-dragging="tab.terminal && draggedTerminal === tab.terminal.id ? 'true' : undefined"
+            :data-lifted="liftedTab === tab.id || undefined"
             class="editor-tab group/tab relative flex shrink-0 cursor-pointer items-center gap-1.75 border-r border-(--d-border) pr-2 pl-3 focus-visible:outline-hidden select-none"
-            :class="[tab.id === store.state.value?.activeTabId ? 'bg-(--surface-editor) text-(--d-text)' : 'text-(--d-muted) hover:text-(--d-text)', placeOf(tab, places) ? PLACE_TAB_WIDTH : TAB_WIDTH]"
+            :class="[tab.id === store.state.value?.activeTabId ? 'bg-(--surface-editor) text-(--d-text)' : 'text-(--d-muted) hover:text-(--d-text)', placeOf(tab, places) ? PLACE_TAB_WIDTH : TAB_WIDTH, { 't-gap-move': gapSliding }]"
+            :style="shiftOf(tab.id) ? { transform: `translateX(${shiftOf(tab.id)}px)` } : undefined"
             @click="select(tab)"
             @mousedown="onMouseDown"
             @auxclick="onAuxClick($event, tab)"
@@ -751,17 +760,10 @@ function onContextMenu(event: MouseEvent, tab: ShellEditorTab): void {
             </button>
           </div>
         </TransitionGroup>
-        <div
-          v-if="reorderLine !== null"
-          aria-hidden="true"
-          data-testid="editor-tab-drop-line"
-          class="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 bg-(--d-accent-fill)"
-          :style="{ left: `${reorderLine}px` }"
-        />
         <SlidingIndicator
           class="[--tone:var(--d-accent-fill)]"
           data-testid="editor-tab-indicator"
-          :box="barBox"
+          :box="shownBar"
           :radius="0"
           :animate="animate"
         />

@@ -213,12 +213,14 @@ describe('the custom CSS main paints', () => {
     expect(main.scopedThemeCss({ css, style: { fonts: { ui: { installed: 'Fixture Sans' } } } })).toBe(declared);
   });
 
-  it('gives the chat page the transcript, composerStatus and chatChrome regions and the shell the other four', () => {
+  it('gives the chat page the transcript, composerStatus and chatChrome regions and the shell the other four with chatChrome, which the drawn preview\'s shell leaves to its chat', () => {
     const scoped = main.scopedThemeCss({ css: Object.fromEntries(CSS_REGIONS.map((region) => [region, 'p { color: red }'])) });
     const regionsIn = (css: string | undefined): string[] => [...(css ?? '').matchAll(/data-theme-scope~="(\w+)"/g)].map((match) => match[1]!);
     expect(regionsIn(main.pageCustomCss(scoped, 'chat'))).toEqual(['transcript', 'composerStatus', 'chatChrome']);
-    // the sidebar paints its paint-only roots apart
-    expect(regionsIn(main.pageCustomCss(scoped, 'shell'))).toEqual(['sidebar', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar']);
+    // the sidebar paints its paint-only roots apart; the starred strip above the chat is the shell's chatChrome root
+    expect(regionsIn(main.pageCustomCss(scoped, 'shell'))).toEqual(['sidebar', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar', 'chatChrome']);
+    expect(regionsIn(main.previewShellCss(scoped))).toEqual(['sidebar', 'sidebar', 'editorChrome', 'terminalChrome', 'titlebar']);
+    expect(main.previewShellCss(main.scopedThemeCss({ css: { chatChrome: 'p { color: red }' } }))).toBeUndefined();
   });
 
   it('adapts a literal color only in the regions of wallpapered panels, with the header\'s range only in a region on the header', () => {

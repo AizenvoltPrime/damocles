@@ -121,6 +121,14 @@ export type HostMessage =
   | { readonly type: 'exit'; readonly id: string; readonly exitCode: number }
   | { readonly type: 'error'; readonly id: string; readonly message: string };
 
+/**
+ * The message main's pty host answers a handled request with: a kill's is the terminal's exit once its end is over, as a
+ * daemon's terminal host answers one; on Windows its console's processes ended, elsewhere the hangup was sent.
+ */
+export function hostAnswer(request: HostRequest): HostMessage | undefined {
+  return request.type === 'kill' ? { type: 'exit', id: request.id, exitCode: 1 } : undefined;
+}
+
 function record(raw: unknown): Record<string, unknown> | undefined {
   return typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined;
 }
