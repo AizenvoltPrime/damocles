@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SettingsStore } from '../../../platform/settings-store';
 import {
   characterFor, characterIndex, characterState, frameView, MAX_SPRITE_BYTES, parseProjectsFile, PROJECTS_FILE, shownCharacters, type FrameSources, type ProjectsFile,
@@ -236,5 +236,35 @@ describe('character sprites in the theme service', () => {
     expect((await themes.history())).toHaveLength(1);
     await themes.undo();
     expect(fs.existsSync(path.join(root, PROJECTS_FILE))).toBe(false);
+  });
+
+  it('writes no flash check for a sprite import cancelled while its cache write waits for the write lane', async () => {
+    const themes = createThemeService({ root, settings: fakeSettings(path.join(root, 'settings.json')) });
+    let answer: (() => void) | undefined;
+    let checked: string | undefined;
+    themes.setSpriteAnalyzer(async (sha256) => {
+      checked = sha256;
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return { flash: { flagged: false } };
+    });
+    const cancel = new AbortController();
+    const strip = pixelSpriteSvg(parsePixelSprite({ palette: ['#ff6bb5'], frames: [['0.', '.0'], ['.0', '0.']], fps: 12 }));
+    const imported = themes.importSprite({ bytes: new TextEncoder().encode(strip.svg), name: 'pip.svg' }, { frames: 2, fps: 12 }, cancel.signal);
+    const outcome = imported.then(() => 'imported', (err: unknown) => (err instanceof Error ? err.name : String(err)));
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    let release!: () => void;
+    const held = themes.lane.run(() => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    const queued = vi.spyOn(themes.lane, 'run');
+    answer!();
+    await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(1));
+    cancel.abort();
+    release();
+    await held;
+    expect(await outcome).toBe('AbortError');
+    expect(fs.existsSync(path.join(root, 'cache', checked!))).toBe(false);
   });
 });

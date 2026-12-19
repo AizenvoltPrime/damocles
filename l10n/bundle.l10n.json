@@ -2359,6 +2359,7 @@
   "A theme named {0} is installed. Choose Keep both.": "A theme named {0} is installed. Choose Keep both.",
   "The update can only keep both themes named {0}. Choose Keep both.": "The update can only keep both themes named {0}. Choose Keep both.",
   "The community store is off, so nothing was installed from it. Turn it on in Settings › Appearance.": "The community store is off, so nothing was installed from it. Turn it on in Settings › Appearance.",
+  "The Damocles engine is stopping, so nothing was installed.": "The Damocles engine is stopping, so nothing was installed.",
   "The saved community store list has expired, so nothing was installed. Check for updates when you are online.": "The saved community store list has expired, so nothing was installed. Check for updates when you are online.",
   "This theme is no longer in the community store list.": "This theme is no longer in the community store list.",
   "{0} needs Damocles {1} or newer.": "{0} needs Damocles {1} or newer.",

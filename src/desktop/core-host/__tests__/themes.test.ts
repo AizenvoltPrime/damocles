@@ -13,6 +13,10 @@ import { createThemeService } from '../../../core/themes';
 import { COUNTDOWN_RECHECK_MS, countdownLockPath } from '../../../core/themes/countdown-lock';
 import type { ThemeDraft } from '../../../core/themes/drafts';
 import { LOCK_STALE_MS } from '../../../core/themes/write-lane';
+import { writeThemeArchive } from '../../../core/themes/archive';
+import { sha256Of } from '../../../core/themes/blobs';
+import { gif } from '../../../shared/themes/testing/image-fixtures';
+import { CACHE_FOLDER } from '../../../shared/themes/wallpapers';
 
 // The theme service behind the core protocol: every answer and request passes both endpoints' checks, as it does between the
 // two processes, so a value core reads from disk and cannot send fails here.
@@ -486,6 +490,46 @@ describe('the theme service at core shutdown', () => {
     await held;
     await waiting;
     expect(settled).toBe(true);
+  });
+
+  it("is settled only once dispose aborted a staged install's flash check", async () => {
+    const { main, host } = start();
+    const asked: AbortSignal[] = [];
+    main.serve('themes.analyze', (_params, signal) => new Promise((_, reject) => {
+      asked.push(signal);
+      signal.addEventListener('abort', () => reject(new Error('cancelled')));
+    }));
+    const wall = gif(10, 10, 3);
+    const sha = sha256Of(wall);
+    const incoming = file('incoming.damocles-theme');
+    fs.writeFileSync(incoming, await writeThemeArchive(JSON.stringify(themeJson(ID, 'Incoming', {
+      looks: { dark: { colors: COLORS, wallpapers: [{ panels: { chat: { asset: sha, fit: 'fill', dim: 0.5, blur: 4 } } }] } },
+      assets: { [sha]: { kind: 'animated', mime: 'image/gif', bytes: wall.length, width: 10, height: 10, frames: 3, license: {} } },
+    })), new Map([[sha, { ext: 'gif', bytes: wall }]])));
+    expect(await main.request('themes.install.prepare', { from: { kind: 'file', path: incoming } })).toHaveProperty('preview');
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    // the service's dispose starts only once the test opens the gate
+    const dispose = host.service.dispose.bind(host.service);
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    vi.spyOn(host.service, 'dispose').mockImplementation(async () => {
+      await gate;
+      await dispose();
+    });
+    host.dispose();
+    let settled = false;
+    const waiting = host.settled().then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    expect(asked[0]!.aborted).toBe(false);
+    open();
+    await waiting;
+    expect(asked[0]!.aborted).toBe(true);
+    expect(fs.existsSync(file(CACHE_FOLDER, sha))).toBe(false);
   });
 
   it('runs none of its timers after dispose', async () => {

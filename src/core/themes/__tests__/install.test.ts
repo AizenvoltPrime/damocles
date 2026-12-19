@@ -18,6 +18,7 @@ import { sha256Of } from '../blobs';
 import { createThemeInstalls, DownloadRefusedError, downloadTheme, keepBothName, MAX_STAGED_INSTALLS, originKind, STAGED_INSTALL_TTL_MS, type StagedInstall, type StageInput, type ThemeInstallDeps } from '../install';
 import { gif } from '../../../shared/themes/testing/image-fixtures';
 import { CACHE_FOLDER, FLASH_CHECK_VERSION, FLASH_FILE } from '../../../shared/themes/wallpapers';
+import { LocalizedError } from '../../../shared/localized-text';
 import type { ThemeInstallFormat, ThemeInstallPreview, ThemeInstallSourceKind } from '../../../shared/themes/install';
 import { failWrites, named, recolor } from './service-fixtures';
 
@@ -43,6 +44,7 @@ const archive = (theme: Record<string, unknown> = themeJson()): Promise<Uint8Arr
 let root: string;
 let themes: ThemeService;
 let analyses: number;
+let made: ThemeService[] = [];
 
 function fakeSettings(file: string): SettingsStore {
   return {
@@ -56,6 +58,7 @@ function fakeSettings(file: string): SettingsStore {
 
 function service(options: { readonly e2eThemeDownloads?: string } = {}): ThemeService {
   const created = createThemeService({ root, settings: fakeSettings(path.join(root, 'settings.json')), ...options });
+  made.push(created);
   analyses = 0;
   created.setAnalyzer(async (_sha, image) => {
     analyses++;
@@ -91,7 +94,10 @@ beforeEach(() => {
   lookupMock.mockResolvedValue(PUBLIC);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // a staged install's flash check writes under root until it is committed, cancelled or disposed
+  await Promise.all(made.map((created) => created.dispose()));
+  made = [];
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -312,6 +318,75 @@ describe('theme install', () => {
   it('names the Keep both copy within 64 characters', () => {
     expect(keepBothName('a'.repeat(64), ['a'.repeat(64)])).toBe(`${'a'.repeat(62)} 2`);
     expect(keepBothName('Dusk', ['Dusk', 'dusk 2'])).toBe('Dusk 3');
+  });
+});
+
+describe('theme service dispose', () => {
+  const analysis = (width: number, height: number) => ({ thumb: new Uint8Array([1]), stats: { p10: 0.1, p90: 0.6, mean: 0.3 }, palette: { dark: COLORS, light: COLORS }, width, height, still: new Uint8Array([4]), flash: { flagged: false } });
+  // the renderer answers only once asked to stop, as an answer crossing the cancel would
+  const answersOnAbort = (signals: AbortSignal[]) => (_sha: string, image: { readonly width: number; readonly height: number }, signal?: AbortSignal) =>
+    new Promise<ReturnType<typeof analysis>>((resolve) => {
+      signals.push(signal!);
+      signal!.addEventListener('abort', () => resolve(analysis(image.width, image.height)));
+    });
+  const cached = (): boolean => fs.existsSync(path.join(root, CACHE_FOLDER, SHA));
+
+  it('aborts a staged install\'s check still waiting on the theme renderer, writes no cache, and refuses a later install', async () => {
+    const signals: AbortSignal[] = [];
+    themes.setAnalyzer(answersOnAbort(signals));
+    await prepareFile();
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    await themes.dispose();
+    expect(signals[0]!.aborted).toBe(true);
+    expect(cached()).toBe(false);
+    await expect(prepareFile()).rejects.toThrow('The Damocles engine is stopping, so nothing was installed.');
+  });
+
+  it('waits for a check whose cache write is queued behind a busy lane, and that write writes nothing once aborted', async () => {
+    let answer: (() => void) | undefined;
+    themes.setAnalyzer(async (_sha, image) => {
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      return analysis(image.width, image.height);
+    });
+    await prepareFile();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    let release!: () => void;
+    const held = themes.lane.run(() => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    const queued = vi.spyOn(themes.lane, 'run');
+    answer!();
+    await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(1));
+    let disposed = false;
+    const disposing = themes.dispose().then(() => {
+      disposed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(disposed).toBe(false);
+    release();
+    await held;
+    await disposing;
+    expect(cached()).toBe(false);
+  });
+
+  it('aborts an analysis pass still waiting on the theme renderer, and settles once the pass did', async () => {
+    const preview = await prepareFile();
+    await themes.installCommit({ installId: preview.installId, useArrangement: false });
+    fs.rmSync(path.join(root, CACHE_FOLDER, SHA), { recursive: true });
+    const signals: AbortSignal[] = [];
+    themes.setAnalyzer(answersOnAbort(signals));
+    let passed: unknown;
+    const pass = themes.analyzeMissing().then((counts) => {
+      passed = counts;
+    });
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    await themes.dispose();
+    expect(signals[0]!.aborted).toBe(true);
+    expect(passed).toEqual({ analyzed: 0, failed: 0 });
+    await pass;
+    expect(cached()).toBe(false);
   });
 });
 
@@ -567,6 +642,40 @@ describe('staged installs', () => {
     // an install staged after the check was ended starts its own
     await service.stage(input(bytes, 'aurora.damocles-theme'));
     expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+  });
+
+  it('dispose clears every expiry timer and aborts every check, settles only once each check did, and refuses a later stage', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const signals: AbortSignal[] = [];
+      let ended = false;
+      const { service, dropped } = installs({
+        analyzeWallpaper: (_sha256, _asset, signal) => {
+          signals.push(signal);
+          // settles a moment after its abort, as a check whose cache write is in flight does
+          return new Promise((_, reject) => signal.addEventListener('abort', () => setTimeout(() => {
+            ended = true;
+            reject(new Error('stopped'));
+          }, 10)));
+        },
+      });
+      await service.stage(input(await archive(), 'aurora.damocles-theme'));
+      let disposed = false;
+      const disposing = service.dispose().then(() => {
+        disposed = true;
+      });
+      expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+      await vi.advanceTimersByTimeAsync(9);
+      expect(disposed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await disposing;
+      expect(ended).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(service.stage(input(bare('Later')))).rejects.toThrow(LocalizedError);
+      expect(dropped).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('takes back the blobs it stored when staging fails after they were stored', async () => {

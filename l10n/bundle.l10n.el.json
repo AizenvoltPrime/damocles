@@ -2359,6 +2359,7 @@
   "A theme named {0} is installed. Choose Keep both.": "Είναι εγκατεστημένο θέμα με όνομα {0}. Επιλέξτε Διατήρηση και των δύο.",
   "The update can only keep both themes named {0}. Choose Keep both.": "Η ενημέρωση μπορεί μόνο να κρατήσει και τα δύο θέματα με όνομα {0}. Επιλέξτε Διατήρηση και των δύο.",
   "The community store is off, so nothing was installed from it. Turn it on in Settings › Appearance.": "Το κοινοτικό κατάστημα είναι απενεργοποιημένο, οπότε δεν εγκαταστάθηκε τίποτα από αυτό. Ενεργοποιήστε το στις Ρυθμίσεις › Εμφάνιση.",
+  "The Damocles engine is stopping, so nothing was installed.": "Η μηχανή του Damocles σταματά, οπότε δεν εγκαταστάθηκε τίποτα.",
   "The saved community store list has expired, so nothing was installed. Check for updates when you are online.": "Η αποθηκευμένη λίστα του κοινοτικού καταστήματος έχει λήξει, οπότε δεν εγκαταστάθηκε τίποτα. Ελέγξτε για ενημερώσεις όταν είστε συνδεδεμένοι.",
   "This theme is no longer in the community store list.": "Αυτό το θέμα δεν υπάρχει πια στη λίστα του κοινοτικού καταστήματος.",
   "{0} needs Damocles {1} or newer.": "Το {0} χρειάζεται Damocles {1} ή νεότερο.",

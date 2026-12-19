@@ -9,7 +9,7 @@ import { englishText, LocalizedError } from '../../../shared/localized-text';
 import { BUILTIN_EXAMPLE_IDS, BUILTIN_THEME_ID } from '../../../shared/themes/builtin';
 import type { ThemeExportFontBytes } from '../../../shared/themes/install';
 import type { ThemeFile } from '../../../shared/themes/schema';
-import { systemTheme } from '../../../shared/themes/system-theme';
+import { systemTheme, type SystemLooks } from '../../../shared/themes/system-theme';
 import { readThemeArchive, writeThemeArchive } from '../archive';
 import { sha256Of } from '../blobs';
 import { buildExport, exportFileName, planExport, type ExportSource } from '../export';
@@ -104,6 +104,7 @@ describe('export font licenses', () => {
 describe('export of a theme on this computer', () => {
   let root: string;
   let themes: ThemeService;
+  let made: ThemeService[] = [];
 
   const settings = (file: string): SettingsStore => ({
     get: () => undefined,
@@ -112,17 +113,25 @@ describe('export of a theme on this computer', () => {
     onDidChange: () => ({ dispose: () => undefined }),
     scopeFile: (scope: string) => (scope === 'user' ? file : undefined),
   }) as unknown as SettingsStore;
+  const service = (system?: () => SystemLooks): ThemeService => {
+    const created = createThemeService({ root: path.join(root, 'themes'), settings: settings(path.join(root, 'settings.json')), resourceRoot: path.join(root, 'resources'), ...(system ? { system } : {}) });
+    made.push(created);
+    return created;
+  };
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'damocles-export-'));
     // the packed examples as the shell build lays them out
     const packed = path.join(root, 'resources', 'dist', 'desktop-shell', 'themes');
     for (const id of BUILTIN_EXAMPLE_IDS) fs.cpSync(path.join(__dirname, '../../../../resources/themes', id), path.join(packed, id), { recursive: true });
-    themes = createThemeService({ root: path.join(root, 'themes'), settings: settings(path.join(root, 'settings.json')), resourceRoot: path.join(root, 'resources') });
+    themes = service();
     themes.setAnalyzer(async (_sha, image) => ({ thumb: new Uint8Array([1]), stats: { p10: 0.1, p90: 0.6, mean: 0.3 }, palette: { dark: COLORS, light: COLORS }, width: image.width, height: image.height, still: new Uint8Array([2]), flash: { flagged: true, atMs: 100 } }));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // a staged install's flash check writes under root until it is committed, cancelled or disposed
+    await Promise.all(made.map((created) => created.dispose()));
+    made = [];
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -175,7 +184,7 @@ describe('export of a theme on this computer', () => {
   // System colors has no packed folder, so a license read for it would fail with ENOENT
   it('exports System colors as the looks of that moment, with no license file and no assets', async () => {
     let colors = { accent: '#0078d4' };
-    const system = createThemeService({ root: path.join(root, 'themes'), settings: settings(path.join(root, 'settings.json')), resourceRoot: path.join(root, 'resources'), system: () => systemTheme(colors).looks });
+    const system = service(() => systemTheme(colors).looks);
     const plan = await system.exportPlan('damocles-system');
     expect(plan.fileName).toMatch(/\.damocles-theme$/);
     const out = path.join(root, 'system.damocles-theme');

@@ -323,6 +323,8 @@ export interface ThemeInstalls {
   onProgress(listener: (progress: ThemeInstallProgress) => void): Disposable;
   // an install that waited past STAGED_INSTALL_TTL_MS was dropped
   onExpired(listener: (installId: string) => void): Disposable;
+  // clears every expiry timer and aborts every check, settling once each check did; every later stage is refused
+  dispose(): Promise<void>;
 }
 
 const thumbUrl = (bytes: Uint8Array): string => `data:image/webp;base64,${Buffer.from(bytes).toString('base64')}`;
@@ -361,6 +363,10 @@ export function createThemeInstalls(deps: ThemeInstallDeps): ThemeInstalls {
   const checks = new Map<string, { readonly result: Promise<StagedAnalysis>; readonly stop: AbortController; readonly waiting: Set<string> }>();
   // installs being read or downloaded, which hold a place among the staged ones before they are staged
   let reserved = 0;
+  let disposed = false;
+  const refuseDisposed = (): void => {
+    if (disposed) throw new LocalizedError(l('The Damocles engine is stopping, so nothing was installed.'));
+  };
 
   // One listener's error never reaches the others, or the change that told them.
   const tell = <T>(heard: ReadonlySet<(value: T) => void>, value: T): void => {
@@ -514,6 +520,7 @@ export function createThemeInstalls(deps: ThemeInstallDeps): ThemeInstalls {
     const entries = await deps.list();
     const target = store?.update ? updateTarget(store, entries) : undefined;
     if (store?.update && !target) throw new LocalizedError(l('The theme this would update is no longer installed. Open Browse and try again.'));
+    refuseDisposed();
     const newBlobs = read.assets.size > 0 ? await deps.putBlobs(read.assets) : new Map<string, number>();
     let install: StagedInstall;
     let asked: CardQuestions;
@@ -534,6 +541,8 @@ export function createThemeInstalls(deps: ThemeInstallDeps): ThemeInstalls {
       await deps.dropBlobs(newBlobs);
       throw err;
     }
+    // outside the try: after dispose no lane write starts, so the blob collector takes these blobs
+    refuseDisposed();
     release();
     staged.set(install.id, install);
     const timer = setTimeout(() => {
@@ -548,6 +557,7 @@ export function createThemeInstalls(deps: ThemeInstallDeps): ThemeInstalls {
   };
 
   const stage = async (input: StageInput): Promise<ThemeInstallPreview> => {
+    refuseDisposed();
     await sweep();
     const release = reserve();
     try {
@@ -579,6 +589,7 @@ export function createThemeInstalls(deps: ThemeInstallDeps): ThemeInstalls {
   return {
     stage,
     async prepare(from, options = {}) {
+      refuseDisposed();
       await sweep();
       // one place held across the read or download and the staging
       const release = reserve();
@@ -641,6 +652,15 @@ export function createThemeInstalls(deps: ThemeInstallDeps): ThemeInstalls {
     onExpired(listener) {
       expiredListeners.add(listener);
       return { dispose: () => expiredListeners.delete(listener) };
+    },
+    async dispose() {
+      disposed = true;
+      for (const timer of expiry.values()) clearTimeout(timer);
+      expiry.clear();
+      await Promise.all([...checks.values()].map((check) => {
+        check.stop.abort();
+        return check.result.then(() => undefined, () => undefined);
+      }));
     },
   };
 }

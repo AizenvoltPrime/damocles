@@ -199,6 +199,8 @@ export interface ThemeService {
   // theme renderer. failed: how many could not be analyzed, which a later pass tries again
   analyzeMissing(): Promise<{ readonly analyzed: number; readonly failed: number }>;
   setAnalyzer(analyze: WallpaperAnalyzer | undefined): void;
+  // aborts the staged installs' checks and every analyzeMissing pass, and refuses later stages; settles once each check and pass did
+  dispose(): Promise<void>;
   // removes the blobs no theme file or history entry names, older than BLOB_GRACE_MS, and the derived files of gone ones
   collectBlobs(): Promise<number>;
   // a file or https URL read and checked into a staged install the install card lists; its assets are stored as blobs and their
@@ -854,7 +856,10 @@ export function createThemeService(options: ThemeServiceOptions): ThemeService {
     const kind = asset.kind as WallpaperKind;
     const analysis = await untilAborted(analyzer(sha256, { kind, mime: asset.mime, width: asset.width, height: asset.height, ...(asset.durationMs !== undefined ? { durationMs: asset.durationMs } : {}) }, signal), signal);
     if (isMoving(kind) && (!analysis.still || !analysis.flash)) throw new LocalizedError(l('The moving wallpaper was not checked for flashing.'));
-    await store.lane.run(() => wallpaperCache.write(sha256, analysis));
+    await store.lane.run(async () => {
+      signal?.throwIfAborted();
+      await wallpaperCache.write(sha256, analysis);
+    });
     return analysis;
   };
   let spriteAnalyzer: SpriteAnalyzer | undefined;
@@ -863,7 +868,10 @@ export function createThemeService(options: ThemeServiceOptions): ThemeService {
     if (asset.width === undefined || asset.height === undefined) throw new LocalizedError(l('The sprite names no size.'));
     const strip = spriteStrip(asset);
     const analysis = await untilAborted(spriteAnalyzer(sha256, { mime: asset.mime, width: asset.width, height: asset.height, ...(strip ? { strip } : {}), animated: spriteIsAnimated(asset) }, signal), signal);
-    await store.lane.run(() => wallpaperCache.writeSprite(sha256, analysis));
+    await store.lane.run(async () => {
+      signal?.throwIfAborted();
+      await wallpaperCache.writeSprite(sha256, analysis);
+    });
     return analysis;
   };
   // The sprites every theme's characters name, the built-in examples' included, with the asset entry that describes each.
@@ -965,6 +973,42 @@ export function createThemeService(options: ThemeServiceOptions): ThemeService {
     installs.flashAllowed(sha256);
     store.changed();
     return true;
+  };
+
+  const disposing = new AbortController();
+  const passes = new Set<Promise<unknown>>();
+  const analyzeMissing = async (signal: AbortSignal): Promise<{ readonly analyzed: number; readonly failed: number }> => {
+    let analyzed = 0;
+    let failed = 0;
+    for (const [sha256, asset] of await namedWallpapers()) {
+      if (!analyzer || signal.aborted) break;
+      if (await wallpaperCache.has(sha256, isMoving(asset.kind))) continue;
+      try {
+        await analyze(sha256, asset, signal);
+        analyzed++;
+      } catch (err) {
+        if (signal.aborted) break;
+        failed++;
+        options.log?.(`[themes] the wallpaper ${sha256} was not analyzed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    // the window hears of the wallpapers before the sprites' checks run
+    if (analyzed > 0) store.changed();
+    let sprites = 0;
+    for (const [sha256, asset] of await namedSprites()) {
+      if (!spriteAnalyzer || signal.aborted) break;
+      if (!spriteNeedsAnalysis(asset) || await wallpaperCache.flash(sha256)) continue;
+      try {
+        await analyzeSprite(sha256, asset, signal);
+        sprites++;
+      } catch (err) {
+        if (signal.aborted) break;
+        failed++;
+        options.log?.(`[themes] the sprite ${sha256} was not analyzed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (sprites > 0) store.changed();
+    return { analyzed: analyzed + sprites, failed };
   };
 
   // An asset's bytes, packed with a built-in example or from blobs; a blob that is not there is refused as `missing`. Past
@@ -1434,36 +1478,18 @@ export function createThemeService(options: ThemeServiceOptions): ThemeService {
     },
     analyzeProgress: (sha256, fraction) => installs.progress(sha256, fraction),
     onInstallProgress: (listener) => installs.onProgress(listener),
-    async analyzeMissing() {
-      let analyzed = 0;
-      let failed = 0;
-      for (const [sha256, asset] of await namedWallpapers()) {
-        if (!analyzer) break;
-        if (await wallpaperCache.has(sha256, isMoving(asset.kind))) continue;
-        try {
-          await analyze(sha256, asset);
-          analyzed++;
-        } catch (err) {
-          failed++;
-          options.log?.(`[themes] the wallpaper ${sha256} was not analyzed: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-      // the window hears of the wallpapers before the sprites' checks run
-      if (analyzed > 0) store.changed();
-      let sprites = 0;
-      for (const [sha256, asset] of await namedSprites()) {
-        if (!spriteAnalyzer) break;
-        if (!spriteNeedsAnalysis(asset) || await wallpaperCache.flash(sha256)) continue;
-        try {
-          await analyzeSprite(sha256, asset);
-          sprites++;
-        } catch (err) {
-          failed++;
-          options.log?.(`[themes] the sprite ${sha256} was not analyzed: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-      if (sprites > 0) store.changed();
-      return { analyzed: analyzed + sprites, failed };
+    analyzeMissing() {
+      const pass = analyzeMissing(disposing.signal);
+      passes.add(pass);
+      const ended = (): void => {
+        passes.delete(pass);
+      };
+      pass.then(ended, ended);
+      return pass;
+    },
+    async dispose() {
+      disposing.abort();
+      await Promise.allSettled([installs.dispose(), ...passes]);
     },
     setAnalyzer(next) {
       analyzer = next;

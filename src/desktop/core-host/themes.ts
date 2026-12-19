@@ -18,9 +18,10 @@ export interface CoreThemes {
   readonly service: ThemeService;
   // the agent's theme tools, which every main chat of this core gets
   readonly agent: ThemeAgentHost;
-  // ends the timers, so nothing new enters the write lane
+  // ends the timers, the staged installs' checks and the analysis pass, so nothing new enters the write lane
   dispose(): void;
-  // once the write lane is idle: core's shutdown waits for it, since a run cut short keeps the lane's lock file until it goes stale
+  // once what dispose ended has settled and the write lane is idle: core's shutdown waits for it, since a run cut short keeps
+  // the lane's lock file until it goes stale
   settled(): Promise<void>;
 }
 
@@ -274,6 +275,7 @@ export function startCoreThemes(platform: CorePlatform, log?: (line: string) => 
     relay.expireDrafts().catch(failed('the relayed drafts could not be expired'));
   }, RELAYED_DRAFT_SWEEP_MS);
   expiring.unref();
+  let ended: Promise<void> | undefined;
   return {
     service: themes,
     agent,
@@ -283,7 +285,8 @@ export function startCoreThemes(platform: CorePlatform, log?: (line: string) => 
       clearInterval(expiring);
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
+      ended = themes.dispose();
     },
-    settled: () => themes.lane.run(async () => undefined).catch(failed('the theme write lane did not settle')),
+    settled: () => Promise.resolve(ended).then(() => themes.lane.run(async () => undefined)).catch(failed('the theme write lane did not settle')),
   };
 }
