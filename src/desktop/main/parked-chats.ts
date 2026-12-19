@@ -4,6 +4,7 @@ import { NEW_CHAT_ID_PREFIX } from '../preload/shell-channels';
 import { restoredWorkspaceFolderKey } from '../../shared/restored-folder-key';
 import type { PanelStateStore, PersistedChat } from './panel-state-store';
 import type { RemoteChatRecord, RemoteState } from './remote/remote-state';
+import { keptSetupOf, type KeptSetup } from './saved-setups';
 
 /** A new chat the pool unloaded idle: listed until it is closed, and re-created with its setup when selected. */
 export interface ParkedChat {
@@ -19,6 +20,7 @@ export interface ParkedChat {
   readonly worktreeId?: string;
   readonly setup?: ChatSetup;
   readonly permissionMode?: PermissionMode;
+  readonly dangerouslySkipPermissions?: true;
 }
 
 export type ParkingChat = Omit<ParkedChat, 'chatId' | 'parkedAt'>;
@@ -35,9 +37,15 @@ export interface ParkedChatsDeps {
   readonly log: (line: string) => void;
 }
 
-/** The mode a parked or relaunched new chat starts in: its saved one, with YOLO off. */
-export function restoredPermissions(mode: PermissionMode | undefined): ChatPermissions | undefined {
-  return mode === undefined ? undefined : { permissionMode: mode, dangerouslySkipPermissions: false };
+/** A parked chat New Chat reuses: its kept fields without its mode and YOLO, so core starts it in its folder's defaults, as a fresh chat. */
+export function renewedForReuse<Kept extends KeptSetup>(kept: Kept): Omit<Kept, 'permissionMode' | 'dangerouslySkipPermissions'> {
+  const { permissionMode: _mode, dangerouslySkipPermissions: _yolo, ...rest } = kept;
+  return rest;
+}
+
+/** The mode and YOLO a parked or relaunched new chat starts in: its saved ones, which core still holds to the host's policy. */
+export function restoredPermissions(saved: KeptSetup): ChatPermissions | undefined {
+  return saved.permissionMode === undefined ? undefined : { permissionMode: saved.permissionMode, dangerouslySkipPermissions: saved.dangerouslySkipPermissions === true };
 }
 
 /**
@@ -86,7 +94,7 @@ export class ParkedChats {
     const withFolder = { ...saved, state: { ...state, workspaceFolderKey: folder ?? chat.projectKey } };
     if (this.deps.localProjectOf(withFolder) !== chat.projectKey) return false;
     if (folder === undefined) this.deps.states.set({ panelId: chat.panelId, state: withFolder.state });
-    this.deps.states.setSetup(chat.panelId, chat.setup, chat.permissionMode);
+    this.deps.states.setSetup(chat.panelId, keptSetupOf(chat));
     this.deps.states.park(chat.panelId, at, chat.worktreeId);
     return true;
   }
@@ -147,11 +155,11 @@ export class ParkedChats {
   /** A launch's remote parked chats, read from remote-state.json before any host attaches. */
   seedRemote(records: readonly RemoteChatRecord[]): void {
     for (const record of records) {
-      const { authority, panelToken, projectKey, worktreeId, panelId, parkedAt, setup, permissionMode } = record;
+      const { authority, panelToken, projectKey, worktreeId, panelId, parkedAt } = record;
       if (record.parked !== true || panelId === undefined || projectKey === undefined || record.sessionId !== undefined) continue;
       this.remoteChats.set(chatIdOf(panelId), {
         chatId: chatIdOf(panelId), panelId, authority, projectKey, parkedAt: parkedAt ?? 0, panelToken,
-        ...(worktreeId !== undefined ? { worktreeId } : {}), ...(setup ? { setup } : {}), ...(permissionMode ? { permissionMode } : {}),
+        ...(worktreeId !== undefined ? { worktreeId } : {}), ...keptSetupOf(record),
       });
     }
   }
@@ -166,8 +174,7 @@ export class ParkedChats {
       panelId: chat.panelId,
       parked: true,
       parkedAt: chat.parkedAt,
-      ...(chat.setup ? { setup: chat.setup } : {}),
-      ...(chat.permissionMode ? { permissionMode: chat.permissionMode } : {}),
+      ...keptSetupOf(chat),
     }));
   }
 
@@ -201,7 +208,7 @@ export class ParkedChats {
     return {
       chatId: chatIdOf(saved.panelId), panelId: saved.panelId, authority: 'local', projectKey, parkedAt: saved.parkedAt ?? 0,
       ...(saved.worktreeId !== undefined ? { worktreeId: saved.worktreeId } : {}),
-      ...(saved.setup ? { setup: saved.setup } : {}), ...(saved.permissionMode ? { permissionMode: saved.permissionMode } : {}),
+      ...keptSetupOf(saved),
     };
   }
 }

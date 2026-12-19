@@ -1,7 +1,7 @@
 // What a host's attach does with each chat remote-state.json kept for it (docs/invariants.md "Remote daemon and wire").
 import type { ChatPermissions } from '../../core-protocol';
 import type { CoreClient } from '../core-client';
-import type { KeptSetup } from '../saved-setups';
+import { keptSetupOf, type KeptSetup } from '../saved-setups';
 import type { RemoteChatRecord } from './remote-state';
 
 export interface KeptChatProjects {
@@ -71,7 +71,7 @@ export async function reopenKeptChat(record: Pick<RemoteChatRecord, 'panelToken'
   await open.freshPanel(open.restoreJoining);
 }
 
-/** A loaded new chat's record: its panel, project, chat worktree, and the setup and mode its core published, never YOLO. */
+/** A loaded new chat's record: its panel, project, chat worktree, and the setup, mode and YOLO its core published. */
 export function newChatRecord(chat: {
   readonly authority: string;
   readonly panelToken: string;
@@ -87,8 +87,7 @@ export function newChatRecord(chat: {
     panelId,
     ...(projectKey !== undefined ? { projectKey } : {}),
     ...(projectKey !== undefined && worktreeId !== undefined ? { worktreeId } : {}),
-    ...(kept.setup ? { setup: kept.setup } : {}),
-    ...(kept.permissionMode ? { permissionMode: kept.permissionMode } : {}),
+    ...keptSetupOf(kept),
   };
 }
 
@@ -116,7 +115,7 @@ export interface KeptNewChatStart {
   // the chat worktree its record names, and New Chat in This Worktree's target for it while main lists that worktree live
   readonly worktreeId: string | undefined;
   readonly liveWorktree: { readonly projectKey: string; readonly worktreeId: string } | undefined;
-  // what its ended core published for it
+  // what its ended core published for it after an engine restart, else the mode and YOLO its park or relaunch kept (restoredPermissions)
   readonly permissions: ChatPermissions | undefined;
   // main relays the view already: a rejoin core refused
   readonly relayed: boolean;

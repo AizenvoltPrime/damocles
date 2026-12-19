@@ -88,6 +88,21 @@ describe('CoreClient', () => {
     expect(changed).toHaveBeenCalledTimes(2);
   });
 
+  // main saves a new chat's setup, mode and YOLO on each of these, so a park or a quit keeps what the chat shows; only a setup
+  // change ends a failed restore's hold (SavedSetups.changed)
+  it("tells when a chat's entry names another setup, mode or YOLO than the entry before it, its first entry included, and whether its setup changed", () => {
+    const { client, core } = connect();
+    const changed = vi.fn();
+    client.onChatSetupChanged(changed);
+    core.publish('chats', { panelId: 'host-1', entry: chat });
+    core.publish('chats', { panelId: 'host-1', entry: { ...chat, hasConversation: false } });
+    expect(changed).toHaveBeenCalledTimes(1);
+    core.publish('chats', { panelId: 'host-1', entry: { ...chat, permissions: { permissionMode: 'default', dangerouslySkipPermissions: true } } });
+    core.publish('chats', { panelId: 'host-1', entry: { ...chat, permissions: { permissionMode: 'plan', dangerouslySkipPermissions: true } } });
+    core.publish('chats', { panelId: 'host-1', entry: { ...chat, permissions: { permissionMode: 'plan', dangerouslySkipPermissions: true }, setup: { effort: 'high' } } });
+    expect(changed.mock.calls).toEqual([['view-1', { setup: true }], ['view-1', { setup: false }], ['view-1', { setup: false }], ['view-1', { setup: true }]]);
+  });
+
   // two computers on one host each hear every clear, and each maps only the chats its own mirror holds
   it("tells a clear of a chat its mirror holds by the chat's view, and nothing for another computer's chat", async () => {
     const { client, core } = connect();

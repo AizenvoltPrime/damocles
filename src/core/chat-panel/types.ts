@@ -45,7 +45,7 @@ export interface HostInstance {
   webviewReady?: Promise<void>;
   /** The stored session a restore its lease refused retries once the lease turns stale; set until that retry runs. */
   restoreRetry?: string;
-  /** Set up with the permissions a desktop engine restart handed back, which no restore of its conversation resets. */
+  /** Set up with the permissions main handed back (a desktop engine restart, a new chat's park or relaunch), which no restore of its conversation resets. */
   permissionsHandedBack?: true;
 }
 

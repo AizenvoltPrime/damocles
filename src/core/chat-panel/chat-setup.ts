@@ -4,7 +4,7 @@ import type { WorktreeOptIn } from "./panel-worktrees";
 
 /**
  * What a new chat with no stored session was set up with, which a park or a relaunch re-applies through the same checks: its
- * pending worktree opt-in and the model, effort and thinking it chose for itself. The mode travels as ChatPermissions; YOLO never.
+ * pending worktree opt-in and the model, effort and thinking it chose for itself. Mode and YOLO travel as ChatPermissions.
  */
 export interface ChatSetup {
   readonly worktreeOptIn?: WorktreeOptIn;

@@ -123,7 +123,7 @@ import { hasUnsafeWindowsSegment, isRelativeFilePath } from '../../shared/relati
 import type { DesignPreviewFile, JourneyStep } from '../../shared/types/design';
 import { parseJourneySteps } from '../../shared/design-journey';
 import { ChatUnloads, chatsToUnload, ChatWorkQueue, idleAndEmpty, parksOnUnload, type ChatHolds } from './chat-pool';
-import { ParkedChats, restoredPermissions, unlistedOrder, whenProjectsKnown, type ParkedChat } from './parked-chats';
+import { ParkedChats, renewedForReuse, restoredPermissions, unlistedOrder, whenProjectsKnown, type ParkedChat } from './parked-chats';
 import { chatProjectKey, homeTargetKey, keptRemoteChatProjectKey, parkedChatProjectKey, projectStays, savedChatProjectKey } from './chat-project';
 import { ViewStateOwner, type LiveRoot } from './view-state-saves';
 import { showHeldChat } from './held-chat';
@@ -353,7 +353,7 @@ import { E2E_SENT_DIR, SentBytes } from './remote/e2e-sent-bytes';
 import { renewNewChat, reuseNewChat, type RenewalInFlight } from './new-chat-reuse';
 import { ChatDrafts, DRAFTS_FEATURE } from './chat-drafts';
 import { DraftAttachments } from './draft-attachments';
-import { SavedSetups } from './saved-setups';
+import { keptSetupOf, publishedSetupOf, SavedSetups } from './saved-setups';
 import { restoreHeld, showRestored, type HeldRestoreDeps } from './restored-show';
 import { KeptPermissions } from './kept-permissions';
 import { releaseRemoteTerminals, removeProject, type WaitingChat } from './remove-project';
@@ -1378,7 +1378,7 @@ class DesktopApp {
     log: (line) => log(line),
   });
   private readonly draftAttachments = new DraftAttachments({ drafts: this.drafts, log: (line) => log(line) });
-  // a restored new chat's saved setup and mode, kept as saved until core took them back
+  // a restored new chat's saved setup, mode and YOLO, kept as saved until core took them back (SavedSetups)
   private readonly savedSetups = new SavedSetups();
   // Files' trash and permanent delete; the e2e hooks replace them to fail on demand.
   private trashEntry = (absolutePath: string): Promise<void> => electronShell.trashItem(absolutePath);
@@ -2848,8 +2848,8 @@ class DesktopApp {
         for (const state of this.mergedStates.values()) state.recheck();
       }),
       client.onActivity((panelId, activity) => this.onChatActivity(panelId, activity)),
-      client.onChatSetupChanged((viewId) => {
-        this.savedSetups.changed(viewId);
+      client.onChatSetupChanged((viewId, change) => {
+        if (change.setup) this.savedSetups.changed(viewId);
         this.saveLocalSetup(client, viewId);
       }),
       client.onChatAttachments((viewId) => {
@@ -3896,12 +3896,12 @@ class DesktopApp {
     return this.drafts.keepPrompt('local', chatKey, projectKey, held) ? this.draftStore.flush('local', chatKey) : undefined;
   }
 
-  // permissions: what the ended core held (an engine restart), else a new chat's saved mode with YOLO off
+  // permissions: what the ended core held (an engine restart), else a new chat's saved mode and YOLO
   private async restoreSavedChat(core: ChatCore, host: DesktopPanel, saved: PersistedChat, permissions?: ChatPermissions): Promise<void> {
     const newChat = savedSessionIdOf(saved.state) === undefined;
-    if (newChat && saved.setup) this.savedSetups.restoring(host.panelId, { setup: saved.setup, ...(saved.permissionMode ? { permissionMode: saved.permissionMode } : {}) });
+    if (newChat && saved.setup) this.savedSetups.restoring(host.panelId, keptSetupOf(saved));
     await restoreHeld(this.heldRestores(), host, () => this.draftAttachments.open(core.client, host, savedSessionIdOf(saved.state) ?? `${NEW_CHAT_ID_PREFIX}${saved.panelId}`, async () => {
-      await this.restoreInCore(core, host, host.savedFolderKey, permissions ?? (newChat ? restoredPermissions(saved.permissionMode) : undefined));
+      await this.restoreInCore(core, host, host.savedFolderKey, permissions ?? (newChat ? restoredPermissions(saved) : undefined));
       this.heldPromptBack(host);
       if (newChat && saved.setup) await this.restoreChatSetup(core, host, saved.setup);
     }));
@@ -4007,16 +4007,16 @@ class DesktopApp {
     return { corePanelId, failed: corePanelId === undefined && restore !== undefined && !chat.isDisposed };
   }
 
-  // A local new chat's setup and mode as its core publishes them, so a park and a quit keep them; none once it has a stored session.
+  // A local new chat's setup, mode and YOLO as its core publishes them, so a park and a quit keep them; none once it has a stored session.
   // While a restore re-applies its saved ones, those stay saved (SavedSetups).
   private saveLocalSetup(client: CoreClient, viewId: string): void {
     const entry = client.chatOfView(viewId);
     const panel = this.views?.panel(viewId);
     if (!entry || !panel) return;
     const newChat = this.sessionIdOf(panel) === undefined;
-    const published = newChat ? { ...(entry.setup ? { setup: entry.setup } : {}), permissionMode: entry.permissions.permissionMode } : {};
+    const published = newChat ? publishedSetupOf(entry) : {};
     const kept = this.savedSetups.toSave(viewId, published);
-    this.states.setSetup(viewId, kept.setup, kept.permissionMode);
+    this.states.setSetup(viewId, kept);
   }
 
   // A new chat's saved setup goes back through core's own checks, which show each refusal in the chat; its restore runs under
@@ -4154,7 +4154,7 @@ class DesktopApp {
       starred: (chatId) => this.stars.starOf(chatId) !== undefined,
       draft: (chatId) => this.drafts.has(core.authority, chatId),
       show: (chat) => this.showChat(chat, options),
-      unpark: async (chatId) => (await this.unparkChat(core, chatId, isCurrent, options.focus)).ok,
+      unpark: async (chatId) => (await this.unparkChat(core, chatId, isCurrent, options.focus, true)).ok,
       renews: client.takesNewChatDefaults,
       renew: (chat, signal) => renewNewChat({
         corePanelId: client.chatOfView(chat.panelId)?.panelId,
@@ -4712,9 +4712,10 @@ class DesktopApp {
     return { ok: false, reason: 'missing' };
   }
 
-  // A parked chat comes back through the launch restore path under its own panel id, in its saved mode with YOLO off, then with
+  // A parked chat comes back through the launch restore path under its own panel id, in its saved mode and YOLO, then with
   // its setup through core's checks. One whose worktree choice comes back shows only once core holds it, as a New menu one does.
-  private unparkChat(core: ChatCore, chatId: string, current: () => boolean, focus: ShowFocus = true): Promise<SelectChatResult> {
+  // renew: New Chat reuses it, so it starts in its folder's default mode and YOLO, as a fresh chat (renewedForReuse).
+  private unparkChat(core: ChatCore, chatId: string, current: () => boolean, focus: ShowFocus = true, renew = false): Promise<SelectChatResult> {
     return this.chatWork.run(chatId, async () => {
       if (!current()) return { ok: true };
       const loaded = this.loadedChat(chatId);
@@ -4728,7 +4729,7 @@ class DesktopApp {
         this.showAbsentProject(parked.projectKey);
         return { ok: true };
       }
-      const reopened = this.reopenParked(core, parked);
+      const reopened = this.reopenParked(core, parked, renew);
       if (!reopened) return this.missingChat();
       const { host, restore } = reopened;
       this.chatRestores.set(host, restore);
@@ -4742,7 +4743,7 @@ class DesktopApp {
   private async startParkedInWorktree(core: ChatCore, host: DesktopPanel, parked: ParkedChat, worktreeId: string): Promise<void> {
     await this.beforeChatRestore();
     if (host.isDisposed) return;
-    if (parked.setup) this.savedSetups.restoring(host.panelId, { setup: parked.setup, ...(parked.permissionMode ? { permissionMode: parked.permissionMode } : {}) });
+    if (parked.setup) this.savedSetups.restoring(host.panelId, keptSetupOf(parked));
     await restoreHeld(this.heldRestores(), host, () => this.draftAttachments.open(core.client, host, parked.chatId, async () => {
       await startKeptNewChat({
         client: core.client,
@@ -4750,7 +4751,7 @@ class DesktopApp {
         projectKey: parked.projectKey,
         worktreeId,
         liveWorktree: this.newChatInTarget(this.worktreeRegistry(core.authority)?.get(worktreeId)),
-        permissions: restoredPermissions(parked.permissionMode),
+        permissions: restoredPermissions(parked),
         relayed: false,
         log,
       });
@@ -4763,23 +4764,27 @@ class DesktopApp {
     return { held: this.openingInWorktree, setups: this.savedSetups };
   }
 
-  // The parked chat's view, made before its restore awaits so a selection meanwhile finds it, and that restore.
-  private reopenParked(core: ChatCore, parked: ParkedChat): { readonly host: DesktopPanel; readonly restore: Promise<void> } | undefined {
+  // The parked chat's view, made before its restore awaits so a selection meanwhile finds it, and that restore; renew: unparkChat's.
+  private reopenParked(core: ChatCore, parked: ParkedChat, renew: boolean): { readonly host: DesktopPanel; readonly restore: Promise<void> } | undefined {
     const views = this.requireViews();
-    if (parked.authority === 'local') {
-      const saved = this.states.get(parked.panelId);
-      const host = saved && this.createSavedChat(core, views, saved);
-      if (!host || !saved) return undefined;
+    const chat: ParkedChat = renew ? renewedForReuse(parked) : parked;
+    if (chat.authority === 'local') {
+      const stored = this.states.get(parked.panelId);
+      if (!stored) return undefined;
+      // dropped from the entry now, so a quit before core publishes the defaults restores none of them
+      if (renew) this.states.setSetup(parked.panelId, renewedForReuse(keptSetupOf(stored)));
+      const saved = renew ? renewedForReuse(stored) : stored;
+      const host = this.createSavedChat(core, views, saved);
+      if (!host) return undefined;
       this.parkedChats.take(parked.chatId);
-      return { host, restore: parked.worktreeId === undefined ? this.restoreSavedChat(core, host, saved) : this.startParkedInWorktree(core, host, parked, parked.worktreeId) };
+      return { host, restore: chat.worktreeId === undefined ? this.restoreSavedChat(core, host, saved) : this.startParkedInWorktree(core, host, chat, chat.worktreeId) };
     }
-    const remote = this.remoteCores.get(parked.authority)?.host.current();
-    if (!remote || parked.panelToken === undefined) return undefined;
+    const remote = this.remoteCores.get(chat.authority)?.host.current();
+    if (!remote || chat.panelToken === undefined) return undefined;
     const record: RemoteChatRecord = {
-      authority: parked.authority, panelToken: parked.panelToken, projectKey: parked.projectKey, panelId: parked.panelId,
-      ...(parked.worktreeId !== undefined ? { worktreeId: parked.worktreeId } : {}),
-      ...(parked.setup ? { setup: parked.setup } : {}),
-      ...(parked.permissionMode ? { permissionMode: parked.permissionMode } : {}),
+      authority: chat.authority, panelToken: chat.panelToken, projectKey: chat.projectKey, panelId: chat.panelId,
+      ...(chat.worktreeId !== undefined ? { worktreeId: chat.worktreeId } : {}),
+      ...keptSetupOf(chat),
     };
     const host = this.keptRemoteChatView(remote, record);
     this.parkedChats.take(parked.chatId);
@@ -5548,13 +5553,13 @@ class DesktopApp {
     }
   }
 
-  // An empty new chat leaves memory parked: its saved entry or record keeps it listed, with its setup and mode, until closed.
+  // An empty new chat leaves memory parked: its saved entry or record keeps it listed, with its setup, mode and YOLO, until closed.
   // One in no project that stays (the home target's launch chat once a project is added) closes.
   private parkChat(chat: DesktopPanel, empty: boolean): boolean {
     const projectKey = this.projectOf(chat);
     if (!parksOnUnload({ empty, hasSession: this.sessionIdOf(chat) !== undefined }) || projectKey === undefined || !this.projectStays(projectKey)) return false;
     const entry = this.clientOf(chat)?.chatOfView(chat.panelId);
-    const saved = this.savedSetups.toSave(chat.panelId, { ...(entry?.setup ? { setup: entry.setup } : {}), ...(entry ? { permissionMode: entry.permissions.permissionMode } : {}) });
+    const saved = this.savedSetups.toSave(chat.panelId, publishedSetupOf(entry));
     if (chat.authority === 'local') {
       const event = this.worktreeEventOf(chat);
       const worktreeId = event?.state.place === 'worktree' ? event.worktreeId : undefined;
@@ -9176,8 +9181,8 @@ class DesktopApp {
         const page = this.views?.chats().find((chat) => chat.panelId === viewId && chat.authority === authority);
         if (page) this.relayedConsents.pageSession(page, sessionId);
       }),
-      client.onChatSetupChanged((viewId) => {
-        this.savedSetups.changed(viewId);
+      client.onChatSetupChanged((viewId, change) => {
+        if (change.setup) this.savedSetups.changed(viewId);
         this.saveRemoteChats(authority);
       }),
       client.onChatAttachments((viewId) => {
@@ -9304,8 +9309,8 @@ class DesktopApp {
     this.trackChat(host, keptRemoteChatProjectKey(record, { listed: (key) => this.projectListed(key), movedFrom: (key) => this.movedFrom(key), defaultKey: this.defaultProjectKey(core) }));
     if (record.worktreeId !== undefined) this.keptChatWorktrees.set(host, record.worktreeId);
     this.lastViewed.set(host, ++this.viewCount);
-    // a new chat's record keeps its setup and mode until core took them back
-    if (record.sessionId === undefined && (record.setup || record.permissionMode)) this.savedSetups.restoring(host.panelId, { ...(record.setup ? { setup: record.setup } : {}), ...(record.permissionMode ? { permissionMode: record.permissionMode } : {}) });
+    // a new chat's record keeps its setup, mode and YOLO until core took them back
+    if (record.sessionId === undefined && (record.setup || record.permissionMode)) this.savedSetups.restoring(host.panelId, keptSetupOf(record));
     return host;
   }
 
@@ -9327,7 +9332,7 @@ class DesktopApp {
         projectKey: this.openedInProject.get(host),
         worktreeId,
         liveWorktree: worktreeId !== undefined ? this.newChatInTarget(this.worktreeRegistry(core.authority)?.get(worktreeId)) : undefined,
-        permissions: permissions ?? restoredPermissions(record.permissionMode),
+        permissions: permissions ?? restoredPermissions(record),
         relayed,
         log,
       });
@@ -9398,7 +9403,7 @@ class DesktopApp {
       // a new chat reopens new under its panel where it worked, with its setup and the messages it holds
       const worktreeId = projectKey !== undefined ? this.newChatWorktreeOf(view) : undefined;
       const entry = this.clientOf(view)?.chatOfView(view.panelId);
-      const kept = this.savedSetups.toSave(view.panelId, { ...(entry?.setup ? { setup: entry.setup } : {}), ...(entry ? { permissionMode: entry.permissions.permissionMode } : {}) });
+      const kept = this.savedSetups.toSave(view.panelId, publishedSetupOf(entry));
       return [newChatRecord({ authority, panelToken, panelId: view.panelId, projectKey, worktreeId, kept })];
     });
     const records = [...open, ...this.parkedChats.remoteRecords(authority), ...[...this.skippedRemoteChats.values()].filter((skipped) => skipped.authority === authority)];

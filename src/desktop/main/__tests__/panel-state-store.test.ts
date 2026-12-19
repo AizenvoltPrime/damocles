@@ -375,17 +375,21 @@ describe('PanelStateStore across a quit or a window close', () => {
 describe('PanelStateStore parked new chats', () => {
   const SETUP = { worktreeOptIn: { startRef: 'refs/heads/main', bringChanges: true }, model: 'openai/gpt-5', effort: 'high', thinkingDisabled: true } as const;
 
-  it('keeps a parked chat with its setup and mode across a state update and a reopen, and unparking keeps the entry', async () => {
+  it('keeps a parked chat with its setup, mode and YOLO across a state update and a reopen, and unparking keeps the entry', async () => {
     const store = new PanelStateStore(dir, log);
     store.set({ panelId: 'n', state: { workspaceFolderKey: 'k1' } });
-    store.setSetup('n', SETUP, 'plan');
+    store.setSetup('n', { setup: SETUP, permissionMode: 'plan', dangerouslySkipPermissions: true });
     store.park('n', 1_700_000_000_000, 'a1b2c3d4');
     store.set({ panelId: 'n', state: { workspaceFolderKey: 'k1' } });
     const next = await reopened();
-    expect(next.get('n')).toEqual({ panelId: 'n', state: { workspaceFolderKey: 'k1' }, browser: NO_PAGES, parked: true, parkedAt: 1_700_000_000_000, worktreeId: 'a1b2c3d4', setup: SETUP, permissionMode: 'plan' });
+    expect(next.get('n')).toEqual({ panelId: 'n', state: { workspaceFolderKey: 'k1' }, browser: NO_PAGES, parked: true, parkedAt: 1_700_000_000_000, worktreeId: 'a1b2c3d4', setup: SETUP, permissionMode: 'plan', dangerouslySkipPermissions: true });
     next.unpark('n');
-    expect(next.get('n')).toEqual({ panelId: 'n', state: { workspaceFolderKey: 'k1' }, browser: NO_PAGES, setup: SETUP, permissionMode: 'plan' });
-    next.setSetup('n', undefined, undefined);
+    expect(next.get('n')).toEqual({ panelId: 'n', state: { workspaceFolderKey: 'k1' }, browser: NO_PAGES, setup: SETUP, permissionMode: 'plan', dangerouslySkipPermissions: true });
+    // YOLO turned off is kept as off, by leaving the key out
+    next.setSetup('n', { setup: SETUP, permissionMode: 'plan' });
+    expect((await reopened()).get('n')).toEqual({ panelId: 'n', state: { workspaceFolderKey: 'k1' }, browser: NO_PAGES, setup: SETUP, permissionMode: 'plan' });
+    expect(JSON.parse(fs.readFileSync(path.join(dir, PANEL_STATE_FILE), 'utf8')).chats[0]).not.toHaveProperty('dangerouslySkipPermissions');
+    next.setSetup('n', {});
     expect((await reopened()).get('n')).toEqual({ panelId: 'n', state: { workspaceFolderKey: 'k1' }, browser: NO_PAGES });
   });
 
@@ -394,7 +398,7 @@ describe('PanelStateStore parked new chats', () => {
     const store = new PanelStateStore(dir, log);
     expect(store.get('a')).toEqual({ panelId: 'a', state: null, browser: NO_PAGES });
     store.park('missing', 1);
-    store.setSetup('missing', SETUP, 'plan');
+    store.setSetup('missing', { setup: SETUP, permissionMode: 'plan' });
     expect(store.list().map((chat) => chat.panelId)).toEqual(['a']);
   });
 
@@ -421,20 +425,38 @@ describe('PanelStateStore parked new chats', () => {
     expect((await reopened()).list()).toEqual([]);
   });
 
-  it('drops each malformed setup field and an unknown mode, and keeps no YOLO', () => {
-    writeFile({ version: 2, chats: [{ panelId: 'a', state: null, pages: [], parked: true, parkedAt: 'soon', setup: { worktreeOptIn: { startRef: 5 }, model: 'm', effort: 'turbo', thinkingDisabled: true, dangerouslySkipPermissions: true }, permissionMode: 'bypassPermissions' }] });
-    expect(new PanelStateStore(dir, log).get('a')).toEqual({ panelId: 'a', state: null, browser: NO_PAGES, parked: true, parkedAt: 0, setup: { model: 'm', thinkingDisabled: true } });
+  it('drops each malformed setup field, an unknown mode, YOLO inside the setup, a YOLO that is not true and a YOLO with no mode', () => {
+    writeFile({ version: 2, chats: [
+      { panelId: 'a', state: null, pages: [], parked: true, parkedAt: 'soon', setup: { worktreeOptIn: { startRef: 5 }, model: 'm', effort: 'turbo', thinkingDisabled: true, dangerouslySkipPermissions: true }, permissionMode: 'bypassPermissions' },
+      { panelId: 'b', state: null, pages: [], permissionMode: 'plan', dangerouslySkipPermissions: 'yes' },
+      { panelId: 'c', state: null, pages: [], permissionMode: 'turbo', dangerouslySkipPermissions: true },
+    ] });
+    const store = new PanelStateStore(dir, log);
+    expect(store.get('a')).toEqual({ panelId: 'a', state: null, browser: NO_PAGES, parked: true, parkedAt: 0, setup: { model: 'm', thinkingDisabled: true } });
+    expect(store.get('b')).toEqual({ panelId: 'b', state: null, browser: NO_PAGES, permissionMode: 'plan' });
+    expect(store.get('c')).toEqual({ panelId: 'c', state: null, browser: NO_PAGES });
+    store.setSetup('b', { dangerouslySkipPermissions: true });
+    expect(store.get('b')).toEqual({ panelId: 'b', state: null, browser: NO_PAGES });
   });
 
   // a stored chat restores from its session, never parked or with a new chat's setup
   it('keeps no new chat fields on a chat whose state names a session, read or set', async () => {
-    writeFile({ version: 2, chats: [{ panelId: 'a', state: { sessionId: 's-1' }, pages: [], parked: true, parkedAt: 5, worktreeId: 'a1b2c3d4', setup: { model: 'm' }, permissionMode: 'plan' }] });
+    writeFile({ version: 2, chats: [{ panelId: 'a', state: { sessionId: 's-1' }, pages: [], parked: true, parkedAt: 5, worktreeId: 'a1b2c3d4', setup: { model: 'm' }, permissionMode: 'plan', dangerouslySkipPermissions: true }] });
     const store = new PanelStateStore(dir, log);
     expect(store.get('a')).toEqual({ panelId: 'a', state: { sessionId: 's-1' }, browser: NO_PAGES });
-    store.setSetup('a', SETUP, 'plan');
+    store.setSetup('a', { setup: SETUP, permissionMode: 'plan', dangerouslySkipPermissions: true });
     store.park('a', 7, 'a1b2c3d4');
     expect(store.get('a')).toEqual({ panelId: 'a', state: { sessionId: 's-1' }, browser: NO_PAGES });
     expect((await reopened()).get('a')).toEqual({ panelId: 'a', state: { sessionId: 's-1' }, browser: NO_PAGES });
+
+    // a new chat's first stored session drops what it kept as a new chat, in memory and on disk
+    store.set({ panelId: 'n', state: { workspaceFolderKey: 'k1' } });
+    store.setSetup('n', { setup: SETUP, permissionMode: 'plan', dangerouslySkipPermissions: true });
+    store.set({ panelId: 'n', state: { workspaceFolderKey: 'k1', sessionId: 's-2' } });
+    expect(store.get('n')).toEqual({ panelId: 'n', state: { workspaceFolderKey: 'k1', sessionId: 's-2' }, browser: NO_PAGES });
+    await reopened();
+    const onDisk = JSON.parse(fs.readFileSync(path.join(dir, PANEL_STATE_FILE), 'utf8')).chats.find((chat: { panelId: string }) => chat.panelId === 'n');
+    expect(Object.keys(onDisk).filter((key) => ['setup', 'permissionMode', 'dangerouslySkipPermissions'].includes(key))).toEqual([]);
   });
 
   // LastChats names a local new chat by its saved panel, which a parked chat keeps

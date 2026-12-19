@@ -117,17 +117,17 @@ describe('RemoteState', () => {
     ]);
   });
 
-  // A remote new chat, parked or loaded, comes back after a relaunch with its panel, setup and mode
-  it('keeps a new chat\'s panel, parking, setup and mode across a relaunch, and drops each malformed one and any YOLO', async () => {
+  // A remote new chat, parked or loaded, comes back after a relaunch with its panel, setup, mode and YOLO
+  it('keeps a new chat\'s panel, parking, setup, mode and YOLO across a relaunch, and drops each malformed one and YOLO inside the setup', async () => {
     const tokens = ['0b9e4c1a-7f2d-4e3b-8c5a-2d1e0f9a8b7c', '6f1c2a9e-0d4b-4c1e-9a1f-1b2c3d4e5f60', '1a2b3c4d-0d4b-4c1e-9a1f-1b2c3d4e5f60'];
     const projectKey = 'ssh+h1|/home/dev/acme';
     const setup = { worktreeOptIn: { startRef: 'refs/heads/main', bringChanges: false }, model: 'openai/gpt-5', effort: 'low', thinkingDisabled: true } as const;
-    const parked = { authority: 'ssh+h1', panelToken: tokens[0]!, projectKey, panelId: 'b2c1a0f9-7e6d-4c5b-8a3f-2e1d0c9b8a7f', parked: true as const, parkedAt: 42, setup, permissionMode: 'plan' as const };
+    const parked = { authority: 'ssh+h1', panelToken: tokens[0]!, projectKey, panelId: 'b2c1a0f9-7e6d-4c5b-8a3f-2e1d0c9b8a7f', parked: true as const, parkedAt: 42, setup, permissionMode: 'plan' as const, dangerouslySkipPermissions: true as const };
     const state = await RemoteState.open(userData, () => undefined);
     await state.setChats('ssh+h1', [
       parked,
       { authority: 'ssh+h1', panelToken: tokens[1]!, projectKey, panelId: 'c3d2', permissionMode: 'acceptEdits' },
-      { authority: 'ssh+h1', sessionId: 's-1', panelToken: tokens[2]!, projectKey, panelId: 'd4e3', parked: true, setup },
+      { authority: 'ssh+h1', sessionId: 's-1', panelToken: tokens[2]!, projectKey, panelId: 'd4e3', parked: true, setup, permissionMode: 'plan', dangerouslySkipPermissions: true },
     ], null);
     expect((await RemoteState.open(userData, () => undefined)).chats('ssh+h1')).toEqual([
       parked,
@@ -137,9 +137,14 @@ describe('RemoteState', () => {
     ]);
 
     fs.writeFileSync(path.join(userData, REMOTE_STATE_FILE), JSON.stringify({ version: 1, authorities: { 'ssh+h1': { chats: [
-      { authority: 'ssh+h1', panelToken: tokens[0], projectKey, panelId: '../x', parked: 'yes', parkedAt: 3, setup: { model: 7, effort: 'turbo', thinkingDisabled: false, dangerouslySkipPermissions: true }, permissionMode: 'yolo' },
+      { authority: 'ssh+h1', panelToken: tokens[0], projectKey, panelId: '../x', parked: 'yes', parkedAt: 3, setup: { model: 7, effort: 'turbo', thinkingDisabled: false, dangerouslySkipPermissions: true }, permissionMode: 'yolo', dangerouslySkipPermissions: true },
+      { authority: 'ssh+h1', panelToken: tokens[1], projectKey, permissionMode: 'plan', dangerouslySkipPermissions: 'yes' },
     ] } } }));
-    expect((await RemoteState.open(userData, () => undefined)).chats('ssh+h1')).toEqual([{ authority: 'ssh+h1', panelToken: tokens[0], projectKey, setup: { thinkingDisabled: false } }]);
+    // YOLO is kept only as true, and only beside a mode
+    expect((await RemoteState.open(userData, () => undefined)).chats('ssh+h1')).toEqual([
+      { authority: 'ssh+h1', panelToken: tokens[0], projectKey, setup: { thinkingDisabled: false } },
+      { authority: 'ssh+h1', panelToken: tokens[1], projectKey, permissionMode: 'plan' },
+    ]);
   });
 
   // a kept chat reopens under its own page token and new chat panel, which a second record would open twice

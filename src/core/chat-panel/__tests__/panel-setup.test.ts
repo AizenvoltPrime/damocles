@@ -14,6 +14,7 @@ import { LocalizedError, l } from '../../../shared/localized-text';
 import type { PanelSettingsSetup } from '../chat-setup';
 import { createHarness, folderEntry, makeFakeHost, type Harness } from './panel-manager-harness';
 import { folderKey } from '../../workspace-folders/folder-key';
+import { createFakeRemoteHost } from '../../../__mocks__/fake-remote-host';
 
 /** A parked or relaunched new chat's setup (ChatSetup): published while it has no stored session, re-applied through the page's handlers. */
 
@@ -154,7 +155,7 @@ describe('PanelManager chat setup', () => {
     }]);
   });
 
-  it('starts a restored chat in its saved mode with YOLO off, whatever the folder\'s YOLO default', async () => {
+  it('starts a restored chat in the mode and YOLO main hands it, whatever the folder\'s YOLO default', async () => {
     h = createHarness([folderEntry(A)], { settings: { user: { 'damocles.dangerouslySkipPermissions': true } } });
     const yoloByDefault = await h.manager.initializeHost(makeFakeHost());
     expect(h.instance(yoloByDefault).permissionHandler.getPermissions()).toEqual({ permissionMode: 'default', dangerouslySkipPermissions: true });
@@ -163,6 +164,66 @@ describe('PanelManager chat setup', () => {
     await h.manager.restorePanel(host, undefined, { permissionMode: 'plan', dangerouslySkipPermissions: false });
     const restored = [...h.manager.getPanels().values()].find((instance) => instance.host === host)!;
     expect(restored.permissionHandler.getPermissions()).toEqual({ permissionMode: 'plan', dangerouslySkipPermissions: false });
+
+    h.dispose();
+    h = createHarness([folderEntry(A)]);
+    const yoloKept = makeFakeHost();
+    await h.manager.restorePanel(yoloKept, undefined, { permissionMode: 'acceptEdits', dangerouslySkipPermissions: true });
+    const kept = [...h.manager.getPanels().values()].find((instance) => instance.host === yoloKept)!;
+    expect(kept.permissionHandler.getPermissions()).toEqual({ permissionMode: 'acceptEdits', dangerouslySkipPermissions: true });
+  });
+
+  // the YOLO a park or a relaunch kept goes through the host's policy, which may have changed since
+  it('restores a chat on a host whose policy refuses YOLO with YOLO off, in the handed mode, and tells its page once ready', async () => {
+    const remote = createFakeRemoteHost();
+    remote.set('clientPolicy', 'client-a', { voice: true, allowBypass: false });
+    h = createHarness([folderEntry(A)], { remote: remote.remote });
+    const host = makeFakeHost();
+    await h.manager.restorePanel(host, undefined, { permissionMode: 'plan', dangerouslySkipPermissions: true });
+    const restored = [...h.manager.getPanels().values()].find((instance) => instance.host === host)!;
+    expect(restored.permissionHandler.getPermissions()).toEqual({ permissionMode: 'plan', dangerouslySkipPermissions: false });
+    expect(host.posted.filter((message) => message.type === 'permissionModeRefused')).toEqual([]);
+    host.send({ type: 'ready', panelToken: 'token-1' });
+    await tick();
+    expect(host.posted.filter((message) => message.type === 'permissionModeRefused')).toEqual([{ type: 'permissionModeRefused', mode: 'dangerouslySkipPermissions', reason: 'remote-host' }]);
+  });
+
+  it('tells no refusal for a restored YOLO the host allows', async () => {
+    const remote = createFakeRemoteHost();
+    remote.set('clientPolicy', 'client-a', { voice: true, allowBypass: true });
+    h = createHarness([folderEntry(A)], { remote: remote.remote });
+    const host = makeFakeHost();
+    await h.manager.restorePanel(host, undefined, { permissionMode: 'default', dangerouslySkipPermissions: true });
+    host.send({ type: 'ready', panelToken: 'token-1' });
+    await tick();
+    expect([...h.manager.getPanels().values()].find((instance) => instance.host === host)!.permissionHandler.getPermissions()).toEqual({ permissionMode: 'default', dangerouslySkipPermissions: true });
+    expect(host.posted.filter((message) => message.type === 'permissionModeRefused')).toEqual([]);
+  });
+
+  // New Chat's reuse gives what a fresh chat would, so a mode or YOLO the empty chat was given does not outlive it
+  it('gives a renewed chat its folder\'s default mode and YOLO, and tells its page', async () => {
+    const sent: string[] = [];
+    h = createHarness([folderEntry(A)], { settings: { user: { 'damocles.permissionMode': 'acceptEdits' } }, sendCurrentSettings: async () => void sent.push('settings') });
+    const panelId = await h.manager.initializeHost(makeFakeHost());
+    const { permissionHandler } = h.instance(panelId);
+    const session = h.sessions[0]!;
+    session.takeNewChatModel.mockImplementation(async (_taken: string | undefined, claim: () => boolean) => claim());
+    permissionHandler.setPermissionMode('plan');
+    permissionHandler.setDangerouslySkipPermissions(true);
+    sent.length = 0;
+
+    expect(await h.manager.takeNewChatDefaults(panelId)).toBe(true);
+    expect(permissionHandler.getPermissions()).toEqual({ permissionMode: 'acceptEdits', dangerouslySkipPermissions: false });
+    expect(session.setPermissionMode).toHaveBeenCalledWith('acceptEdits');
+    expect(sent).toEqual(['settings']);
+
+    h.dispose();
+    h = createHarness([folderEntry(A)], { settings: { user: { 'damocles.dangerouslySkipPermissions': true } } });
+    const yoloByDefault = await h.manager.initializeHost(makeFakeHost());
+    h.sessions[0]!.takeNewChatModel.mockImplementation(async (_taken: string | undefined, claim: () => boolean) => claim());
+    h.instance(yoloByDefault).permissionHandler.setDangerouslySkipPermissions(false);
+    expect(await h.manager.takeNewChatDefaults(yoloByDefault)).toBe(true);
+    expect(h.instance(yoloByDefault).permissionHandler.getPermissions()).toEqual({ permissionMode: 'default', dangerouslySkipPermissions: true });
   });
 
   it('gives an empty new chat that chose nothing of its own the model a new chat starts on, holding the default it took from its claim on', async () => {

@@ -38,12 +38,13 @@ export interface RemoteChatRecord {
   readonly projectKey?: string;
   // a new chat's: the chat worktree of projectKey it worked in, where it starts again
   readonly worktreeId?: string;
-  // a new chat's: the panel its chat id names (new:<panelId>), its parking (epoch ms), and its setup and mode, never YOLO
+  // a new chat's: the panel its chat id names (new:<panelId>), its parking (epoch ms), and its setup, mode and YOLO (KeptSetup)
   readonly panelId?: string;
   readonly parked?: true;
   readonly parkedAt?: number;
   readonly setup?: ChatSetup;
   readonly permissionMode?: PermissionMode;
+  readonly dangerouslySkipPermissions?: true;
 }
 
 // A chat whose turn was running when this app detached from its host, which the next attach tells about once it finished.
@@ -199,6 +200,8 @@ function parseChat(value: unknown, authority: string): RemoteChatRecord | undefi
       ...(own(record, 'parked') === true ? { parked: true as const, parkedAt: parseParkedAt(own(record, 'parkedAt')) } : {}),
       ...(setup ? { setup } : {}),
       ...(permissionMode ? { permissionMode } : {}),
+      // YOLO is kept only beside a mode, which restoredPermissions needs
+      ...(permissionMode && own(record, 'dangerouslySkipPermissions') === true ? { dangerouslySkipPermissions: true as const } : {}),
     };
   }
   if (!isText(sessionId) || sessionId.length > 256) return undefined;

@@ -797,9 +797,10 @@ export class PanelManager {
     // Before the session is created, which takes its tool set from the mode. A design chat inherits no permissions (PD-50).
     const inherited = options?.design ? undefined : source?.permissionHandler.getPermissions() ?? options?.permissions;
     if (options?.design) permissionHandler.setPermissionMode("default");
+    let yoloRefused = false;
     if (inherited) {
       permissionHandler.setPermissionMode(inherited.permissionMode);
-      permissionHandler.setDangerouslySkipPermissions(inherited.dangerouslySkipPermissions);
+      yoloRefused = !permissionHandler.setDangerouslySkipPermissions(inherited.dangerouslySkipPermissions);
     }
     permissionHandler.setPermissionsListener(() => {
       for (const listener of [...this.permissionsListeners]) listener(panelId);
@@ -870,6 +871,12 @@ export class PanelManager {
     if (options?.worktree) this.worktrees.markUsed(options.worktree.worktreeId);
     this.bindSessionCallbacks(panelId, instance);
     this.applyFolderTitle(instance);
+    // a handed YOLO the host's policy refused shows as a refused toggle does, once the page listens
+    if (yoloRefused) {
+      void webviewReady.then(() => {
+        if (this.panels.get(panelId) === instance) this.postMessage(host, { type: "permissionModeRefused", mode: "dangerouslySkipPermissions", reason: "remote-host" });
+      });
+    }
 
     if (host.active) {
       this.setLastActivePanel(panelId);
@@ -1121,11 +1128,14 @@ export class PanelManager {
     return refused;
   }
 
-  /** Gives an empty chat with no setup of its own the model, effort and thinking a new chat starts on; false with nothing changed otherwise. */
+  /**
+   * Gives an empty chat with no setup of its own the model, effort, thinking, mode and YOLO a new chat of its folder starts on;
+   * false with nothing changed otherwise.
+   */
   async takeNewChatDefaults(panelId: string): Promise<boolean> {
     const instance = this.panels.get(panelId);
     if (!instance) throw new Error("The chat is not loaded");
-    const session = instance.session;
+    const { session, permissionHandler } = instance;
     const unchosen = (): boolean => this.panels.get(panelId)?.session === session && session.storedSessionId === null && this.setupOf(panelId) === undefined;
     if (session.hasConversation() || !unchosen()) return false;
     const model = this.newChatModel();
@@ -1134,9 +1144,15 @@ export class PanelManager {
       if (!unchosen()) return false;
       this.cleanupPanelThinking(panelId);
       this.initPanelModel(panelId, model ?? "");
+      const defaults = permissionHandler.folderDefaults(settingsFolderOf(instance.folder));
+      permissionHandler.setPermissionMode(defaults.permissionMode);
+      permissionHandler.setDangerouslySkipPermissions(defaults.dangerouslySkipPermissions);
       return true;
     });
-    return taken && this.panels.get(panelId)?.session === session;
+    if (!taken || this.panels.get(panelId)?.session !== session) return false;
+    await session.setPermissionMode(permissionHandler.getPermissionMode());
+    await this.sendCurrentSettings(instance.host, permissionHandler, instance.folder);
+    return true;
   }
 
   worktreeAction(panelId: string, action: WorktreeAction): Promise<void> {
@@ -1419,7 +1435,7 @@ export class PanelManager {
     permissionHandler.setCwd(folder.fsPath);
     this.bindSessionCallbacks(panelId, instance);
     // A new conversation resets what clearing does; mode, model and reasoning stay. A chatMove continues the conversation, so the
-    // chat keeps its YOLO too, and a restore moving a panel an engine restart reopened keeps the YOLO that restart handed it.
+    // chat keeps its YOLO too, and a restore moving a panel main handed permissions (permissionsHandedBack) keeps that YOLO.
     if (reason === "chatMove") permissionHandler.dropSessionApprovals();
     else if (reason !== "restore" || instance.permissionsHandedBack !== true) permissionHandler.resetForNewConversation(settingsFolderOf(folder));
     await this.sendCurrentSettings(host, permissionHandler, folder);

@@ -1,5 +1,6 @@
-// An engine restart reopens each chat with the permission mode and YOLO its ended core published; a launch and a reopened
-// window start from the defaults (docs/invariants.md "Desktop host"). Held in memory only, so no relaunch sees them.
+// An engine restart reopens each chat with the permission mode and YOLO its ended core published. A launch and a reopened window
+// start a chat with a conversation from the defaults, and a new chat from what panels.json or remote-state.json kept for it
+// (docs/invariants.md "Desktop host"). Held in memory only, so no relaunch sees them.
 import type { ChatPermissions } from '../core-protocol';
 
 export class KeptPermissions {

@@ -201,7 +201,7 @@ export interface ChatEntry {
   readonly settingsFolder?: { readonly path: string; readonly personalPath?: string };
   // the first prompt the chat holds for its worktree
   readonly heldPrompt?: readonly unknown[];
-  // main hands them to the next core's restore of the chat after this core ends (chats.restore)
+  // main hands them to the next core's restore of the chat after this core ends, and keeps a new chat's for its park or relaunch (chats.restore)
   readonly permissions: ChatPermissions;
   // only while the chat has no stored session: what a park or a relaunch re-applies (chats.restoreSetup)
   readonly setup?: ChatSetup;

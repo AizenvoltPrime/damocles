@@ -734,8 +734,8 @@ test("D42: main publishes each project's branch from git's HEAD, trusted or not;
   await expect(projectGroup).toHaveAccessibleName(groupNames(shortId));
 });
 
-// An idle new chat parks instead of closing; it stays listed until Delete and comes back with its setup, YOLO reset.
-test('parked new chats: an idle new chat stays listed unloaded, comes back with its model and plan mode but never YOLO, survives a relaunch, and Delete closes it', async ({ foreground: _foreground, home, launch }) => {
+// An idle new chat parks instead of closing; it stays listed until Delete and comes back with its setup, mode and YOLO.
+test('parked new chats: an idle new chat stays listed unloaded, comes back with its model, plan mode and YOLO, survives a relaunch, and Delete closes it', async ({ foreground: _foreground, home, launch }) => {
   test.setTimeout(240_000);
   const stub = await startOpenAIStub();
   try {
@@ -769,7 +769,7 @@ test('parked new chats: an idle new chat stays listed unloaded, comes back with 
     await expect.poll(async () => (await chatEntry(app, freshId))?.loaded).toBe(false);
     await expect(chatRow(shell, freshId)).toBeVisible();
 
-    // Selecting it re-creates it with its setup; YOLO starts off.
+    // Selecting it re-creates it with its setup, mode and YOLO.
     const restoredChat = async (): Promise<Page> => {
       await clickChat(shell, freshId);
       await expect.poll(() => selectedChatId(app)).toBe(freshId);
@@ -777,7 +777,7 @@ test('parked new chats: an idle new chat stays listed unloaded, comes back with 
       await expect(chatInput(page)).toBeVisible();
       await expect(page.getByTestId('composer-mode')).toHaveAccessibleName(/^Plan mode/);
       await expect(page.getByTestId('composer-model')).toHaveText(chosenModel ?? '');
-      await expect(page.getByTestId('composer-yolo')).toHaveAttribute('aria-pressed', 'false');
+      await expect(page.getByTestId('composer-yolo')).toHaveAttribute('aria-pressed', 'true');
       return page;
     };
     await restoredChat();
@@ -807,6 +807,54 @@ test('parked new chats: an idle new chat stays listed unloaded, comes back with 
     shell = await readyShell(app);
     await expect(chatRow(shell, stored)).toBeVisible();
     expect((await listChats(app)).chats.map((chat) => chat.id)).not.toContain(freshId);
+  } finally {
+    await stub.close();
+  }
+});
+
+// New Chat reuses an idle empty new chat, parked or loaded, and gives it what a fresh chat would: the folder's mode and YOLO.
+test('New Chat reusing an empty new chat, parked or loaded, starts it in the default mode with YOLO off, whatever it was given', async ({ foreground: _foreground, home, launch }) => {
+  test.setTimeout(180_000);
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    seedSidebarWithRoomForChats(home);
+    const { app } = await launch();
+    const shell = await openProject(app, home.project);
+    const stored = await newStoredChat(app, shell, 'kept stored');
+
+    const known = [await activeChat(app)];
+    await clickSectionAction(shell, 'new-chat');
+    const draft = await nextChat(app, known);
+    const draftId = (await selectedChatId(app))!;
+    expect(draftId.startsWith('new:')).toBe(true);
+    await expect(chatInput(draft)).toBeVisible();
+    const giveModeAndYolo = async (page: Page): Promise<void> => {
+      await postFromWebview(page, { type: 'setPermissionMode', mode: 'plan' });
+      await expect(page.getByTestId('composer-mode')).toHaveAccessibleName(/^Plan mode/);
+      await page.getByTestId('composer-yolo').click();
+      await expect(page.getByTestId('composer-yolo')).toHaveAttribute('aria-pressed', 'true');
+    };
+    const startsFresh = async (): Promise<Page> => {
+      await expect.poll(() => selectedChatId(app)).toBe(draftId);
+      const page = await activeChat(app);
+      await expect(chatInput(page)).toBeVisible();
+      await expect(page.getByTestId('composer-mode')).toHaveAccessibleName(/^Ask before edits/);
+      await expect(page.getByTestId('composer-yolo')).toHaveAttribute('aria-pressed', 'false');
+      return page;
+    };
+    await giveModeAndYolo(draft);
+
+    // Parked: New Chat unparks it with the folder's defaults, not the mode and YOLO its park kept.
+    await clickChat(shell, stored);
+    await expect.poll(async () => (await chatEntry(app, draftId))?.loaded).toBe(false);
+    await clickSectionAction(shell, 'new-chat');
+    const unparked = await startsFresh();
+
+    // Loaded: New Chat renews it in place with the same defaults.
+    await giveModeAndYolo(unparked);
+    await clickSectionAction(shell, 'new-chat');
+    await startsFresh();
   } finally {
     await stub.close();
   }

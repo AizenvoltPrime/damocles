@@ -683,3 +683,25 @@ test('Delete worktree from its header with "Delete its chats too" removes the wo
     await expect(chatRow(shell, 'Doomed worktree chat')).toHaveCount(0);
   });
 });
+
+// The first send moves the chat into its worktree, which continues its conversation rather than starting one
+test('a worktree chat keeps the YOLO it was given before its first send, under a YOLO default', async ({ foreground: _foreground, home, launch }) => {
+  const repo = await worktreeRepo(home, path.join(home.root, 'acme'));
+  await withStub(home, { 'damocles.dangerouslySkipPermissions': true }, async (stub) => {
+    stub.replies.push({ chunks: ['Worktree turn done'] });
+    const { app } = await launch();
+    await openProjectChat(app, repo.project);
+    const tab = await optIn(app);
+    const yolo = tab.getByTestId('composer-yolo');
+    await expect(yolo).toHaveAttribute('aria-pressed', 'true');
+    await yolo.click();
+    await expect(yolo).toHaveAttribute('aria-pressed', 'false');
+
+    await send(tab, 'Start the worktree');
+    await expect(tab.getByText('Worktree turn done')).toBeVisible({ timeout: 60_000 });
+    const [record] = liveRecords(home);
+    await expect(tab.getByTestId('chat-header-worktree')).toContainText(record!.branch!);
+    await expect(yolo).toHaveAttribute('aria-pressed', 'false');
+    await expect(tab.getByTestId('composer-mode')).toHaveAccessibleName(/^Ask before edits/);
+  });
+});

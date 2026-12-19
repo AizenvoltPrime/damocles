@@ -13,6 +13,7 @@ import { isWorktreeId } from '../../shared/worktree-id';
 import { EFFORT_LEVELS } from '../../shared/types/constants';
 import { PERMISSION_MODES, type PermissionMode } from '../../shared/types/settings';
 import type { ChatSetup } from '../core-protocol';
+import type { KeptSetup } from './saved-setups';
 
 const SCHEMA_VERSION = 2;
 const LEGACY_SCHEMA_VERSION = 1;
@@ -60,9 +61,10 @@ export interface PersistedChat {
   readonly parkedAt?: number;
   // the live chat worktree a parked chat worked in, where it starts again
   readonly worktreeId?: string;
-  // a new chat's setup and mode while it has no stored session; YOLO is never kept
+  // a new chat's setup, mode and YOLO (only while on) while it has no stored session (KeptSetup)
   readonly setup?: ChatSetup;
   readonly permissionMode?: PermissionMode;
+  readonly dangerouslySkipPermissions?: true;
 }
 
 // A setup's model or start ref; a longer one is dropped.
@@ -263,8 +265,9 @@ function stateString(state: unknown, key: string): string | undefined {
   return isKey(value) ? value : undefined;
 }
 
-// a stored chat, which restores from its session: never parked, and with no new chat's setup or mode
+// a stored chat, which restores from its session: never parked, and with no new chat's setup, mode or YOLO
 const namesSession = (chat: PersistedChat): boolean => stateString(chat.state, 'sessionId') !== undefined;
+const withoutKeptSetup = ({ setup: _setup, permissionMode: _mode, dangerouslySkipPermissions: _yolo, ...rest }: PersistedChat): PersistedChat => rest;
 
 // noun names the entry in log lines, adjective its chat
 const SELECTION = { noun: 'selection', adjective: 'selected' };
@@ -334,6 +337,8 @@ function parseV2(file: Record<string, unknown>, log: Log): ParsedPanels {
       ...(field(entry, 'parked') === true ? { parked: true as const, parkedAt: parseParkedAt(field(entry, 'parkedAt')), ...(isWorktreeId(field(entry, 'worktreeId')) ? { worktreeId: field(entry, 'worktreeId') as string } : {}) } : {}),
       ...(setup ? { setup } : {}),
       ...(permissionMode ? { permissionMode } : {}),
+      // YOLO is kept only beside a mode, which restoredPermissions needs
+      ...(permissionMode && field(entry, 'dangerouslySkipPermissions') === true ? { dangerouslySkipPermissions: true as const } : {}),
     });
   }
   return { chats, selected: parseSelection(field(file, 'selected'), chats, log), lastChats: parseLastChats(field(file, 'lastChats'), chats, log) };
@@ -465,7 +470,8 @@ export class PanelStateStore {
     // a parked chat lists under its saved folder, which a page that has not heard its folder yet posts none of
     const folder = existing?.parked && restoredWorkspaceFolderKey(chat.state) === undefined ? restoredWorkspaceFolderKey(existing.state) : undefined;
     const state = folder === undefined ? chat.state : { ...(isRecord(chat.state) ? chat.state : {}), workspaceFolderKey: folder };
-    this.chats.set(chat.panelId, { ...existing, panelId: chat.panelId, state, browser: existing?.browser ?? NO_PAGES });
+    const next: PersistedChat = { ...existing, panelId: chat.panelId, state, browser: existing?.browser ?? NO_PAGES };
+    this.chats.set(chat.panelId, namesSession(next) ? withoutKeptSetup(next) : next);
     this.persist();
   }
 
@@ -520,18 +526,18 @@ export class PanelStateStore {
     this.persist();
   }
 
-  // A new chat's setup and mode as its core published them, none once its state names a stored session; ignored for a chat it
-  // does not hold.
-  setSetup(panelId: string, setup: ChatSetup | undefined, permissionMode: PermissionMode | undefined): void {
+  // A new chat's setup, mode and YOLO to keep, as its core published them or its parking kept them, none once its state names a
+  // stored session; ignored for a chat it does not hold.
+  setSetup(panelId: string, kept: KeptSetup): void {
     if (this.sealed) return;
     const chat = this.chats.get(panelId);
     if (!chat) return;
     const stored = namesSession(chat);
-    const kept = setup === undefined || stored ? undefined : parseSavedSetup(setup);
-    const mode = stored ? undefined : permissionMode;
-    if (JSON.stringify(chat.setup) === JSON.stringify(kept) && chat.permissionMode === mode) return;
-    const { setup: _setup, permissionMode: _mode, ...rest } = chat;
-    this.chats.set(panelId, { ...rest, ...(kept ? { setup: kept } : {}), ...(mode ? { permissionMode: mode } : {}) });
+    const setup = kept.setup === undefined || stored ? undefined : parseSavedSetup(kept.setup);
+    const mode = stored ? undefined : kept.permissionMode;
+    const yolo = mode !== undefined && kept.dangerouslySkipPermissions === true;
+    if (JSON.stringify(chat.setup) === JSON.stringify(setup) && chat.permissionMode === mode && (chat.dangerouslySkipPermissions === true) === yolo) return;
+    this.chats.set(panelId, { ...withoutKeptSetup(chat), ...(setup ? { setup } : {}), ...(mode ? { permissionMode: mode } : {}), ...(yolo ? { dangerouslySkipPermissions: true as const } : {}) });
     this.persist();
   }
 
@@ -650,6 +656,7 @@ export class PanelStateStore {
         ...(chat.parked ? { parked: true, parkedAt: chat.parkedAt ?? 0, ...(chat.worktreeId !== undefined ? { worktreeId: chat.worktreeId } : {}) } : {}),
         ...(chat.setup ? { setup: chat.setup } : {}),
         ...(chat.permissionMode ? { permissionMode: chat.permissionMode } : {}),
+        ...(chat.dangerouslySkipPermissions ? { dangerouslySkipPermissions: true } : {}),
       })),
     };
   }

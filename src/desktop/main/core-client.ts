@@ -56,8 +56,17 @@ type Params<M extends keyof MainRequests> = MainRequests[M]['params'];
 type Result<M extends keyof MainRequests> = MainRequests[M]['result'];
 
 // a chat's first entry counts as a change, so main saves what a restored chat holds from its first publish
-function setupChanged(previous: ChatEntry | undefined, next: ChatEntry): boolean {
-  return previous === undefined || previous.permissions.permissionMode !== next.permissions.permissionMode || JSON.stringify(previous.setup) !== JSON.stringify(next.setup);
+function setupChanged(previous: ChatEntry | undefined, next: ChatEntry): SetupChange | undefined {
+  const setup = previous === undefined || JSON.stringify(previous.setup) !== JSON.stringify(next.setup);
+  const permissions = previous === undefined
+    || previous.permissions.permissionMode !== next.permissions.permissionMode
+    || previous.permissions.dangerouslySkipPermissions !== next.permissions.dangerouslySkipPermissions;
+  return setup || permissions ? { setup } : undefined;
+}
+
+/** What changed of a chat's setup, mode and YOLO; setup: its ChatSetup, else only its mode or YOLO. */
+export interface SetupChange {
+  readonly setup: boolean;
 }
 
 /**
@@ -106,7 +115,7 @@ export class CoreClient implements Disposable {
   readonly servesDrafts: boolean;
   // whether core serves chats.takeNewChatDefaults: a local core always, a daemon's only when it lists chats.newChatDefaults
   readonly takesNewChatDefaults: boolean;
-  private readonly setupListeners = new Set<(viewId: string) => void>();
+  private readonly setupListeners = new Set<(viewId: string, change: SetupChange) => void>();
   private readonly attachmentsById = new Map<string, CoreMirrorTopics['chatAttachments']>();
   private readonly attachmentListeners = new Set<(viewId: string) => void>();
   private readonly liveSessionListeners = new Set<(viewId: string) => void>();
@@ -137,7 +146,8 @@ export class CoreClient implements Disposable {
         this.chatsById.set(panelId, shown);
         this.chatsByView.set(shown.viewId, shown);
         if (previous && previous.sessionId !== shown.sessionId) for (const listener of [...this.sessionListeners]) listener(shown.viewId, shown.sessionId);
-        if (setupChanged(previous, shown)) for (const listener of [...this.setupListeners]) listener(shown.viewId);
+        const change = setupChanged(previous, shown);
+        if (change) for (const listener of [...this.setupListeners]) listener(shown.viewId, change);
         if (previous?.liveSessionId !== shown.liveSessionId) for (const listener of [...this.liveSessionListeners]) listener(shown.viewId);
       }),
       endpoint.onMirror('folderTargets', ({ defaultKey, targets }) => {
@@ -235,8 +245,8 @@ export class CoreClient implements Disposable {
     return { dispose: () => { this.attachmentListeners.delete(listener); } };
   }
 
-  /** A registered chat's entry names another setup or mode than its entry before, its first entry included; its removal is not told. */
-  onChatSetupChanged(listener: (viewId: string) => void): Disposable {
+  /** A registered chat's entry names another setup, mode or YOLO than its entry before, its first entry included; its removal is not told. */
+  onChatSetupChanged(listener: (viewId: string, change: SetupChange) => void): Disposable {
     this.setupListeners.add(listener);
     return { dispose: () => { this.setupListeners.delete(listener); } };
   }

@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { restoredWorkspaceFolderKey } from '../../../shared/restored-folder-key';
 import { PanelStateStore } from '../panel-state-store';
-import { ParkedChats, restoredPermissions, unlistedOrder, whenProjectsKnown } from '../parked-chats';
+import { ParkedChats, renewedForReuse, restoredPermissions, unlistedOrder, whenProjectsKnown } from '../parked-chats';
 import type { PersistedChat } from '../panel-state-store';
 import { RemoteState, type RemoteChatRecord } from '../remote/remote-state';
 
@@ -40,21 +40,21 @@ async function parkedChats(now = { at: 1000 }, localProjectOf: (saved: Persisted
 }
 
 describe('ParkedChats', () => {
-  it('parks a local new chat in its saved entry with its setup and mode, lists it by project, takes it back and forgets it', async () => {
+  it('parks a local new chat in its saved entry with its setup, mode and YOLO, lists it by project, takes it back and forgets it', async () => {
     const { parked, states, now } = await parkedChats();
     states.set({ panelId: 'a', state: { workspaceFolderKey: P } });
     states.set({ panelId: 'b', state: null });
-    expect(parked.park({ panelId: 'a', authority: 'local', projectKey: P, worktreeId: 'a1b2c3d4', setup: SETUP, permissionMode: 'plan' })).toBe(true);
+    expect(parked.park({ panelId: 'a', authority: 'local', projectKey: P, worktreeId: 'a1b2c3d4', setup: SETUP, permissionMode: 'plan', dangerouslySkipPermissions: true })).toBe(true);
     now.at = 2000;
     // a page that never saved its folder is parked in the project it worked in
     expect(parked.park({ panelId: 'b', authority: 'local', projectKey: Q })).toBe(true);
 
-    expect(parked.listIn(P)).toEqual([{ chatId: 'new:a', panelId: 'a', authority: 'local', projectKey: P, parkedAt: 1000, worktreeId: 'a1b2c3d4', setup: SETUP, permissionMode: 'plan' }]);
+    expect(parked.listIn(P)).toEqual([{ chatId: 'new:a', panelId: 'a', authority: 'local', projectKey: P, parkedAt: 1000, worktreeId: 'a1b2c3d4', setup: SETUP, permissionMode: 'plan', dangerouslySkipPermissions: true }]);
     expect(parked.listIn(Q).map((chat) => chat.chatId)).toEqual(['new:b']);
     expect(states.get('b')?.state).toEqual({ workspaceFolderKey: Q });
     expect(parked.get('new:a')?.projectKey).toBe(P);
 
-    expect(parked.take('new:a')).toMatchObject({ chatId: 'new:a', setup: SETUP, permissionMode: 'plan' });
+    expect(parked.take('new:a')).toMatchObject({ chatId: 'new:a', setup: SETUP, permissionMode: 'plan', dangerouslySkipPermissions: true });
     expect(parked.listIn(P)).toEqual([]);
     // its entry stays, as a loaded chat's
     expect(states.get('a')).toMatchObject({ panelId: 'a', setup: SETUP });
@@ -86,11 +86,11 @@ describe('ParkedChats', () => {
 
   it('keeps a remote new chat\'s record in memory for the host\'s chats, each change told, and seeds them from remote-state.json', async () => {
     const { parked, changed, remote } = await parkedChats();
-    parked.park({ panelId: 'r1', authority: 'ssh+h1', projectKey: R, panelToken: TOKEN, worktreeId: 'a1b2c3d4', setup: SETUP, permissionMode: 'acceptEdits' });
-    const record: RemoteChatRecord = { authority: 'ssh+h1', panelToken: TOKEN, projectKey: R, worktreeId: 'a1b2c3d4', panelId: 'r1', parked: true, parkedAt: 1000, setup: SETUP, permissionMode: 'acceptEdits' };
+    parked.park({ panelId: 'r1', authority: 'ssh+h1', projectKey: R, panelToken: TOKEN, worktreeId: 'a1b2c3d4', setup: SETUP, permissionMode: 'acceptEdits', dangerouslySkipPermissions: true });
+    const record: RemoteChatRecord = { authority: 'ssh+h1', panelToken: TOKEN, projectKey: R, worktreeId: 'a1b2c3d4', panelId: 'r1', parked: true, parkedAt: 1000, setup: SETUP, permissionMode: 'acceptEdits', dangerouslySkipPermissions: true };
     expect(parked.remoteRecords('ssh+h1')).toEqual([record]);
     expect(parked.remoteRecords('ssh+h2')).toEqual([]);
-    expect(parked.listIn(R)).toEqual([{ chatId: 'new:r1', panelId: 'r1', authority: 'ssh+h1', projectKey: R, parkedAt: 1000, panelToken: TOKEN, worktreeId: 'a1b2c3d4', setup: SETUP, permissionMode: 'acceptEdits' }]);
+    expect(parked.listIn(R)).toEqual([{ chatId: 'new:r1', panelId: 'r1', authority: 'ssh+h1', projectKey: R, parkedAt: 1000, panelToken: TOKEN, worktreeId: 'a1b2c3d4', setup: SETUP, permissionMode: 'acceptEdits', dangerouslySkipPermissions: true }]);
     expect(changed).toEqual(['ssh+h1']);
 
     // a relaunch: only parked records with a panel are parked chats
@@ -98,6 +98,7 @@ describe('ParkedChats', () => {
     const next = await parkedChats();
     next.parked.seedRemote(next.remote.allChats());
     expect(next.parked.listIn(R).map((chat) => chat.chatId)).toEqual(['new:r1']);
+    expect(next.parked.get('new:r1')).toMatchObject({ permissionMode: 'acceptEdits', dangerouslySkipPermissions: true });
 
     // closed while its host is not attached: its record leaves the file at once
     expect(next.parked.forget('new:r1')).toBe(true);
@@ -185,8 +186,18 @@ describe('ParkedChats', () => {
     expect(parked.get('new:unseen')?.parkedAt).toBe(3000);
   });
 
-  it('restores a saved mode with YOLO off, and nothing for a chat that saved no mode', () => {
-    expect(restoredPermissions('plan')).toEqual({ permissionMode: 'plan', dangerouslySkipPermissions: false });
-    expect(restoredPermissions(undefined)).toBeUndefined();
+  // a file from before YOLO was kept names only the mode, so the chat comes back with YOLO off
+  it('restores the saved mode and YOLO, YOLO off where none was saved, and nothing for a chat that saved no mode', () => {
+    expect(restoredPermissions({ permissionMode: 'plan', dangerouslySkipPermissions: true })).toEqual({ permissionMode: 'plan', dangerouslySkipPermissions: true });
+    expect(restoredPermissions({ permissionMode: 'plan' })).toEqual({ permissionMode: 'plan', dangerouslySkipPermissions: false });
+    expect(restoredPermissions({ setup: SETUP })).toBeUndefined();
+    expect(restoredPermissions({ dangerouslySkipPermissions: true })).toBeUndefined();
+  });
+
+  // New Chat's reuse restores none of them, so core starts the chat in its folder's defaults
+  it('renews a reused chat without its mode and YOLO, keeping the rest', () => {
+    const renewed = renewedForReuse({ chatId: 'new:p', panelId: 'p', setup: SETUP, permissionMode: 'plan' as const, dangerouslySkipPermissions: true as const });
+    expect(renewed).toEqual({ chatId: 'new:p', panelId: 'p', setup: SETUP });
+    expect(restoredPermissions(renewed)).toBeUndefined();
   });
 });

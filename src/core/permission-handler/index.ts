@@ -106,9 +106,18 @@ export class PermissionHandler {
     this.themeInstallManager = new ThemeInstallManager(this.state, getPostMessage, actor);
     this.artifactAccessManager = new ArtifactAccessManager(this.state);
 
-    // a daemon's core starts a new chat in the mode the acting client configured for this host, else the settings' default
-    this.state.permissionMode = hostDefaultMode(platform) ?? platform.settings.get<PermissionMode>('damocles.permissionMode', 'default', settingsFolder);
-    this.state.dangerouslySkipPermissions = this.allowedBypass(platform.settings.get<boolean>('damocles.dangerouslySkipPermissions', false, settingsFolder));
+    const defaults = this.folderDefaults(settingsFolder);
+    this.state.permissionMode = defaults.permissionMode;
+    this.state.dangerouslySkipPermissions = this.allowedBypass(defaults.dangerouslySkipPermissions);
+  }
+
+  /** The mode and YOLO a new chat of the folder starts in, YOLO as requested, before the host's policy holds it. */
+  folderDefaults(settingsFolder: SettingsFolder | undefined): ChatPermissions {
+    return {
+      // a daemon's core starts a new chat in the mode the acting client configured for this host, else the settings' default
+      permissionMode: hostDefaultMode(this.platform) ?? this.platform.settings.get<PermissionMode>('damocles.permissionMode', 'default', settingsFolder),
+      dangerouslySkipPermissions: this.platform.settings.get<boolean>('damocles.dangerouslySkipPermissions', false, settingsFolder),
+    };
   }
 
   // Every write of YOLO passes here: a daemon's core keeps it off while the pinned client's policy refuses it, whichever

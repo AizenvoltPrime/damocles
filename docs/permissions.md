@@ -8,7 +8,7 @@ This page covers permission modes, YOLO mode, accepting edits from any prompt, a
 
 ## YOLO mode
 
-Toggle YOLO to auto-approve all tool calls (except plan approval, questions, a design's approval, the theme cards and a write to a control file, see [Control files](#control-files)). It is an ephemeral per-panel setting that resets on session clear; a workspace default (`damocles.dangerouslySkipPermissions`) seeds it for new panels.
+Toggle YOLO to auto-approve all tool calls (except plan approval, questions, a design's approval, the theme cards and a write to a control file, see [Control files](#control-files)). It is a per-panel setting that resets on session clear; a workspace default (`damocles.dangerouslySkipPermissions`) seeds it for new panels. In the desktop app a new chat keeps its YOLO, with its mode, while you leave it and across a relaunch until its first message, unless the host it runs on no longer allows YOLO; New Chat gives a reused empty chat the default again.
 
 ## Accept all edits from any prompt
 

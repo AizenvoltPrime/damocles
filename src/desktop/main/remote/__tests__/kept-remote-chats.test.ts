@@ -265,16 +265,16 @@ describe('a kept new remote chat\'s record', () => {
   const TOKEN = '0b9e4c1a-7f2d-4e3b-8c5a-2d1e0f9a8b7c';
   const SETUP = { worktreeOptIn: { startRef: 'refs/heads/main', bringChanges: false }, effort: 'high' } as const;
 
-  it('keeps its panel, setup and mode, never YOLO, and round-trips through remote-state.json', async () => {
+  it('keeps its panel, setup, mode and YOLO, and round-trips through remote-state.json', async () => {
     const record = newChatRecord({
       authority: AUTHORITY,
       panelToken: TOKEN,
       panelId: 'p-1',
       projectKey: APP.key,
       worktreeId: undefined,
-      kept: { setup: SETUP, permissionMode: 'plan' },
+      kept: { setup: SETUP, permissionMode: 'plan', dangerouslySkipPermissions: true },
     });
-    expect(record).toEqual({ authority: AUTHORITY, panelToken: TOKEN, panelId: 'p-1', projectKey: APP.key, setup: SETUP, permissionMode: 'plan' });
+    expect(record).toEqual({ authority: AUTHORITY, panelToken: TOKEN, panelId: 'p-1', projectKey: APP.key, setup: SETUP, permissionMode: 'plan', dangerouslySkipPermissions: true });
     const state = await RemoteState.open(userData, () => undefined);
     const parked = { ...record, parked: true as const, parkedAt: 7 };
     await state.setChats(AUTHORITY, [parked], null);

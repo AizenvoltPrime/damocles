@@ -153,8 +153,8 @@ test('with the host offline its project lists the chats of the session mirror wi
 });
 
 // A remote new chat parks like a local one, this computer keeps it across a relaunch, and selecting it while its host is
-// away connects the host, as an offline star does, then restores it with its mode.
-test('a parked remote new chat stays listed across a relaunch with its host offline, and selecting it connects the host and brings it back in its mode', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
+// away connects the host, as an offline star does, then restores it with its mode and YOLO.
+test('a parked remote new chat stays listed across a relaunch with its host offline, and selecting it connects the host and brings it back in its mode and YOLO', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
   const stub = await startTargetStub(home, fixture);
@@ -178,7 +178,7 @@ test('a parked remote new chat stays listed across a relaunch with its host offl
     expect(freshId.startsWith('new:')).toBe(true);
     await postFromWebview(fresh, { type: 'setPermissionMode', mode: 'plan' });
     await expect(fresh.getByTestId('composer-mode')).toHaveAccessibleName(/^Plan mode/);
-    // YOLO on, which the park never keeps; a host that refuses YOLO asks to allow it first
+    // YOLO on, which the park keeps; a host that refuses YOLO asks to allow it first
     const yolo = fresh.getByTestId('composer-yolo');
     const locked = (await yolo.getAttribute('data-locked')) !== null;
     await yolo.click();
@@ -216,7 +216,7 @@ test('a parked remote new chat stays listed across a relaunch with its host offl
     const back = await activeChat(app);
     await expect(chatInput(back)).toBeVisible();
     await expect(back.getByTestId('composer-mode')).toHaveAccessibleName(/^Plan mode/);
-    await expect(back.getByTestId('composer-yolo')).toHaveAttribute('aria-pressed', 'false');
+    await expect(back.getByTestId('composer-yolo')).toHaveAttribute('aria-pressed', 'true');
     await second.close();
   } finally {
     await stub.close();

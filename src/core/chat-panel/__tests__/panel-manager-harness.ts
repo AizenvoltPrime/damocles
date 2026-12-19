@@ -12,6 +12,7 @@ import type { DesignSeed } from '../../design/tools/start-design';
 import type { ChatActivity, TurnOutcome } from '../../pi-session/session-state';
 import type { AttachedView, HostInstance, ViewJoinGate } from '../types';
 import type { PanelHost } from '../../../platform/window-service';
+import type { Platform } from '../../../platform/platform';
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from '../../../shared/types/messages';
 import type { EffortLevel } from '../../../shared/types/settings';
 
@@ -220,6 +221,8 @@ export interface HarnessOptions {
   /** The settings manager's choice of a chat's effort for a model; it takes any by default. */
   readonly setPanelEffort?: (panelId: string, model: string, effort: EffortLevel) => void;
   readonly settings?: FakePlatformInit['settings'];
+  /** A daemon's core: the clients' mirrors its host policy reads; none on a local core. */
+  readonly remote?: Platform['remote'];
   /** The model a new chat starts on; undefined (the factory default) by default. */
   readonly newChatModel?: () => string | undefined;
   readonly initPanelModel?: (panelId: string, taken?: string) => void;
@@ -228,7 +231,7 @@ export interface HarnessOptions {
 
 export function createHarness(initial: ReturnType<typeof folderEntry>[], options: HarnessOptions = {}): Harness {
   const openFolders = (folders: ReturnType<typeof folderEntry>[]) => folders.map((f) => ({ fsPath: f.uri.fsPath, name: f.name }));
-  const platform = createFakePlatform({ folders: openFolders(initial), ...(options.settings ? { settings: options.settings } : {}) });
+  const platform: FakePlatform = { ...createFakePlatform({ folders: openFolders(initial), ...(options.settings ? { settings: options.settings } : {}) }), ...(options.remote ? { remote: options.remote } : {}) };
   const registry = new WorkspaceFolderRegistry(platform.workspaceFolders, platform.state.workspace, platform.fileWatchers);
 
   const sessions: FakeSession[] = [];
