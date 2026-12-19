@@ -122,6 +122,26 @@ test('starred groups: two chats grouped from the tab menu and collapsed from the
     await expect(tabIn(shell, first)).toBeVisible();
     await expect(tabIn(shell, second)).toBeVisible();
 
+    // The group line stops where the open member's contour fill starts, as a wallpaper's translucent header color would let it
+    // show through the fill. The first member is open, so the line draws on both sides of it.
+    await tabIn(shell, first).click();
+    await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(first);
+    // each piece's end less the fill's, in px
+    const lineDrift = (): Promise<{ readonly before: number; readonly after: number }> => tabIn(shell, first).evaluate((tab) => {
+      const group = tab.parentElement!;
+      const box = group.getBoundingClientRect();
+      const fill = tab.querySelector('[data-testid="tab-contour-fill"]')!.getBoundingClientRect();
+      return {
+        before: box.right - Number.parseFloat(getComputedStyle(group, '::before').right) - fill.left,
+        after: box.left + Number.parseFloat(getComputedStyle(group, '::after').left) - fill.right,
+      };
+    });
+    await expect.poll(lineDrift).toEqual({ before: expect.closeTo(0, 0), after: expect.closeTo(0, 0) });
+    const pieceWidths = await tabIn(shell, first).evaluate((tab) => ['::before', '::after'].map((piece) => Number.parseFloat(getComputedStyle(tab.parentElement!, piece).width)));
+    for (const width of pieceWidths) expect(width).toBeGreaterThan(0);
+    await tabIn(shell, loose).click();
+    await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(loose);
+
     // F2 on the chip opens the editor with the name selected; a rename shows live and Escape keeps it
     await chip.focus();
     await shell.keyboard.press('F2');

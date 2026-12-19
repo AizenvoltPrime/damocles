@@ -658,10 +658,30 @@ describe('Starred tab groups', () => {
     expect(wrapper.get('[data-starred-group]').attributes('style')).toContain('--host-rgb');
   });
 
+  // The contour's fill takes the header's color, which a wallpaper makes translucent, so it cannot hide the line itself.
+  it('ends the group line at the open tab\'s contour, anchored to the tab, and draws it whole once another chat opens', async () => {
+    const wrapper = mountTabs(GROUPED, 't3', GROUPS);
+    const box = () => wrapper.get('[data-starred-group][data-group-id="g1"]');
+    expect(tab(wrapper, 't3').classes()).toContain('[anchor-name:--open-tab]');
+    expect(tab(wrapper, 't2').classes()).not.toContain('[anchor-name:--open-tab]');
+    expect(box().classes()).toEqual(expect.arrayContaining(['before:inset-e-(--line-cut-before)', 'after:inset-s-(--line-cut-after)']));
+    expect(box().classes()).not.toContain('after:inset-s-0');
+    expect(box().attributes('style')).toContain('--line-cut-before: calc(anchor(--open-tab start) + 0.5rem - 2px)');
+    expect(box().attributes('style')).toContain('--line-cut-after: calc(anchor(--open-tab end) + 0.5rem - 2px)');
+    expect(wrapper.get('[data-starred-group][data-group-id="g2"]').classes()).toContain('after:inset-s-0');
+
+    await wrapper.setProps({ selectedChatId: 'a' });
+    expect(box().classes()).toContain('after:inset-s-0');
+    expect(box().classes().filter((name) => name.includes('before:'))).toEqual([]);
+    expect(box().attributes('style') ?? '').not.toContain('--line-cut');
+  });
+
   it('keeps the open chat\'s tab beside its collapsed chip, its contour edged in the group\'s tone, until another chat opens', async () => {
     const wrapper = mountTabs(GROUPED, 't2', withGroups({ g1: { collapsed: true } }));
     expect(shown(wrapper)).toEqual(['a', 't2', 't4', 't5', 't6']);
     expect(tab(wrapper, 't2').element.parentElement).toBe(wrapper.get('[data-starred-group][data-group-id="g1"]').element);
+    expect(tab(wrapper, 't2').classes()).toContain('[anchor-name:--open-tab]');
+    expect(wrapper.get('[data-starred-group][data-group-id="g1"]').classes()).toContain('before:inset-e-(--line-cut-before)');
     expect(wrapper.getComponent(TabContour).props('edge')).toBe(2);
     await wrapper.setProps({ selectedChatId: 'a' });
     expect(shown(wrapper)).toEqual(['a', 't4', 't5', 't6']);
@@ -992,6 +1012,23 @@ describe('Starred tab groups', () => {
       window.dispatchEvent(pointer('pointerup', 200));
       await flushPromises();
       expect(api.editStarred).toHaveBeenCalledWith({ kind: 'move', chatId: 'a', before: 't3', groupId: 'g1' });
+    });
+
+    it('draws the open tab\'s group line whole while a drag runs, and cut again once it ends', async () => {
+      layout(SPREAD);
+      const wrapper = mountTabs(GROUPED, 't3', GROUPS);
+      expect(box(wrapper, 'g1').classes()).toContain('before:inset-e-(--line-cut-before)');
+      dragFrom(tab(wrapper, 'a').element, 50, 200);
+      await nextTick();
+      expect(box(wrapper, 'g1').classes()).toEqual(expect.arrayContaining(['after:inset-s-0', 'after:rounded-sm']));
+      expect(box(wrapper, 'g1').classes().filter((name) => name.includes('before:'))).toEqual([]);
+      expect(box(wrapper, 'g1').attributes('style')).not.toContain('--line-cut');
+      // released where it started, so no move waits on main
+      window.dispatchEvent(pointer('pointermove', 50));
+      window.dispatchEvent(pointer('pointerup', 50));
+      await flushPromises();
+      expect(box(wrapper, 'g1').classes()).toEqual(expect.arrayContaining(['before:inset-e-(--line-cut-before)', 'after:inset-s-(--line-cut-after)']));
+      expect(box(wrapper, 'g1').attributes('style')).toContain('--line-cut-before');
     });
 
     it('stretches the group line over a gap inside the group in a right-to-left strip too', async () => {

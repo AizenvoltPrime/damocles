@@ -380,6 +380,23 @@ function lineEnd(groupId: string): Record<string, string> | undefined {
   return grow ? { '--line-end': `${-grow}px` } : undefined;
 }
 
+// A grouped tab's contour edge in px.
+const GROUP_EDGE_PX = 2;
+
+// The line's two pieces end where the open tab's contour fill starts, GROUP_EDGE_PX inside each flare (tabContour insets it by the edge).
+// During a drag the line stays whole: tabs and the open tab move by transform.
+const OPEN_TAB_ANCHOR = '[anchor-name:--open-tab]';
+const WHOLE_LINE = 'after:inset-s-0 after:rounded-sm';
+const CUT_LINE = [
+  'before:pointer-events-none before:absolute before:inset-s-0 before:inset-e-(--line-cut-before) before:bottom-0 before:h-0.5 before:rounded-s-sm',
+  'before:bg-(--tone) forced-colors:before:bg-[CanvasText] after:inset-s-(--line-cut-after) after:rounded-e-sm',
+].join(' ');
+const CUT_LINE_STYLE = {
+  '--line-cut-before': `calc(anchor(--open-tab start) + ${FLARE_REM}rem - ${GROUP_EDGE_PX}px)`,
+  '--line-cut-after': `calc(anchor(--open-tab end) + ${FLARE_REM}rem - ${GROUP_EDGE_PX}px)`,
+};
+const cutsLine = (unit: Extract<StripUnit, { kind: 'group' }>): boolean =>
+  !drag.value?.started && props.selectedChatId !== undefined && unit.shown.includes(props.selectedChatId);
 
 // The look of the dragged tab: the raised member of the group its gap is inside, or of the group an armed hold makes.
 const draggedTone = computed((): TagColor | undefined => {
@@ -410,11 +427,11 @@ const holdClip = computed((): string | undefined => {
  * A tab's contour edge and tone: a raised member's in its group's tone, which wraps the group line around it, and the dragged
  * tab's and a hold target's for the drag.
  */
-function dragLook(id: string): { readonly edge?: 2; readonly class?: string; readonly style?: Record<string, string>; readonly holdTarget?: true } {
+function dragLook(id: string): { readonly edge?: typeof GROUP_EDGE_PX; readonly class?: string; readonly style?: Record<string, string>; readonly holdTarget?: true } {
   const tone = id === draggedId.value ? draggedTone.value : landing.value?.hold.merge === id ? props.nextGroupTone : undefined;
-  if (tone === undefined) return id !== draggedId.value && groupOfTab.value.has(id) ? { edge: 2 } : {};
+  if (tone === undefined) return id !== draggedId.value && groupOfTab.value.has(id) ? { edge: GROUP_EDGE_PX } : {};
   const look = tagColorLook(tone);
-  return { ...(id === draggedId.value ? { edge: 2 } : { holdTarget: true }), class: look.class, ...(look.style ? { style: look.style } : {}) };
+  return { ...(id === draggedId.value ? { edge: GROUP_EDGE_PX } : { holdTarget: true }), class: look.class, ...(look.style ? { style: look.style } : {}) };
 }
 
 function open(id: string): void {
@@ -794,7 +811,7 @@ function tabBind(id: string, group?: string): Record<string, unknown> {
               @contextmenu="onTabContextMenu($event, unit.id)"
             />
             <!-- The group's 2px line runs under its chip and tabs, 0.75rem from the chip to its first tab, groups
-                 1.125rem apart; a raised member's contour covers the line and climbs around the tab. A drag stretches the line
+                 1.125rem apart; the line stops at the open member's contour outside a drag, the contour's edge climbing around the tab. A drag stretches the line
                  over a gap inside the group, thickens it under a ringed collapsed chip, and a dragged group keeps the band's
                  ground under it. -->
             <div
@@ -805,9 +822,9 @@ function tabBind(id: string, group?: string): Record<string, unknown> {
               :data-group-id="unit.group.id"
               :data-collapsed="unit.group.collapsed || undefined"
               :data-drop-target="landing?.onto === unit.group.id || undefined"
-              class="relative mx-1 flex items-stretch [--tone-surface:var(--d-pane-chat)] after:pointer-events-none after:absolute after:inset-s-0 after:inset-e-(--line-end,0px) after:bottom-0 after:h-0.5 after:rounded-sm after:bg-(--tone) forced-colors:after:bg-[CanvasText] data-drop-target:after:h-0.75 data-dragging:z-5 data-dragging:bg-(--d-pane-chat) [[data-starred-group]+&]:ms-3.5"
-              :class="[tagColorLook(unit.group.color).class, drag?.started && !prefersReducedMotion() ? 't-gap-line' : '']"
-              :style="[tagColorLook(unit.group.color).style, lineEnd(unit.group.id)]"
+              class="relative mx-1 flex items-stretch [anchor-scope:--open-tab] [--tone-surface:var(--d-pane-chat)] after:pointer-events-none after:absolute after:inset-e-(--line-end,0px) after:bottom-0 after:h-0.5 after:bg-(--tone) forced-colors:after:bg-[CanvasText] data-drop-target:after:h-0.75 data-dragging:z-5 data-dragging:bg-(--d-pane-chat) [[data-starred-group]+&]:ms-3.5"
+              :class="[tagColorLook(unit.group.color).class, drag?.started && !prefersReducedMotion() ? 't-gap-line' : '', cutsLine(unit) ? CUT_LINE : WHOLE_LINE]"
+              :style="[tagColorLook(unit.group.color).style, lineEnd(unit.group.id), cutsLine(unit) ? CUT_LINE_STYLE : undefined]"
             >
               <StarredGroupChip
                 :group="unit.group"
@@ -832,7 +849,7 @@ function tabBind(id: string, group?: string): Record<string, unknown> {
                 :current="id === selectedChatId"
                 :raised="raised(id)"
                 :roving="tabKey(id) === rovingKey"
-                :class="foldClass(unit, id)"
+                :class="[foldClass(unit, id), id === selectedChatId ? OPEN_TAB_ANCHOR : '']"
                 @unstar="unstar(id, false)"
                 @click="open(id)"
                 @focus="focusedKey = tabKey(id)"
