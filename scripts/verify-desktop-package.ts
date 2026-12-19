@@ -11,6 +11,7 @@ import { parseServerManifest } from '../src/desktop/main/remote/server-manifest-
 import { SERVER_REQUIREMENT } from '../src/desktop/main/remote/server-requirement.ts';
 import { asarFiles, readAsarBytes, readAsarFile, readAsarHeader, type AsarFileEntry } from './asar-archive.ts';
 import { THEME_LINK_SCHEME } from '../src/shared/themes/theme-links.ts';
+import { LINUX_INSTALL_BINARY, LINUX_LAUNCHER } from './electron-builder-linux.ts';
 import { buildLockName, packagesLockName, VOICE_LOCK_DIR, VOICE_RUNTIME_PLATFORMS, voiceLockVariants } from '../src/core/voice/runtime/runtime-locks.ts';
 import { serverManifest, type ManifestPackage, type ServerManifest } from './build-server.ts';
 import { isEntryPoint } from './entry-point.ts';
@@ -79,7 +80,6 @@ export const DAEMON_BUNDLES = ['dist/daemon.js', 'dist/terminal-host.js'];
 const PACKED_CHANGELOG = 'dist/desktop/CHANGELOG.md';
 // readServerManifest reads it beside main.js; package-desktop writes it from the release's server packages
 export const PACKED_SERVER_MANIFEST = 'dist/desktop/server-manifest.json';
-const LINUX_INSTALL_BINARY = '/opt/Damocles/damocles';
 // Packages and paths that must never ship inside app.asar: sources, tests, build tooling and desktop-irrelevant bundles.
 const FORBIDDEN_ASAR_PREFIXES = [
   'src/',
@@ -400,6 +400,27 @@ export function checkLinuxDesktopEntry(packageName: string, entry: Buffer | unde
   return problems.length === 0 ? pass(check, `/${LINUX_DESKTOP_ENTRY} handles ${handler}`) : fail(check, problems.join('; '));
 }
 
+const REPO_LINUX_LAUNCHER = 'resources/linux/damocles-launcher';
+
+/**
+ * The deb's or rpm's .desktop Exec, which runs menu launches, links and bundle files, runs the launcher, and the package holds
+ * `expected`, the repo's launcher, byte for byte with mode 0755.
+ */
+export function checkLinuxLauncher(packageName: string, entry: Buffer | undefined, launcher: PackageFile | undefined, expected: Buffer): CheckResult {
+  const check = `XWayland ${packageName}`;
+  if (entry === undefined) return fail(check, `/${LINUX_DESKTOP_ENTRY} is not in the package`);
+  const program = (desktopEntryValues(entry)?.get('Exec') ?? '').split(/\s+/)[0];
+  const problems = [
+    ...(program === LINUX_LAUNCHER ? [] : [`Exec runs ${program || 'nothing'}, not ${LINUX_LAUNCHER}`]),
+    ...(launcher === undefined ? [`${LINUX_LAUNCHER} is not in the package`]
+      : [
+        ...(launcher.data.equals(expected) ? [] : [`${LINUX_LAUNCHER} differs from the repo's ${REPO_LINUX_LAUNCHER}`]),
+        ...((launcher.mode & 0o777) === 0o755 ? [] : [`${LINUX_LAUNCHER} has mode 0${(launcher.mode & 0o777).toString(8)}, expected 0755`]),
+      ]),
+  ];
+  return problems.length === 0 ? pass(check, `/${LINUX_DESKTOP_ENTRY} Exec runs ${LINUX_LAUNCHER}, the repo's file with mode 0755`) : fail(check, problems.join('; '));
+}
+
 /** The keys of a .desktop file's [Desktop Entry] group, never another group's; undefined without that group. */
 function desktopEntryValues(entry: Buffer): Map<string, string> | undefined {
   const lines = entry.toString('utf8').split(/\r?\n/);
@@ -574,37 +595,55 @@ class ByteReader {
 const archivePath = (name: string): string => name.replace(/^\.?\/+/, '');
 const nulTerminated = (bytes: Buffer): string => bytes.toString('utf8').replace(/\0[^]*$/, '');
 
-/**
- * The bytes of the regular file `name` in a tar stream (a deb's data, as `dpkg-deb --fsys-tarfile` writes it). Undefined
- * means the archive ended without it; a stream that ends inside an entry throws.
- */
-export async function findTarEntry(stream: AsyncIterable<Buffer>, name: string): Promise<Buffer | undefined> {
-  const reader = new ByteReader(stream);
-  for (;;) {
-    if (await reader.ended()) return undefined;
-    const at = reader.offset;
-    const header = await reader.take(512);
-    if (header.every((byte) => byte === 0)) return undefined;
-    // only POSIX ustar has a name prefix there; GNU tar keeps times in those bytes
-    const prefix = header.subarray(257, 263).toString('latin1') === 'ustar\0' ? nulTerminated(header.subarray(345, 500)) : '';
-    const path = archivePath(prefix === '' ? nulTerminated(header.subarray(0, 100)) : `${prefix}/${nulTerminated(header.subarray(0, 100))}`);
-    const size = parseInt(nulTerminated(header.subarray(124, 136)).trim() || '0', 8);
-    if (Number.isNaN(size)) throw new Error(`not a tar archive at offset ${at}`);
-    const type = String.fromCharCode(header[156]!);
-    if (path === archivePath(name) && (type === '0' || type === '\0')) return reader.take(size);
-    await reader.skip(Math.ceil(size / 512) * 512);
-  }
+/** A regular file of a deb or rpm: its bytes and its permission bits. */
+export interface PackageFile {
+  readonly data: Buffer;
+  readonly mode: number;
 }
 
 /**
- * The bytes of the regular file `name` in a newc cpio stream (an rpm's payload, as `rpm2cpio` writes it). Undefined means
- * the archive ended without it; a header that is not newc, or a stream that ends inside an entry, throws.
+ * Reads the regular files `names` from an archive stream, keyed by their path without a leading `/`, and returns once it has all
+ * of them or the archive ends; a file the map lacks is absent. A stream that is no such archive or ends inside an entry throws.
  */
-export async function findCpioEntry(stream: AsyncIterable<Buffer>, name: string): Promise<Buffer | undefined> {
+export type FindPackageFiles = (stream: AsyncIterable<Buffer>, names: readonly string[]) => Promise<Map<string, PackageFile>>;
+
+/** FindPackageFiles for a tar stream (a deb's data, as `dpkg-deb --fsys-tarfile` writes it). */
+export const findTarEntries: FindPackageFiles = async (stream, names) => {
+  const wanted = new Set(names.map(archivePath));
+  const found = new Map<string, PackageFile>();
+  const reader = new ByteReader(stream);
+  while (found.size < wanted.size && !(await reader.ended())) {
+    const at = reader.offset;
+    const header = await reader.take(512);
+    if (header.every((byte) => byte === 0)) break;
+    const octal = (start: number, end: number): number => {
+      const value = parseInt(nulTerminated(header.subarray(start, end)).trim() || '0', 8);
+      if (Number.isNaN(value)) throw new Error(`not a tar archive at offset ${at}`);
+      return value;
+    };
+    // only POSIX ustar has a name prefix there; GNU tar keeps times in those bytes
+    const prefix = header.subarray(257, 263).toString('latin1') === 'ustar\0' ? nulTerminated(header.subarray(345, 500)) : '';
+    const path = archivePath(prefix === '' ? nulTerminated(header.subarray(0, 100)) : `${prefix}/${nulTerminated(header.subarray(0, 100))}`);
+    const size = octal(124, 136);
+    const type = String.fromCharCode(header[156]!);
+    if (wanted.has(path) && (type === '0' || type === '\0')) {
+      const mode = octal(100, 108);
+      found.set(path, { data: await reader.take(size), mode: mode & 0o7777 });
+      await reader.skip((512 - (size % 512)) % 512);
+    } else {
+      await reader.skip(Math.ceil(size / 512) * 512);
+    }
+  }
+  return found;
+};
+
+/** FindPackageFiles for a newc cpio stream (an rpm's payload, as `rpm2cpio` writes it), which ends at its trailer. */
+export const findCpioEntries: FindPackageFiles = async (stream, names) => {
+  const wanted = new Set(names.map(archivePath));
+  const found = new Map<string, PackageFile>();
   const reader = new ByteReader(stream);
   const pad = (n: number): number => (4 - (n % 4)) % 4;
-  for (;;) {
-    if (await reader.ended()) return undefined;
+  while (found.size < wanted.size && !(await reader.ended())) {
     const at = reader.offset;
     const header = await reader.take(110);
     if (!/^07070[12]$/.test(header.subarray(0, 6).toString('ascii'))) throw new Error(`not a newc cpio archive at offset ${at}`);
@@ -614,14 +653,19 @@ export async function findCpioEntry(stream: AsyncIterable<Buffer>, name: string)
     const path = await reader.take(nameSize);
     await reader.skip(pad(110 + nameSize));
     const entry = archivePath(nulTerminated(path));
-    if (entry === 'TRAILER!!!') return undefined;
-    if (entry === archivePath(name) && (mode & 0o170000) === 0o100000) return reader.take(size);
-    await reader.skip(size + pad(size));
+    if (entry === 'TRAILER!!!') break;
+    if (wanted.has(entry) && (mode & 0o170000) === 0o100000) {
+      found.set(entry, { data: await reader.take(size), mode: mode & 0o7777 });
+      await reader.skip(pad(size));
+    } else {
+      await reader.skip(size + pad(size));
+    }
   }
-}
+  return found;
+};
 
-/** Runs `command` and looks for an entry in the archive it writes to stdout, stopping it once found or once `find` throws. */
-export async function findInToolOutput(command: string, args: string[], find: (stream: AsyncIterable<Buffer>) => Promise<Buffer | undefined>): Promise<Buffer | undefined> {
+/** Runs `command` and reads the files `names` from the archive it writes to stdout, stopping it once all are found or once `find` throws. */
+export async function findInToolOutput(command: string, args: string[], names: readonly string[], find: FindPackageFiles): Promise<Map<string, PackageFile>> {
   const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', (text: string) => (stderr += text));
@@ -632,13 +676,13 @@ export async function findInToolOutput(command: string, args: string[], find: (s
   closed.catch(() => undefined);
   const output: AsyncIterator<Buffer> = child.stdout[Symbol.asyncIterator]();
   try {
-    const found = await find({ [Symbol.asyncIterator]: () => output });
-    if (found !== undefined) return found;
+    const found = await find({ [Symbol.asyncIterator]: () => output }, names);
+    if (found.size === new Set(names.map(archivePath)).size) return found;
     // a tool blocked on a full pipe never exits, so its exit code is read only after the rest of its output
     while ((await output.next()).done !== true);
     const code = await closed;
     if (code !== 0) throw new Error(`${command} exited with ${code}: ${stderr.trim()}`);
-    return undefined;
+    return found;
   } finally {
     // A tool's own children (dpkg-deb forks its writers) outlive kill() and hold the pipes: closing this end ends them, and an open pipe keeps this process from exiting.
     child.stdout.destroy();
@@ -647,29 +691,35 @@ export async function findInToolOutput(command: string, args: string[], find: (s
   }
 }
 
-/** A file from a deb (through dpkg-deb) or an rpm (through rpm2cpio), the tools the Linux release legs build them with. */
-export type ReadLinuxPackageFile = (packageFile: string, name: string) => Promise<Buffer | undefined>;
+/**
+ * Files from a deb (through dpkg-deb) or an rpm (through rpm2cpio), the tools the Linux release legs build them with, in one pass
+ * over the package and keyed as FindPackageFiles keys them.
+ */
+export type ReadLinuxPackageFiles = (packageFile: string, names: readonly string[]) => Promise<Map<string, PackageFile>>;
 
-const readLinuxPackageFile: ReadLinuxPackageFile = (packageFile, name) => packageFile.endsWith('.deb')
-  ? findInToolOutput('dpkg-deb', ['--fsys-tarfile', packageFile], (stream) => findTarEntry(stream, name))
-  : findInToolOutput('rpm2cpio', [packageFile], (stream) => findCpioEntry(stream, name));
+const readLinuxPackageFiles: ReadLinuxPackageFiles = (packageFile, names) => packageFile.endsWith('.deb')
+  ? findInToolOutput('dpkg-deb', ['--fsys-tarfile', packageFile], names, findTarEntries)
+  : findInToolOutput('rpm2cpio', [packageFile], names, findCpioEntries);
 
 /**
- * The deb and rpm electron-builder wrote beside the unpacked app each hand damocles:// links and bundle files to the app. Each
- * read streams the whole package, so each file is read once per package.
+ * The deb and rpm electron-builder wrote beside the unpacked app each hand damocles:// links and bundle files to the app through
+ * the launcher, whose bytes must equal `launcher`. A read can stream the whole package, so each package is read once.
  */
-export async function checkLinuxPackages(packageFiles: string[], read: ReadLinuxPackageFile): Promise<CheckResult[]> {
+export async function checkLinuxPackages(packageFiles: string[], read: ReadLinuxPackageFiles, launcher: Buffer): Promise<CheckResult[]> {
   return (await Promise.all(packageFiles.map(async (file) => {
     const name = file.split(/[\\/]/).at(-1)!;
     const failAll = (detail: string): CheckResult[] => [
       fail(`${THEME_LINK_SCHEME}:// scheme ${name}`, detail),
       ...BUNDLE_FILE_TYPES.map((type) => fail(`.${type.extension} files ${name}`, detail)),
+      fail(`XWayland ${name}`, detail),
     ];
     if (!existsSync(file)) return failAll(`${file} is missing; build the deb/rpm targets, not --dir`);
     try {
-      const entry = await read(file, LINUX_DESKTOP_ENTRY);
-      const mimeInfo = await read(file, LINUX_MIME_PACKAGE);
-      return [checkLinuxDesktopEntry(name, entry), ...BUNDLE_FILE_TYPES.map((type) => checkLinuxBundleType(name, entry, mimeInfo, type))];
+      const files = await read(file, [LINUX_DESKTOP_ENTRY, LINUX_MIME_PACKAGE, LINUX_LAUNCHER]);
+      const entry = files.get(archivePath(LINUX_DESKTOP_ENTRY))?.data;
+      const mimeInfo = files.get(archivePath(LINUX_MIME_PACKAGE))?.data;
+      const packed = files.get(archivePath(LINUX_LAUNCHER));
+      return [checkLinuxDesktopEntry(name, entry), ...BUNDLE_FILE_TYPES.map((type) => checkLinuxBundleType(name, entry, mimeInfo, type)), checkLinuxLauncher(name, entry, packed, launcher)];
     } catch (error) {
       return failAll(`cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -869,10 +919,10 @@ export interface VerifyOptions {
   installerDir?: string;
   readFuseWire?: (fuseTarget: string) => Promise<FuseWire>;
   codesign?: (file: string) => CodesignResult;
-  readLinuxPackage?: ReadLinuxPackageFile;
+  readLinuxPackage?: ReadLinuxPackageFiles;
 }
 
-export async function verifyPackage({ platform, arch, app, repoRoot, serverPackages, installerDir, readFuseWire = getCurrentFuseWire, codesign = codesignVerify, readLinuxPackage = readLinuxPackageFile }: VerifyOptions): Promise<CheckResult[]> {
+export async function verifyPackage({ platform, arch, app, repoRoot, serverPackages, installerDir, readFuseWire = getCurrentFuseWire, codesign = codesignVerify, readLinuxPackage = readLinuxPackageFiles }: VerifyOptions): Promise<CheckResult[]> {
   const { binary, fuseTarget, resources } = layoutFor(platform, app);
   const asarPath = join(resources, 'app.asar');
   const unpacked = join(resources, 'app.asar.unpacked');
@@ -920,7 +970,7 @@ export async function verifyPackage({ platform, arch, app, repoRoot, serverPacka
     results.push(checkMacUrlScheme(plist), ...BUNDLE_FILE_TYPES.map((type) => checkMacDocumentTypes(plist, type)));
   } else {
     const packages = desktopArtifacts(`linux-${arch}`, repoVersion).filter((name) => /\.(deb|rpm)$/.test(name)).map((name) => join(dirname(app), name));
-    results.push(...await checkLinuxPackages(packages, readLinuxPackage));
+    results.push(...await checkLinuxPackages(packages, readLinuxPackage, readFileSync(join(repoRoot, REPO_LINUX_LAUNCHER))));
   }
   if (serverPackages !== undefined) {
     const manifestFile = entries.find(({ path, entry }) => path === PACKED_SERVER_MANIFEST && !entry.unpacked);

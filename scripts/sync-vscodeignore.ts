@@ -756,6 +756,7 @@ export const DESKTOP_EXCLUDE_RULES = [
   'resources/shell-integration/**',
   'resources/askpass/**',
   'resources/git-credential/**',
+  'resources/linux/**',
   'resources/themes/**',
   'schemas/**',
 ];

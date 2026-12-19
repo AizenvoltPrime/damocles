@@ -215,8 +215,9 @@ describe('desktop popup window (D52)', () => {
   it.each([
     ['darwin', 'panel'],
     ['win32', 'toolbar'],
-    // Electron aborts on X11 creating a window of any type.
-    ['linux', undefined],
+    // Electron ignores skipTaskbar on Linux; the window manager keeps a notification window out of the dock.
+    ['linux', 'notification'],
+    ['freebsd', undefined],
   ] as const)('on %s it is a %s window and never calls setVisibleOnAllWorkspaces, which hides the Dock icon on macOS', (platform, type) => {
     host = notifier(platform);
     host.sink();

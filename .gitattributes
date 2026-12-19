@@ -27,6 +27,8 @@ resources/git-credential/*.cmd text eol=crlf
 # .cmd forms under cmd.exe. browser.c is compiled into server packages, whose bytes must not depend on the checkout's line ends.
 resources/bin/damocles text eol=lf
 resources/bin/*.cmd text eol=crlf
+# The Linux launcher runs under sh as the .desktop file's Exec.
+resources/linux/* text eol=lf
 resources/server-bin/remote-cli/damocles text eol=lf
 resources/server-bin/helpers/*.sh text eol=lf
 resources/server-bin/helpers/*.c text eol=lf

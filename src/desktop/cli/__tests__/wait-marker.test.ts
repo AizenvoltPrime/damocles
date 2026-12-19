@@ -28,6 +28,7 @@ function io(waitDir: string, overrides: Partial<LocalCliIo> = {}): LocalCliIo & 
     argv: [],
     env: { ELECTRON_RUN_AS_NODE: '1', PATH: '/bin' },
     cwd: path.join(REPO, 'src'),
+    platform: 'darwin',
     execPath: '/Applications/Damocles.app/Contents/MacOS/Damocles',
     distDir: path.join(REPO, 'dist'),
     waitDir,
@@ -215,5 +216,25 @@ describe('--wait on this computer', () => {
     expect((await fs.readdir(other)).sort()).toEqual([name]);
     expect(await fs.readFile(path.join(other, name), 'utf8')).toBe('');
     expect(await fs.readdir(waitDir)).toEqual(['notes.txt']);
+  });
+});
+
+describe('the Linux display switch', () => {
+  it('goes after --user-data-dir and before the user\'s switches or request, and only when the user named no platform', async () => {
+    const packaged = path.join('/opt/Damocles/resources/app.asar.unpacked', 'dist');
+    const argsOf = async (argv: string[], platform: NodeJS.Platform = 'linux'): Promise<readonly string[]> => {
+      const env = { ELECTRON_RUN_AS_NODE: '1', PATH: '/bin', DISPLAY: ':0' };
+      const cli = io(await scratch(), { argv, platform, env, distDir: packaged, execPath: '/opt/Damocles/damocles' });
+      expect(await runLocalCli(cli)).toBe(0);
+      return cli.launched[0]!.args;
+    };
+    const userDataDir = `--user-data-dir=${path.join(REPO, 'src', 'profile')}`;
+    expect(await argsOf(['--user-data-dir', 'profile', '--disable-gpu'])).toEqual([userDataDir, '--ozone-platform=x11', '--disable-gpu']);
+    const request = await argsOf(['--user-data-dir', 'profile', 'a.txt']);
+    expect(request.slice(0, 2)).toEqual([userDataDir, '--ozone-platform=x11']);
+    expect(parseCommandLine(request)?.request.kind).toBe('open');
+    expect(await argsOf(['--ozone-platform=wayland'])).toEqual(['--ozone-platform=wayland']);
+    // a WSL shell's command runs as win32 and starts Damocles.exe
+    expect(await argsOf([], 'win32')).toEqual([]);
   });
 });

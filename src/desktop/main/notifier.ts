@@ -21,13 +21,15 @@ const MAX_CRASHES_IN_WINDOW = 3;
 const CRASH_WINDOW_MS = 60_000;
 const TRANSPARENT = '#00000000';
 
-// The window type that keeps the popups out of the task switcher and above full-screen apps. None on Linux: Electron 44.4
-// aborts on X11 creating a window of any type (bad_variant_access).
+// The window type that keeps the popups out of the task switcher and above full-screen apps.
 const POPUP_WINDOW_TYPES: Readonly<Record<string, string>> = {
   // A non-activating panel that joins every Space over full-screen apps; setVisibleOnAllWorkspaces would hide the Dock icon.
   darwin: 'panel',
   // WS_EX_TOOLWINDOW keeps it out of Alt+Tab and Task View, which skipTaskbar alone does not.
   win32: 'toolbar',
+  // Electron ignores skipTaskbar on Linux; the window manager keeps a notification window out of the dock. Only X11 honors a
+  // window type, hence cli/xwayland.ts.
+  linux: 'notification',
 };
 
 export interface NotifierDeps {

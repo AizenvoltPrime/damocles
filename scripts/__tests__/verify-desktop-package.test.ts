@@ -21,14 +21,15 @@ import {
   checkLinuxBundleType,
   checkLinuxDesktopEntry,
   checkLinuxPackages,
+  checkLinuxLauncher,
   checkMacDocumentTypes,
   checkMacUrlScheme,
   checkWindowsFileAssociation,
   checkWindowsSchemeRegistration,
   LINUX_MIME_PACKAGE,
-  findCpioEntry,
+  findCpioEntries,
   findInToolOutput,
-  findTarEntry,
+  findTarEntries,
   LINUX_DESKTOP_ENTRY,
   checkServerManifest,
   checkFuses,
@@ -42,7 +43,9 @@ import {
   verifyPackage,
   WINDOWS_PUBLISHER,
   WORKERS,
+  type PackageFile,
 } from '../verify-desktop-package.ts';
+import { LINUX_INSTALL_BINARY, LINUX_LAUNCHER } from '../electron-builder-linux.ts';
 import { parse } from 'yaml';
 import { buildLockName, packagesLockName, VOICE_RUNTIME_PLATFORMS, voiceLockVariants } from '../../src/core/voice/runtime/runtime-locks.ts';
 import { ASAR_UNPACK } from '../../src/desktop/main/platform/unpacked-assets';
@@ -115,11 +118,12 @@ const INFO_PLIST = [
   '</plist>',
 ].join('\n');
 
-// What electron-builder's LinuxTargetHelper writes for linux.executableName damocles and the damocles protocol.
+// What electron-builder's LinuxTargetHelper writes for linux.executableName damocles and the damocles protocol, with the Exec
+// program electron-builder-linux.ts points at the launcher.
 const DESKTOP_ENTRY = [
   '[Desktop Entry]',
   'Name=Damocles',
-  'Exec=/opt/Damocles/damocles %U',
+  'Exec=/opt/Damocles/resources/linux/damocles-launcher %U',
   'Terminal=false',
   'Type=Application',
   'Icon=damocles',
@@ -165,7 +169,11 @@ nsis:
     Var newStartMenuLink
     Var oldStartMenuLink
 `;
-const linuxPackageFiles = (entry: string) => async (_file: string, name: string): Promise<Buffer> => Buffer.from(name === LINUX_MIME_PACKAGE ? MIME_INFO : entry);
+const LAUNCHER = readFileSync(new URL('../../resources/linux/damocles-launcher', import.meta.url));
+const linuxPackageFile = (entry: string, name: string): PackageFile =>
+  name === LINUX_LAUNCHER ? { data: LAUNCHER, mode: 0o755 } : { data: Buffer.from(name === LINUX_MIME_PACKAGE ? MIME_INFO : entry), mode: 0o644 };
+const linuxPackageFiles = (entry: string) => async (_file: string, names: readonly string[]): Promise<Map<string, PackageFile>> =>
+  new Map(names.map((name) => [name.replace(/^\//, ''), linuxPackageFile(entry, name)]));
 
 // FuseV1Options indexes and FuseState bytes from @electron/fuses 2.1.3.
 const ENABLE = 49;
@@ -408,6 +416,31 @@ describe('damocles:// scheme', () => {
     expect(checkLinuxDesktopEntry('a.deb', Buffer.from(`${DESKTOP_ENTRY.replace('MimeType=x-scheme-handler/damocles;\n', '')}\n[Desktop Action new]\nMimeType=x-scheme-handler/damocles;\n`)).ok).toBe(false);
   });
 
+  it('passes a .desktop entry whose Exec runs the shipped launcher, the repo\'s file byte for byte with mode 0755, and names each gap', () => {
+    const config = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8')) as { linux: { executableArgs?: string[]; extraResources?: unknown } };
+    // an executableArgs switch would reach Electron with no X server too, which then exits at startup
+    expect(config.linux.executableArgs).toBeUndefined();
+    expect(config.linux.extraResources).toEqual([{ from: 'dist/linux', to: 'linux' }]);
+    const launcher: PackageFile = { data: LAUNCHER, mode: 0o755 };
+    expect(checkLinuxLauncher('a.deb', Buffer.from(DESKTOP_ENTRY), launcher, LAUNCHER)).toEqual({
+      check: 'XWayland a.deb',
+      ok: true,
+      detail: '/usr/share/applications/damocles.desktop Exec runs /opt/Damocles/resources/linux/damocles-launcher, the repo\'s file with mode 0755',
+    });
+    expect(checkLinuxLauncher('a.deb', Buffer.from(DESKTOP_ENTRY.replace('/opt/Damocles/resources/linux/damocles-launcher', '/opt/Damocles/damocles --ozone-platform=x11')), launcher, LAUNCHER).detail)
+      .toBe('Exec runs /opt/Damocles/damocles, not /opt/Damocles/resources/linux/damocles-launcher');
+    expect(checkLinuxLauncher('a.deb', Buffer.from(DESKTOP_ENTRY), undefined, LAUNCHER).detail).toBe('/opt/Damocles/resources/linux/damocles-launcher is not in the package');
+    expect(checkLinuxLauncher('a.deb', Buffer.from(DESKTOP_ENTRY), { ...launcher, mode: 0o644 }, LAUNCHER).detail).toBe('/opt/Damocles/resources/linux/damocles-launcher has mode 0644, expected 0755');
+    const differs = '/opt/Damocles/resources/linux/damocles-launcher differs from the repo\'s resources/linux/damocles-launcher';
+    expect(checkLinuxLauncher('a.deb', Buffer.from(DESKTOP_ENTRY), { ...launcher, data: Buffer.from(LAUNCHER.toString().replaceAll('\n', '\r\n')) }, LAUNCHER).detail).toBe(differs);
+    // the launcher's comment names the switch too, so only the bytes tell a launcher that no longer passes it
+    const withoutSwitch = LAUNCHER.toString().replace(/^\s*exec .*--ozone-platform=x11.*\n/m, '');
+    expect(withoutSwitch).not.toBe(LAUNCHER.toString());
+    expect(withoutSwitch).toContain('--ozone-platform=x11');
+    expect(checkLinuxLauncher('a.deb', Buffer.from(DESKTOP_ENTRY), { ...launcher, data: Buffer.from(withoutSwitch) }, LAUNCHER).detail).toBe(differs);
+    expect(checkLinuxLauncher('a.deb', undefined, launcher, LAUNCHER).detail).toBe('/usr/share/applications/damocles.desktop is not in the package');
+  });
+
   it('passes a Windows main bundle that registers the scheme with -- before the link, through constants or literally, and fails one that does not', () => {
     expect(checkWindowsSchemeRegistration(MAIN_BUNDLE).ok).toBe(true);
     expect(checkWindowsSchemeRegistration(MAIN_BUNDLE.replaceAll('THEME_LINK_SCHEME', 'THEME_LINK_SCHEME2').replaceAll('END_OF_OPTIONS', 'END_OF_OPTIONS2')).ok).toBe(true);
@@ -438,10 +471,12 @@ describe('package archive readers', () => {
     for (let offset = 0; offset < bytes.length; offset += 7) yield bytes.subarray(offset, offset + 7);
   }
 
-  function tarEntry(name: string, content: string, { type = '0', prefix = '', gnu = false } = {}): Buffer {
+  // a string mode is written into the mode field as given
+  function tarEntry(name: string, content: string, { type = '0', prefix = '', gnu = false, mode = 0o644 }: { type?: string; prefix?: string; gnu?: boolean; mode?: number | string } = {}): Buffer {
     const data = Buffer.from(content);
     const header = Buffer.alloc(512);
     header.write(name, 0, 'utf8');
+    header.write(typeof mode === 'string' ? mode : `${mode.toString(8).padStart(7, '0')}\0`, 100, 'ascii');
     header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 'ascii');
     header.write(type, 156, 'ascii');
     header.write(gnu ? 'ustar  \0' : 'ustar\u000000', 257, 'latin1');
@@ -457,7 +492,7 @@ describe('package archive readers', () => {
     return Buffer.concat([Buffer.from(`070701${fields.map((field) => field.toString(16).padStart(8, '0')).join('')}`, 'ascii'), path, pad(110 + path.length), data, pad(data.length)]);
   }
 
-  it('finds a regular file in a tar stream past long-name records, a ustar prefix and a same-named link', async () => {
+  it('finds the named regular files and their modes in a tar stream past long-name records, a ustar prefix and a same-named link', async () => {
     const longName = `./opt/Damocles/resources/app.asar.unpacked/${'x'.repeat(120)}`;
     const tar = Buffer.concat([
       tarEntry('././@LongLink', longName, { type: 'L', gnu: true }),
@@ -465,49 +500,69 @@ describe('package archive readers', () => {
       tarEntry('./usr/share/applications/', '', { type: '5' }),
       tarEntry(`./${LINUX_DESKTOP_ENTRY}`, '', { type: '2' }),
       tarEntry('damocles.desktop', DESKTOP_ENTRY, { prefix: './usr/share/applications' }),
+      tarEntry(`.${LINUX_LAUNCHER}`, '#!/bin/sh\n', { mode: 0o755 }),
+      tarEntry(`.${LINUX_INSTALL_BINARY}`, 'elf', { mode: ' 755 \0' }),
       Buffer.alloc(1024),
     ]);
-    expect((await findTarEntry(chunks(tar), LINUX_DESKTOP_ENTRY))?.toString()).toBe(DESKTOP_ENTRY);
-    expect(await findTarEntry(chunks(tar), 'usr/share/applications/other.desktop')).toBeUndefined();
+    const desktop: PackageFile = { data: Buffer.from(DESKTOP_ENTRY), mode: 0o644 };
+    expect(await findTarEntries(chunks(tar), [LINUX_DESKTOP_ENTRY, LINUX_LAUNCHER, LINUX_INSTALL_BINARY])).toEqual(new Map([
+      [LINUX_DESKTOP_ENTRY, desktop],
+      [LINUX_LAUNCHER.slice(1), { data: Buffer.from('#!/bin/sh\n'), mode: 0o755 }],
+      [LINUX_INSTALL_BINARY.slice(1), { data: Buffer.from('elf'), mode: 0o755 }],
+    ]));
+    expect(await findTarEntries(chunks(tar), [LINUX_DESKTOP_ENTRY, 'usr/share/applications/other.desktop'])).toEqual(new Map([[LINUX_DESKTOP_ENTRY, desktop]]));
     // a GNU header's bytes 345 on are times, never a name prefix
     const gnu = Buffer.concat([tarEntry('damocles.desktop', DESKTOP_ENTRY, { gnu: true, prefix: '0000' }), Buffer.alloc(1024)]);
-    expect((await findTarEntry(chunks(gnu), 'damocles.desktop'))?.toString()).toBe(DESKTOP_ENTRY);
+    expect((await findTarEntries(chunks(gnu), ['damocles.desktop'])).get('damocles.desktop')?.data.toString()).toBe(DESKTOP_ENTRY);
   });
 
-  it('finds a regular file in a newc cpio stream and stops at the trailer', async () => {
+  it('finds the named regular files and their modes in a newc cpio stream and stops at the trailer', async () => {
     const cpio = Buffer.concat([
       cpioEntry('./opt/Damocles', '', 0o040755),
       cpioEntry('./opt/Damocles/damocles', 'elf'.repeat(50), 0o100755),
       cpioEntry(`./${LINUX_DESKTOP_ENTRY}`, DESKTOP_ENTRY),
       cpioEntry('TRAILER!!!', ''),
     ]);
-    expect((await findCpioEntry(chunks(cpio), LINUX_DESKTOP_ENTRY))?.toString()).toBe(DESKTOP_ENTRY);
-    expect(await findCpioEntry(chunks(cpio), 'usr/share/applications/other.desktop')).toBeUndefined();
-    expect(await findCpioEntry(chunks(Buffer.concat([cpioEntry('TRAILER!!!', ''), cpioEntry(`./${LINUX_DESKTOP_ENTRY}`, DESKTOP_ENTRY)])), LINUX_DESKTOP_ENTRY)).toBeUndefined();
-    expect(await findCpioEntry(chunks(Buffer.concat([cpioEntry(`./${LINUX_DESKTOP_ENTRY}`, '', 0o120777)])), LINUX_DESKTOP_ENTRY)).toBeUndefined();
+    const desktop: PackageFile = { data: Buffer.from(DESKTOP_ENTRY), mode: 0o644 };
+    expect(await findCpioEntries(chunks(cpio), [LINUX_DESKTOP_ENTRY, LINUX_INSTALL_BINARY])).toEqual(new Map([
+      [LINUX_INSTALL_BINARY.slice(1), { data: Buffer.from('elf'.repeat(50)), mode: 0o755 }],
+      [LINUX_DESKTOP_ENTRY, desktop],
+    ]));
+    expect(await findCpioEntries(chunks(cpio), [LINUX_DESKTOP_ENTRY, 'usr/share/applications/other.desktop'])).toEqual(new Map([[LINUX_DESKTOP_ENTRY, desktop]]));
+    expect(await findCpioEntries(chunks(Buffer.concat([cpioEntry('TRAILER!!!', ''), cpioEntry(`./${LINUX_DESKTOP_ENTRY}`, DESKTOP_ENTRY)])), [LINUX_DESKTOP_ENTRY])).toEqual(new Map());
+    expect(await findCpioEntries(chunks(Buffer.concat([cpioEntry(`./${LINUX_DESKTOP_ENTRY}`, '', 0o120777)])), [LINUX_DESKTOP_ENTRY])).toEqual(new Map());
   });
 
-  it('throws for a stream that is no archive or ends inside an entry, so undefined means only that the entry is absent', async () => {
-    await expect(findCpioEntry(chunks(Buffer.alloc(300, 0x78)), LINUX_DESKTOP_ENTRY)).rejects.toThrow('not a newc cpio archive at offset 0');
+  it('throws for a stream that is no archive or ends inside an entry, so a missing name means only that the file is absent', async () => {
+    await expect(findCpioEntries(chunks(Buffer.alloc(300, 0x78)), [LINUX_DESKTOP_ENTRY])).rejects.toThrow('not a newc cpio archive at offset 0');
     const cpio = Buffer.concat([cpioEntry('./opt/Damocles/damocles', 'elf'.repeat(50), 0o100755), cpioEntry(`./${LINUX_DESKTOP_ENTRY}`, DESKTOP_ENTRY)]);
-    await expect(findCpioEntry(chunks(Buffer.concat([cpio, Buffer.from('junk'.repeat(40))])), 'usr/share/applications/other.desktop')).rejects.toThrow(`not a newc cpio archive at offset ${cpio.length}`);
-    await expect(findCpioEntry(chunks(cpio.subarray(0, 60)), LINUX_DESKTOP_ENTRY)).rejects.toThrow('the archive ends inside an entry, at offset 60');
-    await expect(findCpioEntry(chunks(cpio.subarray(0, cpio.length - 8)), LINUX_DESKTOP_ENTRY)).rejects.toThrow('the archive ends inside an entry');
-    await expect(findTarEntry(chunks(Buffer.alloc(2048, 0x78)), LINUX_DESKTOP_ENTRY)).rejects.toThrow('not a tar archive at offset 0');
+    const cpioThenJunk = Buffer.concat([cpio, Buffer.from('junk'.repeat(40))]);
+    await expect(findCpioEntries(chunks(cpioThenJunk), ['usr/share/applications/other.desktop'])).rejects.toThrow(`not a newc cpio archive at offset ${cpio.length}`);
+    // reading stops once every name is found
+    expect((await findCpioEntries(chunks(cpioThenJunk), [LINUX_DESKTOP_ENTRY])).size).toBe(1);
+    await expect(findCpioEntries(chunks(cpio.subarray(0, 60)), [LINUX_DESKTOP_ENTRY])).rejects.toThrow('the archive ends inside an entry, at offset 60');
+    await expect(findCpioEntries(chunks(cpio.subarray(0, cpio.length - 8)), [LINUX_DESKTOP_ENTRY])).rejects.toThrow('the archive ends inside an entry');
+    await expect(findTarEntries(chunks(Buffer.alloc(2048, 0x78)), [LINUX_DESKTOP_ENTRY])).rejects.toThrow('not a tar archive at offset 0');
     const tar = tarEntry(`./${LINUX_DESKTOP_ENTRY}`, DESKTOP_ENTRY);
-    await expect(findTarEntry(chunks(tar.subarray(0, 300)), LINUX_DESKTOP_ENTRY)).rejects.toThrow('the archive ends inside an entry, at offset 300');
-    await expect(findTarEntry(chunks(tar.subarray(0, 520)), LINUX_DESKTOP_ENTRY)).rejects.toThrow('the archive ends inside an entry');
-    await expect(findTarEntry(chunks(tar.subarray(0, 600)), 'usr/share/applications/other.desktop')).rejects.toThrow('the archive ends inside an entry');
+    const tarThenJunk = Buffer.concat([tar, Buffer.alloc(2048, 0x78)]);
+    await expect(findTarEntries(chunks(tarThenJunk), ['usr/share/applications/other.desktop'])).rejects.toThrow(`not a tar archive at offset ${tar.length}`);
+    expect((await findTarEntries(chunks(tarThenJunk), [LINUX_DESKTOP_ENTRY])).size).toBe(1);
+    await expect(findTarEntries(chunks(tar.subarray(0, 300)), [LINUX_DESKTOP_ENTRY])).rejects.toThrow('the archive ends inside an entry, at offset 300');
+    await expect(findTarEntries(chunks(tar.subarray(0, 520)), [LINUX_DESKTOP_ENTRY])).rejects.toThrow('the archive ends inside an entry');
+    await expect(findTarEntries(chunks(tar.subarray(0, 600)), ['usr/share/applications/other.desktop'])).rejects.toThrow('the archive ends inside an entry');
+    const badMode = Buffer.from(tar);
+    badMode.write('zzzzzzz\0', 100, 'ascii');
+    await expect(findTarEntries(chunks(badMode), [LINUX_DESKTOP_ENTRY])).rejects.toThrow('not a tar archive at offset 0');
   });
 
   // The child writes more than a pipe holds, so it never exits while its output is left unread.
   it('rejects for a tool whose output is no archive, without waiting on output nobody reads', async () => {
     const junk = 'process.stdout.write(Buffer.alloc(4 * 1024 * 1024, 0x78))';
-    await expect(findInToolOutput(process.execPath, ['-e', junk], (stream) => findCpioEntry(stream, LINUX_DESKTOP_ENTRY))).rejects.toThrow('not a newc cpio archive at offset 0');
+    await expect(findInToolOutput(process.execPath, ['-e', junk], [LINUX_DESKTOP_ENTRY], findCpioEntries)).rejects.toThrow('not a newc cpio archive at offset 0');
   }, 20_000);
 
   // dpkg-deb forks the processes that write its output; they outlive a kill of dpkg-deb itself and hold the pipe open.
-  it('ends a tool\'s own child that still writes once the entry is found', async () => {
+  it('ends a tool\'s own child that still writes once every file is found', async () => {
     const placeholder = 'PIDPIDPIDP';
     const archive = cpioEntry(`./${LINUX_DESKTOP_ENTRY}`, placeholder).toString('base64');
     const writer = [
@@ -518,8 +573,8 @@ describe('package archive readers', () => {
       'fill();',
     ].join('');
     const tool = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(writer)}], { stdio: ['ignore', 'inherit', 'ignore'] }); setInterval(() => {}, 1000);`;
-    const found = await findInToolOutput(process.execPath, ['-e', tool], (stream) => findCpioEntry(stream, LINUX_DESKTOP_ENTRY));
-    const pid = Number(found?.toString());
+    const found = await findInToolOutput(process.execPath, ['-e', tool], [LINUX_DESKTOP_ENTRY], findCpioEntries);
+    const pid = Number(found.get(LINUX_DESKTOP_ENTRY)?.data.toString());
     const alive = (): boolean => {
       try {
         process.kill(pid, 0);
@@ -536,12 +591,12 @@ describe('package archive readers', () => {
     }
   }, 20_000);
 
-  it('reads a tool\'s output to its end before it reports the entry absent or the tool failed', async () => {
-    const archive = Buffer.concat([cpioEntry('./opt/Damocles/damocles', 'elf'), cpioEntry('TRAILER!!!', '')]).toString('base64');
+  it('reads a tool\'s output to its end before it reports a file absent or the tool failed', async () => {
+    const archive = Buffer.concat([cpioEntry('./opt/Damocles/damocles', 'elf'), cpioEntry(`./${LINUX_DESKTOP_ENTRY}`, DESKTOP_ENTRY), cpioEntry('TRAILER!!!', '')]).toString('base64');
     const write = (code: number): string[] => ['-e', `process.stdout.write(Buffer.concat([Buffer.from('${archive}', 'base64'), Buffer.alloc(4 * 1024 * 1024)]), () => process.exit(${code}))`];
-    const find = (stream: AsyncIterable<Buffer>): Promise<Buffer | undefined> => findCpioEntry(stream, LINUX_DESKTOP_ENTRY);
-    await expect(findInToolOutput(process.execPath, write(0), find)).resolves.toBeUndefined();
-    await expect(findInToolOutput(process.execPath, write(3), find)).rejects.toThrow(/exited with 3/);
+    const names = [LINUX_DESKTOP_ENTRY, LINUX_LAUNCHER];
+    await expect(findInToolOutput(process.execPath, write(0), names, findCpioEntries)).resolves.toEqual(new Map([[LINUX_DESKTOP_ENTRY, { data: Buffer.from(DESKTOP_ENTRY), mode: 0o644 }]]));
+    await expect(findInToolOutput(process.execPath, write(3), names, findCpioEntries)).rejects.toThrow(/exited with 3/);
   }, 20_000);
 
   it('checks the deb and rpm beside the unpacked app, and fails a missing or unreadable one', async () => {
@@ -551,17 +606,17 @@ describe('package archive readers', () => {
     put(deb!);
     put(rpm!);
     const files = linuxPackageFiles(BUNDLE_DESKTOP_ENTRY);
-    const read = async (file: string, name: string): Promise<Buffer | undefined> => {
+    const read = async (file: string, names: readonly string[]): Promise<Map<string, PackageFile>> => {
       if (file === rpm) throw new Error('rpm2cpio exited with 1: not an rpm package');
-      return files(file, name);
+      return files(file, names);
     };
-    const results: Result[] = await checkLinuxPackages([deb!, rpm!, missing!], read);
+    const results: Result[] = await checkLinuxPackages([deb!, rpm!, missing!], read, LAUNCHER);
     expect(results.map(({ check, ok }) => [check, ok])).toEqual(['damocles_2.36.0_amd64.deb', 'damocles-2.36.0.x86_64.rpm', 'damocles_2.36.0_arm64.deb'].flatMap((name) => {
       const ok = name.endsWith('amd64.deb');
-      return [[`damocles:// scheme ${name}`, ok], [`.damocles-artifact files ${name}`, ok], [`.damocles-design files ${name}`, ok]];
+      return [[`damocles:// scheme ${name}`, ok], [`.damocles-artifact files ${name}`, ok], [`.damocles-design files ${name}`, ok], [`XWayland ${name}`, ok]];
     }));
-    expect(results.filter(({ check }) => check.endsWith('.rpm')).map(({ detail }) => detail)).toEqual(Array(3).fill(`cannot read ${rpm}: rpm2cpio exited with 1: not an rpm package`));
-    expect(results.filter(({ check }) => check.endsWith('arm64.deb')).map(({ detail }) => detail)).toEqual(Array(3).fill(`${missing} is missing; build the deb/rpm targets, not --dir`));
+    expect(results.filter(({ check }) => check.endsWith('.rpm')).map(({ detail }) => detail)).toEqual(Array(4).fill(`cannot read ${rpm}: rpm2cpio exited with 1: not an rpm package`));
+    expect(results.filter(({ check }) => check.endsWith('arm64.deb')).map(({ detail }) => detail)).toEqual(Array(4).fill(`${missing} is missing; build the deb/rpm targets, not --dir`));
   });
 });
 
@@ -877,6 +932,7 @@ describe('verifyPackage', () => {
     const credentialHelper: Record<string, string> = { 'git-credential-relay.sh': '#!/bin/sh\nexec node\n', 'git-credential-relay.cmd': '@echo off\r\nsetlocal DisableDelayedExpansion\r\nnode\r\n' };
     for (const [file, text] of Object.entries(credentialHelper)) put(join(repoRoot, 'resources', 'git-credential', file), text);
     put(join(repoRoot, 'python', 'damocles_voice_sidecar', 'damocles_voice_sidecar', 'models', 'MODEL_MANIFEST.json'), WAKE_MANIFEST);
+    put(join(repoRoot, 'resources', 'linux', 'damocles-launcher'), LAUNCHER);
     put(binary, 'binary');
     // the configuration electron-builder writes beside what it built
     if (platform === 'win32') put(join(root, 'builder-debug.yml'), NSIS_DEBUG_LOG);
@@ -1057,34 +1113,38 @@ describe('verifyPackage', () => {
     expect(failures(results)).toEqual(['askpass script contents']);
   });
 
-  it('passes a complete Linux layout and reads the .desktop file of the deb and the rpm beside it', async () => {
+  it('passes a complete Linux layout, reading the .desktop file, the MIME package and the launcher of the deb and the rpm beside it in one pass each', async () => {
     const { repoRoot, app } = fakeApp('linux');
     const read: string[] = [];
     const files = linuxPackageFiles(BUNDLE_DESKTOP_ENTRY);
-    const readLinuxPackage = async (file: string, name: string): Promise<Buffer> => (read.push(`${file} ${name}`), files(file, name));
+    const readLinuxPackage = async (file: string, names: readonly string[]): Promise<Map<string, PackageFile>> => (read.push(`${file} ${names.join(' ')}`), files(file, names));
     const results: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage });
     expect(failures(results)).toEqual([]);
     expect(LINUX_PACKAGES).toHaveLength(2);
-    expect(read.sort()).toEqual(LINUX_PACKAGES.flatMap((name) => [LINUX_DESKTOP_ENTRY, LINUX_MIME_PACKAGE].map((entry) => `${join(dirname(app), name)} ${entry}`)).sort());
+    expect(read.sort()).toEqual(LINUX_PACKAGES.map((name) => `${join(dirname(app), name)} ${[LINUX_DESKTOP_ENTRY, LINUX_MIME_PACKAGE, LINUX_LAUNCHER].join(' ')}`).sort());
     expect(results.map(({ check }) => check).filter((check) => check.startsWith('damocles:// scheme'))).toEqual(LINUX_PACKAGES.map((name) => `damocles:// scheme ${name}`));
     expect(results.map(({ check }) => check).filter((check) => check.startsWith('.damocles-artifact files'))).toEqual(LINUX_PACKAGES.map((name) => `.damocles-artifact files ${name}`));
     expect(results.map(({ check }) => check).filter((check) => check.startsWith('.damocles-design files'))).toEqual(LINUX_PACKAGES.map((name) => `.damocles-design files ${name}`));
+    expect(results.map(({ check }) => check).filter((check) => check.startsWith('XWayland'))).toEqual(LINUX_PACKAGES.map((name) => `XWayland ${name}`));
+    put(join(repoRoot, 'resources', 'linux', 'damocles-launcher'), `${LAUNCHER.toString()}\n`);
+    const changed: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage });
+    expect(failures(changed)).toEqual(LINUX_PACKAGES.map((name) => `XWayland ${name}`));
   });
 
   it('fails a Linux package whose .desktop file does not handle damocles://, one that cannot be read and one that is missing', async () => {
     const { repoRoot, app } = fakeApp('linux');
     const [deb, rpm] = [LINUX_PACKAGES.find((name) => name.endsWith('.deb'))!, LINUX_PACKAGES.find((name) => name.endsWith('.rpm'))!];
     const files = linuxPackageFiles(BUNDLE_DESKTOP_ENTRY.replace('x-scheme-handler/damocles;', ''));
-    const readLinuxPackage = async (file: string, name: string): Promise<Buffer> => {
+    const readLinuxPackage = async (file: string, names: readonly string[]): Promise<Map<string, PackageFile>> => {
       if (file.endsWith('.rpm')) throw new Error('not a newc cpio archive at offset 0');
-      return files(file, name);
+      return files(file, names);
     };
     const results: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage });
-    expect(failures(results)).toEqual([`damocles:// scheme ${deb}`, `damocles:// scheme ${rpm}`, `.damocles-artifact files ${rpm}`, `.damocles-design files ${rpm}`]);
+    expect(failures(results)).toEqual([`damocles:// scheme ${deb}`, `damocles:// scheme ${rpm}`, `.damocles-artifact files ${rpm}`, `.damocles-design files ${rpm}`, `XWayland ${rpm}`]);
     expect(results.find(({ check }) => check.endsWith(rpm))!.detail).toBe(`cannot read ${join(dirname(app), rpm)}: not a newc cpio archive at offset 0`);
     rmSync(join(dirname(app), deb));
     const withoutDeb: Result[] = await verifyPackage({ platform: 'linux', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE, readLinuxPackage: linuxPackageFiles(BUNDLE_DESKTOP_ENTRY) });
-    expect(failures(withoutDeb)).toEqual([`damocles:// scheme ${deb}`, `.damocles-artifact files ${deb}`, `.damocles-design files ${deb}`]);
+    expect(failures(withoutDeb)).toEqual([`damocles:// scheme ${deb}`, `.damocles-artifact files ${deb}`, `.damocles-design files ${deb}`, `XWayland ${deb}`]);
   });
 
   it('fails a Linux package without its sandbox helper, its package type or an AppArmor profile for the installed binary', async () => {

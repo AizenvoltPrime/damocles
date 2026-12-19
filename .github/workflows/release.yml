@@ -594,9 +594,10 @@ jobs:
           DEBUG: electron-builder
         run: npx electron-builder --win ${{ matrix.targets }} --${{ matrix.arch }} --publish never -c.publish.channel=${{ matrix.channel }}
 
+      # Linux packs through scripts/electron-builder-linux.ts, which points the deb's and rpm's .desktop Exec at the launcher.
       - name: Build macOS and Linux installers
         if: matrix.os != 'win32'
-        run: npx electron-builder --${{ matrix.builder }} ${{ matrix.targets }} --${{ matrix.arch }} --publish never
+        run: ${{ matrix.os == 'linux' && 'node scripts/electron-builder-linux.ts' || 'npx electron-builder' }} --${{ matrix.builder }} ${{ matrix.targets }} --${{ matrix.arch }} --publish never
 
       - name: Verify desktop package integrity and fuses
         run: node scripts/verify-desktop-package.ts --platform ${{ matrix.os }} --arch ${{ matrix.arch }} --app "${{ matrix.appDir }}" --server-packages server-packages
@@ -648,7 +649,7 @@ jobs:
           next=$(node -p "const [a, b, c] = require('./package.json').version.split('-')[0].split('.').map(Number); [a, b, c + 1].join('.')")
           channel_flag=()
           if [ -n "$CHANNEL" ]; then channel_flag=("-c.publish.channel=$CHANNEL"); fi
-          npx electron-builder --${{ matrix.builder }} ${{ matrix.updateFeed }} --${{ matrix.arch }} --publish never "${channel_flag[@]}" \
+          ${{ matrix.os == 'linux' && 'node scripts/electron-builder-linux.ts' || 'npx electron-builder' }} --${{ matrix.builder }} ${{ matrix.updateFeed }} --${{ matrix.arch }} --publish never "${channel_flag[@]}" \
             -c.extraMetadata.version="$next" -c.directories.output=dist-desktop/next
 
       # sign-windows uploads the Windows legs' desktop-<target> artifacts.
@@ -1162,6 +1163,9 @@ jobs:
           version=${version%_amd64.deb}
           sudo apt-get install -y "./$deb"
           test -x /opt/Damocles/damocles
+          # The program menu launches and links run; GLib hides an entry whose Exec program is missing or not executable.
+          launcher=$(sed -n 's/^Exec=\([^ ]*\).*/\1/p' /usr/share/applications/damocles.desktop)
+          test -x "$launcher"
           # The /usr/bin alternative after-install.sh registers runs resources/bin/damocles, which runs dist/cli.js under the app's binary as Node.
           cli_version=$(/usr/bin/damocles --version)
           if [ "$cli_version" != "$version" ]; then
@@ -1187,7 +1191,8 @@ jobs:
           cat > "$work/launch.sh" <<'EOF'
           set -euo pipefail
           work="$1"
-          HOME="$work" /opt/Damocles/damocles --user-data-dir="$work/user-data" > "$work/app.log" 2>&1 &
+          # The launcher execs the binary, so $! stays the app's pid.
+          HOME="$work" "$3" --user-data-dir="$work/user-data" > "$work/app.log" 2>&1 &
           app=$!
           shown=0
           for _ in $(seq 1 90); do
@@ -1202,6 +1207,11 @@ jobs:
             cat "$work/app.log" >&2
             exit 1
           fi
+          # xvfb-run sets DISPLAY, so the installed launcher passes the XWayland switch.
+          case "$(tr '\0' ' ' < "/proc/$app/cmdline")" in
+            *--ozone-platform=x11*) ;;
+            *) echo "ERROR: the app runs without --ozone-platform=x11, so $3 did not pass it" >&2; exit 1 ;;
+          esac
           sleep 5
           renderer=""
           for pid in $(pgrep -f '^/opt/Damocles/damocles'); do
@@ -1237,7 +1247,7 @@ jobs:
           fi
           kill "$app"
           EOF
-          xvfb-run -a bash "$work/launch.sh" "$work" "$apparmor"
+          xvfb-run -a bash "$work/launch.sh" "$work" "$apparmor" "$launcher"
           # after-remove.sh removes the alternative; -L also catches a link left dangling
           sudo apt-get remove -y damocles
           test ! -e /usr/bin/damocles
@@ -1260,6 +1270,9 @@ jobs:
             # Cisco serves openh264 from one host outside the Fedora mirrors; without that repo, noopenh264 from Fedora provides the library.
             dnf install -y --disable-repo=fedora-cisco-openh264 "$rpm"
             test -x /opt/Damocles/damocles
+            # GLib hides a .desktop entry whose Exec program is missing or not executable.
+            test -x /opt/Damocles/resources/linux/damocles-launcher
+            grep -q "^Exec=/opt/Damocles/resources/linux/damocles-launcher " /usr/share/applications/damocles.desktop
             test -f /opt/Damocles/resources/app.asar
             test -d /opt/Damocles/resources/app.asar.unpacked
             grep -q "^provider: github" /opt/Damocles/resources/app-update.yml

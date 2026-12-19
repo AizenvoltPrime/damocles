@@ -289,7 +289,7 @@ describe('the time limits keep a hung suite\'s report (docs/release.md "Time lim
 });
 
 describe('the release workflow runs electron-builder safely', () => {
-  const invocations = workflowText.split(/\r?\n/).filter((line) => /npx electron-builder\b/.test(line));
+  const invocations = workflowText.split(/\r?\n/).filter((line) => !/^\s*#/.test(line) && /npx electron-builder\b|electron-builder-linux\.ts/.test(line));
 
   it('finds the invocations (guards the filter itself)', () => {
     expect(invocations.length).toBeGreaterThanOrEqual(4);
@@ -309,6 +309,15 @@ describe('the release workflow runs electron-builder safely', () => {
       return arch !== undefined && line.includes(`-c.publish.channel=latest-${arch}`);
     };
     expect(windows.filter((line) => !channelOf(line))).toEqual([]);
+  });
+
+  // electron-builder's CLI would leave the deb's and rpm's .desktop Exec on the binary, past the launcher.
+  it('runs every invocation that can build Linux through electron-builder-linux.ts', () => {
+    // the line as it runs on a linux leg, each `matrix.os == '<os>' && '<a>' || '<b>'` expression resolved
+    const onLinux = (line: string): string => line.replace(/\$\{\{\s*matrix\.os == '(\w+)' && '([^']*)' \|\| '([^']*)'\s*\}\}/g, (_match, os: string, then: string, otherwise: string) => (os === 'linux' ? then : otherwise));
+    const linux = invocations.map(onLinux).filter((line) => /--linux\b|--\$\{\{ matrix\.builder \}\}/.test(line));
+    expect(linux.length).toBeGreaterThanOrEqual(2);
+    expect(linux.filter((line) => !/^\s*(run:\s*)?node scripts\/electron-builder-linux\.ts /.test(line))).toEqual([]);
   });
 
   it('gives no electron-builder step a GitHub token', () => {

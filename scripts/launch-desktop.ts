@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { xwaylandSwitches } from '../src/desktop/cli/xwayland.ts';
 import { devElectronDist } from './dev-electron-binary.ts';
 
 const require = createRequire(import.meta.url);
@@ -16,7 +17,8 @@ if (process.platform === 'win32') {
 // The electron package's main export is the path of the binary to run.
 const electronBinary: string = require('electron');
 
-const child = spawn(electronBinary, [join(repoRoot, 'dist', 'desktop', 'main.js'), ...process.argv.slice(2)], { stdio: 'inherit', env });
+const args = process.argv.slice(2);
+const child = spawn(electronBinary, [join(repoRoot, 'dist', 'desktop', 'main.js'), ...xwaylandSwitches(process.platform, env, args), ...args], { stdio: 'inherit', env });
 child.on('error', (err) => {
   console.error(`Could not start ${electronBinary}: ${err.message}`);
   process.exit(1);

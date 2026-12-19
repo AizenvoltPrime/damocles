@@ -370,6 +370,14 @@ export function copyCliScripts(dir = 'dist/bin'): void {
   }
 }
 
+// electron-builder.yml linux.extraResources ships dist/linux as <install>/resources/linux; the deb's and rpm's .desktop Exec
+// runs the launcher, so its packaged mode comes from here, never from the checkout's file mode.
+export function copyLinuxLauncher(dir = 'dist/linux'): void {
+  mkdirSync(dir, { recursive: true });
+  copyFileSync('resources/linux/damocles-launcher', `${dir}/damocles-launcher`);
+  chmodSync(`${dir}/damocles-launcher`, 0o755);
+}
+
 /**
  * The bundles a server package carries in dist/ (scripts/build-server.ts): the daemon, Damocles Core, the terminal host the
  * daemon starts detached and the console helper that host forks on Windows, the formatter host it forks, every worker in CoreInit.paths.workers (the walk process's included),
@@ -485,6 +493,7 @@ async function buildDesktop() {
   copyAskpassScripts();
   copyCredentialRelayScripts();
   copyCliScripts();
+  copyLinuxLauncher();
   writeCheckoutServerBin();
   if (process.platform === 'win32') await writeCheckoutBrowserHelper();
   const { compileAskpassTrampoline } = await import('./scripts/askpass-trampoline.ts');

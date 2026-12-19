@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { xwaylandSwitches } from '../../src/desktop/cli/xwayland.ts';
 import { devElectronDist } from '../dev-electron-binary.ts';
 import { createHelpers, type Helpers } from './helpers.ts';
 import { smokeEnv, type SmokeHome } from './hermetic.ts';
@@ -30,10 +31,11 @@ const output: string[] = [];
 
 async function launchApp(home: SmokeHome) {
   // The allowlisted environment leaves out ELECTRON_RUN_AS_NODE, which would start the binary as plain Node.
+  const env = smokeEnv(home);
   const electron = await _electron.launch({
-    args: [path.join(repoRoot, 'dist', 'desktop', 'main.js'), '--user-data-dir', home.userData],
+    args: [path.join(repoRoot, 'dist', 'desktop', 'main.js'), ...xwaylandSwitches(process.platform, env, []), '--user-data-dir', home.userData],
     cwd: home.root,
-    env: smokeEnv(home),
+    env,
   });
   const proc = electron.process();
   proc.stdout?.on('data', (d: Buffer) => output.push(String(d)));

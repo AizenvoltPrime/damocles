@@ -1,0 +1,10 @@
+#!/bin/sh
+# The deb's and rpm's .desktop Exec (scripts/electron-builder-linux.ts). Electron exits at startup with --ozone-platform=x11 and no
+# X server, so the switch is passed only with DISPLAY set (src/desktop/cli/xwayland.ts). exec keeps this pid, and the binary its
+# own path, which the AppArmor profile attaches to.
+
+app_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P) || exit 1
+if [ -n "${DISPLAY:-}" ]; then
+  exec "$app_dir/damocles" --ozone-platform=x11 "$@"
+fi
+exec "$app_dir/damocles" "$@"

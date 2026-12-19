@@ -11,6 +11,7 @@ import { launchLanguage, normalizeLanguage, readLanguageSetting } from '../local
 import { argErrorText, openItem, parseArgs, switchWarningText, usageText } from './args';
 import { commandLineLimit, commandLineSwitch, parseCommandLine, waitMarkerFolder, type CliCommandLine } from './cli-protocol';
 import { limitText, translator, type Translate } from './cli-text';
+import { xwaylandSwitches } from './xwayland';
 
 // --wait polls the marker once a second, as VS Code's client does
 export const WAIT_POLL_MS = 1000;
@@ -30,6 +31,8 @@ export interface LocalCliIo {
   readonly argv: readonly string[];
   readonly env: NodeJS.ProcessEnv;
   readonly cwd: string;
+  // the platform this script runs on: win32 from a WSL shell, which starts the Windows app
+  readonly platform: NodeJS.Platform;
   // the app's binary, which runs this script as Node and is started as the app
   readonly execPath: string;
   // the folder holding dist/cli.js: app.asar.unpacked/dist in a package, the checkout's dist/ in a development build
@@ -121,6 +124,7 @@ export async function runLocalCli(io: LocalCliIo): Promise<number> {
   const args = [
     ...appArgsOf(io.distDir),
     ...(parsed.userDataDir !== undefined ? [`--user-data-dir=${path.resolve(io.cwd, parsed.userDataDir)}`] : []),
+    ...xwaylandSwitches(io.platform, io.env, switches),
     ...switches,
     ...(commandLine ? [commandLineSwitch(commandLine)] : []),
   ];
@@ -170,6 +174,7 @@ if (require.main === module) {
     argv: process.argv.slice(2),
     env: process.env,
     cwd: process.cwd(),
+    platform: process.platform,
     execPath: process.execPath,
     distDir: __dirname,
     waitDir: waitMarkerFolder(DAMOCLES_HOME_DIR),

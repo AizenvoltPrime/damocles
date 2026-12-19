@@ -19,8 +19,10 @@ if (!ARCHES.includes(process.arch)) {
 }
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+// The deb's and rpm's .desktop Exec needs electron-builder-linux.ts, which runs electron-builder with its packager hook.
+const builder = process.platform === 'linux' ? join(repoRoot, 'scripts', 'electron-builder-linux.ts') : join(repoRoot, 'node_modules', 'electron-builder', 'cli.js');
 // --publish never: without it electron-builder publishes on its own when it detects a CI tag build.
-const args = [join(repoRoot, 'node_modules', 'electron-builder', 'cli.js'), platformFlag, `--${process.arch}`, '--publish', 'never'];
+const args = [builder, platformFlag, `--${process.arch}`, '--publish', 'never'];
 // Windows x64 and arm64 would both write latest.yml; each arch gets its own feed, which the updater requests by process.arch.
 if (process.platform === 'win32') args.push(`-c.publish.channel=latest-${process.arch}`);
 args.push(...process.argv.slice(2));

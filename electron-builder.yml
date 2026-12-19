@@ -55,6 +55,8 @@ files:
   - '!resources/git-credential{,/**}'
   # the damocles command's scripts ship beside app.asar from dist/bin (extraResources); resources/server-bin is a server package's
   - '!resources/bin{,/**}'
+  # the Linux launcher ships beside app.asar from dist/linux (linux.extraResources)
+  - '!resources/linux{,/**}'
   - '!resources/server-bin{,/**}'
   # the built-in themes' source; core and main read the copy the shell build writes to dist/desktop-shell/themes
   - '!resources/themes{,/**}'
@@ -212,6 +214,11 @@ linux:
   # one PNG per hicolor size, from npm run generate:icons
   icon: build/icons
   executableName: damocles
+  # <install>/resources/linux: the launcher the .desktop file's Exec runs (scripts/electron-builder-linux.ts); the desktop build
+  # copies it from resources/linux with its mode
+  extraResources:
+    - from: dist/linux
+      to: linux
   category: Development
   synopsis: Agentic development environment (ADE)
   maintainer: AizenvoltPrime <alex11737@gmail.com>

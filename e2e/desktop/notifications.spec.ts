@@ -91,6 +91,46 @@ async function popupTakesClickAt(app: ElectronApplication, at: { x: number; y: n
   }, at);
 }
 
+// The popup window's _NET_WM_WINDOW_TYPE atom name on Linux, where the suite runs on X11; undefined elsewhere.
+async function popupWindowType(app: ElectronApplication): Promise<string | undefined> {
+  return evaluatePopupWindow(app, ({ electron: { app: electronApp }, window: win }) => {
+    if (!win) throw new Error('no popup window');
+    if (process.platform !== 'linux') return undefined;
+    const { createRequire } = process.getBuiltinModule('node:module');
+    const koffi = createRequire(`${electronApp.getAppPath()}/`)('koffi') as typeof Koffi;
+    const x11 = koffi.load('libX11.so.6');
+    const openDisplay = x11.func('XOpenDisplay', 'void*', ['str']);
+    const closeDisplay = x11.func('XCloseDisplay', 'int', ['void*']);
+    const xFree = x11.func('XFree', 'int', ['void*']);
+    const internAtom = x11.func('XInternAtom', 'unsigned long', ['void*', 'str', 'int']);
+    const atomName = x11.func('XGetAtomName', 'void*', ['void*', 'unsigned long']);
+    const getProperty = x11.func('XGetWindowProperty', 'int', [
+      'void*', 'unsigned long', 'unsigned long', 'long', 'long', 'int', 'unsigned long',
+      koffi.out(koffi.pointer('unsigned long')), koffi.out(koffi.pointer('int')), koffi.out(koffi.pointer('unsigned long')),
+      koffi.out(koffi.pointer('unsigned long')), koffi.out(koffi.pointer('void*')),
+    ]);
+    const XA_ATOM = 4;
+    const SUCCESS = 0;
+    const display = openDisplay(null) as unknown;
+    try {
+      const property = internAtom(display, '_NET_WM_WINDOW_TYPE', 0) as number;
+      const [count, data] = [[0], [null as unknown]];
+      const status = getProperty(display, win.getNativeWindowHandle().readUInt32LE(0), property, 0, 1, 0, XA_ATOM, [0], [0], count, [0], data) as number;
+      if (status !== SUCCESS || !data[0]) return undefined;
+      // format-32 property data is C longs; koffi decodes a 64-bit array as doubles, so read the one value as a scalar
+      const type = count[0]! > 0 ? koffi.decode(data[0], 'unsigned long') as number : undefined;
+      xFree(data[0]);
+      if (type === undefined) return undefined;
+      const name = atomName(display, type) as unknown;
+      const text = koffi.decode(name, 'char', -1) as string;
+      xFree(name);
+      return text;
+    } finally {
+      closeDisplay(display);
+    }
+  }, undefined);
+}
+
 // The bell is clicked in the window, so the window has focus and the overlay takes it at once.
 async function openCenter(app: ElectronApplication): Promise<Page> {
   await setWindowFocused(app, true);
@@ -133,6 +173,8 @@ test('core notices pop up only in the desktop popup window, focused or not, and 
         && shown.bounds.x + shown.bounds.width === shown.workArea.x + shown.workArea.width
         && shown.bounds.y + shown.bounds.height === shown.workArea.y + shown.workArea.height;
     }).toBe(true);
+    // The window manager keeps a notification window out of the taskbar, since Electron ignores skipTaskbar on Linux.
+    if (process.platform === 'linux') expect(await popupWindowType(app)).toBe('_NET_WM_WINDOW_TYPE_NOTIFICATION');
     expect((await overlayViewState(app)).visible).toBe(false);
     await expect((await readyOverlay(app)).getByTestId('overlay-toast')).toHaveCount(0);
     // The card takes a click once the pointer is on it; the window's empty margin never does, so a click there reaches

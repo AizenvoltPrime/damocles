@@ -70,6 +70,8 @@ describe('relaunchArgs', () => {
   it('passes the launch\'s own arguments on', () => {
     expect(relaunchArgs(['electron', 'dist/desktop/main.js', '--user-data-dir', '/tmp/x', '--lang=el'])).toEqual(['dist/desktop/main.js', '--user-data-dir', '/tmp/x', '--lang=el']);
     expect(relaunchArgs([EXE])).toEqual([]);
+    // a display switch survives a relaunch; only the link is dropped
+    expect(relaunchArgs(['/opt/Damocles/damocles', '--ozone-platform=x11', LINK])).toEqual(['--ozone-platform=x11']);
   });
 
   it('drops what acts once: a link, a damocles command\'s request and the safe start flag', () => {

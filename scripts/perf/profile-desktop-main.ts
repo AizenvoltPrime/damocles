@@ -19,6 +19,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { xwaylandSwitches } from '../../src/desktop/cli/xwayland.ts';
 import { devElectronDist } from '../dev-electron-binary.ts';
 
 const require = createRequire(import.meta.url);
@@ -136,7 +137,7 @@ function launch(userData: string): AppProcess {
   const main = path.join(repoRoot, 'dist', 'desktop', 'main.js');
   if (!fs.existsSync(main)) usage(`${main} is missing; run npm run build:desktop first`);
   // POSIX: its own process group, so killTree reaches the GPU, network and renderer processes too
-  const child = spawn(electronBinary, ['--inspect-brk=0', main, `--user-data-dir=${userData}`], { env, stdio: ['ignore', 'inherit', 'pipe'], detached: process.platform !== 'win32' });
+  const child = spawn(electronBinary, ['--inspect-brk=0', main, ...xwaylandSwitches(process.platform, env, []), `--user-data-dir=${userData}`], { env, stdio: ['ignore', 'inherit', 'pipe'], detached: process.platform !== 'win32' });
   // On Windows the binary is the branded copy that only scripts/brand-dev-electron.ts writes.
   child.once('error', (err) => usage(`could not start ${electronBinary}: ${err.message}; run node scripts/brand-dev-electron.ts first`));
   return child;

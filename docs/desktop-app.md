@@ -28,6 +28,16 @@ macOS builds are tested by CI only. No one tests them by hand. On every release,
 
 Linux ships `.deb` and `.rpm` only; there is no AppImage. Ubuntu 24.04 and later restrict the unprivileged user namespaces that Chromium's sandbox needs, and only an installed package can add the AppArmor profile that allows them. When AppArmor 4.0 or later is present, the package installs the profile `/etc/apparmor.d/damocles` for `/opt/Damocles/damocles` and loads it, and uninstalling removes it. Where user namespaces are unavailable, or restricted and the profile could not be loaded, the package makes Chromium's `chrome-sandbox` helper setuid root instead. The app always runs with the Chromium sandbox on. Do not start it with `--no-sandbox`.
 
+### Linux on Wayland
+
+In a Wayland session Damocles runs through XWayland, so its notification cards stay out of the dock (GNOME) or the taskbar (KDE), sit at the bottom-right of the screen and stay above other windows. Wayland lets no app place its own windows that way. The menu entry, `damocles://` links, opened bundle files and the `damocles` command all start it like this while `DISPLAY` is set. Without `DISPLAY`, for example on a compositor running without XWayland, Damocles runs on Wayland directly. On Wayland the cards show in the dock or taskbar, placed by the compositor and not kept on top.
+
+GNOME draws X11 apps at 100% and scales them up, so with fractional scaling, such as 125% or 150%, text in Damocles looks blurry.
+
+To run on Wayland directly anyway, start Damocles with `damocles --ozone-platform=wayland`. This applies only when Damocles is not already running, and only to that run. Electron 45, which Damocles uses, does not read `--ozone-platform-hint`, so that switch changes nothing. To keep Wayland for the menu entry and links too, copy `/usr/share/applications/damocles.desktop` to `~/.local/share/applications/damocles.desktop` and change its `Exec` line to `Exec=/opt/Damocles/damocles --ozone-platform=wayland %U`. The copy has the same file name, so it replaces the system entry for your account.
+
+When `DISPLAY` is set but no X server answers, for example in a reattached tmux session, Damocles exits at startup. Start it with `damocles --ozone-platform=wayland` instead.
+
 ### Corporate proxies and certificates
 
 The desktop app follows the OS proxy settings, including PAC files. It trusts its bundled root certificates and the OS certificate store, so install a corporate CA into the OS store (the Windows certificate store, the macOS System keychain, or your Linux distribution's CA bundle). The packaged app ignores a `NODE_EXTRA_CA_CERTS` it inherits, because Electron removes it along with `NODE_OPTIONS`; on macOS and Linux it is still read when your shell profile sets it, and on Windows it is not read at all. The VS Code extension is not affected. Damocles' own views (chats, HTML previews and design previews) never send a TLS client certificate: a site that asks for one gets none, so a resource that requires one does not load there. Browser tabs run in your system Chrome or Edge and are not covered by this.
