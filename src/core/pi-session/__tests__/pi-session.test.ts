@@ -334,7 +334,7 @@ const H = vi.hoisted(() => {
 
 // The AI title sub-call, controllable per test. Defaults to "no title", so every other turn-driving
 // test leaves the auto-title path inert; the title tests swap in their own resolution timing.
-const TITLE = vi.hoisted(() => ({ impl: async (): Promise<string | null> => null }));
+const TITLE = vi.hoisted(() => ({ impl: async (..._args: unknown[]): Promise<string | null> => null }));
 /** Sessions read MCP only through their folder runtime's view, so stubbing it there reaches every panel. */
 function stubPanelMcp(source: McpToolSource | null): void {
   const folders = PiRuntime.get('/fake/agent').folders();
@@ -375,7 +375,7 @@ function cwdFolder(): FolderRuntime | undefined {
   return PiRuntime.get('/fake/agent').folders().find((folder) => folder.cwd === '/cwd');
 }
 
-vi.mock('../session-title', () => ({ generateSessionTitle: () => TITLE.impl() }));
+vi.mock('../session-title', () => ({ generateSessionTitle: (...args: unknown[]) => TITLE.impl(...args) }));
 
 vi.mock('../pi-loader', async () => {
   const piAi = await import('@earendil-works/pi-ai');
@@ -462,7 +462,7 @@ import { FolderRuntime } from '../folder-runtime';
 import { reconstructMessages } from '../session-store/history-loader';
 import { formatMcpResourceAttachmentBlock, formatTerminalAttachmentBlock } from '../../terminal-attachment';
 import { getPiCodingAgent } from '../pi-loader';
-import { resolveAgentToolset } from '../subagents/agent-toolset';
+import { MAIN_CHAT_ONLY_TOOLS, resolveAgentToolset } from '../subagents/agent-toolset';
 import { DEFAULT_AGENTS } from '../subagents/default-agents';
 import { AgentRegistry } from '../subagents/agent-types';
 import type { WorkspaceAgentRegistry } from '../subagents/workspace-agent-registry';
@@ -480,6 +480,7 @@ import { buildAccountInfo } from '../account-billing';
 import { setPiProviderLookup } from '../provider-account';
 import { fullActiveToolNames, type ToolStatusDeps } from '../tool-status';
 import { DESIGN_PI_TOOL_NAMES, designRuleSet } from '../../design/rule-set';
+import { recordSubCallSpend, type SubCallAttribution } from '../../usage-stats/subcall-ledger';
 import { BROWSER_PI_TOOL_NAMES } from '../tools/browser-tools';
 import { FORGE_PI_TOOL_NAMES } from '../tools/forge-tool-specs';
 import { MEMORY_PI_TOOL_NAMES } from '../tools/memory-tools';
@@ -492,7 +493,7 @@ import { CUSTOM_TOOL_NAMES, OVERRIDE_TOOL_NAMES, buildCustomTools } from '../too
 import { FULL_TOOL_CATALOG } from '../tools/tool-catalog';
 import { PLAN_MODE_NUDGE_TEXT, PLAN_MODE_NUDGE_ESCALATED_TEXT } from '../plan-mode-hold';
 import { teamPlanModeStatement } from '../../team/prompts';
-import { TOOL_ENTER_PLAN_MODE, TOOL_BROWSER_REQUEST_INPUT, TOOL_TOOL_SEARCH, TOOL_EDIT, TOOL_GENERATE_IMAGE, MCP_RESOURCE_TOOL_NAMES } from '../../../shared/tool-names';
+import { TOOL_ENTER_PLAN_MODE, TOOL_BROWSER_REQUEST_INPUT, TOOL_TOOL_SEARCH, TOOL_EDIT, TOOL_GENERATE_IMAGE, TOOL_IMPORT_ASSET, MCP_RESOURCE_TOOL_NAMES, ARTIFACT_TOOLS, FORGE_WRITE_TOOLS } from '../../../shared/tool-names';
 import type { MemoryService } from '../../memory';
 import type { CompassService } from '../../compass';
 import type { McpResourceServer, McpToolSource } from '../mcp/tool-source';
@@ -902,17 +903,6 @@ describe('a daemon\'s core pins every run a panel\'s pi session starts', () => {
       expect(t.hostCheck).not.toHaveBeenCalled();
       await t.panel.dispose();
     });
-  });
-
-  it('logs which models a loopback endpoint makes unavailable once per change, not on every model list read', async () => {
-    const panel = new PiSession(makeOptions([], { platform: { ...testPlatform, remote: createFakeRemoteHost().remote }, panelId: 'panel-1' }));
-    const lines: string[] = [];
-    installLogSink({ appendLine: (line: string) => void lines.push(line), show: () => {}, dispose: () => {} });
-    await panel.initializeEarly();
-    await panel.getSupportedModels();
-    await panel.getSupportedModels();
-    expect(lines.filter((line) => line.includes('remote model list'))).toHaveLength(1);
-    await panel.dispose();
   });
 
   it('posts the model list again with each account state, so which models run on the host follows the client sign-ins', async () => {
@@ -2181,9 +2171,10 @@ describe('PiSession lifecycle (US-P1-4)', () => {
     }
   });
 
-  it('builds a FULL design chat\'s subagent its three verification tools over its own model, and a main chat\'s subagent none (F3)', async () => {
+  it('builds a FULL design chat\'s subagent its three verification tools over its own model, and a main chat\'s subagent DesignParity alone (F3)', async () => {
     type ToolsetInput = Parameters<import('../subagents').SubagentEngine['buildAgentToolset']>[0];
-    type Engine = { nestedDesign?: () => { designTools: readonly string[] } | undefined; buildAgentToolset: (input: ToolsetInput) => { customTools: Array<{ name: string }> } };
+    type Tool = { name: string; execute: (id: string, params: unknown, signal: AbortSignal, onUpdate: undefined, ctx: unknown) => Promise<{ isError?: boolean; details: { refusal?: { message: string } } }> };
+    type Engine = { nestedDesign?: () => { designTools: readonly string[] } | undefined; buildAgentToolset: (input: ToolsetInput) => { customTools: Tool[] } };
     const textModel = { id: 'text-only', input: ['text'] };
     const input = (designTools: readonly string[]): ToolsetInput => ({
       agentId: 'sub-1', agentName: 'general-purpose', mcpDisallowed: new Set(), parentToolUseId: 'call-agent',
@@ -2191,7 +2182,11 @@ describe('PiSession lifecycle (US-P1-4)', () => {
     });
     const engineOf = async (design: boolean) => {
       const opts = makeOptions([]);
-      if (design) opts.design = { designId: 'contacts-abcd1234.design', title: 'Contacts', parentSessionId: 'parent-1', ruleSet: 'full' };
+      if (design) {
+        opts.design = { designId: 'contacts-abcd1234.design', title: 'Contacts', parentSessionId: 'parent-1', ruleSet: 'full' };
+        // a host that shows artifacts, so ImportAsset's absence is the design chat's doing
+        opts.platform = { ...opts.platform, artifactPages: { open: async () => undefined, changed: () => undefined, openGallery: async () => undefined, versionsChanged: () => undefined, check: async () => ({ errors: [], violations: [] }), render: () => Promise.reject(new Error('no render in this test')) } } as SessionOptions['platform'];
+      }
       H.setSessionManagerFactory(() => realPi.SessionManager.inMemory('/cwd'));
       const session = new PiSession(opts);
       await session.initializeEarly();
@@ -2207,7 +2202,7 @@ describe('PiSession lifecycle (US-P1-4)', () => {
       expect(grant?.designTools).toEqual(['DesignCheck', 'DesignScreenshot', 'PreviewJourney']);
       const names = designer.engine.buildAgentToolset(input(grant!.designTools)).customTools.map((tool) => tool.name);
       for (const name of ['DesignCheck', 'DesignScreenshot', 'PreviewJourney', 'AskUserQuestion']) expect(names, name).toContain(name);
-      for (const name of ['RecordDecision', 'FinishDesign', 'Inventory', 'StartDesign']) expect(names, name).not.toContain(name);
+      for (const name of ['RecordDecision', 'FinishDesign', 'Inventory', 'StartDesign', 'DesignParity', 'ImportAsset']) expect(names, name).not.toContain(name);
       // a text-only subagent model reads no images, so its DesignScreenshot outlines; an image model's would not
       const imageModel = { id: 'vision', input: ['text', 'image'] };
       const deps = (model: unknown) => designer.internals.designChatToolDeps(() => undefined, { agentId: 'sub-1', model: () => model }).chat;
@@ -2217,12 +2212,40 @@ describe('PiSession lifecycle (US-P1-4)', () => {
 
       const main = await engineOf(false);
       expect(main.engine.nestedDesign?.()).toBeUndefined();
-      const mainNames = main.engine.buildAgentToolset(input([])).customTools.map((tool) => tool.name);
-      expect(mainNames.filter((name) => DESIGN_PI_TOOL_NAMES.has(name))).toEqual([]);
+      const mainTools = main.engine.buildAgentToolset(input([])).customTools;
+      expect(mainTools.map((tool) => tool.name).filter((name) => DESIGN_PI_TOOL_NAMES.has(name))).toEqual(['DesignParity']);
+      // it reads the parent chat's branch, which links no design
+      const parity = await mainTools.find((tool) => tool.name === 'DesignParity')!.execute('call-p', { screen: 'S1', url: 'http://127.0.0.1:5173/' }, new AbortController().signal, undefined, { model: textModel });
+      expect(parity.isError).toBe(true);
+      expect(parity.details.refusal?.message).toBe('DesignParity runs in a chat that has a finished design. Ask the user to start one, and call DesignParity once its result is in.');
       await main.session.dispose();
     } finally {
       H.setSessionManagerFactory(null);
     }
+  });
+
+  it("charges DesignParity's judge and the decision check to the chat bound here, and names no chat while none is", async () => {
+    type Internals = {
+      runtime?: { session: { sessionId: string } };
+      adapter: { externalCost: number };
+      parityDeps: (session: () => unknown) => { spend(): SubCallAttribution };
+      designChatToolDeps: (session: () => unknown) => { chat: { conflictJudge(): { attribution: SubCallAttribution } } };
+    };
+    const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.2 } };
+    const judged = { provider: 'anthropic', model: 'claude-haiku-5-5', stopReason: 'toolUse' as const, usage };
+    const session = new PiSession(makeOptions([]));
+    await session.initializeEarly();
+    const internals = session as unknown as Internals;
+    const live = () => internals.runtime?.session;
+    const spend = internals.parityDeps(live).spend();
+    expect(spend).toMatchObject({ cwd: '/cwd', sessionId: live()!.sessionId });
+    recordSubCallSpend(judged, 'design-parity', spend);
+    expect(internals.adapter.externalCost).toBeCloseTo(0.2);
+    recordSubCallSpend(judged, 'design-decision-conflicts', internals.designChatToolDeps(live).chat.conflictJudge().attribution);
+    expect(internals.adapter.externalCost).toBeCloseTo(0.4);
+    expect(internals.designChatToolDeps(() => undefined).chat.conflictJudge().attribution).toEqual({ cwd: '/cwd' });
+    expect(internals.parityDeps(() => undefined).spend()).toEqual({ cwd: '/cwd' });
+    await session.dispose();
   });
 
   it('gives a REDUCED design chat\'s subagent an AskUserQuestion that takes design previews, as the designer\'s does', async () => {
@@ -2704,6 +2727,41 @@ describe('PiSession lifecycle (US-P1-4)', () => {
       expect(await ask(asideSession(async (emit) => { emit({ type: 'message_start', message: failed }); emit({ type: 'message_end', message: failed }); }))).toEqual([
         { type: 'btwError', btwId: 'b1', message: { message: '{0}', args: [rejected] }, authFailure: { account: 'anthropic', reason: 'rejected' } },
       ]);
+    });
+
+    it("charges the aside's cost to the chat's budget once", async () => {
+      const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.3 } };
+      const answered = { role: 'assistant', content: [{ type: 'text', text: 'an answer' }], provider: 'anthropic', model: 'claude-sonnet-5-5', stopReason: 'stop', usage };
+      const session = new PiSession(makeOptions([]));
+      await session.initializeEarly();
+      vi.spyOn(cwdFolder()!, 'createSubagentSession').mockResolvedValue(asideSession(async (emit) => { emit({ type: 'message_end', message: answered }); }) as never);
+      vi.spyOn(cwdFolder()!, 'forgetSubagentSession').mockImplementation(() => undefined);
+      await session.sendBtw('b1', 'what is this?');
+      expect((session as unknown as { adapter: { externalCost: number } }).adapter.externalCost).toBeCloseTo(0.3);
+      await session.dispose();
+    });
+
+    it("names a worktree chat's project on the aside's ledger line, never the worktree", async () => {
+      const lookup = installWorktreeProjectLookup({
+        projectOf: (folder) => (folder === '/cwd' ? '/project' : undefined),
+        recordsOfProject: () => [],
+        get: () => undefined,
+        chatRecordFor: () => undefined,
+      });
+      try {
+        const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.3 } };
+        const answered = { role: 'assistant', content: [{ type: 'text', text: 'an answer' }], provider: 'anthropic', model: 'claude-sonnet-5-5', stopReason: 'stop', usage };
+        const session = new PiSession(makeOptions([]));
+        await session.initializeEarly();
+        vi.spyOn(cwdFolder()!, 'createSubagentSession').mockResolvedValue(asideSession(async (emit) => { emit({ type: 'message_end', message: answered }); }) as never);
+        vi.spyOn(cwdFolder()!, 'forgetSubagentSession').mockImplementation(() => undefined);
+        await session.sendBtw('b1', 'what is this?');
+        const lines = fsSync.readFileSync(SUBCALL_USAGE_LEDGER_PATH, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+        expect(lines.at(-1)).toMatchObject({ purpose: 'btw', cwd: '/project', sessionId: H.getLastSession()!.sessionId });
+        await session.dispose();
+      } finally {
+        lookup.dispose();
+      }
     });
 
     it('shows any other failure as its text', async () => {
@@ -4850,7 +4908,7 @@ describe('PiSession — subagent model resolution', () => {
     });
   });
 
-  // StepFun's model is registered only once its key is stored, so before that it resolves to nothing at all.
+  // StepFun's model is listed with no key stored, as DeepSeek's are.
   it('fails an Explore spawn on Step 5 Preview with no StepFun key, naming the setting and the key, never a sign-in', async () => {
     await testPlatform.settings.update('damocles.explore.model', 'step-5-preview', 'user');
     const session = new PiSession(makeOptions([]));
@@ -6841,12 +6899,201 @@ describe('PiSession.buildTeamEngine — team agents get uniform deferral (Slice 
     await session.dispose();
   });
 
-  it('a team agent gets no design tool, in tools: or as a definition, while the chat holds design tools (F3)', async () => {
+  it('a team agent holds no main-chat-only tool the chat holds', async () => {
     const cfg = configWith({ browser: true, team: true });
     const session = await teamSession();
+    const held = (session as unknown as { fullActiveToolNames(): string[] }).fullActiveToolNames().filter((name) => MAIN_CHAT_ONLY_TOOLS.has(name));
+    expect(held.length).toBeGreaterThan(0);
+    const { toolNames, mcp } = session.buildTeamEngine().buildAgentToolset(spawnCtx('agent-1'));
+    expect([...toolNames, ...mcp.names].filter((name) => MAIN_CHAT_ONLY_TOOLS.has(name))).toEqual([]);
+    cfg.mockRestore();
+    await session.dispose();
+  });
+
+  it("a reviewer's ToolSearch loads no write tool its names leave out, the GitHub and GitLab writes and ImportAsset included", async () => {
+    const cfg = configWith({ browser: true, team: true });
+    setLocalForgeAccounts(() => true);
+    try {
+      const session = await teamSession();
+      const full = (session as unknown as { fullActiveToolNames(): string[] }).fullActiveToolNames();
+      vi.spyOn(session as unknown as { fullActiveToolNames(): string[] }, 'fullActiveToolNames').mockReturnValue([...full, ...FORGE_PI_TOOL_NAMES, ...ARTIFACT_TOOLS, TOOL_IMPORT_ASSET]);
+      const engine = session.buildTeamEngine();
+      const ctx = { ...(spawnCtx('agent-r') as object), kind: 'reviewer' } as never;
+      const reviewer = engine.buildAgentToolset(ctx);
+      const writes = (names: readonly string[]) => names.filter((name) => toolCategory(mapPiToolName(name)) === 'write' || name === TOOL_IMPORT_ASSET);
+      expect(writes(reviewer.deferrableToolNames)).toEqual([]);
+      expect(reviewer.deferrableToolNames).toContain('ForgePipelines');
+      expect(reviewer.deferrableToolNames).toContain('ArtifactScreenshot');
+      const nested = nestedPi(['read', TOOL_TOOL_SEARCH]);
+      engine.buildExtensionFactory(ctx, reviewer.mcp, reviewer.readOnly, reviewer.deferrableToolNames)(nested.api);
+      const result = await nested.registered.get(TOOL_TOOL_SEARCH)!.execute('tc-1', { tools: ['forge', 'artifacts', ...FORGE_WRITE_TOOLS, TOOL_IMPORT_ASSET] }, undefined, undefined, execCtx);
+      expect(writes(result.details?.matches ?? [])).toEqual([]);
+      expect(writes(nested.active())).toEqual([]);
+      expect(nested.active()).toContain('ForgeIssues');
+      await session.dispose();
+    } finally {
+      setLocalForgeAccounts(() => false);
+      cfg.mockRestore();
+    }
+  });
+
+  it('a team member outside a design chat holds the artifact tools, opens and renders beside the parent chat, and none in a design chat', async () => {
+    const cfg = configWith({ browser: true, team: true });
+    const renders: string[] = [];
+    const opts = makeOptions([], {
+      panelId: 'panel-parent',
+      platform: {
+        ...testPlatform,
+        artifactPages: {
+          open: async () => undefined, changed: () => undefined, openGallery: async () => undefined, versionsChanged: () => undefined,
+          check: async () => ({ errors: [], violations: [] }),
+          render: async (panelId: string) => { renders.push(panelId); return { image: new Uint8Array([0xff, 0xd8]), cssWidth: 1280, cssHeight: 800, contentHeight: 800 }; },
+        },
+      } as SessionOptions['platform'],
+    });
+    opts.teamService = { dispose: () => {}, cancelActiveTeam: () => {}, setRunListener: () => {}, running: false } as never;
+    const session = new PiSession(opts);
+    await session.initializeEarly();
+    const engine = session.buildTeamEngine();
+    const implementor = engine.buildAgentToolset({ ...(spawnCtx('agent-i') as object), kind: 'implementor' } as never);
+    const artifactNames = [...ARTIFACT_TOOLS, TOOL_IMPORT_ASSET];
+    for (const name of artifactNames) {
+      expect(implementor.toolNames, name).toContain(name);
+      expect(implementor.customTools.map((tool) => tool.name), name).toContain(name);
+      expect(implementor.deferrableToolNames, name).toContain(name);
+    }
+    const artifactId = '0190a0b1-0000-7000-8000-000000000777.board';
+    vi.spyOn(session.artifacts, 'info').mockResolvedValue({ title: 'Board', path: '/x/index.html' });
+    vi.spyOn(session.artifacts, 'stateSnapshot').mockResolvedValue([]);
+    const screenshot = implementor.customTools.find((tool) => tool.name === 'ArtifactScreenshot')!;
+    const model = { input: ['text', 'image'], inputLimits: { images: { maxPerRequest: 3 } } };
+    await screenshot.execute('s1', { artifact: artifactId } as never, undefined, undefined, { model } as never);
+    expect(renders).toEqual(['panel-parent']);
+
+    const sections = vi.spyOn(session.artifacts, 'agentPromptSection').mockImplementation((held) => `ARTIFACTS ${held.includes('Write') || held.includes('write') ? 'WRITER' : 'READER'}`);
+    expect(engine.buildAgentToolset({ ...(spawnCtx('agent-i2') as object), kind: 'implementor' } as never).promptSections).toEqual(['ARTIFACTS WRITER']);
+    const reviewer = engine.buildAgentToolset({ ...(spawnCtx('agent-r') as object), kind: 'reviewer' } as never);
+    expect(reviewer.deferrableToolNames).toContain('ArtifactScreenshot');
+    expect(reviewer.promptSections).toEqual(['ARTIFACTS READER']);
+    sections.mockRestore();
+
+    const design = (session as unknown as { design: { scope(): unknown } }).design;
+    vi.spyOn(design, 'scope').mockReturnValue({ unreadable: true });
+    const designMember = engine.buildAgentToolset({ ...(spawnCtx('agent-d') as object), kind: 'implementor' } as never);
+    expect(designMember.toolNames).not.toContain(TOOL_IMPORT_ASSET);
+    expect(designMember.customTools.map((tool) => tool.name)).not.toContain(TOOL_IMPORT_ASSET);
+    cfg.mockRestore();
+    await session.dispose();
+  });
+
+  it("a subagent's and a team member's OpenArtifact and ArtifactScreenshot read a bare name in the folder they write to, the parent chat's", async () => {
+    const cfg = configWith({ browser: true, team: true });
+    const opts = makeOptions([], {
+      panelId: 'panel-parent',
+      platform: {
+        ...testPlatform,
+        artifactPages: {
+          open: async () => undefined, changed: () => undefined, openGallery: async () => undefined, versionsChanged: () => undefined,
+          check: async () => ({ errors: [], violations: [] }),
+          render: async () => ({ image: new Uint8Array([0xff, 0xd8]), cssWidth: 1280, cssHeight: 800, contentHeight: 800 }),
+        },
+      } as SessionOptions['platform'],
+    });
+    opts.teamService = { dispose: () => {}, cancelActiveTeam: () => {}, setRunListener: () => {}, running: false } as never;
+    const session = new PiSession(opts);
+    await session.initializeEarly();
+    const chatId = session.currentSessionId!;
+    const named: string[] = [];
+    vi.spyOn(session.artifacts, 'info').mockImplementation(async (artifactId) => { named.push(artifactId); return { title: 'Board', path: '/x/index.html' }; });
+    vi.spyOn(session.artifacts, 'openTab').mockResolvedValue(undefined);
+    vi.spyOn(session.artifacts, 'stateSnapshot').mockResolvedValue([]);
+    const internals = session as unknown as { buildSubagentEngine(pi: unknown, folder: unknown, agents: unknown): { buildAgentToolset(i: { agentId: string; agentName: string; mcpDisallowed: ReadonlySet<string> }): { customTools: Array<{ name: string; execute: unknown }> } } };
+    const subagent = internals.buildSubagentEngine(getPiCodingAgent(), cwdFolder(), cwdFolder()!.getWorkspaceAgentRegistry()).buildAgentToolset({ agentId: 'a1', agentName: 'general-purpose', mcpDisallowed: new Set() });
+    const member = session.buildTeamEngine().buildAgentToolset({ ...(spawnCtx('agent-i') as object), kind: 'implementor' } as never);
+    const model = { input: ['text', 'image'], inputLimits: { images: { maxPerRequest: 3 } } };
+    for (const tools of [subagent.customTools, member.customTools]) {
+      for (const name of ['OpenArtifact', 'ArtifactScreenshot']) {
+        const execute = tools.find((tool) => tool.name === name)!.execute as (...args: unknown[]) => Promise<unknown>;
+        await execute(name, { artifact: 'board' }, undefined, undefined, { model });
+      }
+    }
+    expect(named).toEqual(Array(4).fill(`${chatId}.board`));
+    cfg.mockRestore();
+    await session.dispose();
+  });
+
+  it('a team agent that cannot load the artifacts group gets no artifacts section', async () => {
+    const cfg = configWith({ browser: true, team: true });
+    const session = await teamSession();
+    const sections = vi.spyOn(session.artifacts, 'agentPromptSection').mockReturnValue('ARTIFACTS');
+    const member = session.buildTeamEngine().buildAgentToolset(spawnCtx('agent-1'));
+    expect(member.deferrableToolNames).not.toContain('ArtifactScreenshot');
+    expect(member.promptSections).toEqual([]);
+    sections.mockRestore();
+    cfg.mockRestore();
+    await session.dispose();
+  });
+
+  it('a subagent and a team member carry GenerateImage, each call billing the model its own approval showed, and a reviewer does not hold it', async () => {
+    const cfg = configWith({ browser: true, team: true });
+    const session = await teamSession();
+    const internals = session as unknown as {
+      fullActiveToolNames(): string[];
+      imageRuntime(): unknown;
+      options: SessionOptions;
+      buildSubagentEngine(pi: unknown, folder: unknown, agents: unknown): { buildAgentToolset(i: { agentId: string; agentName: string; mcpDisallowed: ReadonlySet<string> }): { customTools: Array<{ name: string; execute: unknown }> } };
+    };
+    vi.spyOn(internals, 'fullActiveToolNames').mockReturnValue([...internals.fullActiveToolNames(), TOOL_GENERATE_IMAGE]);
+    const approved = new Map([['sub-img', 'openrouter/approved/sub'], ['team-img', 'openrouter/approved/team']]);
+    Object.assign(internals.options.permissionHandler, { takeApprovedImageModel: (id: string) => approved.get(id) });
+    const asked: Array<{ model: string; sessionId: string | undefined }> = [];
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(8, 3)]).toString('base64');
+    vi.spyOn(internals, 'imageRuntime').mockReturnValue({
+      getModelOfType: (_type: string, provider: string, id: string) => ({ id, name: id, provider, api: 'openrouter-images', type: 'image', output: ['image'], cost: { input: 0.3, output: 30, cacheRead: 0, cacheWrite: 0 } }),
+      getModelsOfType: () => [],
+      hasConfiguredAuth: () => true,
+      generateImages: async (model: { id: string; provider: string }, _context: unknown, options?: { sessionId?: string }) => {
+        asked.push({ model: `${model.provider}/${model.id}`, sessionId: options?.sessionId });
+        return { api: 'openrouter-images', provider: model.provider, model: model.id, stopReason: 'stop', timestamp: 0, output: [{ type: 'image', mimeType: 'image/png', data: png }] };
+      },
+    });
+
+    const engine = session.buildTeamEngine();
+    const implementor = engine.buildAgentToolset({ ...(spawnCtx('agent-i') as object), kind: 'implementor' } as never);
+    expect(implementor.toolNames).toContain(TOOL_GENERATE_IMAGE);
+    expect(implementor.deferrableToolNames).toContain(TOOL_GENERATE_IMAGE);
+    const reviewer = engine.buildAgentToolset({ ...(spawnCtx('agent-r') as object), kind: 'reviewer' } as never);
+    expect(reviewer.toolNames).not.toContain(TOOL_GENERATE_IMAGE);
+    expect(reviewer.deferrableToolNames).not.toContain(TOOL_GENERATE_IMAGE);
+    expect(reviewer.readOnly).toBe(true);
+    const subagent = internals.buildSubagentEngine(getPiCodingAgent(), cwdFolder(), cwdFolder()!.getWorkspaceAgentRegistry()).buildAgentToolset({ agentId: 'a1', agentName: 'general-purpose', mcpDisallowed: new Set() });
+
+    const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'nested-image-'));
+    try {
+      for (const [tools, callId, sessionId] of [[subagent.customTools, 'sub-img', 'sub-sid'], [implementor.customTools, 'team-img', 'team-sid']] as const) {
+        const tool = tools.find((candidate) => candidate.name === TOOL_GENERATE_IMAGE);
+        expect(tool, callId).toBeDefined();
+        const execute = tool!.execute as (...args: unknown[]) => Promise<{ isError?: boolean }>;
+        const result = await execute(callId, { prompt: 'a fox', file_path: `${callId}.png` }, undefined, undefined, { cwd: dir, sessionManager: { getSessionId: () => sessionId } });
+        expect(result.isError, callId).toBeUndefined();
+        expect(fsSync.existsSync(path.join(dir, `${callId}.png`)), callId).toBe(true);
+      }
+    } finally {
+      fsSync.rmSync(dir, { recursive: true, force: true });
+    }
+    expect(asked).toEqual([{ model: 'openrouter/approved/sub', sessionId: 'sub-sid' }, { model: 'openrouter/approved/team', sessionId: 'team-sid' }]);
+    cfg.mockRestore();
+    await session.dispose();
+  });
+
+  it('a team agent gets DesignParity and no other design tool, in tools: and as a definition, while the chat holds design tools (F3)', async () => {
+    const cfg = configWith({ browser: true, team: true });
+    const session = await teamSession();
+    const full = (session as unknown as { fullActiveToolNames(): string[] }).fullActiveToolNames();
+    vi.spyOn(session as unknown as { fullActiveToolNames(): string[] }, 'fullActiveToolNames').mockReturnValue([...full, 'StartDesign', 'DesignParity']);
     const { toolNames, customTools } = session.buildTeamEngine().buildAgentToolset(spawnCtx('agent-1'));
-    expect(toolNames.filter((name) => DESIGN_PI_TOOL_NAMES.has(name))).toEqual([]);
-    expect(customTools.map((tool) => tool.name).filter((name) => DESIGN_PI_TOOL_NAMES.has(name))).toEqual([]);
+    expect(toolNames.filter((name) => DESIGN_PI_TOOL_NAMES.has(name))).toEqual(['DesignParity']);
+    expect(customTools.map((tool) => tool.name).filter((name) => DESIGN_PI_TOOL_NAMES.has(name))).toEqual(['DesignParity']);
     cfg.mockRestore();
     await session.dispose();
   });
@@ -6866,8 +7113,8 @@ describe('PiSession.buildTeamEngine — team agents get uniform deferral (Slice 
     // shape `team-runner.ts` uses. Passing a freshly-built snapshot here instead would reintroduce the
     // second read this slice exists to remove, and the test would stop modelling the production path.
     const engine = session.buildTeamEngine();
-    const { mcp } = engine.buildAgentToolset(spawnCtx('agent-1'));
-    engine.buildExtensionFactory(spawnCtx('agent-1'), mcp, false)(nested.api);
+    const { mcp, deferrableToolNames } = engine.buildAgentToolset(spawnCtx('agent-1'));
+    engine.buildExtensionFactory(spawnCtx('agent-1'), mcp, false, deferrableToolNames)(nested.api);
 
     const tool = nested.registered.get(TOOL_TOOL_SEARCH);
     expect(tool).toBeDefined();
@@ -6892,8 +7139,8 @@ describe('PiSession.buildTeamEngine — team agents get uniform deferral (Slice 
     const session = await teamSession();
     const nested = nestedPi(['read', TOOL_TOOL_SEARCH]);
     const engine = session.buildTeamEngine();
-    const { mcp } = engine.buildAgentToolset(spawnCtx('agent-1'));
-    engine.buildExtensionFactory(spawnCtx('agent-1'), mcp, false)(nested.api);
+    const { mcp, deferrableToolNames } = engine.buildAgentToolset(spawnCtx('agent-1'));
+    engine.buildExtensionFactory(spawnCtx('agent-1'), mcp, false, deferrableToolNames)(nested.api);
     const result = (await nested.registered.get(TOOL_TOOL_SEARCH)!.execute('tc-1', { tools: ['web'] }, undefined, undefined, execCtx)) as unknown as { content: Array<{ text: string }> };
     expect(result.content[0]!.text).toContain('Not available in this session: web. The setting damocles.pi.webSearch.enabled is off; the user turns it on in Settings. The change reaches only agents started after it.');
     cfg.mockRestore();
@@ -6909,8 +7156,8 @@ describe('PiSession.buildTeamEngine — team agents get uniform deferral (Slice 
       const session = await teamSession();
       const nested = nestedPi(['read', TOOL_TOOL_SEARCH]);
       const engine = session.buildTeamEngine();
-      const { mcp } = engine.buildAgentToolset(spawnCtx('agent-1'));
-      engine.buildExtensionFactory(spawnCtx('agent-1'), mcp, false)(nested.api);
+      const { mcp, deferrableToolNames } = engine.buildAgentToolset(spawnCtx('agent-1'));
+      engine.buildExtensionFactory(spawnCtx('agent-1'), mcp, false, deferrableToolNames)(nested.api);
       const result = await nested.registered.get(TOOL_TOOL_SEARCH)!.execute('tc-1', { tools: ['browser'] }, undefined, undefined, execCtx);
       expect(result.details?.matches ?? []).toEqual([]);
       for (const n of BROWSER_PI_TOOL_NAMES) expect(nested.active(), n).not.toContain(n);
@@ -6942,14 +7189,16 @@ describe('PiSession.buildTeamEngine — team agents get uniform deferral (Slice 
     const engine = session.buildTeamEngine(); // built ONCE, before the toggle
 
     const before = nestedPi([TOOL_TOOL_SEARCH]);
-    engine.buildExtensionFactory(spawnCtx('agent-1'), engine.buildAgentToolset(spawnCtx('agent-1')).mcp, false)(before.api);
+    const first = engine.buildAgentToolset(spawnCtx('agent-1'));
+    engine.buildExtensionFactory(spawnCtx('agent-1'), first.mcp, false, first.deferrableToolNames)(before.api);
     // Browser and web off, compass unwired and no MCP manager ⇒ nothing deferrable ⇒ registration is skipped.
     expect(before.registered.get(TOOL_TOOL_SEARCH)).toBeUndefined();
 
     flags.browser = true; // the user enables the browser mid-run
 
     const after = nestedPi([TOOL_TOOL_SEARCH]);
-    engine.buildExtensionFactory(spawnCtx('agent-2'), engine.buildAgentToolset(spawnCtx('agent-2')).mcp, false)(after.api);
+    const second = engine.buildAgentToolset(spawnCtx('agent-2'));
+    engine.buildExtensionFactory(spawnCtx('agent-2'), second.mcp, false, second.deferrableToolNames)(after.api);
     const afterTool = after.registered.get(TOOL_TOOL_SEARCH);
     expect(afterTool).toBeDefined();
 
@@ -7093,7 +7342,7 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
     await session.dispose();
   });
 
-  it('a team agent never gets GenerateImage, by name or by definition, even when the panel has it eligible', async () => {
+  it('a team lead and specialist get GenerateImage, by name and by definition, when the panel has it eligible', async () => {
     const { session, cfg } = await teamSessionWithMcp();
     const panelNames = (session as unknown as { fullActiveToolNames(): string[] }).fullActiveToolNames();
     vi.spyOn(session as unknown as { fullActiveToolNames(): string[] }, 'fullActiveToolNames').mockReturnValue([...panelNames, TOOL_GENERATE_IMAGE]);
@@ -7101,8 +7350,8 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
 
     for (const role of ['lead', 'specialist'] as const) {
       const { toolNames, customTools } = engine.buildAgentToolset(teamCtx(`agent-${role}`, role));
-      expect(toolNames, role).not.toContain(TOOL_GENERATE_IMAGE);
-      expect(customTools.map((t) => t.name), role).not.toContain(TOOL_GENERATE_IMAGE);
+      expect(toolNames, role).toContain(TOOL_GENERATE_IMAGE);
+      expect(customTools.map((t) => t.name), role).toContain(TOOL_GENERATE_IMAGE);
     }
 
     cfg.mockRestore();
@@ -7131,10 +7380,10 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
   it('criterion 3: the nested ToolSearch advertises the agent MCP tools with their blurbs', async () => {
     const { session, cfg } = await teamSessionWithMcp();
     const engine = session.buildTeamEngine();
-    const { mcp } = engine.buildAgentToolset(teamCtx('agent-1'));
+    const { mcp, deferrableToolNames } = engine.buildAgentToolset(teamCtx('agent-1'));
     const nested = nestedTeamPi([TOOL_TOOL_SEARCH, ...TEAM_AGENT_PI_TOOL_NAMES]);
 
-    engine.buildExtensionFactory(teamCtx('agent-1'), mcp, false)(nested.api);
+    engine.buildExtensionFactory(teamCtx('agent-1'), mcp, false, deferrableToolNames)(nested.api);
 
     const tool = nested.registered.get(TOOL_TOOL_SEARCH);
     expect(tool, 'a team specialist with MCP tools must get a ToolSearch to load them').toBeDefined();
@@ -7157,8 +7406,9 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
       };
     }).buildSubagentEngine(getPiCodingAgent() as never, cwdFolder(), cwdFolder()!.getWorkspaceAgentRegistry());
 
+    const teamToolset = teamEngine.buildAgentToolset(teamCtx('agent-1'));
     const snapshots = [
-      teamEngine.buildAgentToolset(teamCtx('agent-1')).mcp,
+      teamToolset.mcp,
       subagentEngine.buildAgentToolset({ agentId: 'a1', agentName: 'general-purpose', mcpDisallowed: new Set() }).mcp,
     ];
     for (const mcp of snapshots) {
@@ -7172,7 +7422,7 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
 
     // The team agent's ToolSearch: the direct tool is off the menu and, asked for by name, reported active.
     const nested = nestedTeamPi([TOOL_TOOL_SEARCH, 'mcp__git__status']);
-    teamEngine.buildExtensionFactory(teamCtx('agent-1'), snapshots[0]!, false)(nested.api);
+    teamEngine.buildExtensionFactory(teamCtx('agent-1'), snapshots[0]!, false, teamToolset.deferrableToolNames)(nested.api);
     const tool = nested.registered.get(TOOL_TOOL_SEARCH)!;
     expect(tool.description).toContain('git (1): mcp__git__commit');
     expect(tool.description).not.toContain('mcp__git__status');
@@ -7228,9 +7478,9 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
     const subagentMcp = subagentEngine.buildAgentToolset({ agentId: 'a1', agentName: 'general-purpose', mcpDisallowed: new Set() }).mcp;
     expect([...subagentMcp.directGroups]).toEqual(['git']);
 
-    const teamMcp = teamEngine.buildAgentToolset(teamCtx('agent-1')).mcp;
+    const { mcp: teamMcp, deferrableToolNames } = teamEngine.buildAgentToolset(teamCtx('agent-1'));
     const nested = nestedTeamPi([TOOL_TOOL_SEARCH, 'mcp__git__status', 'mcp__git__commit', 'mcp__docs__search']);
-    teamEngine.buildExtensionFactory(teamCtx('agent-1'), teamMcp, false)(nested.api);
+    teamEngine.buildExtensionFactory(teamCtx('agent-1'), teamMcp, false, deferrableToolNames)(nested.api);
     const tool = nested.registered.get(TOOL_TOOL_SEARCH)!;
     const result = (await tool.execute('tc-1', { tools: ['git'] }, undefined, undefined, teamExecCtx)) as { content: Array<{ text: string }> };
 
@@ -7244,11 +7494,11 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
   it('criterion 4: `{tools:["git"]}` activates the specialist git tools, additively, and they EXECUTE', async () => {
     const { session, cfg } = await teamSessionWithMcp();
     const engine = session.buildTeamEngine();
-    const { mcp } = engine.buildAgentToolset(teamCtx('agent-1'));
+    const { mcp, deferrableToolNames } = engine.buildAgentToolset(teamCtx('agent-1'));
     // The deferred baseline a real team spawn writes: coordination tools active, MCP held back.
     const baseline = ['read', 'Edit', TOOL_TOOL_SEARCH, ...TEAM_AGENT_PI_TOOL_NAMES];
     const nested = nestedTeamPi(baseline);
-    engine.buildExtensionFactory(teamCtx('agent-1'), mcp, false)(nested.api);
+    engine.buildExtensionFactory(teamCtx('agent-1'), mcp, false, deferrableToolNames)(nested.api);
     for (const tool of mcp.tools) nested.registerTool(tool as unknown as NestedTool); // pi merges customTools likewise
 
     const tool = nested.registered.get(TOOL_TOOL_SEARCH)!;
@@ -7368,7 +7618,7 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
     const canUseTool = vi.fn(async () => ({ behavior: 'allow' as const, updatedInput: {} }));
     Object.assign((session as unknown as { options: SessionOptions }).options.permissionHandler, { matchRule, canUseTool });
     const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>> = {};
-    engine.buildExtensionFactory(teamCtx('agent-r'), reviewer.mcp, reviewer.readOnly)({
+    engine.buildExtensionFactory(teamCtx('agent-r'), reviewer.mcp, reviewer.readOnly, reviewer.deferrableToolNames)({
       ...(nestedTeamPi().api as object),
       on: (event: string, handler: (e: unknown, c: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>) => { handlers[event] = handler; },
     } as never);
@@ -7402,11 +7652,11 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
     const engine = session.buildTeamEngine();
     const deliverUserNote = vi.fn(() => true);
     const agent = { ...(teamCtx('agent-n') as object), deliverUserNote } as never;
-    const { mcp, readOnly } = engine.buildAgentToolset(agent);
+    const { mcp, readOnly, deferrableToolNames } = engine.buildAgentToolset(agent);
     const canUseTool = vi.fn(async () => ({ behavior: 'allow' as const, updatedInput: {} }));
     Object.assign((session as unknown as { options: SessionOptions }).options.permissionHandler, { canUseTool, matchRule: vi.fn(async () => null) });
     const handlers: Record<string, (event: unknown, ctx: unknown) => Promise<{ block?: boolean } | undefined>> = {};
-    engine.buildExtensionFactory(agent, mcp, readOnly)({
+    engine.buildExtensionFactory(agent, mcp, readOnly, deferrableToolNames)({
       ...(nestedTeamPi().api as object),
       on: (event: string, handler: (e: unknown, c: unknown) => Promise<{ block?: boolean } | undefined>) => { handlers[event] = handler; },
     } as never);
@@ -7427,9 +7677,9 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
   it('criterion 14: a specialist cannot activate a team_* tool through ToolSearch (never deferrable)', async () => {
     const { session, cfg } = await teamSessionWithMcp();
     const engine = session.buildTeamEngine();
-    const { mcp } = engine.buildAgentToolset(teamCtx('agent-1'));
+    const { mcp, deferrableToolNames } = engine.buildAgentToolset(teamCtx('agent-1'));
     const nested = nestedTeamPi([TOOL_TOOL_SEARCH, ...TEAM_AGENT_PI_TOOL_NAMES]);
-    engine.buildExtensionFactory(teamCtx('agent-1'), mcp, false)(nested.api);
+    engine.buildExtensionFactory(teamCtx('agent-1'), mcp, false, deferrableToolNames)(nested.api);
 
     const tool = nested.registered.get(TOOL_TOOL_SEARCH)!;
     const result = (await tool.execute('tc-1', { tools: [TEAM_AGENT_PI_TOOL_NAMES[0]!] }, undefined, undefined, teamExecCtx)) as {
@@ -7481,8 +7731,8 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
     }).buildSubagentEngine(getPiCodingAgent() as never, cwdFolder(), cwdFolder()!.getWorkspaceAgentRegistry());
 
     const parent = (session as unknown as { fullActiveToolNames: () => string[] }).fullActiveToolNames();
-    const explore = resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, parent);
-    const general = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, parent);
+    const explore = resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, parent, { designChat: false });
+    const general = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, parent, { designChat: false });
     // Precondition that makes this the uniformity case rather than two lookalikes: Explore uses an
     // EXPLICIT `tools:` list and holds no write tool; general-purpose is `tools: *` and holds one.
     expect(explore.names).not.toContain('Edit');
@@ -7825,6 +8075,50 @@ describe('PiSession auto-title — the title lands on the conversation it was ge
 
     expect(titled).toHaveBeenCalledTimes(1);
     expect(live.setSessionName).toHaveBeenCalledWith('Fix The Parser');
+    await session.dispose();
+  });
+
+  /** A title sub-call held until the test settles it, as the runtime records it: one ledger line and its chat's charge. */
+  function spendingTitle(cost: number): { attribution: () => SubCallAttribution | undefined; resolve: (title: string) => void } {
+    let attribution: SubCallAttribution | undefined;
+    let release!: (title: string) => void;
+    TITLE.impl = (_exchange, _runtime, given) => {
+      attribution = given as SubCallAttribution;
+      return new Promise<string>((r) => { release = r; });
+    };
+    const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: cost } };
+    return {
+      attribution: () => attribution,
+      resolve: (title) => {
+        recordSubCallSpend({ provider: 'anthropic', model: 'claude-haiku-5-5', stopReason: 'toolUse', usage }, 'session-title', attribution);
+        release(title);
+      },
+    };
+  }
+  const externalCost = (session: PiSession): number => (session as unknown as { adapter: { externalCost: number } }).adapter.externalCost;
+
+  it("charges the title's cost to the chat's budget once", async () => {
+    const session = new PiSession(makeOptions([]));
+    await session.initializeEarly();
+    const title = spendingTitle(0.4);
+    await session.sendMessage('go', undefined, 'c1', { content: 'go' });
+    await vi.waitFor(() => expect(title.attribution()).toMatchObject({ cwd: '/cwd', sessionId: H.getLastSession()!.sessionId }));
+    title.resolve('Fix The Parser');
+    await settle();
+    expect(externalCost(session)).toBeCloseTo(0.4);
+    await session.dispose();
+  });
+
+  it('charges nothing for a title that returns after the chat moved to another conversation', async () => {
+    const { session, id } = await panelOnRealFile();
+    const title = spendingTitle(0.4);
+    await session.sendMessage('go', id, 'c1', { content: 'go' });
+    await vi.waitFor(() => expect(title.attribution()).toBeDefined());
+    session.reset();
+    await session.whenReplaced();
+    title.resolve('Fix The Parser');
+    await settle();
+    expect(externalCost(session)).toBe(0);
     await session.dispose();
   });
 
@@ -10980,6 +11274,29 @@ describe('PiSession graceful budget stop (US-008)', () => {
     // processing:true, and it is unreachable past this gate — which is why re-arming per turn cannot
     // re-emit a budget banner while the session is still over the limit.
     expect(messages.some((m) => m.type === 'processing' && m.isProcessing === true)).toBe(false);
+    await session.dispose();
+  });
+
+  it("an internal model call's charge past the limit while idle stops nothing, and the next send is refused", async () => {
+    const messages: ExtensionToWebviewMessage[] = [];
+    const session = new PiSession(makeOptions(messages));
+    await session.initializeEarly();
+    const live = H.getLastSession()!;
+    withBudget(1.0);
+    const abortAll = vi.fn();
+    priv(session).subagentManager.abortAll = abortAll;
+    const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 1.2 } };
+    const spend = (session as unknown as { chatSpend(sessionId: string | undefined): SubCallAttribution }).chatSpend(live.sessionId as string);
+    recordSubCallSpend({ provider: 'anthropic', model: 'claude-haiku-5-5', stopReason: 'toolUse', usage }, 'btw', spend);
+
+    expect(messages.filter((m) => m.type === 'budgetExceeded')).toMatchObject([{ finalSpend: 1.2, limit: 1.0 }]);
+    expect(priv(session)._budgetStopRequested).toBe(false);
+    expect(abortAll).not.toHaveBeenCalled();
+    expect(live.abort).not.toHaveBeenCalled();
+    expect(messages.some((m) => m.type === 'notification')).toBe(false);
+
+    await session.sendMessage('again', undefined, 'c1', { content: 'again' });
+    expect(live.prompt).not.toHaveBeenCalled();
     await session.dispose();
   });
 

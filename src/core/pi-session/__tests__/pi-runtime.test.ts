@@ -141,8 +141,16 @@ describe('PiRuntime.runStructuredCompletion usage ledger', () => {
 
   it('records a completed sub-call with its purpose, attribution and full usage', async () => {
     const runtime = runtimeReturning(async () => message('toolUse'));
-    expect(await runtime.runStructuredCompletion({ ...REQ, attribution: { cwd: '/ws', sessionId: 's1' } })).toEqual({ kind: 'answered', value: { ok: true } });
+    expect(await runtime.runStructuredCompletion({ ...REQ, attribution: { cwd: '/ws', sessionId: 's1', chargeBudget: () => undefined } })).toEqual({ kind: 'answered', value: { ok: true } });
     expect(ledger()).toEqual([expect.objectContaining({ v: 1, type: 'subcall', purpose: 'memory-extract', provider: 'anthropic', model: 'claude-haiku-5-5', stopReason: 'toolUse', cwd: '/ws', sessionId: 's1', usage: USAGE })]);
+  });
+
+  it("charges the chat a sub-call names its cost once", async () => {
+    const runtime = runtimeReturning(async () => message('toolUse'));
+    const chargeBudget = vi.fn();
+    await runtime.runStructuredCompletion({ ...REQ, purpose: 'session-title', attribution: { cwd: '/ws', sessionId: 's1', chargeBudget } });
+    expect(chargeBudget).toHaveBeenCalledTimes(1);
+    expect(chargeBudget).toHaveBeenCalledWith(USAGE.cost.total);
   });
 
   it('records a design-parity sub-call with its images under its own purpose', async () => {
@@ -150,7 +158,7 @@ describe('PiRuntime.runStructuredCompletion usage ledger', () => {
     (runtime as unknown as { subCallModelFor: () => unknown }).subCallModelFor = () => ({ model: { ...MODEL, input: ['text', 'image'] } });
     const images = [{ data: 'ZGVzaWdu', mimeType: 'image/png' }, { data: 'YXBw', mimeType: 'image/png' }];
     expect(runtime.subCallReadsImages('design-parity')).toBe(true);
-    expect(await runtime.runStructuredCompletion({ ...REQ, purpose: 'design-parity', userImages: images, attribution: { cwd: '/ws', sessionId: 's1' } })).toEqual({ kind: 'answered', value: { ok: true } });
+    expect(await runtime.runStructuredCompletion({ ...REQ, purpose: 'design-parity', userImages: images, attribution: { cwd: '/ws', sessionId: 's1', chargeBudget: () => undefined } })).toEqual({ kind: 'answered', value: { ok: true } });
     const sent = (runtime as unknown as { _modelRuntime: { completeSimple: ReturnType<typeof vi.fn> } })._modelRuntime.completeSimple.mock.calls[0]![1] as { messages: Array<{ content: Array<{ type: string }> }> };
     expect(sent.messages[0]!.content.map((block) => block.type)).toEqual(['text', 'image', 'image']);
     expect(ledger()).toEqual([expect.objectContaining({ purpose: 'design-parity', cwd: '/ws', sessionId: 's1', usage: USAGE })]);

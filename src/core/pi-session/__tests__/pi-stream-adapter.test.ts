@@ -1964,6 +1964,20 @@ describe('PiStreamAdapter budget enforcement (US-008)', () => {
     expect(onStop).not.toHaveBeenCalled();
   });
 
+  it("an internal model call's charge past the limit while idle marks the budget exceeded and lowers nothing", async () => {
+    const out: ExtensionToWebviewMessage[] = [];
+    const onStop = vi.fn();
+    const turns: TurnState[] = [];
+    const adapter = makeBudgetAdapter(out, 1.0, onStop, turns);
+    adapter.addExternalCost(1.2);
+    expect(out).toEqual([{ type: 'budgetExceeded', finalSpend: 1.2, limit: 1.0 }]);
+    // the session's stop does nothing while no run is active, and the pre-prompt gate refuses the next send
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(turns).toEqual([]);
+    adapter.addExternalCost(0.1);
+    expect(out.filter((m) => m.type === 'budgetExceeded')).toHaveLength(1);
+  });
+
   it('a resumed conversation starts with no subagent spend and a re-armed latch from the one it replaced', async () => {
     const out: ExtensionToWebviewMessage[] = [];
     const onStop = vi.fn();

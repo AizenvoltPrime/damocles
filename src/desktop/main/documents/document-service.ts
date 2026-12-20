@@ -24,10 +24,13 @@ import { visibleText } from '../../../shared/visible-text';
 import type { ConfineOptions, Confined, ConfineRefusal, LinkRefusal, Project } from '../../local-services/confine';
 import { authorityKeyOfProject, isAbsoluteOn, pathFor } from '../../../shared/project-location';
 import type { FileBytes } from '../../../core/file-bytes';
-import { WriteRefusedError, type OutsideRefusal, type WatchEvent, type WorkspaceFileSystem, type WriteRefusal } from '../../workspace/file-system';
+import { release as releaseChunks } from '../../../core/served-pages/preview-reader';
+import type { FileStamp } from '../../workspace/transfer-ops';
+import { WriteRefusedError, type OutsideRangeResult, type OutsideRefusal, type WatchEvent, type WorkspaceFileSystem, type WriteRefusal } from '../../workspace/file-system';
 import type { ClosedFileRead, ClosedFileWrite, DiskState, TextEncoding } from '../../workspace/search/types';
 import { NotConnectedError, type Workspaces } from '../workspace/workspaces';
-import { OutsideFilesUnsupportedError } from '../workspace/remote-workspace';
+import { OutsideFilesUnsupportedError, RangedReadsUnsupportedError } from '../workspace/remote-workspace';
+import { viewerFormatOf, type ViewerFormat } from '../../../shared/file-viewer-api';
 import { EngineUnavailableError, type EngineAbsence, type SessionFileEngines } from './session-files';
 import type { SessionFileRefusal, SessionFileWrite } from '../../../core/pi-session/session-store/session-file-write';
 import type { RootSpellings, SpellingMatch } from '../workspace/root-spellings';
@@ -106,8 +109,8 @@ export interface Location {
   readonly host?: string;
   // a file outside every project, editable, and the rule each read and write checks again on its own machine: settings, the
   // host's own settings file (HOST_SETTINGS_FILE); path, any other file, named by its native realpath on its authority, read
-  // only through readOutside and written through writeOutside while that path is still its own realpath, except a session
-  // file, which its engine writes (TextDocument.sessionFile)
+  // only through readOutside (a viewer's through readOutsideRange) and written through writeOutside while that path is still
+  // its own realpath, except a session file, which its engine writes (TextDocument.sessionFile)
   readonly outside?: 'settings' | 'path';
 }
 
@@ -251,7 +254,54 @@ export interface OfflineDocument {
   updateServer?: true;
 }
 
-export type Document = TextDocument | ImageDocument | NotDisplayedDocument | OfflineDocument;
+// The file a viewer document opened, as its probe found it: its real path relative to its project's real root (outside every
+// project, its native realpath), its size, and its stamp, absent from a host whose server sends none.
+export interface ViewerPin {
+  readonly resolvedPath: string;
+  readonly size: number;
+  readonly stamp?: FileStamp;
+}
+
+// Audio, video or a PDF, of a project or outside every project, read only in ranges through readRange and never whole, so no
+// size limit applies to it and it offers no Open Anyway. Its tab shows it in a viewer view.
+export interface ViewerDocument {
+  readonly id: string;
+  readonly kind: ViewerFormat;
+  location: Location;
+  name: string;
+  // every read must find this file; undefined while its host's server reads no ranges, or once the server that came after
+  // one could not read it, when every read fails until a reload pins it
+  pinned: ViewerPin | undefined;
+  // changed: the watcher or a read found the file other than pinned, which only repin takes
+  disk: 'current' | 'changed' | 'deleted';
+  // its host's server reads no ranges (RangedReadsUnsupportedError): a server that does pins it once it connects
+  updateServer?: true;
+  watcher: Disposable | undefined;
+}
+
+// A range readRange read, bounded to the file as ReadRangeResult is; or why none was read. changed and deleted: the document
+// is no longer its pinned file; oldServer: its host's server reads no ranges; unknown: no viewer document has the id.
+export type ViewerRangeRead =
+  | { readonly ok: true; readonly size: number; readonly offset: number; readonly length: number; readonly chunks: AsyncIterable<Uint8Array> }
+  | { readonly ok: false; readonly reason: 'changed' | 'deleted' | 'offline' | 'oldServer' | 'unreadable' | 'unknown' };
+
+/** Whether a read found a file other than the pinned one: another real path, size, mtime or inode, the last two only when both carry a stamp. */
+export function pinnedReadRefusal(pinned: ViewerPin, read: ViewerPin): 'changed' | undefined {
+  const sameStamp = !pinned.stamp || !read.stamp || (read.stamp.mtimeMs === pinned.stamp.mtimeMs && read.stamp.ino === pinned.stamp.ino);
+  return read.resolvedPath === pinned.resolvedPath && read.size === pinned.size && sameStamp ? undefined : 'changed';
+}
+
+// A viewer's reads stay within the project and follow only a link that does, as an untrusted HTML preview's do.
+const VIEWER_READ = { trusted: false } as const;
+
+export type Document = TextDocument | ImageDocument | NotDisplayedDocument | OfflineDocument | ViewerDocument;
+
+export function isViewerDocument(document: Document): document is ViewerDocument {
+  return document.kind === 'media' || document.kind === 'pdf';
+}
+
+// A viewer's probe: the file pinned, why it cannot be read (missing: it is gone), or its host's server reads no ranges.
+type ViewerProbe = { readonly ok: true; readonly pin: ViewerPin } | { readonly ok: false; readonly reason: string; readonly missing: boolean } | 'updateServer';
 
 // A document that took another's place: an offline placeholder whose host connected.
 export interface DocumentReplacement {
@@ -405,7 +455,7 @@ export class DocumentService {
   // how many opens openResolved handed each document it read to; an abandoned placeholder's open releases only its own
   private readonly handedOut = new WeakMap<Document, number>();
   // the file system each document's watcher runs on; a remote one's watch ends with its connection
-  private readonly watchedOn = new WeakMap<TextDocument, WorkspaceFileSystem>();
+  private readonly watchedOn = new WeakMap<TextDocument | ViewerDocument, WorkspaceFileSystem>();
   // pending uploads whose last tab closed: released once their upload lands
   private readonly tabless = new Set<TextDocument>();
   // offline placeholders whose file is opening
@@ -876,6 +926,9 @@ export class DocumentService {
     const key = this.identity(location);
     const existing = this.heldDocument(key, undefined);
     if (existing) return Promise.resolve(existing);
+    // the name decides a viewer before any read or size limit
+    const format = viewerFormatOf(this.nameOf(location));
+    if (format !== undefined) return this.joined(`${key}\0`, () => this.openViewer(location, format));
     const limitBytes = readLimitOf(this.flavorOf(location).basename(location.path), acceptLarge);
     return this.joined(`${key}\0`, async () => this.documentOf(location, await files.readOutside(location.path, limitBytes), undefined, undefined, this.nameOf(location)));
   }
@@ -1108,6 +1161,8 @@ export class DocumentService {
       return { kind: 'offline', documentId: id, hostId: host.hostId, hostName: host.name, ...(document.updateServer ? { updateServer: true as const } : {}) };
     }
     if (document.kind === 'image') return { kind: 'image', documentId: id, dataUrl: document.dataUrl, bytes: document.bytes };
+    // a diff side, which shows no viewer
+    if (isViewerDocument(document)) return { kind: 'notDisplayed', documentId: id, reason: 'binary', ...(document.pinned ? { bytes: document.pinned.size } : {}) };
     if (document.kind === 'notDisplayed') {
       return { kind: 'notDisplayed', documentId: id, reason: document.reason, ...(document.bytes !== undefined ? { bytes: document.bytes } : {}), ...(offersOpenAnyway(document) ? { openAnyway: true as const } : {}) };
     }
@@ -1383,7 +1438,7 @@ export class DocumentService {
       if (relativePath === undefined) continue;
       // A new location object before any await, so a watcher read of the old path in flight is ignored (reload).
       document.location = { path: this.flavorOf({ projectKey }).join(project.fsPath, ...relativePath.split('/')), projectKey, relativePath };
-      if (document.kind === 'text') {
+      if (document.kind === 'text' || isViewerDocument(document)) {
         document.watcher?.dispose();
         document.watcher = undefined;
       }
@@ -1397,6 +1452,7 @@ export class DocumentService {
       }
       document.location = { path: confined.path, projectKey, relativePath };
       document.name = this.nameOf(document.location);
+      if (isViewerDocument(document)) await this.followViewer(document);
       if (document.kind !== 'text') {
         this.emit(document.id, false);
         continue;
@@ -1422,6 +1478,8 @@ export class DocumentService {
       if (!located && !searched) continue;
       if (located) document.location = { ...document.location!, projectKey: toKey };
       if (searched) searchEditor!.projectKey = toKey;
+      // its watcher reads the location it was made for
+      if (located && isViewerDocument(document)) this.watchViewer(document);
       if (document.kind === 'text' && isDirty(document)) this.deps.backups.changed(document, true);
       this.emit(document.id, false);
     }
@@ -1471,13 +1529,14 @@ export class DocumentService {
       return;
     }
     this.documents.delete(id);
+    if (isViewerDocument(document)) document.watcher?.dispose();
     if (document.kind !== 'text') return;
     document.watcher?.dispose();
     if (discard || !isDirty(document)) this.deps.backups.remove(document.backupId);
   }
 
   dispose(): void {
-    for (const document of this.documents.values()) if (document.kind === 'text') document.watcher?.dispose();
+    for (const document of this.documents.values()) if (document.kind === 'text' || isViewerDocument(document)) document.watcher?.dispose();
     this.documents.clear();
     this.listeners.clear();
     this.textListeners.clear();
@@ -1489,6 +1548,9 @@ export class DocumentService {
     const existing = this.heldDocument(key, settingsScope, log);
     if (existing) return existing;
     return this.joined(`${key}\0${settingsScope ?? ''}${log ? '\0log' : ''}`, async () => {
+      // the name decides a viewer before any read or size limit
+      const format = settingsScope === undefined && !log ? viewerFormatOf(this.nameOf({ path: filePath, ...location })) : undefined;
+      if (format !== undefined && location.projectKey !== undefined && location.relativePath !== undefined) return this.openViewer({ path: filePath, ...location }, format);
       const limitBytes = readLimitOf(this.nameOf({ path: filePath, ...location }), acceptLarge);
       const read = settingsScope !== undefined ? await this.readSettingsFile(settingsScope, filePath, limitBytes) : await this.files(location.projectKey).read(filePath, limitBytes);
       return this.documentOf({ path: filePath, ...location }, read, readOnlyReason, settingsScope);
@@ -1500,7 +1562,8 @@ export class DocumentService {
   // replaces it. log: only a read-only log document, so Show Log never hands out a tab that saves to the log.
   private heldDocument(key: string, settingsScope: SettingsFileScope | undefined, log = false): Document | undefined {
     for (const existing of this.documents.values()) {
-      if (existing.kind === 'offline') continue;
+      // a viewer's file not found when it opened is opened again, so a file made since shows
+      if (existing.kind === 'offline' || (existing.kind === 'notDisplayed' && existing.reason === 'notFound')) continue;
       if (log && !(existing.kind === 'text' && existing.readOnlyReason === 'log')) continue;
       const scope = existing.kind === 'text' ? existing.settingsScope : undefined;
       if (existing.location && existing.location.outside !== 'settings' && this.identity(existing.location) === key && scope === settingsScope && !(existing.kind === 'text' && existing.untitled)) {
@@ -1606,6 +1669,182 @@ export class DocumentService {
     return document;
   }
 
+  // A viewer document, its file pinned by a zero-length ranged read; a file that read refuses is not displayed.
+  private async openViewer(location: Location, format: ViewerFormat): Promise<Document> {
+    const document: ViewerDocument = { id: randomUUID(), kind: format, location, name: this.nameOf(location), pinned: undefined, disk: 'current', watcher: undefined };
+    const probe = await this.probe(location);
+    if (probe !== 'updateServer' && !probe.ok) {
+      this.deps.log(`[documents] cannot read ${location.path}: ${probe.reason}`);
+      const refused: NotDisplayedDocument = { id: document.id, kind: 'notDisplayed', location, name: document.name, reason: probe.missing ? 'notFound' : 'unreadable' };
+      this.documents.set(refused.id, refused);
+      return refused;
+    }
+    if (probe === 'updateServer') document.updateServer = true;
+    else document.pinned = probe.pin;
+    this.documents.set(document.id, document);
+    this.watchViewer(document);
+    return document;
+  }
+
+  // A viewer's ranged read, confined again on its file's machine: a project file as an untrusted preview reads it, any other by
+  // the outside rule. Undefined when its project is no longer open; throws as the workspace's ranged reads do.
+  private async viewerRead(location: Location, offset: number, length: number): Promise<OutsideRangeResult | undefined> {
+    if (location.outside === 'path') return this.filesAt(location).readOutsideRange(location.path, offset, length);
+    const project = this.deps.projects().find((candidate) => candidate.key === location.projectKey);
+    if (!project || location.relativePath === undefined) return undefined;
+    return this.files(project.key).readFileRange(project, location.relativePath, offset, length, VIEWER_READ);
+  }
+
+  // Rejects with NotConnectedError while the file's host is away.
+  private async probe(location: Location): Promise<ViewerProbe> {
+    let read: OutsideRangeResult | undefined;
+    try {
+      read = await this.viewerRead(location, 0, 0);
+    } catch (err) {
+      if (err instanceof RangedReadsUnsupportedError) return 'updateServer';
+      throw err;
+    }
+    if (!read) return { ok: false, reason: 'its project is no longer open', missing: false };
+    if (!read.ok) return { ok: false, reason: read.reason, missing: read.reason === 'missing' };
+    await releaseChunks(read.chunks);
+    return { ok: true, pin: { resolvedPath: read.resolvedPath, size: read.size, ...(read.stamp ? { stamp: read.stamp } : {}) } };
+  }
+
+  /**
+   * The one read of a viewer document: at most length bytes from offset of its file, confined again, and only while the file is
+   * the one it pinned. A read that finds another file marks the document changed, one that finds none deleted.
+   */
+  async readRange(id: string, offset: number, length: number): Promise<ViewerRangeRead> {
+    const document = this.documents.get(id);
+    if (!document || !isViewerDocument(document)) return { ok: false, reason: 'unknown' };
+    if (document.disk !== 'current') return { ok: false, reason: document.disk };
+    const { pinned, location } = document;
+    if (!pinned) return { ok: false, reason: document.updateServer ? 'oldServer' : 'unreadable' };
+    let read: OutsideRangeResult | undefined;
+    try {
+      read = await this.viewerRead(location, offset, length);
+    } catch (err) {
+      if (err instanceof NotConnectedError) return { ok: false, reason: 'offline' };
+      if (err instanceof RangedReadsUnsupportedError) {
+        this.awaitViewerServer(document);
+        return { ok: false, reason: 'oldServer' };
+      }
+      throw err;
+    }
+    if (!read) return { ok: false, reason: 'unreadable' };
+    // a rename or a re-pin meanwhile: the read named the file as it was
+    if (this.documents.get(id) !== document || document.location !== location || document.pinned !== pinned) {
+      if (read.ok) await releaseChunks(read.chunks);
+      return { ok: false, reason: 'changed' };
+    }
+    if (!read.ok) {
+      if (read.reason === 'failed') {
+        this.deps.log(`[documents] reading ${location.path} failed${read.code !== undefined ? ` (${read.code})` : ''}`);
+        return { ok: false, reason: 'unreadable' };
+      }
+      const disk = read.reason === 'missing' ? 'deleted' : 'changed';
+      this.markViewer(document, disk);
+      return { ok: false, reason: disk };
+    }
+    if (pinnedReadRefusal(pinned, read)) {
+      await releaseChunks(read.chunks);
+      this.markViewer(document, 'changed');
+      return { ok: false, reason: 'changed' };
+    }
+    return { ok: true, size: read.size, offset: read.offset, length: read.length, chunks: read.chunks };
+  }
+
+  /**
+   * Pins a viewer document's file as it is now (a reload): true once it reads again. False leaves the pin as it was, the
+   * document deleted when its file is gone; a server that reads ranges ends the wait for one whatever it answers. Rejects with
+   * NotConnectedError while its host is away.
+   */
+  async repin(id: string): Promise<boolean> {
+    const document = this.documents.get(id);
+    if (!document || !isViewerDocument(document)) return false;
+    const location = document.location;
+    const probe = await this.probe(location);
+    if (this.documents.get(id) !== document || document.location !== location) return false;
+    if (probe === 'updateServer') {
+      this.awaitViewerServer(document);
+      return false;
+    }
+    const waited = document.updateServer === true;
+    delete document.updateServer;
+    if (!probe.ok) {
+      this.deps.log(`[documents] cannot read ${location.path} again: ${probe.reason}`);
+      if (probe.missing && document.disk !== 'deleted') this.markViewer(document, 'deleted');
+      else if (waited) this.emit(id, false);
+      return false;
+    }
+    document.pinned = probe.pin;
+    document.disk = 'current';
+    this.emit(id, false);
+    return true;
+  }
+
+  // A Files rename moved the document: its pin takes the file's new real path while the file is otherwise the pinned one.
+  private async followViewer(document: ViewerDocument): Promise<void> {
+    this.watchViewer(document);
+    const { location, pinned } = document;
+    if (!pinned) return;
+    const probe = await this.probe(location);
+    if (this.documents.get(document.id) !== document || document.location !== location || document.pinned !== pinned || probe === 'updateServer') return;
+    if (!probe.ok) this.markViewer(document, probe.missing ? 'deleted' : 'changed');
+    else if (pinnedReadRefusal(pinned, { ...probe.pin, resolvedPath: pinned.resolvedPath })) this.markViewer(document, 'changed');
+    else document.pinned = probe.pin;
+  }
+
+  private markViewer(document: ViewerDocument, disk: ViewerDocument['disk']): void {
+    if (document.disk === disk) return;
+    document.disk = disk;
+    this.emit(document.id, false);
+  }
+
+  private awaitViewerServer(document: ViewerDocument): void {
+    if (document.updateServer) return;
+    document.updateServer = true;
+    this.emit(document.id, false);
+  }
+
+  private watchViewer(document: ViewerDocument): void {
+    document.watcher?.dispose();
+    const location = document.location;
+    const key = this.identity(location);
+    const files = this.filesAt(location);
+    const watch = files.watch(this.flavorOf(location).dirname(location.path), '*', (event: WatchEvent) => {
+      if (this.identity({ ...location, path: event.path }) === key) this.checkViewerLogged(document, location, true);
+    });
+    watch.ready.catch((err: unknown) => this.deps.log(`[documents] watching ${location.path} failed: ${errorText(err)}`));
+    document.watcher = watch;
+    this.watchedOn.set(document, files);
+  }
+
+  // A file other than pinned is changed, and so is one back after it was deleted, so Reload pins it again. event: a watcher
+  // event of the file; with no stamp to compare (a server that sends none) a file still there is changed after any, since a
+  // same-size rewrite shows only there.
+  private checkViewerLogged(document: ViewerDocument, location: Location, event: boolean): void {
+    this.probe(location).then((probe) => {
+      if (this.documents.get(document.id) !== document || document.location !== location || probe === 'updateServer') return;
+      const { pinned } = document;
+      if (!probe.ok) this.markViewer(document, probe.missing ? 'deleted' : 'changed');
+      else if (document.disk === 'deleted' || !pinned || pinnedReadRefusal(pinned, probe.pin) || (event && !(pinned.stamp && probe.pin.stamp))) this.markViewer(document, 'changed');
+    }, (err: unknown) => this.deps.log(`[documents] checking ${location.path} failed: ${errorText(err)}`));
+  }
+
+  // A new connection of the document's host: the watch moves to it, a change made while the host was away shows, and a
+  // document that waits for a server reading ranges, or has no pin since such a server could not read it, pins its file.
+  private viewerConnectionChanged(document: ViewerDocument): void {
+    if (!this.connected(document.location)) return;
+    if (this.watchedOn.get(document) === this.filesAt(document.location)) return;
+    this.watchViewer(document);
+    if (document.pinned && !document.updateServer) {
+      this.checkViewerLogged(document, document.location, false);
+      return;
+    }
+    this.repin(document.id).catch((err: unknown) => this.deps.log(`[documents] reading ${document.location.path} once its host connected failed: ${errorText(err)}`));
+  }
+
   private watch(document: TextDocument): void {
     document.watcher?.dispose();
     const location = document.location;
@@ -1635,6 +1874,10 @@ export class DocumentService {
    */
   connectionsChanged(): void {
     for (const document of [...this.documents.values()]) {
+      if (isViewerDocument(document)) {
+        this.viewerConnectionChanged(document);
+        continue;
+      }
       if (document.kind === 'offline') {
         if (this.connected(document.location)) this.openFromPlaceholder(document);
         else this.serverGone(document);

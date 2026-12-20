@@ -38,17 +38,19 @@ import {
   migrateLegacyEffortValue,
   parseEffortLevel,
 } from "../../shared/types/constants";
-import { ARTIFACT_TOOLS, PLAN_MODE_TOOLS, TEAM_CREATE_TOOL, TOOL_GENERATE_IMAGE, WRITE_TOOLS } from "../../shared/tool-names";
+import { TEAM_CREATE_TOOL, TOOL_GENERATE_IMAGE, WRITE_TOOLS } from "../../shared/tool-names";
 import { modelLabel } from "../../shared/model-vendor";
 import { ChatReview, type ChatChangeTotals, type ChatReviewSnapshot, type CommentPlace, type DraftComment, type ReviewSubmitOutcome } from "./chat-review";
 import { SessionWorktree } from "./session-worktree";
 import { SessionDesign, DESIGN_ENABLED_SETTING, type DesignPreviewOpening, type ReconcileTrigger } from "../design/session-design";
+import { ARTIFACT_GROUP_TOOL_NAMES } from "../artifacts/tools/artifact-tool-specs";
 import { ARTIFACT_ACCESS_ENTRY, artifactAccessEntryData, pageModelCall, pageToolCall, pageSystemPrompt, type PageModelCall, ARTIFACT_ATTACHED_ENTRY, ARTIFACT_CHECK_ENTRY, ARTIFACT_TURN_ENTRY, ARTIFACTS_FORKED_ENTRY, artifactCheckDraft, fixPromptText, importedFixText, SessionArtifacts, type ArtifactAttachedData, type ArtifactCheckDeps, type ArtifactsForkedData, type ArtifactTurnData } from "../artifacts";
-import { DESIGN_PI_TOOL_NAMES, type DesignRuleSet } from "../design/rule-set";
+import type { DesignRuleSet } from "../design/rule-set";
 import { recordQuestionDecisions } from "../design/decisions";
 import type { DecisionConflictJudge } from "../design/decision-conflicts";
 import type { DesignCustomMessage } from "../design/delivery";
-import type { DesignChatToolDeps } from "../design/tools/design-chat-tools";
+import type { DesignChatToolDeps, ImportAssetDeps } from "../design/tools/design-chat-tools";
+import { nestedDesignLinkSection } from "../design/guidance";
 import type { StartDesignDeps } from "../design/tools/start-design";
 import type { DesignParityDeps, ParityAppCapture } from "../design/tools/design-parity";
 import { captureAppFrame, PARITY_CAPTURE_TOOL } from "../design/parity-capture";
@@ -100,7 +102,6 @@ import type { SubscriptionProvider, UsageMonitor } from "./usage-thresholds";
 import {
   markCredentialSources,
   markHostCredentialModels,
-  markLoopbackEndpoints,
   markNotInPlan,
   markRouteRefusals,
   piSupportedModels,
@@ -128,7 +129,6 @@ import { CREDENTIAL_NONCE_VARIABLE, installedCredentialRelay, spawnCredentialVar
 import { asConfigParams, installedCredentialHelper } from "../scm/askpass/credential-config";
 import type { CredentialRegistration } from "../scm/askpass/askpass-server";
 import { pinRunStarts, recordCredentialSources } from "./credential-broker";
-import { clientProviderEndpoints } from "./custom-providers";
 import type { ForgeToolsPort } from "./tools/forge-tools";
 import { buildCustomTools, type CustomToolDeps } from "./tools";
 import { ShellCancelStore } from "./tools/shell-cancel-registry";
@@ -144,7 +144,7 @@ import type { WorktreeIsolation } from "./worktree-isolation";
 import { shellHomeFolders, shellLookupFolders, type ChatMachine } from "./proven-shell";
 import { powerShellSearch, shellToolEnv } from "./tools/powershell-tool";
 import { networkHostsOf } from "../local-links";
-import { buildTeamAgentPiTools, TEAM_MAIN_PI_TOOL_NAMES, teamAgentPiToolNames } from "./tools/team-tools";
+import { buildTeamAgentPiTools, teamAgentPiToolNames } from "./tools/team-tools";
 import { mapPiToolName, toolCategory } from "./tool-normalization";
 import { createSubagentExtensionFactory } from "./subagents/subagent-extension-factory";
 import {
@@ -165,7 +165,7 @@ import {
 } from "./subagents";
 import type { AgentRegistry } from "./subagents/agent-types";
 import type { WorkspaceAgentRegistry } from "./subagents/workspace-agent-registry";
-import { nestedDesignGrantOf, type NestedDesignGrant } from "./subagents/agent-toolset";
+import { nestedAgentMayHold, nestedDesignGrantOf, nestedLoadableToolNames, readOnlyToolset, type NestedDesignGrant } from "./subagents/agent-toolset";
 import { AGENT_SCOPE_BY_SOURCE } from "./subagents/types";
 import { readExploreSetting, resolveCheapModelFor } from "./subagents/cheap-model";
 import { EXPLORE_MODEL_SETTING } from "../../shared/explore-settings";
@@ -229,8 +229,7 @@ import {
   RepoManager,
   type CheckpointEntryV3,
 } from "./checkpoints";
-import { SUBAGENT_PI_TOOL_NAMES } from "./tools/tool-catalog";
-import { IMAGE_ENABLED_SETTING, IMAGE_MODEL_SETTING, IMAGE_PI_TOOL_NAMES } from "./tools/image-tool-specs";
+import { IMAGE_ENABLED_SETTING, IMAGE_MODEL_SETTING } from "./tools/image-tool-specs";
 import { generateImage, imageAvailability, type ImageRuntime } from "./tools/image-tools";
 import { themeSourceRefusal, type ThemeSourceReach } from "../themes/sources";
 import { assembleDamoclesSystemPrompt, renderSections, resolveSkillFileReadTool, type DamoclesPromptSections } from "./agent-start";
@@ -264,14 +263,15 @@ import {
   turnHasNonErrorExitPlanModeResult,
 } from "./plan-mode-hold";
 import { BTW_SYSTEM_PROMPT, buildBtwContextBlock } from "./btw-context";
-import { registerTurnEndImagePruning, registerAgentStartImageReconcile, resolveImageBudget } from "./context-image-pruning";
+import { registerTurnEndImagePruning, registerAgentStartImageReconcile, resultImageBudget } from "./context-image-pruning";
 import { buildContextUsage } from "./context-usage";
 import { resolveCompactionBudget } from "./compaction-budget";
 import { generateSessionTitle } from "./session-title";
-import { appendSubCallUsage } from "../usage-stats/subcall-ledger";
+import { recordSubCallSpend, type SubCallAttribution } from "../usage-stats/subcall-ledger";
 import {
   buildAccountInfo as buildAccountInfoFrom,
   dollarBilled as dollarBilledFrom,
+  markUnpricedSpend,
   piModelBilling,
   resolvedProviderOf,
   subscriptionProvider,
@@ -288,8 +288,7 @@ import {
   type ToolStatusDeps,
 } from "./tool-status";
 import type { ToolGroupInertReason } from "./tools/inert-reason";
-import { deferredToolNames, loadableToolNames, nestedAgentToolNames, nestedLoadableToolNames } from "./tools/deferred-tools";
-import { THEME_PI_TOOL_NAMES } from "./tools/theme-tool-specs";
+import { deferredToolNames, loadableToolNames, nestedAgentToolNames } from "./tools/deferred-tools";
 import { attachedImagesOf, createLocalThemeBackend, type ThemeAgentHost, type ThemeBackend, type ThemeToolsHost } from "./tools/theme-tools";
 import { relayedThemeBackend } from "./tools/theme-relay";
 import { forgeGroupUnavailable, themeGroupUnavailable, userScopeReach } from "../user-scope";
@@ -812,8 +811,6 @@ export class PiSession implements ChatSession {
   // The catalog is static, so it is populated before start(): a resumed panel defers start() and still
   // has to resolve its model's billing.
   private supportedModelsCache: ModelInfo[] = piSupportedModels();
-  /** The models a daemon's core last logged unavailable for a loopback endpoint, so the log names each change once. */
-  private loopbackUnavailable: string | undefined;
   /** The configured providers a daemon's core last reported for this chat, joined, so it reports only a change. */
   private reportedConfiguredProviders: string | undefined;
   private permissionMode: PermissionMode;
@@ -1257,15 +1254,7 @@ export class PiSession implements ChatSession {
         ...(this.options.platform.remote ? { browserRelay: this.options.platform.remote } : {}),
         browserServedFiles: this.browserServedFiles(),
         ...(this.forgeTools ? { forgeTools: this.forgeTools } : {}),
-        ...(this.options.platform.artifactPages ? {
-          artifactTools: {
-            artifacts: this.artifacts,
-            cwd: () => this.cwd,
-            host: () => this.options.platform.artifactPages,
-            panelId: () => this.options.panelId,
-            model: () => bound.session?.model,
-          },
-        } : {}),
+        ...(this.options.platform.artifactPages ? { artifactTools: this.artifactToolDeps() } : {}),
         ...(this.options.themeTools ? {
           themeTools: {
             backend: this.themeBackend(this.options.themeTools),
@@ -1285,10 +1274,7 @@ export class PiSession implements ChatSession {
         getPlanFilePath: () => this.getPlanFilePath(),
         ...(subagents ? { subagentManager: subagents, userInput: this.userInput } : {}),
         ...(this.options.teamService ? { teamService: this.options.teamService } : {}),
-        imageGeneration: {
-          getRuntime: () => this.imageRuntime(),
-          getModelId: (toolCallId) => this.options.permissionHandler.takeApprovedImageModel(toolCallId) ?? this.imageModelId(),
-        },
+        imageGeneration: this.imageGenerationDeps(),
         isTeamEnabled: () => this.teamToolEligible(),
         getShellOptions: () => this.shellOptions(),
         allowedNetworkHosts: () => this.allowedNetworkHosts(),
@@ -4598,7 +4584,7 @@ export class PiSession implements ChatSession {
     return unavailable?.reason === "host-credential" ? unavailable.text : undefined;
   }
 
-  /** Whether a model value that cannot run lacks only its credential: a catalog model of a known provider (StepFun or DeepSeek pre-key), or a GPT model with no OpenAI credential. */
+  /** Whether a model value that cannot run lacks only its credential: a catalog model of a known provider (StepFun or DeepSeek with no key), or a GPT model with no OpenAI credential. */
   private onlySignedOut(model: string, resolution: ModelResolution, openaiAuth: OpenAIAuthStatus): boolean {
     if (resolution.authRequired) return !(openaiAuth.chatgpt || openaiAuth.codex || openaiAuth.apiKey);
     return resolution.model !== undefined || this.getModelInfo(model)?.piProvider !== undefined;
@@ -4656,36 +4642,26 @@ export class PiSession implements ChatSession {
     this.emitPerClient(() => [{ type: "availableModels", models: this.modelsForView() }], clientId);
   }
 
-  // marks a model outside the user's plan, and on a daemon's core a model whose client-configured endpoint is a loopback
-  // address the acting client does not share with it, a model its client's gateway route cannot take from this host, and a
-  // model that runs on the host's own credential
+  // marks a model outside the user's plan and a built-in extra's Unpriced by its credential's billing, and on a daemon's core a
+  // model its client's gateway route cannot take from this host and a model that runs on the host's own credential
   private modelsForView(): ModelInfo[] {
     const registry = PiRuntime.exists ? PiRuntime.get().modelLookup : null;
     if (!registry) return this.supportedModelsCache;
     const remote = this.options.platform.remote;
     const all = this.allModels();
-    // a daemon's core adds the models the view's own client relays, each with the reason this host does not run it
-    const relayed = remote ? PiRuntime.get().relayedModelInfos(new Set(all.map((model) => model.value))) : [];
-    const inPlan = markNotInPlan([...all, ...relayed], registry);
-    if (!remote) return inPlan;
-    const sharedLoopback = currentPin(remote).policy?.sharedLoopback === true;
     const runtime = PiRuntime.get();
+    // a daemon's core adds the models the view's own client relays, each with the reason this host does not run it
+    const relayed = remote ? runtime.relayedModelInfos(new Set(all.map((model) => model.value))) : [];
     const openai = runtime.getOpenAIAuthStatus();
     const preferApiKey = this.preferOpenAIApiKey();
+    const inPlan = markUnpricedSpend(markNotInPlan([...all, ...relayed], registry), this.modelBillingDeps(openai, preferApiKey));
+    if (!remote) return inPlan;
     const routed = markRouteRefusals(inPlan, registry, openai, preferApiKey, (model) => runtime.builtinRouteUnavailable(model));
     const sourced = markCredentialSources(routed, registry, openai, preferApiKey, (provider) => clientHasCredential(remote, provider), (provider) => runtime.hostHasOwnAuth(provider));
     // pi's availability reads answer no credential while the device's sign-ins are not known, which says nothing of the host's
-    const packaged = this.clientValuesPending()
+    return this.clientValuesPending()
       ? sourced
       : markHostCredentialModels(sourced, registry, openai, preferApiKey, (provider) => runtime.packageSendsProvider(provider), (provider) => runtime.hostHasOwnAuth(provider));
-    const models = markLoopbackEndpoints(packaged, registry, openai, preferApiKey, sharedLoopback, clientProviderEndpoints());
-    const unavailable = models.filter((model) => model.unavailable?.reason === "loopback-endpoint").map((model) => model.value);
-    const named = unavailable.join(", ");
-    if (named !== this.loopbackUnavailable) {
-      this.loopbackUnavailable = named;
-      log("[PiSession] remote model list: %d unavailable for a loopback endpoint (%s)", unavailable.length, named);
-    }
-    return models;
   }
 
   /** Runs a turn's pi call pinned to the acting client of a daemon's core (plan "Several clients"). */
@@ -5209,8 +5185,7 @@ export class PiSession implements ChatSession {
 
       const { sessionId } = session;
       const cwd = this.cwd;
-      // The ledger attributes the sub-call to the project, never to a worktree's folder (slice 12a rule 9).
-      const title = await generateSessionTitle(exchange, PiRuntime.get(), { cwd: worktreeProjectOf(cwd) ?? cwd, sessionId });
+      const title = await generateSessionTitle(exchange, PiRuntime.get(), this.chatSpend(sessionId));
       if (title) await this.routeTitle(cwd, sessionId, title.slice(0, 100));
     } catch (err) {
       log("[PiSession] title generation failed: %O", err);
@@ -5848,6 +5823,14 @@ export class PiSession implements ChatSession {
     return PiRuntime.exists ? PiRuntime.get().modelRuntime : null;
   }
 
+  /** GenerateImage's deps for the chat and every agent it starts: each call bills the model its approval showed, keyed by the call's own id. */
+  private imageGenerationDeps(): NonNullable<CustomToolDeps["imageGeneration"]> {
+    return {
+      getRuntime: () => this.imageRuntime(),
+      getModelId: (toolCallId) => this.options.permissionHandler.takeApprovedImageModel(toolCallId) ?? this.imageModelId(),
+    };
+  }
+
   /** The live `damocles.team.enabled` flag (on by default). */
   private isTeamEnabled(): boolean {
     return this.options.platform.settings.get<boolean>("damocles.team.enabled", true);
@@ -5975,6 +5958,11 @@ export class PiSession implements ChatSession {
       worktreeIsolation: () => this.worktreeIsolation(),
       designScope: () => this.design.scope(),
       artifactScope: () => this.artifacts.scope(),
+      artifactsSection: (held) => this.artifacts.agentPromptSection(held),
+      designLinkSection: () => {
+        const links = this.design.promptInputs().designLinks;
+        return links && nestedDesignLinkSection(links);
+      },
       machine: this.chatMachine(),
       browserFiles: this.browserServedFiles(),
       nestedDesign: () => this.nestedDesignGrant(),
@@ -6202,6 +6190,7 @@ export class PiSession implements ChatSession {
    *  `browserScopeId` alone, and each reaches its own conversation through a different channel. */
   private buildSubagentCustomTools(pi: PiCodingAgentModule, deliverUserNote: (text: string) => void, browserScopeId?: string, nested?: CustomToolDeps["nested"]): ToolDefinition[] {
     if (browserScopeId) this.ownedBrowserScopes.add(browserScopeId);
+    const artifactPages = this.options.platform.artifactPages;
     return buildCustomTools({
       pi,
       cwd: this.cwd,
@@ -6220,6 +6209,11 @@ export class PiSession implements ChatSession {
       shellCancel: this.shellCancel,
       deliverUserNote,
       shellJob: this.shellJob,
+      imageGeneration: this.imageGenerationDeps(),
+      ...(artifactPages ? { artifactTools: this.artifactToolDeps() } : {}),
+      // in a design chat ImportAsset is the designer's, and DesignParity no agent's (`nestedAgentMayHold`)
+      ...(artifactPages && this.design.scope() === undefined ? { artifactImport: this.importAssetDeps() } : {}),
+      ...(this.design.scope() === undefined ? { designParity: this.parityDeps(() => this.runtime?.session) } : {}),
       ...(nested ? { nested } : {}),
     });
   }
@@ -7256,12 +7250,12 @@ export class PiSession implements ChatSession {
         ? { type: "btwError", btwId, message: verbatim(message), authFailure: { account: card.account, reason: card.reason } }
         : { type: "btwError", btwId, message: card.message };
     };
-    const attribution = { cwd: this.cwd, ...(liveSession ? { sessionId: liveSession.sessionId } : {}) };
+    const attribution = this.chatSpend(liveSession?.sessionId);
     const unsub = session.subscribe((event) => {
       // The aside runs on an in-memory session, so the ledger is the only record of what it billed.
       if (event.type === "message_end" && event.message.role === "assistant") {
         const credentialSource = credentialSourceOf(this.options.platform.remote, event.message.provider);
-        appendSubCallUsage(event.message, "btw", credentialSource ? { ...attribution, credentialSource } : attribution);
+        recordSubCallSpend(event.message, "btw", credentialSource ? { ...attribution, credentialSource } : attribution);
         failedCall = event.message.stopReason === "error" ? failedCallError(event.message.errorMessage) : undefined;
       }
       if (event.type === "message_start" && event.message.role === "assistant") streamed = "";
@@ -7391,17 +7385,24 @@ export class PiSession implements ChatSession {
           agent: { agentId: ctx.agentId, agentName: ctx.agentName, teamId: ctx.teamId },
         });
         const isWrite = (name: string): boolean => toolCategory(mapPiToolName(name)) === "write";
-        const roleNames = nestedAgentToolNames(this.teamAgentToolNames(ctx), this.teamAgentLoadableToolNames(mcp));
-        const toolNames = ctx.kind === "reviewer" ? roleNames.filter((name) => !isWrite(name)) : roleNames;
+        const designChat = this.design.scope() !== undefined;
+        const loadable = this.teamAgentLoadableToolNames(mcp, designChat);
+        const roleNames = nestedAgentToolNames(this.teamAgentToolNames(ctx, designChat), loadable);
+        // From the resolved names, never from `kind`, so no path pairs a write tool with an open shell.
+        const { names: toolNames, readOnly } = readOnlyToolset(ctx.kind === "reviewer" ? roleNames.filter((name) => !isWrite(name)) : roleNames);
+        const held = new Set([...toolNames, ...mcp.names]);
+        const deferrableToolNames = loadable.filter((name) => held.has(name));
+        const artifacts = deferrableToolNames.some((name) => ARTIFACT_GROUP_TOOL_NAMES.includes(name)) ? this.artifacts.agentPromptSection([...held]) : undefined;
         return {
           toolNames,
           customTools: [...this.buildTeamAgentCustomTools(pi, ctx), ...mcp.tools],
           mcp,
-          // From the resolved names, never from `kind`, so no path pairs a write tool with an open shell.
-          readOnly: !toolNames.some(isWrite),
+          readOnly,
+          deferrableToolNames,
+          promptSections: artifacts ? [artifacts] : [],
         };
       },
-      buildExtensionFactory: (agent, mcp, readOnly) => createSubagentExtensionFactory({
+      buildExtensionFactory: (agent, mcp, readOnly, deferrableToolNames) => createSubagentExtensionFactory({
         permissionHandler: this.options.permissionHandler,
         isPlanMode: () => this.options.permissionHandler.turnPermissionMode() === "plan",
         ...this.checkpointBaselineField(),
@@ -7416,30 +7417,8 @@ export class PiSession implements ChatSession {
         parentToolUseId: agent.agentId,
         showGateDetails: agent.showGateDetails,
         stopSignal: agent.stopSignal,
-        // `buildExtensionFactory` is invoked PER AGENT SPAWN, not once at buildTeamEngine() time, so
-        // `teamAgentBaseToolNames()` must be called HERE to read live panel state at spawn. Hoisting it
-        // to a buildTeamEngine local would freeze the deferrable set at team-construction time and
-        // silently miss a subsystem the user toggled on mid-run.
-        //
-        // The base set, not the role-filtered one: `team_*` names are in no deferrable group, so they
-        // are intersected away regardless of role and the factory needs no role to be correct.
-        //
-        // The MCP half comes from the `mcp` snapshot the SAME spawn already took, never from a second
-        // read: the ToolSearch inventory a nested agent is shown must be exactly what its session can
-        // load, and two reads is how those drift.
-        //
-        // `mcp.names` must be in the first argument and `mcp.deferrable` in the second.
-        // `deferredToolNames(eligible, mcpNames)` builds `BUILTIN ∪ mcpNames` and then INTERSECTS it
-        // with `eligible` — that intersection is the point (a tool the user disabled is absent from
-        // `eligible` and so can never be resurrected by ToolSearch), but it also means a name missing
-        // from `eligible` is dropped. Since `teamAgentBaseToolNames()` deliberately excludes every
-        // `mcp__*`, passing it alone yields the built-in groups and ZERO MCP: the agent would hold
-        // `mcp__*` in `tools:` with real definitions in `customTools`, held INACTIVE by the runtime
-        // baseline, yet never advertised by its own ToolSearch and unreachable through it
-        // (`resolveToolSearchEntries` → "Unknown entries"). This mirrors the
-        // `tools: [...toolNames, ...mcp.names]` the caller builds from the same snapshot. Always-loaded
-        // tools are in `mcp.names` but not `mcp.deferrable`, so they are active and never on the menu.
-        deferrableToolNames: this.teamAgentLoadableToolNames(mcp),
+        // the spawn's own final names, so ToolSearch never loads a tool its `tools:` leaves out
+        deferrableToolNames,
         deferredInert: this.deferredInert(),
         deferredExcluded: deferredToolExclusions(this.toolStatusDeps()),
         mcpDescriptions: mcp.descriptions,
@@ -7454,33 +7433,25 @@ export class PiSession implements ChatSession {
     };
   }
 
-  /** What a team agent's ToolSearch may load, read at spawn: its toolset drops every other deferred built-in tool. */
-  private teamAgentLoadableToolNames(mcp: NestedMcpToolset): string[] {
-    return nestedLoadableToolNames(loadableToolNames(deferredToolNames([...this.teamAgentBaseToolNames(), ...mcp.names], mcp.deferrable), userScopeReach(), this.design.role() !== undefined));
+  /**
+   * The loadable deferred tools of the base names and `mcp.names`, read at spawn; `buildAgentToolset` narrows it to the spawn's
+   * own names. `mcp.names` joins because `deferredToolNames` intersects with its first argument, and only `mcp.deferrable` defers.
+   */
+  private teamAgentLoadableToolNames(mcp: NestedMcpToolset, designChat: boolean): string[] {
+    return nestedLoadableToolNames(loadableToolNames(deferredToolNames([...this.teamAgentBaseToolNames(designChat), ...mcp.names], mcp.deferrable), userScopeReach(), designChat));
   }
 
   /**
-   * A team agent's tool names WITHOUT its `team_*` set: the panel's full active set MINUS the subagent
-   * tools, the main team tools (a team agent never spawns subagents or nested teams, the recursion
-   * block), the plan-mode tools (plan mode is a top-level panel concern, a team agent never enters or
-   * exits it), `GenerateImage` (main session only), and every `mcp__*` name.
+   * A team agent's tool names WITHOUT its `team_*` set: the panel's full active set minus what no nested agent holds
+   * (`nestedAgentMayHold`) and every `mcp__*` name.
    *
    * MCP is excluded HERE and re-added by the caller from the spawn's frozen `NestedMcpToolset`, so the
    * `mcp__*` names in `tools:` and the definitions in `customTools` come from ONE read. Leaving them in
    * would mean two independent sources of MCP names in one spawn — which is how team agents used to
    * pass names the nested registry had no definition for, and pi drops those SILENTLY.
    */
-  private teamAgentBaseToolNames(): string[] {
-    const exclude = new Set<string>([
-      ...SUBAGENT_PI_TOOL_NAMES,
-      ...TEAM_MAIN_PI_TOOL_NAMES,
-      ...PLAN_MODE_TOOLS,
-      ...IMAGE_PI_TOOL_NAMES,
-      ...DESIGN_PI_TOOL_NAMES,
-      ...THEME_PI_TOOL_NAMES,
-      ...ARTIFACT_TOOLS,
-    ]);
-    return this.fullActiveToolNames().filter((name) => !exclude.has(name) && !isNestedMcpName(name));
+  private teamAgentBaseToolNames(designChat: boolean): string[] {
+    return this.fullActiveToolNames().filter((name) => nestedAgentMayHold(name, designChat) && !isNestedMcpName(name));
   }
 
   /**
@@ -7489,8 +7460,8 @@ export class PiSession implements ChatSession {
    * so both halves of the spawn read one split. A name here with no matching definition is dropped
    * SILENTLY by pi, which is why the context reaches both and not just one.
    */
-  private teamAgentToolNames(agent: Pick<AgentMcpContext, "role" | "kind">): string[] {
-    return this.teamAgentBaseToolNames().concat(teamAgentPiToolNames(agent));
+  private teamAgentToolNames(agent: Pick<AgentMcpContext, "role" | "kind">, designChat: boolean): string[] {
+    return this.teamAgentBaseToolNames(designChat).concat(teamAgentPiToolNames(agent));
   }
 
   /** Build a team agent's customTools: the subagent custom set (no subagent tools) + its `team_*` tools.
@@ -7601,6 +7572,28 @@ export class PiSession implements ChatSession {
   /** Whether the active credential is dollar-metered (API key or extra-usage), vs a flat subscription. */
   private dollarBilled(): boolean {
     return dollarBilledFrom(this.accountBillingDeps(PiRuntime.get()));
+  }
+
+  /** The folder a sub-call's ledger line names: a worktree chat's project, never the worktree (slice 12a rule 9). */
+  private ledgerProject(): string {
+    return worktreeProjectOf(this.cwd) ?? this.cwd;
+  }
+
+  /**
+   * A sub-call's attribution to conversation `sessionId` of the chat's project, or to no chat when none is bound. Its charge
+   * reaches the budget only while that conversation is still live here, since the external total belongs to the conversation
+   * seeded last.
+   */
+  private chatSpend(sessionId: string | undefined): SubCallAttribution {
+    const cwd = this.ledgerProject();
+    if (sessionId === undefined) return { cwd };
+    return {
+      cwd,
+      sessionId,
+      chargeBudget: (usd) => {
+        if (!this._disposed && this.runtime?.session.sessionId === sessionId) this.adapter.addExternalCost(usd);
+      },
+    };
   }
 
   /** The conversation's own spend, without the entries a fork copied from its parent. */
@@ -7924,21 +7917,28 @@ export class PiSession implements ChatSession {
       panels: () => this.options.designPanels,
       publish: () => this.publishDesignState(),
     };
-    const parity: DesignParityDeps = {
+    const parity = this.parityDeps(session);
+    const chatRuleSet = this.design.chatRuleSetOf(branchAtBuild);
+    return { chat, start, parity, questionDecisions, ruleSet: chatRuleSet ?? this.design.hostRuleSet(), designPreviews: chatRuleSet !== undefined };
+  }
+
+  /**
+   * DesignParity's reads of `session`'s chat, whichever agent calls it: a nested agent's call compares against this chat's link
+   * and its judge is this chat's spend.
+   */
+  private parityDeps(session: () => AgentSession | undefined): DesignParityDeps {
+    return {
       enabled: () => this.design.enabled(),
       designChat: () => this.design.role() !== undefined,
       sessionId: () => session()?.sessionId ?? "",
-      branch: () => chat.branch(),
-      cwd: worktreeProjectOf(this.cwd) ?? this.cwd,
+      branch: () => session()?.sessionManager.getBranch() ?? [],
+      spend: () => this.chatSpend(session()?.sessionId),
       render: () => this.options.platform.designPreview,
-      imageBudget: () => chat.imageBudget(),
       browserEnabled: () => this.isBrowserEnabled(),
       appCapture: () => this.parityAppCapture(),
       judgeReadsImages: () => PiRuntime.get().subCallReadsImages("design-parity"),
       judge: (req) => PiRuntime.get().runStructuredCompletion(req),
     };
-    const chatRuleSet = this.design.chatRuleSetOf(branchAtBuild);
-    return { chat, start, parity, questionDecisions, ruleSet: chatRuleSet ?? this.design.hostRuleSet(), designPreviews: chatRuleSet !== undefined };
   }
 
   /**
@@ -7951,10 +7951,7 @@ export class PiSession implements ChatSession {
   ): { chat: DesignChatToolDeps; questionDecisions: QuestionDecisions } {
     const branch = (): readonly unknown[] => session()?.sessionManager.getBranch() ?? [];
     const model = subagent?.model ?? (() => session()?.model);
-    const imageBudget = (): number => {
-      const current = model();
-      return current?.input.includes("image") ? resolveImageBudget(current).keep : 0;
-    };
+    const imageBudget = (): number => resultImageBudget(model());
     const decisionsWriteFailed = (err: unknown): void => {
       log("[PiSession] writing decisions.md failed: %O", err);
       this.emit({ type: "notification", message: l("Damocles could not update decisions.md: {0}. The decisions were recorded, and the file is rebuilt when the turn ends.", errorTextOf(err)), notificationType: "warning" });
@@ -7962,13 +7959,10 @@ export class PiSession implements ChatSession {
     const conflictJudge = (): DecisionConflictJudge => ({
       hasModel: () => PiRuntime.get().hasAuthedSubCallModel("design-decision-conflicts"),
       complete: (req) => PiRuntime.get().runStructuredCompletion(req),
-      attribution: { cwd: worktreeProjectOf(this.cwd) ?? this.cwd, sessionId: session()?.sessionId ?? "" },
+      attribution: this.chatSpend(session()?.sessionId),
     });
     const chat: DesignChatToolDeps = {
-      role: () => this.design.role(),
-      enabled: () => this.design.enabled(),
-      cwd: this.cwd,
-      confinement: this.options.platform.confinement,
+      ...this.importAssetDeps(),
       branch,
       decisions: () => this.design.decisionLedger(decisionsWriteFailed),
       conflictJudge,
@@ -7979,18 +7973,14 @@ export class PiSession implements ChatSession {
       offerResult: (record, role, notify) => this.design.offerResult(record, role, notify),
       hasParent: (role) => this.design.hasParent(role),
       requestApproval: (ask, signal) => this.options.permissionHandler.requestDesignApproval(ask, signal),
-      render: () => this.options.platform.designPreview,
       imageBudget,
       model,
       referenceWritten: (id) => this.referenceWrites.get(id) ?? Promise.resolve(),
       openPreview: (designId, relPath) => this.design.openPreview(designId, relPath),
-      webToolsEnabled: () => isWebSearchEnabled(),
-      webHostFilter: () => this.options.permissionHandler.webHostFilter(),
       projectAssetRefusal: async (written) => {
         const refusal = await projectAssetRefusal(this.options.permissionHandler, written);
         return refusal === undefined ? undefined : englishText(refusal);
       },
-      importArtifactAsset: (request, read) => this.artifacts.importAsset(request, read),
     };
     const questionDecisions: QuestionDecisions = {
       record: async (questions, answers, signal, annotations) => {
@@ -8000,6 +7990,29 @@ export class PiSession implements ChatSession {
       },
     };
     return { chat, questionDecisions };
+  }
+
+  /** ArtifactScreenshot's and OpenArtifact's reads of this chat, for the chat and its nested agents alike: the chat's panel, so a tab opens and a render runs beside it, and its folder, which a bare name names. */
+  private artifactToolDeps(): NonNullable<CustomToolDeps["artifactTools"]> {
+    return {
+      artifacts: this.artifacts,
+      host: () => this.options.platform.artifactPages,
+      panelId: () => this.options.panelId,
+    };
+  }
+
+  /** ImportAsset's reads of this chat, for the chat and its nested agents alike. */
+  private importAssetDeps(): ImportAssetDeps {
+    return {
+      role: () => this.design.role(),
+      enabled: () => this.design.enabled(),
+      cwd: this.cwd,
+      confinement: this.options.platform.confinement,
+      render: () => this.options.platform.designPreview,
+      webToolsEnabled: () => isWebSearchEnabled(),
+      webHostFilter: () => this.options.permissionHandler.webHostFilter(),
+      importArtifactAsset: (request, read) => this.artifacts.importAsset(request, read),
+    };
   }
 
   /** DesignParity's app capture in a scope made for one call: this computer's browser, or on a daemon's core the browser of the client showing the chat. */
@@ -8334,7 +8347,7 @@ export class PiSession implements ChatSession {
   /**
    * A page's call on an in-memory, tool-less pi session on the chat's model, as `/btw` runs, with none of the conversation: the
    * page's system text, its prompt taken as written (no command or template), output capped by the model's `maxTokens`. Each
-   * reply bills once: a ledger line and the chat's external cost. Undefined when the model could not run or failed.
+   * reply bills once, through `recordSubCallSpend`. Undefined when the model could not run or failed.
    */
   private async runPageModel(call: PageModelCall, signal: AbortSignal): Promise<string | undefined> {
     const piRuntime = PiRuntime.get();
@@ -8359,15 +8372,13 @@ export class PiSession implements ChatSession {
       store: { kind: "memory" },
       budgetStopRequested: () => this._budgetStopRequested,
     }));
-    const sessionId = this.runtime?.session.sessionId;
-    const attribution = { cwd: this.cwd, ...(sessionId !== undefined ? { sessionId } : {}) };
+    const attribution = this.chatSpend(this.runtime?.session.sessionId);
     // pi's getLastAssistantText trims, and the page gets its reply whole
     let reply: string | undefined;
     const unsubscribe = session.subscribe((event) => {
       if (event.type !== "message_end" || event.message.role !== "assistant") return;
       const credentialSource = credentialSourceOf(this.options.platform.remote, event.message.provider);
-      appendSubCallUsage(event.message, "artifact-model", credentialSource ? { ...attribution, credentialSource } : attribution);
-      this.adapter.addExternalCost(event.message.usage.cost.total);
+      recordSubCallSpend(event.message, "artifact-model", credentialSource ? { ...attribution, credentialSource } : attribution);
       const failed = event.message.stopReason === "error" || event.message.stopReason === "aborted";
       reply = failed ? undefined : event.message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
     });

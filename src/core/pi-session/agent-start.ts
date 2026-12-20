@@ -21,9 +21,10 @@ import { log } from '../logger';
 import { getPiCodingAgent } from './pi-loader';
 import { findSessionPlanFiles } from '../paths';
 import { buildPlanModeGuidance, PLAN_MODE_SECTION } from './plan-mode-guidance';
-import { designLinkSection, designSection, type DesignLinkFolders } from '../design/guidance';
+import { DESIGN_LINK_SECTION, designLinkSection, designSection, type DesignLinkFolders } from '../design/guidance';
 import type { DesignRuleSet } from '../design/rule-set';
 import type { ArtifactPromptInputs } from '../artifacts/session-artifacts';
+import { ARTIFACTS_SECTION } from '../artifacts/artifact-guidance';
 import { mainPlanModeStatement, planModeNoticeAtPromptStart } from './plan-mode-change';
 import { mechanismLabels, SESSION_TEAM_RULE } from './delivery-mechanisms';
 import { isWebSearchEnabled } from './web-access';
@@ -201,10 +202,10 @@ export function assembleDamoclesSystemPrompt(i: DamoclesSystemPromptInputs): Dam
     sections['damocles_plan_file'] = planFileReminder(i.existingPlanFile);
     sections['damocles_plan_execution'] = planExecutionDirective(i.teamEnabled);
   }
-  if (!i.design && i.designLinks) sections['damocles_design_link'] = designLinkSection(i.designLinks);
+  if (!i.design && i.designLinks) sections[DESIGN_LINK_SECTION] = designLinkSection(i.designLinks);
   // Two sections, so a new artifact re-sends only the list.
   if (!i.design && i.artifacts) {
-    sections['damocles_artifacts'] = i.artifacts.guidance;
+    sections[ARTIFACTS_SECTION] = i.artifacts.guidance;
     if (i.artifacts.list !== undefined) sections['damocles_artifacts_list'] = i.artifacts.list;
   }
   const projectContext = renderContextFiles(i.contextFiles);

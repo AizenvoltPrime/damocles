@@ -102,7 +102,7 @@ const H = vi.hoisted(() => {
     }),
     SessionManager: { create: vi.fn(() => ({ kind: 'persistent' })), inMemory: vi.fn(() => ({ kind: 'memory' })) },
     SettingsManager: { inMemory: vi.fn(() => ({ kind: 'settings' })), create: vi.fn(() => ({ kind: 'settings', drainErrors: () => [] })) },
-    ModelRuntime: { create: vi.fn(async () => ({ getAvailableSnapshot: () => [], stream: vi.fn(), streamSimple: vi.fn(), streamDeferred: vi.fn(), fetchDeferred: vi.fn(), cancelDeferred: vi.fn(), generateImages: vi.fn(), classify: vi.fn(), settleCredentialWrites: async () => undefined })) },
+    ModelRuntime: { create: vi.fn(async () => ({ getAvailableSnapshot: () => [], registerNativeProvider: vi.fn(), stream: vi.fn(), streamSimple: vi.fn(), streamDeferred: vi.fn(), fetchDeferred: vi.fn(), cancelDeferred: vi.fn(), generateImages: vi.fn(), classify: vi.fn(), settleCredentialWrites: async () => undefined })) },
     DefaultPackageManager: class { getInstalledPath(): string | undefined { return undefined; } },
   };
   return { created, sessions, fakePi, restored };
@@ -114,6 +114,7 @@ vi.mock('../pi-loader', async () => {
     initPiLoader: vi.fn(async () => H.fakePi),
     getPiCodingAgent: vi.fn(() => H.fakePi),
     loadedPiAi: () => piAi,
+    loadPiAi: async () => piAi,
     PI_MIN_NODE_MAJOR: 22,
     nodeSupportsPi: () => true,
   };
@@ -175,7 +176,7 @@ function exploreToolset(): string[] {
     'read', 'bash', 'grep', 'find', 'ls', 'Edit', 'write', TOOL_TOOL_SEARCH,
     ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES,
   ];
-  return resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, parent).names;
+  return resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, parent, { designChat: false }).names;
 }
 
 describe('createSubagentSession — the deferred baseline (Slice 3 §3.2)', () => {
@@ -246,7 +247,7 @@ describe('createSubagentSession — the deferred baseline (Slice 3 §3.2)', () =
       'read', 'bash', 'grep', 'find', 'ls', 'Edit', 'write', 'PowerShell', TOOL_TOOL_SEARCH,
       ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES,
     ];
-    const tools = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, parent).names;
+    const tools = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, parent, { designChat: false }).names;
     const { baseline } = await createNested(tools);
 
     for (const n of [...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES]) expect(baseline!, n).not.toContain(n);
@@ -264,7 +265,7 @@ describe('createSubagentSession — the deferred baseline (Slice 3 §3.2)', () =
     const parent = ['read', 'bash', 'grep', 'find', 'ls', TOOL_TOOL_SEARCH, ...BROWSER_PI_TOOL_NAMES];
     const { names } = resolveAgentToolset(
       { name: 'a', description: 'd', extensions: true, skills: true, systemPrompt: '', promptMode: 'replace', disallowedTools: [TOOL_TOOL_SEARCH] },
-      parent,
+      parent, { designChat: false },
     );
     expect(names).not.toContain(TOOL_TOOL_SEARCH);
     for (const n of BROWSER_PI_TOOL_NAMES) expect(names, n).toContain(n);
@@ -611,7 +612,7 @@ describe('createSubagentSession — the deferred baseline covers MCP (Slice 1, c
       'read', 'bash', 'grep', 'find', 'ls', 'Edit', 'write', 'PowerShell', TOOL_TOOL_SEARCH,
       ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES,
     ];
-    const tools = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, parent).names;
+    const tools = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, parent, { designChat: false }).names;
     const { baseline, createOpts } = await createWithMcp(tools);
 
     for (const n of MCP_NAMES) expect(baseline!, n).not.toContain(n);

@@ -172,6 +172,14 @@ export interface UserModelDefinitionModel {
   compat?: Record<string, unknown>;
 }
 
+/** StepFun's thinking levels: Low, Medium and High only, since StepFun cannot turn thinking off. */
+export const STEPFUN_THINKING_LEVEL_MAP: { readonly off: null; readonly minimal: null; readonly xhigh: null; readonly max: null } = { off: null, minimal: null, xhigh: null, max: null };
+
+/** A built-in provider's extra model as its Add model form starts: a StepFun model thinks at StepFun's levels. */
+export function newBuiltinExtra(account: SettingsAccountId): UserModelDefinitionModel {
+  return account === 'stepfun' ? { id: '', reasoning: true, thinkingLevelMap: { ...STEPFUN_THINKING_LEVEL_MAP } } : { id: '' };
+}
+
 /** A model of a save; `originalId` names the file entry it was loaded from, absent for one the form added. */
 export type UserModelDraftModel = UserModelDefinitionModel & { originalId?: string };
 
@@ -477,6 +485,8 @@ export interface BuiltinProviderModels {
   credential: LocalizedText;
   /** OpenRouter and TypeSafe: the panel holds "Models in the picker" over `provider`'s catalog. */
   shownModels?: true;
+  /** Every credential bills a flat subscription, so an extra model's price counts nothing and its form offers none. */
+  flatFee?: true;
   /**
    * Set in a remote chat's User tab. add-to-host: the chat's host lacks this provider's extra models and changes, `Not on <host>
    * yet` and Add to <host>. needs-update: the host's daemon predates the chat template variables they hold, so none is relayed to
@@ -602,6 +612,11 @@ export interface ClientModelsSource {
   builtinEntries: RelayedBuiltinEntry[];
   /** The catalog models chosen to show in the pickers ("Models in the picker"), by pi provider id. */
   shown: Record<string, string[]>;
+  /**
+   * Every built-in provider this computer gives an address, its own or one model's, whether or not that route is among
+   * `definitions`: a host that does not apply it never gets the provider's key from this computer.
+   */
+  routedBuiltins?: string[];
 }
 
 /** A remote engine's verdict on one relayed definition, or one model of it, it does not run for that client. */

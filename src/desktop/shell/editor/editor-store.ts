@@ -27,12 +27,12 @@ import { releaseJobLogSessions } from '../forge/job-log-session';
 
 export type ShellMonacoModule = typeof import('./monaco');
 // The commands the shown editor carries out itself: quick diff, selected ranges, conflicts, line blame (showLineBlame) and the
-// links to the server (copyPermalink, openFileOnServer), which act on its caret and selection.
+// links to the server (copyPermalink, openFileOnServer), which act on its caret and selection; a PDF tab's find bar (findInPdf).
 export type EditorTargetCommand = Exclude<EditorCommand, 'save' | 'saveAs' | 'close' | 'next' | 'previous' | 'formatDocument' | 'openTimeline'>;
 const TARGET_COMMANDS: ReadonlySet<EditorCommand> = new Set<EditorTargetCommand>([
   'nextChange', 'previousChange', 'stageSelectedRanges', 'unstageSelectedRanges', 'revertSelectedRanges',
   'acceptCurrent', 'acceptIncoming', 'acceptBoth', 'acceptAllCurrent', 'acceptAllIncoming', 'nextConflict', 'previousConflict', 'showLineBlame',
-  'copyPermalink', 'openFileOnServer',
+  'copyPermalink', 'openFileOnServer', 'findInPdf',
 ]);
 type TextContent = Extract<ShellDocumentContent, { kind: 'text' }>;
 

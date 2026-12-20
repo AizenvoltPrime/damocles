@@ -42,6 +42,11 @@ export interface OpenAIStub {
 
 export const STUB_MODEL_ID = 'gpt-6-luna';
 
+/** The one image `POST <base>/images` answers, a 1 by 1 PNG, as OpenRouter's image API returns it. */
+export const STUB_IMAGE_PNG: Buffer = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+/** The USD cost each image answer reports in `usage.cost`, which GenerateImage records as billed. Nothing is billed anywhere. */
+export const STUB_IMAGE_COST = 0.06;
+
 /** A model `GET /v1/models` lists; `capabilities` set answers Ollama's `POST /api/show` for it. */
 export interface StubListedModel {
   id: string;
@@ -180,6 +185,12 @@ export async function startOpenAIStub(options: OpenAIStubOptions = {}): Promise<
         res.end(JSON.stringify(model
           ? { model_info: { 'general.architecture': 'stub', 'stub.context_length': model.contextLength ?? 32768 }, ...(model.capabilities ? { capabilities: model.capabilities } : {}) }
           : { error: `model '${asked}' not found` }));
+        return;
+      }
+      // OpenRouter's image API, which a provider-level `openrouter` baseUrl at `<origin>/api/v1` sends here
+      if (req.method === 'POST' && req.url?.endsWith('/images')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ b64_json: STUB_IMAGE_PNG.toString('base64'), media_type: 'image/png' }], usage: { prompt_tokens: 12, completion_tokens: 1290, cost: STUB_IMAGE_COST } }));
         return;
       }
       if (req.method !== 'POST' || !req.url?.endsWith('/chat/completions')) {

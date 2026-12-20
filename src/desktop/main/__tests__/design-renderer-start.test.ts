@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ app: { isPackaged: false } }));
 
-import { rendererEnvironment } from '../design/design-renderer-protocol';
+import { DESIGN_RENDERER_DATA_PREFIX, rendererEnvironment } from '../design/design-renderer-protocol';
 import { processEnded, removeOrphanFolders } from '../design/design-renderer-start';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
@@ -51,7 +51,7 @@ describe('left design renderer folders', () => {
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'damocles-design-renderer-x-'));
     made.push(dead, mine, other);
     fs.writeFileSync(path.join(dead, 'Local State'), '{}');
-    await removeOrphanFolders(() => undefined);
+    await removeOrphanFolders(DESIGN_RENDERER_DATA_PREFIX, () => undefined);
     expect(fs.existsSync(dead)).toBe(false);
     expect(fs.existsSync(mine)).toBe(true);
     expect(fs.existsSync(other)).toBe(true);
@@ -63,7 +63,7 @@ describe('left design renderer folders', () => {
     made.push(ended, running);
     fs.writeFileSync(path.join(ended, 'Local State'), '{}');
     const left = new Set([ended]);
-    await removeOrphanFolders(() => undefined, left);
+    await removeOrphanFolders(DESIGN_RENDERER_DATA_PREFIX, () => undefined, left);
     expect(fs.existsSync(ended)).toBe(false);
     expect(fs.existsSync(running)).toBe(true);
     expect(left.size).toBe(0);

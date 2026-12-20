@@ -5,7 +5,6 @@ import {
   deferredToolNames,
   initialActiveToolNames,
   loadableToolNames,
-  nestedLoadableToolNames,
   resolveToolSearchEntries,
 } from '../tools/deferred-tools';
 import { THEME_PI_TOOL_NAMES, THEME_TOOL_GUIDANCE } from '../tools/theme-tool-specs';
@@ -33,6 +32,7 @@ import { MCP_RESOURCE_TOOL_NAMES, TOOL_TOOL_SEARCH } from '../../../shared/tool-
 import { deferredGroupInert, deferredInertReasons, deferredToolExclusions, fullActiveToolNames, mcpDeferrableNames, type ToolStatusDeps } from '../tool-status';
 import type { ToolGroupInertReason } from '../tools/inert-reason';
 import { designRuleSet } from '../../design/rule-set';
+import { MAIN_CHAT_ONLY_TOOLS, nestedLoadableToolNames } from '../subagents/agent-toolset';
 import type { CompassService } from '../../compass';
 import { managerWithFake, specOf } from '../mcp/__tests__/fake-server-manager';
 
@@ -311,6 +311,8 @@ describe('deferredToolNames / initialActiveToolNames — the deferral algebra', 
     expect(loadableToolNames(deferred, { ...local, theme: false }, false)).toEqual([nth(BROWSER_PI_TOOL_NAMES, 0)]);
     expect(loadableToolNames(deferred, local, true).some((name) => THEME_PI_TOOL_NAMES.includes(name))).toBe(false);
     expect(nestedLoadableToolNames(loadableToolNames(deferred, local, false))).toEqual([nth(BROWSER_PI_TOOL_NAMES, 0)]);
+    const nested = nestedLoadableToolNames(loadableToolNames(deferredToolNames([...ALL_DEFERRABLE, ...MAIN_CHAT_ONLY_TOOLS], []), local, false));
+    expect(nested.filter((name) => MAIN_CHAT_ONLY_TOOLS.has(name))).toEqual([]);
   });
 
   it('theme-tool-specs.ts imports only typebox, types and the import-free leaves tool-names and themes/limits, never the tool bodies', async () => {

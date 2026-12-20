@@ -32,12 +32,15 @@ function isInflateFailure(err: unknown): boolean {
   return typeof code === 'string' && (code.startsWith('Z_') || code === 'ERR_BUFFER_TOO_LARGE');
 }
 
+/** An object that is not a file of its own or does not hold the bytes it is named for. */
+export class DamagedObjectError extends Error {}
+
 export interface ContentStore {
   /** Whether an object of that hash is there. */
   has(sha256: string): Promise<boolean>;
   /** Stores `bytes` unless an object of that hash is there; answers the hash. Objects are checked when read, never when put. */
   put(bytes: Uint8Array): Promise<string>;
-  /** The raw bytes of object `sha256`, at most `maxBytes` of them; undefined when there is none. Throws when it does not hash to its name. */
+  /** The raw bytes of object `sha256`, at most `maxBytes` of them; undefined when there is none. Throws DamagedObjectError when it does not hash to its name. */
   read(sha256: string, maxBytes: number): Promise<Buffer | undefined>;
   /** Removes every object `keep` does not name, and every leftover temp file; answers how many objects went. */
   sweep(keep: ReadonlySet<string>): Promise<number>;
@@ -96,7 +99,7 @@ export function contentStore(folder: string): ContentStore {
     async read(sha256, maxBytes) {
       const bytes = await load(sha256, maxBytes);
       if (bytes === 'missing') return undefined;
-      if (bytes === 'wrong') throw new Error(`The object ${fileOf(sha256)} does not hold the bytes it is named for`);
+      if (bytes === 'wrong') throw new DamagedObjectError(`The object ${fileOf(sha256)} does not hold the bytes it is named for`);
       return bytes;
     },
     async sweep(keep) {

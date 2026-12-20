@@ -87,7 +87,7 @@ const DESIGN_TOOLS: Readonly<Record<DesignToolName, true>> = {
   [TOOL_PREVIEW_JOURNEY]: true, [TOOL_DECLARE_TWEAKS]: true, [TOOL_OPEN_PREVIEW]: true, [TOOL_START_DESIGN]: true, [TOOL_DESIGN_PARITY]: true,
 };
 
-/** Every design tool name, parent tools included; they run by settings rule, and nested agents never get one. */
+/** Every design tool name, parent tools included; they run by settings rule, and a nested agent holds one only through `nestedAgentMayHold`. */
 export const DESIGN_PI_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(DESIGN_TOOLS));
 
 export function isDesignToolName(name: string): name is DesignToolName {

@@ -9,19 +9,28 @@ import { COMMENT_RULES_BODY, TEST_CADENCE_PRECEDENCE, TEST_RUN_RULES_BODY } from
 import { buildNarrationRule } from '../prose-rules';
 import { mechanismRecordRule, sliceMechanismRungs } from '../delivery-mechanisms';
 import { MODEL_SECTION } from '../system-prompt';
+import { ARTIFACTS_SECTION } from '../../artifacts/artifact-guidance';
+import { DESIGN_LINK_SECTION } from '../../design/guidance';
 import type { PiAiModule } from '../pi-loader';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { AgentConfig, EnvInfo } from './types';
 
 /**
- * The parent chat's current system prompt, replayed from its transcript, as an append-mode agent inherits it. The chat's
- * `MODEL_SECTION` names the parent's model and says the user can switch it, neither of which holds for the agent, so it is
- * left out; the agent's own pi session fills that section with the agent's model. Empty when the transcript holds no prompt yet.
+ * The parent chat's sections an append-mode agent never inherits, each worded for the chat alone. `MODEL_SECTION` names the
+ * parent's model and says the user can switch it; the agent's own pi session fills that section with the agent's model.
+ * `ARTIFACTS_SECTION` and `DESIGN_LINK_SECTION` name tools and steps that are the chat's; the agent gets its own variants
+ * (`PromptExtras.artifactsBlock`, `PromptExtras.designLinkBlock`).
+ */
+export const CHAT_ONLY_SECTIONS: ReadonlySet<string> = new Set([MODEL_SECTION, ARTIFACTS_SECTION, DESIGN_LINK_SECTION]);
+
+/**
+ * The parent chat's current system prompt, replayed from its transcript, as an append-mode agent inherits it: without
+ * `CHAT_ONLY_SECTIONS`. Empty when the transcript holds no prompt yet.
  */
 export function inheritedParentPrompt(messages: readonly AgentMessage[], piAi: Pick<PiAiModule, 'getCurrentSystemMessage' | 'getSystemMessageText'>): string {
   const current = piAi.getCurrentSystemMessage(messages as Parameters<PiAiModule['getCurrentSystemMessage']>[0]);
   if (!current) return '';
-  const sections = Object.fromEntries(Object.entries(current.sections ?? {}).filter(([name]) => name !== MODEL_SECTION));
+  const sections = Object.fromEntries(Object.entries(current.sections ?? {}).filter(([name]) => !CHAT_ONLY_SECTIONS.has(name)));
   return piAi.getSystemMessageText({ ...current, sections });
 }
 
@@ -112,6 +121,16 @@ export interface PromptExtras {
    * modes and after the agent's own prompt, since it replaces the designer workflow an append-mode agent inherits.
    */
   designBlock?: string;
+  /**
+   * The agent's artifacts guidance (`SessionArtifacts.agentPromptSection`), set by the caller only when the agent's ToolSearch can
+   * load the artifacts group. Emitted in both modes, since an append-mode agent inherits no artifacts guidance.
+   */
+  artifactsBlock?: string;
+  /**
+   * The agent's view of the parent chat's linked designs (`nestedDesignLinkSection`). Emitted in append mode only, in place of
+   * the chat's design-link section it does not inherit.
+   */
+  designLinkBlock?: string;
 }
 
 /**
@@ -169,6 +188,8 @@ Platform: ${env.platform}`;
   if (compassBlock) extraSections.push(`\n${compassBlock}`);
   if (extras?.planMechanismBlock) extraSections.push(`\n${extras.planMechanismBlock}`);
   if (extras?.designBlock) extraSections.push(`\n${extras.designBlock}`);
+  if (extras?.designLinkBlock && config.promptMode === 'append') extraSections.push(`\n${extras.designLinkBlock}`);
+  if (extras?.artifactsBlock) extraSections.push(`\n${extras.artifactsBlock}`);
   if (extras?.skillBlocks?.length) {
     for (const skill of extras.skillBlocks) {
       extraSections.push(`\n# Preloaded Skill: ${skill.name}\n${skill.content}`);

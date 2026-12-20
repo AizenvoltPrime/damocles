@@ -1,0 +1,11 @@
+// The pages of the file viewers run in a sandboxed renderer: the DOM lib, no Node types.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["vite/client"]
+  },
+  "include": ["src/desktop/viewer", "src/shared/**/*.d.ts"],
+  "exclude": ["node_modules", "dist", "src/**/__tests__"]
+}

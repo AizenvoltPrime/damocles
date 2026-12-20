@@ -24,6 +24,10 @@ import type { RunLifecycle } from '../../pi-session/run-lifecycle';
 import { flushArtifactStates } from '../artifact-state';
 import { underLock } from '../artifact-versions';
 import { TOOL_GROUP_SETTINGS } from '../../../shared/types/tools';
+import type { PiCodingAgentModule } from '../../pi-session/pi-loader';
+import { createOpenArtifactTool } from '../tools/open-artifact';
+
+const toolPi = { defineTool: (definition: unknown) => definition } as unknown as PiCodingAgentModule;
 
 const CHAT = '0190a0b1-0000-7000-8000-000000000101';
 const OTHER = '0190a0b1-0000-7000-8000-000000000102';
@@ -83,17 +87,19 @@ interface Harness {
   live: ReturnType<typeof fakeSession> | undefined;
   settings: Record<string, unknown>;
   design: boolean;
+  // the chat the panel binds; a resume switch or /clear moves it
+  chat: string;
 }
 
 function harness(options: { desktop?: boolean; chatId?: string } = {}): Harness {
-  const h = { opens: [] as [string, string][], posted: [] as ExtensionToWebviewMessage[], versions: [] as Harness['versions'], settings: {} as Record<string, unknown>, design: false } as Harness;
+  const h = { opens: [] as [string, string][], posted: [] as ExtensionToWebviewMessage[], versions: [] as Harness['versions'], settings: {} as Record<string, unknown>, design: false, chat: options.chatId ?? CHAT } as Harness;
   (h as { artifacts: SessionArtifacts }).artifacts = new SessionArtifacts({
     platform: {
       settings: { get: (key: string, fallback?: unknown) => (key in h.settings ? h.settings[key] : fallback) } as never,
       ...(options.desktop === false ? {} : { artifactPages: { open: async (panelId: string, artifactId: string) => { h.opens.push([panelId, artifactId]); }, changed: () => undefined, openGallery: async () => undefined, versionsChanged: (event: { artifactId: string; version: number }) => { h.versions.push(event); }, check: async () => ({ errors: [], violations: [] }), render: () => Promise.reject(new Error('no render in this test')) } }),
     },
     cwd: () => PROJECT,
-    chatId: () => options.chatId ?? CHAT,
+    chatId: () => h.chat,
     isDesignChat: () => h.design,
     panelId: () => 'panel-1',
     emit: (message) => h.posted.push(message),
@@ -108,10 +114,10 @@ function harness(options: { desktop?: boolean; chatId?: string } = {}): Harness 
   return h;
 }
 
-/** Runs a Write or Edit as the gate lets it run and pi reports it: the gate's record, start, the file change, end. */
-async function runTool(session: ReturnType<typeof fakeSession>, id: string, tool: 'write' | 'Edit', target: string, content: string, isError = false): Promise<void> {
+/** Runs a Write, Edit or GenerateImage as the gate lets it run and pi reports it: the gate's record, start, the file change, end. */
+async function runTool(session: ReturnType<typeof fakeSession>, id: string, tool: 'write' | 'Edit' | 'GenerateImage', target: string, content: string, isError = false): Promise<void> {
   await recordApprovedWrite(session.sessionId, id, target, agentArtifactFileOf(target));
-  session.emit({ type: 'tool_execution_start', toolCallId: id, toolName: tool, args: tool === 'write' ? { path: target, content } : { file_path: target } });
+  session.emit({ type: 'tool_execution_start', toolCallId: id, toolName: tool, args: tool === 'write' ? { path: target, content } : tool === 'Edit' ? { file_path: target } : { file_path: target, prompt: content } });
   if (!isError) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, content);
@@ -318,6 +324,7 @@ describe('versions at run end', () => {
     track(h, session);
     h.artifacts.trackNested(nested);
     prompt(session, 'user-1');
+    session.emit({ type: 'agent_start' });
     await runTool(nested, 'agent-call', 'write', own('nested'), '<title>N</title>');
     await vi.waitFor(() => expect(h.opens).toHaveLength(1));
     await settled(session, 1);
@@ -329,6 +336,78 @@ describe('versions at run end', () => {
     const history = await h.artifacts.history(`${CHAT}.nested`, async () => new Map([[CHAT, { title: 'Renamed chat' }]]));
     expect(history).toMatchObject({ count: 2, rows: [{ version: 2, source: 'user', chatTitle: 'Renamed chat' }, { version: 1, source: 'agent' }] });
     expect(await readArtifactMeta(artifactFolderOf(`${CHAT}.nested`))).toMatchObject({ kind: 'meta', meta: { title: 'Mine' } });
+  });
+
+  it('records a nested agent\'s GenerateImage into an artifact\'s assets/ in the parent run\'s version', async () => {
+    const h = harness();
+    const session = fakeSession();
+    const nested = fakeSession();
+    track(h, session);
+    h.artifacts.trackNested(nested);
+    prompt(session, 'user-1');
+    await runTool(session, 'call-1', 'write', own('gallery'), '<title>G</title><img src="assets/hero.png">');
+    await carded(h, 1);
+    await settled(session, 1);
+    prompt(session, 'user-2');
+    session.emit({ type: 'agent_start' });
+    await runTool(nested, 'agent-image', 'GenerateImage', own('gallery', 'assets/hero.png'), 'a hero image');
+    await settled(session, 2);
+    expect(versionsOf('gallery')).toEqual(['v1.json', 'v2.json']);
+    const manifest = JSON.parse(fs.readFileSync(path.join(artifactFolderOf(`${CHAT}.gallery`), 'versions', 'v2.json'), 'utf8')) as { files: { path: string }[] };
+    expect(manifest.files.map((file) => file.path).sort()).toEqual(['assets/hero.png', 'index.html']);
+  });
+
+  const manifestOf = (name: string, version: number): Record<string, unknown> => JSON.parse(fs.readFileSync(path.join(artifactFolderOf(`${CHAT}.${name}`), 'versions', `v${version}.json`), 'utf8')) as Record<string, unknown>;
+
+  it.each([
+    ['a resume switch', OTHER],
+    ['/clear', '0190a0b1-0000-7000-8000-000000000103'],
+  ])("versions a nested write that lands after %s at once, under the chat it was made in, outside the next chat's run", async (_move, next) => {
+    const h = harness();
+    const first = fakeSession();
+    const untrack = track(h, first);
+    const nested = fakeSession();
+    h.artifacts.trackNested(nested);
+    prompt(first, 'user-1');
+    first.emit({ type: 'agent_start' });
+    first.emit({ type: 'agent_settled', aborted: true });
+    untrack();
+    h.chat = next;
+    const second = fakeSession();
+    track(h, second);
+    prompt(second, 'user-2');
+    second.emit({ type: 'agent_start' });
+    await runTool(nested, 'late-call', 'write', own('late'), '<title>Late page</title>');
+    await vi.waitFor(() => expect(h.versions).toEqual([{ artifactId: `${CHAT}.late`, version: 1 }]));
+    expect(manifestOf('late', 1)).toMatchObject({ chatId: CHAT, source: 'agent' });
+    expect(manifestOf('late', 1)).not.toHaveProperty('userEntryId');
+    expect(await readArtifactMeta(artifactFolderOf(`${CHAT}.late`))).toMatchObject({ kind: 'meta', meta: { title: 'Late page', chatId: CHAT } });
+    expect(h.opens).toEqual([]);
+    expect(await h.artifacts.checkCandidates()).toBeUndefined();
+    await runTool(second, 'own-call', 'write', path.join(artifactFolderOf(`${next}.mine`), 'index.html'), '<title>Mine</title>');
+    await carded(h, 1);
+    await settled(second, 1);
+    expect((second.appended[0]!.data as ArtifactTurnData).artifacts.map((row) => row.artifactId)).toEqual([`${next}.mine`]);
+    expect(versionsOf('late')).toEqual(['v1.json']);
+  });
+
+  it('versions a nested write that lands after the panel let its chat go, and one after a Stop, with no turn entry', async () => {
+    const h = harness();
+    const session = fakeSession();
+    const untrack = track(h, session);
+    const nested = fakeSession();
+    h.artifacts.trackNested(nested);
+    prompt(session, 'user-1');
+    session.emit({ type: 'agent_start' });
+    session.emit({ type: 'agent_settled', aborted: true });
+    await runTool(nested, 'after-stop', 'write', own('stopped'), '<title>Stopped</title>');
+    await vi.waitFor(() => expect(versionsOf('stopped')).toEqual(['v1.json']));
+    expect(manifestOf('stopped', 1)).toMatchObject({ chatId: CHAT, chatTitle: 'Release planning' });
+    untrack();
+    await runTool(nested, 'after-close', 'write', own('closed'), '<title>Closed</title>');
+    await vi.waitFor(() => expect(versionsOf('closed')).toEqual(['v1.json']));
+    expect(await readArtifactMeta(artifactFolderOf(`${CHAT}.closed`))).toMatchObject({ kind: 'meta', meta: { title: 'Closed', chatId: CHAT } });
+    expect(session.appended).toEqual([]);
   });
 
   it('records the run under the prompt that started it, not a message steered into it', async () => {
@@ -393,6 +472,26 @@ describe('what a chat may open', () => {
     expect(englishText((await h.artifacts.openTab(`${OTHER}.foreign`))!)).toMatch(/cannot open/);
     expect(await h.artifacts.openTab(`${OTHER}.same`)).toBeUndefined();
     expect(h.opens).toEqual([['panel-1', `${OTHER}.same`]]);
+  });
+
+  it("opens an artifact OpenArtifact names by its bare name in the chat's folder, its id or its path, and still refuses one it may not open", async () => {
+    const h = harness();
+    fs.mkdirSync(path.dirname(own('board')), { recursive: true });
+    fs.writeFileSync(own('board'), '<title>Board</title>');
+    await createArtifactMeta(path.dirname(own('board')), { title: 'Board', project: { key: folderKey(PROJECT), path: PROJECT, name: 'p' }, chatId: CHAT });
+    fs.mkdirSync(otherFolder('foreign'), { recursive: true });
+    fs.writeFileSync(path.join(otherFolder('foreign'), 'index.html'), 'foreign');
+    await createArtifactMeta(otherFolder('foreign'), { title: 'Foreign', project: { key: 'elsewhere', path: 'elsewhere', name: 'e' }, chatId: OTHER });
+    const open = createOpenArtifactTool(toolPi, { artifacts: h.artifacts }) as unknown as { execute: (id: string, params: unknown) => Promise<{ details: unknown }> };
+    for (const artifact of ['board', `${CHAT}.board`, own('board'), path.dirname(own('board'))]) {
+      expect((await open.execute(artifact, { artifact })).details, artifact).toEqual({ artifactId: `${CHAT}.board`, title: 'Board' });
+    }
+    for (const artifact of ['foreign', `${OTHER}.foreign`, 'missing', 'Board', 'board.html']) {
+      await expect(open.execute(artifact, { artifact }), artifact).rejects.toThrow(/is not an artifact this chat may open.*its name.*its id <chat id>\.<name>.*path/);
+    }
+    h.chat = OTHER;
+    expect((await open.execute('foreign', { artifact: 'foreign' })).details).toEqual({ artifactId: `${OTHER}.foreign`, title: 'Foreign' });
+    expect(h.opens.map(([, artifactId]) => artifactId)).toEqual([...Array(4).fill(`${CHAT}.board`), `${OTHER}.foreign`]);
   });
 
   it('stores a JPEG thumbnail within bounds and posts it, refusing anything else', async () => {
@@ -550,5 +649,58 @@ describe('the prompt sections', () => {
     off.settings['damocles.desktop.artifacts.enabled'] = false;
     expect(await off.artifacts.promptInputs([])).toBeUndefined();
     expect(await harness({ desktop: false }).artifacts.promptInputs([])).toBeUndefined();
+  });
+
+  const toolLines = (section: string): string[] => section.split('\n').filter((line) => /ArtifactScreenshot|OpenArtifact|ImportAsset/.test(line));
+  const SEEN = ['ArtifactScreenshot', 'OpenArtifact', 'ToolSearch'];
+  const WRITER = ['read', 'write', 'Edit', 'ImportAsset', ...SEEN];
+  const READER = ['read', 'grep', ...SEEN];
+
+  it("gives a nested agent that writes the page rules for the parent chat's folder, its tab and its check worded for the agent", async () => {
+    const h = harness();
+    const section = h.artifacts.agentPromptSection(WRITER)!;
+    const main = (await h.artifacts.promptInputs([]))!.guidance;
+    expect(section).toContain(`${chatArtifactsFolderOf(CHAT)}/<name>/index.html`);
+    expect(section).toContain('beside the parent chat');
+    expect(section).not.toContain('beside this chat');
+    expect(section).toContain('to the parent chat, not to you');
+    expect(section).not.toContain('sends you back');
+    expect(section).toContain('ImportAsset');
+    // the rules a page follows are the main chat's, word for word
+    for (const line of main.split('\n').filter((line) => line.startsWith('- Saved state') || line.startsWith('- The page runs with the network off'))) expect(section).toContain(line);
+    expect(toolLines(section).length).toBeGreaterThan(0);
+    expect(toolLines(section).every((line) => line.includes('ToolSearch({tools: ["artifacts"]})'))).toBe(true);
+  });
+
+  it('gives a read-only agent only how to read and see the pages, and a chat that writes no artifacts no section', () => {
+    const h = harness();
+    const section = h.artifacts.agentPromptSection(READER)!;
+    expect(section).toContain(chatArtifactsFolderOf(CHAT));
+    expect(section).toContain('ArtifactScreenshot');
+    expect(section).toContain('you write no artifact');
+    expect(section).not.toContain('ImportAsset');
+    expect(section).not.toContain('Write a new artifact');
+    expect(toolLines(section).every((line) => line.includes('ToolSearch({tools: ["artifacts"]})'))).toBe(true);
+    h.design = true;
+    expect(h.artifacts.agentPromptSection(WRITER)).toBeUndefined();
+    expect(harness({ desktop: false }).artifacts.agentPromptSection(WRITER)).toBeUndefined();
+  });
+
+  it('names only the artifact tools the agent holds, and the ToolSearch step only when it holds ToolSearch', () => {
+    const h = harness();
+    // a writer whose disallowed_tools removed ImportAsset and ToolSearch
+    const noImport = h.artifacts.agentPromptSection(['read', 'write', 'Edit', 'ArtifactScreenshot', 'OpenArtifact'])!;
+    expect(noImport).toContain('Write a new artifact');
+    expect(noImport).not.toContain('ImportAsset');
+    expect(noImport).not.toContain('the import below');
+    expect(noImport).not.toContain('ToolSearch');
+    expect(toolLines(noImport)).toContain('- To see a page or open its tab, call ArtifactScreenshot (the page at the widths you name) or OpenArtifact with artifact set to the page\'s <name>.');
+    expect(noImport).toContain('before you finish: look at it with ArtifactScreenshot and fix what you see.');
+    // not read-only through a forge write alone, so it holds ImportAsset but no Write or Edit
+    const importOnly = h.artifacts.agentPromptSection(['read', 'GitHubCreateIssue', 'ImportAsset', 'ToolSearch'])!;
+    expect(importOnly).not.toContain('Write a new artifact');
+    expect(importOnly).not.toContain('you write no artifact');
+    expect(importOnly).not.toMatch(/ArtifactScreenshot|OpenArtifact/);
+    expect(toolLines(importOnly)).toEqual([expect.stringMatching(/^- To copy an image, .*, first load the artifact tools with ToolSearch\(\{tools: \["artifacts"\]\}\), then call ImportAsset with artifact set/)]);
   });
 });

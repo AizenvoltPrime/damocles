@@ -19,6 +19,7 @@ vi.mock("../../../../pi-session/pi-loader", async () => {
   return {
     initPiLoader: async () => fakePi,
     getPiCodingAgent: () => fakePi,
+    loadPiAi: () => import("@earendil-works/pi-ai"),
     PI_MIN_NODE_MAJOR: 22,
     nodeSupportsPi: () => true,
   };

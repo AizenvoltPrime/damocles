@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DesignPreviewHost } from '../../../platform/design-preview';
-import { designPreviewAnswer, designPreviewInfo, readPreviewFile, readServedDesignFile } from '../design-preview';
+import { designDocViewports, designPreviewAnswer, designPreviewInfo, inventoryBreakpointValues, readPreviewFile, readServedDesignFile, resolveDesignViewports, screenFactsOf } from '../design-preview';
 import { designFolderOf, designStateDirOf, MAX_SCREEN_BYTES } from '../design-paths';
 import { updateDesignLink } from '../design-state';
 import { readManifest } from '../design-files';
@@ -100,11 +100,33 @@ describe('design.info: a screen\'s widths and declared states (PD-8, PD-44)', ()
     expect(await designPreviewAnswer(folder, '../outside.html')).toBeUndefined();
   });
 
+  it('says a page of a design whose folder was deleted is missing', async () => {
+    const folder = writeDesign({ 'screens/S1.html': SCREEN });
+    fs.rmSync(folder, { recursive: true, force: true });
+    expect(await designPreviewAnswer(folder, 'screens/S1.html')).toEqual({ missing: true });
+  });
+
   it('reads a file with the fidelity it is served with, and nothing outside the folder', async () => {
     const folder = writeDesign({ 'screens/S1.html': SCREEN, 'manifest.json': JSON.stringify({ schemaVersion: 1, designId: DESIGN, plan: null, fidelity: 'interactive', status: 'draft', version: null, screens: [], updatedAt: new Date().toISOString() }) });
     expect(await readPreviewFile(folder, DESIGN, 'screens/S1.html')).toEqual({ bytes: Buffer.from(SCREEN), fidelity: 'interactive' });
     expect(await readPreviewFile(folder, DESIGN, '../x.html')).toBeUndefined();
     expect(await readPreviewFile(folder, DESIGN, 'screens/none.html')).toBeUndefined();
+  });
+});
+
+describe('the design\'s facts read from bytes, as a stored version holds them', () => {
+  it('reads a screen\'s id, title and declared states, and design.md\'s and inventory.json\'s widths, as design.info does', () => {
+    expect(screenFactsOf(Buffer.from(SCREEN))).toEqual({ screenId: 'S1', title: 'Contacts', states: ['default', 'empty'] });
+    expect(screenFactsOf(Buffer.from('<html><body></body></html>'))).toEqual({ screenId: null, title: null, states: [] });
+    const viewports = resolveDesignViewports(inventoryBreakpointValues(Buffer.from(inventory({ xl: 1280, sm: 640, md: 768 })), 'v1'), designDocViewports(DESIGN_MD, 'v1'));
+    expect(viewports.viewports).toMatchObject({ primary: 1280, checked: [{ width: 390, breakpoint: 'base' }, { width: 640, breakpoint: 'sm' }, { width: 1100, breakpoint: null }], journey: [768] });
+  });
+
+  it('reads no viewports from design.md without frontmatter or with frontmatter that does not parse, and no breakpoints from an inventory that is not one', () => {
+    expect(designDocViewports('# Contacts', 'v1')).toBeUndefined();
+    expect(designDocViewports('---\nviewports: [\n---\n', 'v1')).toBeUndefined();
+    expect(inventoryBreakpointValues(Buffer.from('{"schemaVersion":2}'), 'v1')).toEqual({});
+    expect(inventoryBreakpointValues(Buffer.from('not json'), 'v1')).toEqual({});
   });
 });
 
@@ -119,6 +141,16 @@ describe('the design a core serves to main is one a chat of it holds', () => {
     expect(host.changes).toEqual([[DESIGN, []]]);
     parent.design.dispose();
     expect(SessionDesign.heldFolderOf(DESIGN)).toBeUndefined();
+  });
+
+  // main reads a restored preview's facts once the chat's entry names its binding, which PiSession publishes after onBound
+  it('holds a design chat\'s design from its bind, before anything awaits', () => {
+    const chat = designHarness({ session: fakeSession('design-1', [role()]) });
+    const host = withPreview(chat);
+    chat.design.onBound();
+    expect(SessionDesign.heldFolderOf(DESIGN)).toBe(designFolderOf(DESIGN));
+    expect(host.changes).toEqual([[DESIGN, []]]);
+    chat.design.dispose();
   });
 
   it('publishes openPreview on a host with the preview tab, and not where the rule set has none', async () => {

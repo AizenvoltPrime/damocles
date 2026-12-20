@@ -23,7 +23,7 @@ import { DEFAULT_SHELL_LAYOUT } from '../window-layout-store';
 import { MAX_PROJECT_KEY_LENGTH, parseRootKey, rootKey } from '../../preload/folder-root';
 import { parseFileDragPayload, serializeFileDragPayload } from '../../../shared/file-drag';
 import { SHELL_PAGE_URL, resolveAppRequest } from '../protocol';
-import { ShellHost, browserPageAreaToDip, chatName, chatTag, contentBoundsToDip, isShellId, parseFilesClipboardSet, parseFilesCopyIn, parseFilesDropRow, parseSelectChatOptions, parseTerminalCreate, reportFailure, shellHtml, shellPoint, type ShellActions } from '../shell';
+import { ShellHost, parseViewerAction, browserPageAreaToDip, chatName, chatTag, contentBoundsToDip, isShellId, parseFilesClipboardSet, parseFilesCopyIn, parseFilesDropRow, parseSelectChatOptions, parseTerminalCreate, reportFailure, shellHtml, shellPoint, type ShellActions } from '../shell';
 import { MAX_TERMINAL_ATTACHMENT_CHARS, MAX_TERMINAL_ATTACHMENT_OMITTED_LINES } from '../../preload/terminal-attachment-cap';
 import {
   MAX_TERMINAL_GROUP_PANES,
@@ -250,6 +250,72 @@ describe('ShellHost', () => {
     report(own, { visible: false, reducedMotion: true, extra: 1 });
     expect(actions.setPageMotion).toHaveBeenCalledWith({ visible: false, reducedMotion: true });
     expect(lines.filter((line) => line.includes('malformed page motion'))).toHaveLength(2);
+  });
+
+  // shell.ts logs every failed call's message, so no branch of the viewer action may put the password in one.
+  it('passes a viewer action to main parsed, and no error or log line of any branch holds a password', async () => {
+    const SENTINEL = 'SENTINEL-7f3a';
+    const action = vi.fn(async (request: { tabId: string }) => {
+      if (request.tabId === 'media') throw new Error('The tab has no PDF view to take the command');
+      if (request.tabId === 'gone') throw new Error('Unknown viewer tab');
+    });
+    (actions as unknown as { viewer: unknown }).viewer = { action, setBounds: vi.fn() };
+    host();
+    const call = (raw: unknown): Promise<unknown> => ipc.handlers.get(SHELL_CHANNELS.viewerAction)!(own, raw) as Promise<unknown>;
+    const password = { kind: 'password', password: SENTINEL };
+    await call({ tabId: 't1', action: password });
+    expect(action).toHaveBeenCalledWith({ tabId: 't1', action: password });
+    expect(action.mock.calls[0]![0]).not.toBe(password);
+    const errors: string[] = [];
+    for (const raw of [
+      { tabId: 't1', action: { kind: 'password', password: `${SENTINEL}${'x'.repeat(1024)}` } },
+      { tabId: 't1', action: { kind: 'password', password: SENTINEL, extra: SENTINEL } },
+      { tabId: 't1', action: { kind: 'password', password: SENTINEL }, extra: 1 },
+      { tabId: 'media', action: password },
+      { tabId: 'gone', action: password },
+    ]) await call(raw).catch((err: Error) => errors.push(err.message));
+    expect(errors).toEqual(['Malformed viewer action from the shell', 'Malformed viewer action from the shell', 'Malformed viewer action from the shell', 'The tab has no PDF view to take the command', 'Unknown viewer tab']);
+    expect(action).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify([errors, lines])).not.toContain(SENTINEL);
+  });
+
+  it.each([
+    ['viewer', SHELL_CHANNELS.viewerBounds, 'malformed viewer bounds'],
+    ['htmlPreview', SHELL_CHANNELS.htmlPreviewBounds, 'malformed HTML preview bounds'],
+  ] as const)('places the %s view from the window page in DIPs, hides it on null, and logs and ignores a malformed area', (owner, channel, logged) => {
+    const setBounds = vi.fn();
+    (actions as unknown as Record<string, unknown>)[owner] = { action: vi.fn(), setBounds };
+    host();
+    const report = ipc.listeners.get(channel)!;
+    report(own, { tabId: 't1', x: 100, y: 40, width: 300, height: 200, radius: 9 });
+    expect(setBounds).toHaveBeenLastCalledWith({ tabId: 't1', bounds: { x: 150, y: 60, width: 450, height: 300 }, radius: 14 });
+    report(own, null);
+    expect(setBounds).toHaveBeenLastCalledWith(undefined);
+    for (const raw of [{ tabId: 't1', x: 100, y: 40, width: 300, height: 200 }, { tabId: '', x: 0, y: 0, width: 1, height: 1, radius: 0 }, { tabId: 't1', x: 0, y: 0, width: 1, height: 1, radius: 0, extra: 1 }, undefined]) report(own, raw);
+    report({ sender: { id: 2 }, senderFrame: { url: SHELL_PAGE_URL, parent: null } }, { tabId: 't1', x: 0, y: 0, width: 1, height: 1, radius: 0 });
+    expect(setBounds).toHaveBeenCalledTimes(2);
+    expect(lines.filter((line) => line.includes(logged))).toHaveLength(4);
+  });
+
+  it('takes reload and each PDF command as a viewer action, and nothing else', () => {
+    expect(parseViewerAction({ tabId: 't1', action: 'reload' })).toEqual({ tabId: 't1', action: 'reload' });
+    expect(parseViewerAction({ tabId: 't1', action: { kind: 'zoom', zoom: 'fit-page' } })).toEqual({ tabId: 't1', action: { kind: 'zoom', zoom: 'fit-page' } });
+    expect(parseViewerAction({ tabId: 't1', action: { kind: 'password', password: 'p'.repeat(1024) } })).toBeDefined();
+    for (const raw of [{ tabId: 't1', action: { kind: 'password', password: 'p'.repeat(1025) } }, { tabId: 't1', action: { kind: 'pause' } }, { tabId: 't1', action: 'pause' }, { tabId: '', action: { kind: 'rotate' } }]) expect(parseViewerAction(raw), JSON.stringify(raw)).toBeUndefined();
+  });
+
+  it('takes Save a copy and its Cancel from the shell, never main\'s own copy or read-again commands', () => {
+    expect(parseViewerAction({ tabId: 't1', action: { kind: 'save-copy' } })).toEqual({ tabId: 't1', action: { kind: 'save-copy' } });
+    expect(parseViewerAction({ tabId: 't1', action: { kind: 'cancel-copy' } })).toEqual({ tabId: 't1', action: { kind: 'cancel-copy' } });
+    const requestId = '0b9c2f4e-6a1d-4c3b-9e8f-7a6b5c4d3e2f';
+    for (const action of [{ kind: 'copy', requestId }, { kind: 'copy-cancel', requestId }, { kind: 'read-again' }, { kind: 'save-copy', path: 'C:\\x.pdf' }]) expect(parseViewerAction({ tabId: 't1', action }), JSON.stringify(action)).toBeUndefined();
+  });
+
+  it('takes Print and its Cancel from the shell, never main\'s own print command', () => {
+    expect(parseViewerAction({ tabId: 't1', action: { kind: 'print' } })).toEqual({ tabId: 't1', action: { kind: 'print' } });
+    expect(parseViewerAction({ tabId: 't1', action: { kind: 'cancel-print' } })).toEqual({ tabId: 't1', action: { kind: 'cancel-print' } });
+    const requestId = '0b9c2f4e-6a1d-4c3b-9e8f-7a6b5c4d3e2f';
+    for (const action of [{ kind: 'print', requestId }, { kind: 'print', silent: true }, { kind: 'cancel-print', requestId }]) expect(parseViewerAction({ tabId: 't1', action }), JSON.stringify(action)).toBeUndefined();
   });
 
   // Main evaluates theme schedules in the zone the page's Intl resolves, which follows the OS.

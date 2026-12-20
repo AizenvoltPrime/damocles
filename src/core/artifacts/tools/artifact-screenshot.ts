@@ -1,11 +1,11 @@
 // ArtifactScreenshot: an artifact page at up to MAX_SCREENSHOT_WIDTHS widths, each width one artifacts.render in a fresh page of
-// an attached app's design renderer, sized and encoded for the chat's model and returned as image blocks.
+// an attached app's design renderer, sized and encoded for the calling session's model and returned as image blocks.
 import { Type } from 'typebox';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { ArtifactPagesHost } from '../../../platform/artifact-pages';
 import type { PiCodingAgentModule } from '../../pi-session/pi-loader';
-import { resolveImageBudget } from '../../pi-session/context-image-pruning';
+import { resultImageBudget } from '../../pi-session/context-image-pruning';
 import { ARTIFACT_CHECK_CLIENT_ABSENT, MAX_SCREENSHOT_WIDTHS, type ArtifactRender, type ArtifactScreenshotDetails } from '../../../shared/artifact-check';
 import { DEFAULT_RENDER_MEDIA, MAX_RENDER_WIDTH, MIN_RENDER_WIDTH, RENDER_FRAME_HEIGHT, renderImageTarget } from '../../../shared/design-render';
 import { TOOL_ARTIFACT_SCREENSHOT } from '../../../shared/tool-names';
@@ -16,12 +16,10 @@ import { artifactParameter, namedArtifact, type ArtifactToolDeps } from './open-
 const DEFAULT_WIDTH = 1280;
 
 export interface ArtifactScreenshotDeps extends ArtifactToolDeps {
-  readonly artifacts: Pick<SessionArtifacts, 'info' | 'openTab' | 'stateSnapshot'>;
+  readonly artifacts: Pick<SessionArtifacts, 'artifactNamed' | 'info' | 'openTab' | 'stateSnapshot'>;
   readonly host: () => ArtifactPagesHost | undefined;
   /** The chat panel the tab and its renders belong to. */
   readonly panelId: () => string | undefined;
-  /** The chat's model now, whose image budget and size the call follows. */
-  readonly model: () => Model<Api> | undefined;
 }
 
 const schema = Type.Object({
@@ -33,11 +31,6 @@ const schema = Type.Object({
   })),
 }, { additionalProperties: false });
 
-/** The images one call may return for `model`: its context keeps no more from one result, and none for a model that reads none. */
-export function screenshotBudget(model: Model<Api> | undefined): number {
-  return model?.input.includes('image') ? resolveImageBudget(model).keep : 0;
-}
-
 export function createArtifactScreenshotTool(pi: PiCodingAgentModule, deps: ArtifactScreenshotDeps): ToolDefinition {
   return pi.defineTool<typeof schema, ArtifactScreenshotDetails>({
     name: TOOL_ARTIFACT_SCREENSHOT,
@@ -46,10 +39,12 @@ export function createArtifactScreenshotTool(pi: PiCodingAgentModule, deps: Arti
     executionMode: 'sequential',
     description: `Screenshot an artifact page in the Damocles app, each width in a fresh page with its saved state read-only: the top ${RENDER_FRAME_HEIGHT} CSS px after it loaded and settled, in the normal light look. At most ${MAX_SCREENSHOT_WIDTHS} widths, and no more images than your context keeps from one result.`,
     parameters: schema,
-    execute: async (_toolCallId, params, signal) => {
+    execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
       const widths = [...new Set(params.widths ?? [DEFAULT_WIDTH])].sort((a, b) => a - b);
-      const model = deps.model();
-      const budget = screenshotBudget(model);
+      // the session running the call, whose model may differ from the chat's
+      const model: Model<Api> | undefined = ctx.model;
+      // the images one call may return: the model's context keeps no more from one result
+      const budget = resultImageBudget(model);
       if (budget === 0) throw new Error('This model reads no images, so ArtifactScreenshot cannot show it the page. Read its index.html instead.');
       if (widths.length > budget) throw new Error(`${widths.length} widths is ${widths.length} images, over the ${budget} one call returns; name at most ${budget} widths.`);
       const { artifactId, info } = await namedArtifact(deps, params.artifact);

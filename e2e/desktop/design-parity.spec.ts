@@ -5,7 +5,7 @@ import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from './support/fixtures';
 import { expectNoAxeViolations } from './support/axe';
 import { chromeEnv, startSite, systemChrome, type Site } from './support/browser';
-import { approveDesign, DESIGN_APP, grounding, startDesignChat } from './support/design';
+import { approveDesign, DESIGN_APP, designFolder, grounding, startDesignChat } from './support/design';
 import { seedStubModel, writeUserSettings, type HermeticHome } from './support/hermetic';
 import { agentRequests, call, isSubCall, startOpenAIStub, type OpenAIStub, type RecordedRequest, type StubReply } from './support/openai-stub';
 import { openProjectChat, setPageSize } from './support/screenshots';
@@ -14,7 +14,7 @@ import { DESIGN_PARITY_CHECK_IDS, PARITY_OUTPUT_TOOL } from '../../src/shared/de
 
 // The main chat scores the real app against its linked finished design at each width with the fixed 12-check judge, whose
 // score core counts from the booleans; without the browser setting or an image-reading background model DesignParity
-// refuses and says which is missing.
+// refuses and says which is missing. A subagent's call compares against the parent's design, and its judge bills the parent.
 
 test.describe.configure({ timeout: 300_000 });
 
@@ -70,9 +70,15 @@ async function startRefusingPort(): Promise<Site> {
  * A parent with a linked design chat that finished v1; the parent's one run on the card is `parentRun`, which the test
  * scripts to call DesignParity.
  */
-async function linkedParent(launch: (options?: { env?: Record<string, string> }) => Promise<{ app: ElectronApplication }>, home: HermeticHome, stub: OpenAIStub, options: { input: ('text' | 'image')[]; browser: boolean }, parentRun: StubReply[]): Promise<Page> {
+async function linkedParent(launch: (options?: { env?: Record<string, string> }) => Promise<{ app: ElectronApplication }>, home: HermeticHome, stub: OpenAIStub, options: { input: ('text' | 'image')[]; browser: boolean; outputPerMTok?: number; budgetUsd?: number }, parentRun: StubReply[]): Promise<Page> {
   seedStubModel(home, stub.baseUrl, options.input);
-  writeUserSettings(home, { 'damocles.browser.enabled': options.browser });
+  if (options.outputPerMTok !== undefined) {
+    const file = path.join(home.agentDir, 'models.json');
+    const models = JSON.parse(fs.readFileSync(file, 'utf8')) as { providers: { openai: { models: { cost: { output: number } }[] } } };
+    models.providers.openai.models[0]!.cost.output = options.outputPerMTok;
+    fs.writeFileSync(file, JSON.stringify(models, null, 2));
+  }
+  writeUserSettings(home, { 'damocles.browser.enabled': options.browser, ...(options.budgetUsd !== undefined ? { 'damocles.maxBudgetUsd': options.budgetUsd } : {}) });
   fs.cpSync(DESIGN_APP, home.project, { recursive: true });
   const { app } = await launch({ env: chromeEnv() });
   const parent = await openProjectChat(app, home.project);
@@ -99,6 +105,12 @@ async function linkedParent(launch: (options?: { env?: Record<string, string> })
 }
 
 const parityCard = (parent: Page): Locator => parent.getByTestId('design-parity-card');
+
+/** A request's first user message: a subagent's is its task. */
+const firstUser = (request: RecordedRequest): string => {
+  const user = ((request.body as { messages?: { role: string; content: unknown }[] }).messages ?? []).find((message) => message.role === 'user');
+  return typeof user?.content === 'string' ? user.content : Array.isArray(user?.content) ? (user.content as { text?: string }[]).map((part) => part.text ?? '').join('') : '';
+};
 
 test('DesignParity scores the real app against the design at two widths, n/12 counted by core from the judge\'s booleans, and names an app that is not running', async ({ home, launch }) => {
   test.skip(systemChrome() === undefined, 'No system-wide Chrome or Edge is installed on this runner, and DesignParity captures the app in the Damocles browser.');
@@ -201,6 +213,46 @@ test('DesignParity refuses when the background model reads no images, with no fa
     ]);
     await expect(parityCard(parent).getByTestId('design-parity-error')).toHaveText('The background model cannot read images. Choose one that can in Settings, Background.');
     expect(stub.requests.some((request) => isSubCall(request) && JSON.stringify(request.body).includes(JUDGE_TOOL))).toBe(false);
+  } finally {
+    await site.close();
+    await stub.close();
+  }
+});
+
+test("a subagent's DesignParity compares the app against the parent's design, and its judge bills the parent chat's budget", async ({ home, launch }) => {
+  test.skip(systemChrome() === undefined, 'No system-wide Chrome or Edge is installed on this runner, and DesignParity captures the app in the Damocles browser.');
+  const stub = await startOpenAIStub();
+  const site = await startContactsApp();
+  try {
+    const url = `${site.url}/contacts.html`;
+    const task = 'Score the contacts page against the design.';
+    // At $1000 per million output tokens each stub token costs $0.001: a judge's 100 tokens bill $0.10, every other reply a few
+    // tenths of a cent, so the parent passes 80% of its $0.24 budget only when both judges count toward it.
+    const judged = (failing: readonly string[]): StubReply => ({ ...verdict(failing), chunks: Array.from({ length: 100 }, () => '.') });
+    stub.subCallReplies.set(JUDGE_TOOL, [judged(['layout.column_count_match']), judged([])]);
+    const parent = await linkedParent(launch, home, stub, { input: ['text', 'image'], browser: true, outputPerMTok: 1000, budgetUsd: 0.24 }, [
+      call('Agent', { description: 'Parity check', prompt: task, subagent_type: 'general-purpose' }),
+      call('DesignParity', { screen: SCREEN_FILE, url, widths: [640, 1280] }),
+      { chunks: ['Subagent scored it.'] },
+      { chunks: ['The subagent scored parity.'] },
+    ]);
+    await expect(parent.getByText('The subagent scored parity.')).toBeVisible();
+
+    // the subagent ran the judge once per width on the parent's design, and read its scores
+    const judges = stub.requests.filter((request) => isSubCall(request) && JSON.stringify(request.body).includes(JUDGE_TOOL));
+    expect(judges).toHaveLength(2);
+    const subagentRequests = agentRequests(stub).filter((request) => firstUser(request).includes(task));
+    expect(JSON.stringify(subagentRequests.at(-1)!.body)).toContain(`DesignParity of S1 against ${url}: 11/12 at 640 px, 12/12 at 1280 px.`);
+
+    // one ledger line per judge, both the parent chat's, whose id names the design's folder
+    const parentId = path.basename(path.dirname(designFolder(home.damoclesDir)));
+    const ledger = fs.readFileSync(path.join(home.damoclesDir, 'usage', 'subcalls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { purpose: string; sessionId: string | null });
+    expect(ledger.filter((line) => line.purpose === 'design-parity').map((line) => line.sessionId)).toEqual([parentId, parentId]);
+
+    // the parent's turn ended past 80% of its budget, which only the two judges' $0.20 reach
+    const banner = parent.getByTestId('budget-banner');
+    await expect(banner).toContainText('Approaching budget limit');
+    await expect(banner).toContainText(/\$0\.2\d \/ \$0\.24/);
   } finally {
     await site.close();
     await stub.close();

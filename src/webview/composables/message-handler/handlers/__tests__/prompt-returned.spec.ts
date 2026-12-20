@@ -10,6 +10,8 @@ import type { ExtensionToWebviewMessage } from '@shared/types/messages';
 
 const toastMock = vi.hoisted(() => ({ info: vi.fn() }));
 vi.mock('vue-sonner', () => ({ toast: toastMock }));
+const { chatHost, hostAction } = vi.hoisted(() => ({ chatHost: { value: undefined as unknown }, hostAction: vi.fn() }));
+vi.mock('@/composables/useChatHost', () => ({ useChatHost: () => chatHost, chatHostAction: hostAction, chatOffline: () => undefined }));
 
 const CONTENT = [{ type: 'text' as const, text: 'go' }];
 
@@ -62,6 +64,27 @@ describe('promptReturned for a prompt pi refused before storing it', () => {
     returned({ reason: 'promptRejected', correlationId: 'c1', account: 'deepseek' });
 
     expect(toastMock.info).toHaveBeenCalledWith("Add an API key for DeepSeek to send messages with this chat's model. Your message is back in the input.");
+  });
+
+  // this computer keeps the key from a host that would send it past its route, so a key the user adds would change nothing
+  it('names the host\'s update, with Update, for an account whose key this computer withholds from the chat\'s host', () => {
+    chatHost.value = { name: 'prod-1', computer: 'ALEXIOS-PC', keysWithheld: ['stepfun'], update: { phase: 'offer' } };
+    try {
+      returned({ reason: 'promptRejected', correlationId: 'c1', account: 'stepfun' });
+      expect(toastMock.info).toHaveBeenCalledWith(
+        "Needs a newer Damocles on prod-1 to send messages with this chat's model. Your message is back in the input.",
+        { action: { label: 'Update', onClick: expect.any(Function) } },
+      );
+      (toastMock.info.mock.calls[0]![1] as { action: { onClick: () => void } }).action.onClick();
+      expect(hostAction).toHaveBeenCalledWith('switchNow');
+      toastMock.info.mockClear();
+      // no switch to start: the words stay, with no action
+      chatHost.value = { name: 'prod-1', computer: 'ALEXIOS-PC', keysWithheld: ['stepfun'] };
+      returned({ reason: 'promptRejected', correlationId: 'c1', account: 'stepfun' });
+      expect(toastMock.info).toHaveBeenCalledWith("Needs a newer Damocles on prod-1 to send messages with this chat's model. Your message is back in the input.");
+    } finally {
+      chatHost.value = undefined;
+    }
   });
 });
 

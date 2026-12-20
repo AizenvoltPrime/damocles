@@ -321,7 +321,7 @@ export function decisionsOnBranch(branch: readonly unknown[]): DesignDecisionRec
 }
 
 /** Which decision replaced each replaced one: the latest that names it in `replaces`. */
-export function replacedBy(all: readonly DesignDecisionRecord[]): Map<string, string> {
+export function replacedBy(all: readonly Pick<DesignDecisionRecord, 'id' | 'replaces'>[]): Map<string, string> {
   const by = new Map<string, string>();
   for (const decision of all) for (const id of decision.replaces ?? []) by.set(id, decision.id);
   return by;
@@ -331,7 +331,7 @@ export function replacedBy(all: readonly DesignDecisionRecord[]): Map<string, st
  * The decisions no other decision replaced, in branch order. Two of them may still conflict: an answer's flag is stored and blocks
  * FinishDesign until a later decision resolves it, and that a replacement restates what still holds is guidance, not a check.
  */
-export function currentDecisions(all: readonly DesignDecisionRecord[]): DesignDecisionRecord[] {
+export function currentDecisions<D extends Pick<DesignDecisionRecord, 'id' | 'replaces'>>(all: readonly D[]): D[] {
   const replaced = replacedBy(all);
   return all.filter((decision) => !replaced.has(decision.id));
 }

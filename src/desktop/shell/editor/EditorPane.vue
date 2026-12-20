@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch, watchEffect } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { AtSign, CircleAlert, CircleArrowUp, CloudOff, ExternalLink, FolderSearch, LoaderCircle, Maximize2, Minimize2, MousePointerClick, X } from 'lucide-vue-next';
+import { AtSign, CircleAlert, ExternalLink, FolderSearch, LoaderCircle, Maximize2, Minimize2, MousePointerClick, X } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { useOverlayEscape } from '@/composables/useOverlayEscape';
-import type { DamoclesShellApi, FileRef, ShellEditorTab, ShellState } from '../../preload/shell-channels';
+import type { DamoclesShellApi, FileRef, ShellEditorTab, ShellMediaViewer, ShellPdfViewer, ShellState } from '../../preload/shell-channels';
 import PaneGrip from '../layout/PaneGrip.vue';
 import { EDITOR_STORE } from './editor-store';
 import EditorTabs from './EditorTabs.vue';
@@ -19,6 +19,9 @@ import ImagePreview from './ImagePreview.vue';
 import BrowserTab from './BrowserTab.vue';
 import DesignPreviewTab from './DesignPreviewTab.vue';
 import HtmlPreviewTab from './HtmlPreviewTab.vue';
+import MediaViewerTab from './MediaViewerTab.vue';
+import PdfViewerTab from './PdfViewerTab.vue';
+import OfflinePlaceholder from './OfflinePlaceholder.vue';
 import ArtifactTab from './ArtifactTab.vue';
 import ArtifactGalleryTab from './ArtifactGalleryTab.vue';
 import { chatTitleText } from '../components/chat-title';
@@ -69,15 +72,6 @@ const offline = computed(() => {
   const content = documentId === undefined ? undefined : store.contents.value.get(documentId);
   return content?.kind === 'offline' ? content : undefined;
 });
-const reconnecting = ref(false);
-async function reconnect(hostId: string): Promise<void> {
-  reconnecting.value = true;
-  try {
-    await props.api.reconnectHost(hostId);
-  } finally {
-    reconnecting.value = false;
-  }
-}
 
 const diffTab = computed(() => (tab.value?.diff ? (tab.value as ShellEditorTab & { diff: NonNullable<ShellEditorTab['diff']> }) : undefined));
 const searchEditorTab = computed(() => (tab.value?.searchEditor && tab.value.documentId !== undefined ? (tab.value as ShellEditorTab & { searchEditor: NonNullable<ShellEditorTab['searchEditor']> }) : undefined));
@@ -86,6 +80,8 @@ const patchTab = computed(() => (tab.value?.patch ? (tab.value as ShellEditorTab
 const browserTab = computed(() => (tab.value?.browser ? (tab.value as ShellEditorTab & { browser: NonNullable<ShellEditorTab['browser']> }) : undefined));
 const designPreviewTab = computed(() => (tab.value?.designPreview ? (tab.value as ShellEditorTab & { designPreview: NonNullable<ShellEditorTab['designPreview']> }) : undefined));
 const htmlPreviewTab = computed(() => (tab.value?.htmlPreview ? (tab.value as ShellEditorTab & { htmlPreview: NonNullable<ShellEditorTab['htmlPreview']> }) : undefined));
+const mediaTab = computed(() => (tab.value?.viewer?.kind === 'media' && tab.value.kind === 'media' ? (tab.value as ShellEditorTab & { viewer: ShellMediaViewer }) : undefined));
+const pdfTab = computed(() => (tab.value?.viewer?.kind === 'pdf' && tab.value.kind === 'pdf' ? (tab.value as ShellEditorTab & { viewer: ShellPdfViewer }) : undefined));
 const artifactTab = computed(() => (tab.value?.artifact ? (tab.value as ShellEditorTab & { artifact: NonNullable<ShellEditorTab['artifact']> }) : undefined));
 const artifactGalleryTab = computed(() => (tab.value?.artifactGallery ? (tab.value as ShellEditorTab & { artifactGallery: NonNullable<ShellEditorTab['artifactGallery']> }) : undefined));
 const reviewTab = computed(() => (tab.value?.review ? (tab.value as ShellEditorTab & { review: NonNullable<ShellEditorTab['review']> }) : undefined));
@@ -285,8 +281,9 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
         </span>
       </Breadcrumbs>
       <Transition name="t-up">
+        <!-- A media or PDF tab says its own change on disk, with Reload. -->
         <ConflictBar
-          v-if="tab.conflict"
+          v-if="tab.conflict && tab.kind !== 'media' && tab.kind !== 'pdf'"
           :name="tabFileName(tab)"
           :compare="tab.diff?.conflictCompare === true"
           :busy="conflictBusy"
@@ -329,34 +326,13 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
           v-if="loadFailure"
           :tab="loadFailure"
         />
-        <div
+        <OfflinePlaceholder
           v-else-if="offline"
-          data-testid="editor-offline"
-          class="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-13 text-(--d-muted)"
-        >
-          <CircleArrowUp
-            v-if="offline.updateServer"
-            aria-hidden="true"
-            class="size-6 text-(--d-faint)"
-          />
-          <CloudOff
-            v-else
-            aria-hidden="true"
-            class="size-6 text-(--d-faint)"
-          />
-          <p>{{ offline.updateServer ? t('remote.editor.updateServer', { name: offline.hostName }) : t('remote.editor.offline', { name: offline.hostName }) }}</p>
-          <Button
-            v-if="!offline.updateServer"
-            size="sm"
-            variant="outline"
-            data-testid="editor-reconnect"
-            class="d-press h-7 rounded-7 border-(--d-border2) bg-(--d-card) px-3 text-12 hover:border-(--d-accent-fill) hover:bg-(--d-card)"
-            :disabled="reconnecting"
-            @click="reconnect(offline.hostId)"
-          >
-            {{ t('remote.editor.reconnect') }}
-          </Button>
-        </div>
+          :api="api"
+          :host-name="offline.hostName"
+          :host-id="offline.hostId"
+          :update-text="offline.updateServer ? t('remote.editor.updateServer', { name: offline.hostName }) : undefined"
+        />
         <CodeEditor
           v-if="TEXT_KINDS.has(tab.kind)"
           v-show="!offline && !loadFailure"
@@ -461,6 +437,21 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
           :api="api"
           :tab="artifactGalleryTab"
           :host-name="tabHostName({ host: artifactGalleryTab.artifactGallery.authority }, state.projects, state.hosts)"
+        />
+        <!-- Keyed, so switching between two media tabs reports the old one's view area gone before the new one's. -->
+        <MediaViewerTab
+          v-else-if="mediaTab"
+          :key="mediaTab.id"
+          :api="api"
+          :tab="mediaTab"
+        />
+        <!-- Keyed, so switching between two PDF tabs reports the old one's view area gone before the new one's. -->
+        <PdfViewerTab
+          v-else-if="pdfTab"
+          :key="pdfTab.id"
+          :api="api"
+          :tab="pdfTab"
+          :platform="state.platform"
         />
         <NotDisplayedNotice
           v-else-if="!openedAnyway && tab.kind !== 'terminal'"

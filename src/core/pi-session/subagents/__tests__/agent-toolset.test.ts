@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveAgentToolset } from '../agent-toolset';
+import { MAIN_CHAT_ONLY_TOOL_KINDS, MAIN_CHAT_ONLY_TOOLS, nestedAgentsLackLine, nestedLoadableToolNames, readOnlyToolset, resolveAgentToolset } from '../agent-toolset';
 import { DEFAULT_AGENTS } from '../default-agents';
 import { BROWSER_PI_TOOL_NAMES } from '../../tools/browser-tools';
 import { COMPASS_PI_TOOL_NAMES } from '../../tools/compass-tools';
@@ -8,7 +8,7 @@ import { BUILTIN_DEFERRED_GROUPS, deferredToolNames } from '../../tools/deferred
 // from, so this file asserts against the names that actually reach the active set.
 import { WEB_PI_TOOL_NAMES } from '../../web-access/web-tool-specs';
 import { mapPiToolName, toolCategory } from '../../tool-normalization';
-import { TOOL_TOOL_SEARCH, TOOL_EDIT, TOOL_GENERATE_IMAGE, FORGE_READ_TOOLS, FORGE_WRITE_TOOLS } from '../../../../shared/tool-names';
+import { TOOL_TOOL_SEARCH, TOOL_EDIT, TOOL_GENERATE_IMAGE, TOOL_IMPORT_ASSET, ARTIFACT_TOOLS, FORGE_READ_TOOLS, FORGE_WRITE_TOOLS } from '../../../../shared/tool-names';
 import type { AgentConfig } from '../types';
 
 function cfg(over: Partial<AgentConfig>): AgentConfig {
@@ -22,7 +22,7 @@ const PARENT_WITH_SEARCH = [...PARENT, TOOL_TOOL_SEARCH];
 
 describe('resolveAgentToolset', () => {
   it('undefined builtinToolNames ("all") mirrors the parent set MINUS the three subagent tools', () => {
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), PARENT);
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), PARENT, { designChat: false });
     expect(names).toContain('Edit');
     expect(names).toContain('SaveMemory');
     expect(names).not.toContain('Agent');
@@ -31,41 +31,41 @@ describe('resolveAgentToolset', () => {
   });
 
   it('maps pi-native frontmatter names to Damocles active-set names (edit → Edit)', () => {
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'grep', 'edit', 'write'] }), PARENT);
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'grep', 'edit', 'write'] }), PARENT, { designChat: false });
     expect(names.sort()).toEqual(['Edit', 'grep', 'read', 'write'].sort());
   });
 
   it('maps pi-native powershell to the Damocles PowerShell tool', () => {
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'powershell'] }), PARENT);
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'powershell'] }), PARENT, { designChat: false });
     expect(names.sort()).toEqual(['PowerShell', 'read'].sort());
   });
 
   it('read-only set stays read-only (no Edit/Write leak)', () => {
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', 'grep', 'find', 'ls'] }), PARENT);
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', 'grep', 'find', 'ls'] }), PARENT, { designChat: false });
     expect(names.sort()).toEqual(['bash', 'find', 'grep', 'ls', 'read'].sort());
     expect(names).not.toContain('Edit');
     expect(names).not.toContain('write');
   });
 
   it('disallowed_tools subtracts (mapped) from the resolved set', () => {
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'edit'], disallowedTools: ['edit'] }), PARENT);
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'edit'], disallowedTools: ['edit'] }), PARENT, { designChat: false });
     expect(names).toEqual(['read']);
   });
 
   it('an empty builtinToolNames yields no tools (tools: none)', () => {
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: [] }), PARENT);
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: [] }), PARENT, { designChat: false });
     expect(names).toEqual([]);
   });
 
   it('strips the plan-mode tools whether inherited ("all") or named explicitly — subagents never plan', () => {
     // Inherited via the `*`-case while the panel is in plan mode (parent set carries them).
-    const inherited = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, 'EnterPlanMode', 'ExitPlanMode']);
+    const inherited = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, 'EnterPlanMode', 'ExitPlanMode'], { designChat: false });
     expect(inherited.names).not.toContain('EnterPlanMode');
     expect(inherited.names).not.toContain('ExitPlanMode');
     // Named explicitly in frontmatter (and present in the parent set) — still stripped.
     const explicit = resolveAgentToolset(
       cfg({ builtinToolNames: ['read', 'EnterPlanMode', 'ExitPlanMode'] }),
-      [...PARENT, 'EnterPlanMode', 'ExitPlanMode'],
+      [...PARENT, 'EnterPlanMode', 'ExitPlanMode'], { designChat: false },
     );
     expect(explicit.names).toEqual(['read']);
   });
@@ -75,26 +75,27 @@ describe('resolveAgentToolset', () => {
   // error and no log. Stripping it keeps `tools:` and the definitions in agreement.
   it('strips the main team tools whether inherited ("all") or named explicitly', () => {
     const TEAM = ['create_team', 'get_team_status', 'cancel_team', 'resume_team'];
-    const inherited = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, ...TEAM]);
+    const inherited = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, ...TEAM], { designChat: false });
     for (const name of TEAM) expect(inherited.names, name).not.toContain(name);
     // Still holds what it should: stripping is scoped to the team names.
     expect(inherited.names).toContain('Edit');
 
-    const explicit = resolveAgentToolset(cfg({ builtinToolNames: ['read', ...TEAM] }), [...PARENT, ...TEAM]);
+    const explicit = resolveAgentToolset(cfg({ builtinToolNames: ['read', ...TEAM] }), [...PARENT, ...TEAM], { designChat: false });
     expect(explicit.names).toEqual(['read']);
   });
 
   it('strips the theme tools whether inherited or named: only the main chat changes the look', () => {
     const theme = ['ThemeRead', 'ThemeSet', 'ThemeSchedule'];
-    expect(resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, ...theme]).names.filter((name) => theme.includes(name))).toEqual([]);
-    expect(resolveAgentToolset(cfg({ builtinToolNames: ['read', ...theme] }), [...PARENT, ...theme]).names).toEqual(['read']);
+    expect(resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, ...theme], { designChat: false }).names.filter((name) => theme.includes(name))).toEqual([]);
+    expect(resolveAgentToolset(cfg({ builtinToolNames: ['read', ...theme] }), [...PARENT, ...theme], { designChat: false }).names).toEqual(['read']);
   });
 
-  it('strips GenerateImage whether inherited or named, and naming it never lifts the read-only shell restriction', () => {
-    const inherited = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, TOOL_GENERATE_IMAGE]);
-    expect(inherited.names).not.toContain(TOOL_GENERATE_IMAGE);
+  it('an inheriting writer keeps GenerateImage, in a design chat too; a read-only agent that names it drops it and stays read-only', () => {
+    const inherited = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, TOOL_GENERATE_IMAGE], { designChat: false });
+    expect(inherited.names).toContain(TOOL_GENERATE_IMAGE);
+    expect(resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, TOOL_GENERATE_IMAGE], { designChat: true }).names).toContain(TOOL_GENERATE_IMAGE);
 
-    const explicit = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'grep', 'bash', TOOL_GENERATE_IMAGE] }), [...PARENT, TOOL_GENERATE_IMAGE]);
+    const explicit = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'grep', 'bash', TOOL_GENERATE_IMAGE] }), [...PARENT, TOOL_GENERATE_IMAGE], { designChat: false });
     expect(explicit.names).toEqual(['read', 'grep', 'bash']);
     expect(explicit.readOnly).toBe(true);
   });
@@ -106,15 +107,15 @@ describe('resolveAgentToolset', () => {
     // `mcp__*` names, every MCP tool would appear TWICE in `tools:` — and pi's `setActiveToolsByName`
     // pushes one definition per occurrence with no de-dup, so the provider rejects the whole request
     // ("Tool names must be unique"). The exclusion is now a de-duplication rule, not a capability ban.
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, 'mcp__git__status', 'mcp__git__commit']);
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, 'mcp__git__status', 'mcp__git__commit'], { designChat: false });
     expect(names).toContain('Edit');
     expect(names.some((n) => n.startsWith('mcp__'))).toBe(false);
   });
 
   it('gates an explicit opt-in tool by parent availability (web off → dropped, web on → kept)', () => {
-    const off = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'WebSearch'] }), PARENT);
+    const off = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'WebSearch'] }), PARENT, { designChat: false });
     expect(off.names).toEqual(['read']);
-    const on = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'WebSearch'] }), [...PARENT, 'WebSearch']);
+    const on = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'WebSearch'] }), [...PARENT, 'WebSearch'], { designChat: false });
     expect(on.names.sort()).toEqual(['WebSearch', 'read'].sort());
   });
 
@@ -128,9 +129,9 @@ describe('resolveAgentToolset', () => {
 
   it('Explore default resolves the read-only web tools only when the panel has them active', () => {
     const explore = DEFAULT_AGENTS.get('Explore')!;
-    const webOff = resolveAgentToolset(explore, ['read', 'bash', 'grep', 'find', 'ls', 'Edit']);
+    const webOff = resolveAgentToolset(explore, ['read', 'bash', 'grep', 'find', 'ls', 'Edit'], { designChat: false });
     expect(webOff.names.sort()).toEqual(['bash', 'find', 'grep', 'ls', 'read'].sort());
-    const webOn = resolveAgentToolset(explore, ['read', 'bash', 'grep', 'find', 'ls', 'WebSearch', 'WebFetch', 'CodeSearch', 'FeedRead', 'YouTubeTranscript']);
+    const webOn = resolveAgentToolset(explore, ['read', 'bash', 'grep', 'find', 'ls', 'WebSearch', 'WebFetch', 'CodeSearch', 'FeedRead', 'YouTubeTranscript'], { designChat: false });
     expect(webOn.names).toContain('WebSearch');
     expect(webOn.names).toContain('WebFetch');
     expect(webOn.names).toContain('CodeSearch');
@@ -142,35 +143,99 @@ describe('resolveAgentToolset', () => {
   it('Explore/Plan resolve the browser tools only when the panel has them active', () => {
     for (const name of ['Explore', 'Plan']) {
       const agent = DEFAULT_AGENTS.get(name)!;
-      const off = resolveAgentToolset(agent, PARENT);
+      const off = resolveAgentToolset(agent, PARENT, { designChat: false });
       for (const tool of BROWSER_PI_TOOL_NAMES) expect(off.names, `${name}/${tool}`).not.toContain(tool);
-      const on = resolveAgentToolset(agent, [...PARENT, ...BROWSER_PI_TOOL_NAMES]);
+      const on = resolveAgentToolset(agent, [...PARENT, ...BROWSER_PI_TOOL_NAMES], { designChat: false });
       for (const tool of BROWSER_PI_TOOL_NAMES) expect(on.names, `${name}/${tool}`).toContain(tool);
     }
   });
 
   it('stays readOnly with browser tools resolved (browser names are not write-category)', () => {
     const parent = [...PARENT, ...BROWSER_PI_TOOL_NAMES];
-    expect(resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, parent).readOnly).toBe(true);
-    expect(resolveAgentToolset(DEFAULT_AGENTS.get('Plan')!, parent).readOnly).toBe(true);
+    expect(resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, parent, { designChat: false }).readOnly).toBe(true);
+    expect(resolveAgentToolset(DEFAULT_AGENTS.get('Plan')!, parent, { designChat: false }).readOnly).toBe(true);
   });
 
   it('flags a toolset with no write tool as readOnly (the shell hardening trigger)', () => {
-    expect(resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', 'grep', 'find', 'ls'] }), PARENT).readOnly).toBe(true);
-    expect(resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, PARENT).readOnly).toBe(true);
-    expect(resolveAgentToolset(DEFAULT_AGENTS.get('Plan')!, PARENT).readOnly).toBe(true);
+    expect(resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', 'grep', 'find', 'ls'] }), PARENT, { designChat: false }).readOnly).toBe(true);
+    expect(resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, PARENT, { designChat: false }).readOnly).toBe(true);
+    expect(resolveAgentToolset(DEFAULT_AGENTS.get('Plan')!, PARENT, { designChat: false }).readOnly).toBe(true);
   });
 
   it('is NOT readOnly once any write tool survives resolution', () => {
-    expect(resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', 'write'] }), PARENT).readOnly).toBe(false);
-    expect(resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', 'edit'] }), PARENT).readOnly).toBe(false);
+    expect(resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', 'write'] }), PARENT, { designChat: false }).readOnly).toBe(false);
+    expect(resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', 'edit'] }), PARENT, { designChat: false }).readOnly).toBe(false);
     // general-purpose inherits the parent's full set, which includes Edit/write.
-    expect(resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, PARENT).readOnly).toBe(false);
+    expect(resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, PARENT, { designChat: false }).readOnly).toBe(false);
   });
 
   it('treats an agent whose only write tool was disallowed as readOnly', () => {
     const c = cfg({ builtinToolNames: ['read', 'bash', 'write'], disallowedTools: ['write'] });
-    expect(resolveAgentToolset(c, PARENT).readOnly).toBe(true);
+    expect(resolveAgentToolset(c, PARENT, { designChat: false }).readOnly).toBe(true);
+  });
+});
+
+describe('main-chat-only tools', () => {
+  const ALL = [...MAIN_CHAT_ONLY_TOOLS];
+
+  it('strips every main-chat-only name whether inherited or named, and none lifts the read-only shell restriction', () => {
+    const inherited = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT_WITH_SEARCH, ...ALL], { designChat: false });
+    expect(inherited.names.filter((name) => MAIN_CHAT_ONLY_TOOLS.has(name))).toEqual([]);
+    const named = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', ...ALL] }), [...PARENT_WITH_SEARCH, ...ALL], { designChat: false });
+    expect(named.names).toEqual(['read', 'bash', TOOL_TOOL_SEARCH]);
+    expect(named.readOnly).toBe(true);
+  });
+
+  it('leaves out of a nested loadable snapshot exactly the main-chat-only names', () => {
+    expect(nestedLoadableToolNames(['WebSearch', ...ALL, 'BrowserOpen'])).toEqual(['WebSearch', 'BrowserOpen']);
+  });
+
+  it('names every kind by its label in the line, and no tool name of a kind that is not its label', () => {
+    const line = nestedAgentsLackLine();
+    for (const kind of MAIN_CHAT_ONLY_TOOL_KINDS) {
+      expect(line).toContain(kind.label);
+      for (const name of kind.names) if (!kind.label.includes(name)) expect(line, name).not.toContain(name);
+    }
+  });
+});
+
+describe('the artifact tools for nested agents', () => {
+  const ARTIFACTS = [...ARTIFACT_TOOLS, TOOL_IMPORT_ASSET];
+  const PARENT_WITH_ARTIFACTS = [...PARENT_WITH_SEARCH, ...ARTIFACTS];
+
+  it('a writer outside a design chat holds ArtifactScreenshot, OpenArtifact and ImportAsset', () => {
+    const { names, readOnly } = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, PARENT_WITH_ARTIFACTS, { designChat: false });
+    for (const name of ARTIFACTS) expect(names, name).toContain(name);
+    expect(readOnly).toBe(false);
+  });
+
+  it('a read-only agent keeps the reading artifact tools and loses ImportAsset, named or inherited, and stays read-only', () => {
+    const named = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', ...ARTIFACTS] }), PARENT_WITH_ARTIFACTS, { designChat: false });
+    expect(named.names).toEqual(['read', 'bash', ...ARTIFACT_TOOLS, TOOL_TOOL_SEARCH]);
+    expect(named.readOnly).toBe(true);
+    const explore = resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, PARENT_WITH_ARTIFACTS, { designChat: false });
+    expect(explore.names).not.toContain(TOOL_IMPORT_ASSET);
+    expect(explore.readOnly).toBe(true);
+  });
+
+  it('a design chat subagent never holds ImportAsset, with a grant or with a role that cannot be read', () => {
+    const grant = { folder: '/designs/contacts-abcd1234', designTools: ['DesignCheck'], designerTools: [TOOL_IMPORT_ASSET] };
+    expect(resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, PARENT_WITH_ARTIFACTS, { designChat: true, grant }).names).not.toContain(TOOL_IMPORT_ASSET);
+    expect(resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, PARENT_WITH_ARTIFACTS, { designChat: true }).names).not.toContain(TOOL_IMPORT_ASSET);
+  });
+
+  it('readOnlyToolset decides read-only without ImportAsset, and removes it from a read-only set or a reviewer\'s write-free set', () => {
+    expect(readOnlyToolset(['read', 'write', TOOL_IMPORT_ASSET])).toEqual({ names: ['read', 'write', TOOL_IMPORT_ASSET], readOnly: false });
+    expect(readOnlyToolset(['read', 'bash', TOOL_IMPORT_ASSET])).toEqual({ names: ['read', 'bash'], readOnly: true });
+    const reviewer = ['read', 'bash', 'write', 'Edit', TOOL_IMPORT_ASSET].filter((name) => toolCategory(mapPiToolName(name)) !== 'write');
+    expect(readOnlyToolset(reviewer)).toEqual({ names: ['read', 'bash'], readOnly: true });
+  });
+
+  // GenerateImage is write-category, so a readOnly read over the names before the strip would lift this agent's shell.
+  it('readOnlyToolset decides read-only without GenerateImage, though it is a write tool', () => {
+    expect(toolCategory(mapPiToolName(TOOL_GENERATE_IMAGE))).toBe('write');
+    expect(readOnlyToolset(['read', 'bash', TOOL_GENERATE_IMAGE, TOOL_IMPORT_ASSET])).toEqual({ names: ['read', 'bash'], readOnly: true });
+    expect(readOnlyToolset(['read', 'Edit', TOOL_GENERATE_IMAGE])).toEqual({ names: ['read', 'Edit', TOOL_GENERATE_IMAGE], readOnly: false });
   });
 });
 
@@ -191,7 +256,7 @@ describe('resolveAgentToolset — mcpDisallowed (Slice 1, nested MCP)', () => {
     // The uniformity case that §3.4 turns on: Explore/Plan spell out an explicit list and could never
     // name an MCP tool, so intersecting the grant with `tools:` would give them none. An empty
     // `mcpDisallowed` is what makes the downstream `eligible \ disallowed` filter hand over the lot.
-    const { names, mcpDisallowed } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'grep'] }), PARENT_WITH_MCP);
+    const { names, mcpDisallowed } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'grep'] }), PARENT_WITH_MCP, { designChat: false });
 
     expect([...names].sort()).toEqual([TOOL_TOOL_SEARCH, 'grep', 'read'].sort());
     expect(mcpDisallowed).toBeInstanceOf(Set);
@@ -199,7 +264,7 @@ describe('resolveAgentToolset — mcpDisallowed (Slice 1, nested MCP)', () => {
   });
 
   it('a `tools: *` agent also denies nothing — the grant does not vary by resolution branch', () => {
-    const { names, mcpDisallowed } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), PARENT_WITH_MCP);
+    const { names, mcpDisallowed } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), PARENT_WITH_MCP, { designChat: false });
 
     expect(names).toContain('Edit');
     expect(names.some((n) => n.startsWith('mcp__'))).toBe(false);
@@ -215,7 +280,7 @@ describe('resolveAgentToolset — mcpDisallowed (Slice 1, nested MCP)', () => {
     // others are NOT, so a broadened match (prefix/substring/case-folded) fails here.
     const { names, mcpDisallowed } = resolveAgentToolset(
       cfg({ builtinToolNames: undefined, disallowedTools: ['mcp__git__commit', 'write'] }),
-      PARENT_WITH_MCP,
+      PARENT_WITH_MCP, { designChat: false },
     );
 
     expect(mcpDisallowed.has('mcp__git__commit')).toBe(true);
@@ -229,7 +294,7 @@ describe('resolveAgentToolset — mcpDisallowed (Slice 1, nested MCP)', () => {
   it('denies MCP tools from an EXPLICIT-list agent too — the opt-out is not a `tools: *` special case', () => {
     const { mcpDisallowed } = resolveAgentToolset(
       cfg({ builtinToolNames: ['read', 'grep'], disallowedTools: ['mcp__git__status'] }),
-      PARENT_WITH_MCP,
+      PARENT_WITH_MCP, { designChat: false },
     );
     expect(mcpDisallowed.has('mcp__git__status')).toBe(true);
     expect(mcpDisallowed.has('mcp__git__commit')).toBe(false);
@@ -238,7 +303,7 @@ describe('resolveAgentToolset — mcpDisallowed (Slice 1, nested MCP)', () => {
   it('denies several MCP tools at once, preserving each name verbatim', () => {
     const { mcpDisallowed } = resolveAgentToolset(
       cfg({ builtinToolNames: undefined, disallowedTools: ['mcp__git__commit', 'mcp__ctx7__query_docs'] }),
-      PARENT_WITH_MCP,
+      PARENT_WITH_MCP, { designChat: false },
     );
     expect([...mcpDisallowed].sort()).toEqual(['mcp__ctx7__query_docs', 'mcp__git__commit']);
   });
@@ -249,7 +314,7 @@ describe('resolveAgentToolset — mcpDisallowed (Slice 1, nested MCP)', () => {
     // spawn. Gating it on the parent set would silently un-deny the tool the moment it reappeared.
     const { mcpDisallowed } = resolveAgentToolset(
       cfg({ builtinToolNames: undefined, disallowedTools: ['mcp__offline__danger'] }),
-      PARENT_WITH_SEARCH,
+      PARENT_WITH_SEARCH, { designChat: false },
     );
     expect([...mcpDisallowed]).toEqual(['mcp__offline__danger']);
   });
@@ -265,7 +330,7 @@ describe('resolveAgentToolset — mcpDisallowed (Slice 1, nested MCP)', () => {
     // test fails loudly in that world: `mcp__myServer__doThing` would arrive as `mcp__myserver__dothing`.
     const mixed = resolveAgentToolset(
       cfg({ builtinToolNames: undefined, disallowedTools: ['mcp__myServer__doThing'] }),
-      [...PARENT_WITH_SEARCH, 'mcp__myServer__doThing'],
+      [...PARENT_WITH_SEARCH, 'mcp__myServer__doThing'], { designChat: false },
     );
     expect([...mixed.mcpDisallowed]).toEqual(['mcp__myServer__doThing']);
     expect(mixed.mcpDisallowed.has('mcp__myserver__dothing')).toBe(false);
@@ -274,7 +339,7 @@ describe('resolveAgentToolset — mcpDisallowed (Slice 1, nested MCP)', () => {
     // contract — a near-miss must read as "no opt-out", never as a fuzzy match on some other tool.
     const wrongCase = resolveAgentToolset(
       cfg({ builtinToolNames: undefined, disallowedTools: ['MCP__GIT__STATUS'] }),
-      PARENT_WITH_MCP,
+      PARENT_WITH_MCP, { designChat: false },
     );
     expect(wrongCase.mcpDisallowed.has('mcp__git__status')).toBe(false);
     expect([...wrongCase.mcpDisallowed]).toEqual(['MCP__GIT__STATUS']);
@@ -284,11 +349,11 @@ describe('resolveAgentToolset — mcpDisallowed (Slice 1, nested MCP)', () => {
     // Stated because the grant is uniform ACROSS MODES (§3.4's stated residual): an Explore agent with
     // no write tool still holds MCP tools and must still be classified read-only, or handing it the
     // uniform MCP set would silently switch off its read-only shell hardening.
-    const explore = resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, PARENT_WITH_MCP);
+    const explore = resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, PARENT_WITH_MCP, { designChat: false });
     expect(explore.readOnly).toBe(true);
     expect(toolCategory(mapPiToolName('mcp__git__commit'))).toBe('other');
     // …and a write-capable agent is still not read-only, so this is not a constant.
-    expect(resolveAgentToolset(cfg({ builtinToolNames: undefined }), PARENT_WITH_MCP).readOnly).toBe(false);
+    expect(resolveAgentToolset(cfg({ builtinToolNames: undefined }), PARENT_WITH_MCP, { designChat: false }).readOnly).toBe(false);
   });
 });
 
@@ -310,7 +375,7 @@ describe('resolveAgentToolset — ToolSearch injection (Slice 3 §3.1)', () => {
     expect(explore.builtinToolNames).toBeDefined();
     expect(explore.builtinToolNames).not.toContain(TOOL_TOOL_SEARCH);
 
-    const { names } = resolveAgentToolset(explore, [...PARENT_WITH_SEARCH, ...BROWSER_PI_TOOL_NAMES]);
+    const { names } = resolveAgentToolset(explore, [...PARENT_WITH_SEARCH, ...BROWSER_PI_TOOL_NAMES], { designChat: false });
 
     expect(names).toContain(TOOL_TOOL_SEARCH);
     // Constraint 1 (§3.2): the browser names STAY in the allowlist. Deferral narrows the ACTIVE set,
@@ -321,19 +386,19 @@ describe('resolveAgentToolset — ToolSearch injection (Slice 3 §3.1)', () => {
   it('injects ToolSearch into an arbitrary user agent with a short explicit list', () => {
     // Not an Explore special case: the rule lives in the one function that owns toolset resolution, so
     // any user-authored `tools:` list picks it up with no per-agent edit.
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'grep'] }), PARENT_WITH_SEARCH);
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'grep'] }), PARENT_WITH_SEARCH, { designChat: false });
     expect([...names].sort()).toEqual([TOOL_TOOL_SEARCH, 'grep', 'read'].sort());
   });
 
   it('does NOT inject ToolSearch when the parent set lacks it (the guard is on `available`)', () => {
     // A panel with ToolSearch disabled must propagate that to its agents — an agent can never resolve a
     // tool its parent does not have, and this rule is no exception to that invariant.
-    const explicit = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'grep'] }), PARENT);
+    const explicit = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'grep'] }), PARENT, { designChat: false });
     expect(explicit.names).not.toContain(TOOL_TOOL_SEARCH);
-    const inheritAll = resolveAgentToolset(cfg({ builtinToolNames: undefined }), PARENT);
+    const inheritAll = resolveAgentToolset(cfg({ builtinToolNames: undefined }), PARENT, { designChat: false });
     expect(inheritAll.names).not.toContain(TOOL_TOOL_SEARCH);
     // Not even an agent that asks for it by name gets it — the intersection with `available` runs first.
-    const asked = resolveAgentToolset(cfg({ builtinToolNames: ['read', TOOL_TOOL_SEARCH] }), PARENT);
+    const asked = resolveAgentToolset(cfg({ builtinToolNames: ['read', TOOL_TOOL_SEARCH] }), PARENT, { designChat: false });
     expect(asked.names).not.toContain(TOOL_TOOL_SEARCH);
   });
 
@@ -342,7 +407,7 @@ describe('resolveAgentToolset — ToolSearch injection (Slice 3 §3.1)', () => {
     // case rather than dead code: after this slice, `disallowed_tools` is the ONLY way to lack it.
     const explicit = resolveAgentToolset(
       cfg({ builtinToolNames: ['read', 'grep'], disallowedTools: [TOOL_TOOL_SEARCH] }),
-      PARENT_WITH_SEARCH,
+      PARENT_WITH_SEARCH, { designChat: false },
     );
     expect(explicit.names).not.toContain(TOOL_TOOL_SEARCH);
     expect([...explicit.names].sort()).toEqual(['grep', 'read']);
@@ -350,7 +415,7 @@ describe('resolveAgentToolset — ToolSearch injection (Slice 3 §3.1)', () => {
     // Same for a `tools: *` agent — the subtraction is downstream of BOTH resolution branches.
     const inheritAll = resolveAgentToolset(
       cfg({ builtinToolNames: undefined, disallowedTools: [TOOL_TOOL_SEARCH] }),
-      PARENT_WITH_SEARCH,
+      PARENT_WITH_SEARCH, { designChat: false },
     );
     expect(inheritAll.names).not.toContain(TOOL_TOOL_SEARCH);
   });
@@ -360,7 +425,7 @@ describe('resolveAgentToolset — ToolSearch injection (Slice 3 §3.1)', () => {
     // there. Harmless ONLY because of the final `[...new Set(names)]` — and that dedupe is load-bearing
     // downstream: pi's `setActiveToolsByName` pushes one definition per occurrence with no internal
     // de-dup, and a repeated tool name makes the provider reject the request outright.
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), PARENT_WITH_SEARCH);
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), PARENT_WITH_SEARCH, { designChat: false });
     expect(names.filter((n) => n === TOOL_TOOL_SEARCH)).toHaveLength(1);
     expect(names).toHaveLength(new Set(names).size);
   });
@@ -368,14 +433,14 @@ describe('resolveAgentToolset — ToolSearch injection (Slice 3 §3.1)', () => {
   it('an empty tools: list still gets ToolSearch, and nothing else', () => {
     // `tools: []` means "no tools", but ToolSearch is a harness capability rather than a tool the agent
     // chose — the same reasoning that makes the subagent/plan-mode STRIPS unconditional.
-    expect(resolveAgentToolset(cfg({ builtinToolNames: [] }), PARENT_WITH_SEARCH).names).toEqual([TOOL_TOOL_SEARCH]);
+    expect(resolveAgentToolset(cfg({ builtinToolNames: [] }), PARENT_WITH_SEARCH, { designChat: false }).names).toEqual([TOOL_TOOL_SEARCH]);
   });
 
   it('does not disturb the strip-rules that run after it', () => {
     // Ordering regression guard: injecting before the strips must not smuggle a stripped tool back in,
     // and the strips must not eat ToolSearch.
     const parent = [...PARENT_WITH_SEARCH, 'EnterPlanMode', 'ExitPlanMode', 'mcp__git__status'];
-    const { names, mcpDisallowed } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), parent);
+    const { names, mcpDisallowed } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), parent, { designChat: false });
     expect(names).toContain(TOOL_TOOL_SEARCH);
     for (const n of ['Agent', 'GetSubagentResult', 'SteerSubagent', 'EnterPlanMode', 'ExitPlanMode']) {
       expect(names, n).not.toContain(n);
@@ -399,12 +464,12 @@ describe('resolveAgentToolset — readOnly is unaffected by ToolSearch (Slice 3 
   it('an Explore-style toolset derives readOnly: true WITH ToolSearch present', () => {
     const parent = [...PARENT_WITH_SEARCH, ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES];
     for (const agent of ['Explore', 'Plan']) {
-      const { names, readOnly } = resolveAgentToolset(DEFAULT_AGENTS.get(agent)!, parent);
+      const { names, readOnly } = resolveAgentToolset(DEFAULT_AGENTS.get(agent)!, parent, { designChat: false });
       expect(names, agent).toContain(TOOL_TOOL_SEARCH); // the precondition — not a vacuous pass
       expect(readOnly, agent).toBe(true);
     }
     // And a plain read-only user agent, so this is not a defaults-only property.
-    const custom = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', 'grep'] }), parent);
+    const custom = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'bash', 'grep'] }), parent, { designChat: false });
     expect(custom.names).toContain(TOOL_TOOL_SEARCH);
     expect(custom.readOnly).toBe(true);
   });
@@ -414,16 +479,16 @@ describe('resolveAgentToolset — readOnly is unaffected by ToolSearch (Slice 3 
     // set flips to read-only, which proves nothing ELSE in it (ToolSearch, 25 browser, 8 compass) is
     // what carries the write classification.
     const parent = [...PARENT_WITH_SEARCH, ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES];
-    const all = resolveAgentToolset(cfg({ builtinToolNames: undefined }), parent);
+    const all = resolveAgentToolset(cfg({ builtinToolNames: undefined }), parent, { designChat: false });
     expect(all.readOnly).toBe(false);
     expect(all.names).toContain(TOOL_TOOL_SEARCH);
 
     const writers = all.names.filter((n) => toolCategory(mapPiToolName(n)) === 'write');
-    expect([...writers].sort()).toEqual([TOOL_EDIT, 'write'].sort()); // the resolved writers are exactly {Write, Edit}; GenerateImage is stripped
+    expect([...writers].sort()).toEqual([TOOL_EDIT, 'write'].sort());
 
     const withoutWriters = resolveAgentToolset(
       cfg({ builtinToolNames: undefined, disallowedTools: writers }),
-      parent,
+      parent, { designChat: false },
     );
     expect(withoutWriters.readOnly).toBe(true);
     // …with ToolSearch and the whole deferrable catalog still present. If any of them were
@@ -437,7 +502,7 @@ describe('resolveAgentToolset — readOnly is unaffected by ToolSearch (Slice 3 
     // is bounded by its OWN allowlist, and no member of it classifies as write. An extra runtime guard
     // would be cargo-cult precisely because this holds statically.
     const parent = [...PARENT_WITH_SEARCH, ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES];
-    const explore = resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, parent);
+    const explore = resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, parent, { designChat: false });
     const deferrable = deferredToolNames(explore.names, []);
     expect(deferrable.length).toBeGreaterThan(0);
     for (const n of deferrable) expect(toolCategory(mapPiToolName(n)), n).not.toBe('write');
@@ -562,35 +627,43 @@ describe('resolveAgentToolset — a design chat grants its verification tools', 
   const DESIGN_CHAT = [...PARENT_WITH_SEARCH, 'AskUserQuestion', 'Inventory', 'ExtractTokens', 'ImportAsset', 'RecordDecision', 'FinishDesign', 'DeclareTweaks', 'LoadDesignSkill', 'MapReference', ...VERIFY];
 
   it('a general-purpose subagent of a FULL design chat holds the three tools and AskUserQuestion, and no designer-only tool', () => {
-    const { names } = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, DESIGN_CHAT, grant(VERIFY));
+    const { names } = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, DESIGN_CHAT, { designChat: true, grant: grant(VERIFY) });
     for (const name of [...VERIFY, 'AskUserQuestion']) expect(names, name).toContain(name);
     for (const name of ['Inventory', 'ExtractTokens', 'ImportAsset', 'RecordDecision', 'FinishDesign', 'DeclareTweaks', 'LoadDesignSkill', 'MapReference']) expect(names, name).not.toContain(name);
   });
 
   it('grants them to an explicit-list agent too, since no frontmatter can name them', () => {
-    const { names, readOnly } = resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, DESIGN_CHAT, grant(VERIFY));
+    const { names, readOnly } = resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, DESIGN_CHAT, { designChat: true, grant: grant(VERIFY) });
     for (const name of VERIFY) expect(names, name).toContain(name);
     expect(readOnly).toBe(true);
   });
 
   it('grants only what the rule set names: REDUCED is DesignCheck alone', () => {
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), DESIGN_CHAT, grant(['DesignCheck']));
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), DESIGN_CHAT, { designChat: true, grant: grant(['DesignCheck']) });
     expect(names.filter((n) => VERIFY.includes(n))).toEqual(['DesignCheck']);
   });
 
   it('disallowed_tools opts out of a granted design tool', () => {
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined, disallowedTools: ['PreviewJourney'] }), DESIGN_CHAT, grant(VERIFY));
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined, disallowedTools: ['PreviewJourney'] }), DESIGN_CHAT, { designChat: true, grant: grant(VERIFY) });
     expect(names).toContain('DesignCheck');
     expect(names).not.toContain('PreviewJourney');
   });
 
-  it('a subagent of a normal chat gets no design tool, whatever its parent set holds', () => {
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, 'StartDesign', 'DesignParity', ...VERIFY]);
-    expect(names.filter((n) => VERIFY.includes(n) || n === 'StartDesign' || n === 'DesignParity')).toEqual([]);
+  it('a subagent of a normal chat gets DesignParity and no other design tool, whatever its parent set holds', () => {
+    const { names, readOnly } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...PARENT, 'StartDesign', 'DesignParity', ...VERIFY], { designChat: false });
+    expect(names.filter((n) => VERIFY.includes(n) || n === 'StartDesign' || n === 'DesignParity')).toEqual(['DesignParity']);
+    // DesignParity writes nothing, so naming it keeps an agent read-only
+    expect(resolveAgentToolset(cfg({ builtinToolNames: ['read', 'DesignParity'] }), [...PARENT, 'DesignParity'], { designChat: false })).toMatchObject({ names: ['read', 'DesignParity'], readOnly: true });
+    expect(readOnly).toBe(false);
+  });
+
+  it('a subagent of a design chat never gets DesignParity, which is no verification tool of its grant', () => {
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: undefined }), [...DESIGN_CHAT, 'DesignParity'], { designChat: true, grant: grant(VERIFY) });
+    expect(names).not.toContain('DesignParity');
   });
 
   it('never grants a design tool the grant does not name, even one the parent holds', () => {
-    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'FinishDesign', 'RecordDecision'] }), DESIGN_CHAT, grant(VERIFY));
+    const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'FinishDesign', 'RecordDecision'] }), DESIGN_CHAT, { designChat: true, grant: grant(VERIFY) });
     expect(names).not.toContain('FinishDesign');
     expect(names).not.toContain('RecordDecision');
   });

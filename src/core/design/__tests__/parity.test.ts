@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PiCodingAgentModule } from '../../pi-session/pi-loader';
@@ -19,6 +20,7 @@ import { captureAppFrame, parseAppFrame } from '../parity-capture';
 import type { BrowserAgentScope } from '../../browser';
 import { createDesignParityTool, type DesignParityDeps } from '../tools/design-parity';
 import { clearDesigns } from './design-harness';
+import { recordSubCallSpend } from '../../usage-stats/subcall-ledger';
 
 const DESIGN = 'contacts-abcd1234.design';
 const PARENT = 'parent-1';
@@ -45,12 +47,14 @@ function appAnswer(width: number): BrowserToolAnswer {
 interface Setup {
   deps: DesignParityDeps;
   judged: StructuredCompletionRequest[];
+  charged: number[];
   released: string[];
   captured: Array<{ scope: string; url: string; width: number }>;
 }
 
 function setup(overrides: Partial<DesignParityDeps> = {}, answers: unknown[] = []): Setup {
   const judged: StructuredCompletionRequest[] = [];
+  const charged: number[] = [];
   const released: string[] = [];
   const captured: Array<{ scope: string; url: string; width: number }> = [];
   const render = {
@@ -61,9 +65,8 @@ function setup(overrides: Partial<DesignParityDeps> = {}, answers: unknown[] = [
     designChat: () => false,
     sessionId: () => PARENT,
     branch: () => [link, card],
-    cwd: '/ws',
+    spend: () => ({ cwd: '/ws', sessionId: PARENT, chargeBudget: (usd) => void charged.push(usd) }),
     render: () => render,
-    imageBudget: () => 12,
     browserEnabled: () => true,
     appCapture: () => ({
       remote: false,
@@ -81,14 +84,18 @@ function setup(overrides: Partial<DesignParityDeps> = {}, answers: unknown[] = [
     },
     ...overrides,
   };
-  return { deps, judged, released, captured };
+  return { deps, judged, charged, released, captured };
 }
 
 type ParityResult = { content: Array<{ type: string; text?: string; data?: string }>; details: DesignParityDetails | DesignParityRefusal; isError?: boolean };
 
-async function run(deps: DesignParityDeps, params: Record<string, unknown> = { screen: 'S1-contacts', url: 'http://127.0.0.1:5173/contacts.html', widths: [768, 390] }): Promise<ParityResult> {
+/** A model that reads images, whose context keeps `keep` of them from one result (12, the cost policy's, with no limit). */
+const imageModel = (keep?: number) => ({ input: ['text', 'image'], ...(keep !== undefined ? { inputLimits: { images: { maxPerRequest: keep } } } : {}) });
+const TEXT_MODEL = { input: ['text'] };
+
+async function run(deps: DesignParityDeps, params: Record<string, unknown> = { screen: 'S1-contacts', url: 'http://127.0.0.1:5173/contacts.html', widths: [768, 390] }, model: unknown = imageModel()): Promise<ParityResult> {
   const tool = createDesignParityTool(pi, deps);
-  return (await tool.execute('call-1', params as never, new AbortController().signal, undefined, undefined as never)) as unknown as ParityResult;
+  return (await tool.execute('call-1', params as never, new AbortController().signal, undefined, { model } as never)) as unknown as ParityResult;
 }
 
 function refusalOf(result: ParityResult): string {
@@ -255,9 +262,29 @@ describe('DesignParity', () => {
     expect(released).toEqual(['design-parity-call-1']);
     expect(judged.map((req) => [req.purpose, req.outputToolName, req.userImages?.length])).toEqual([['design-parity', PARITY_OUTPUT_TOOL, 2], ['design-parity', PARITY_OUTPUT_TOOL, 2]]);
     expect(judged[0]!.userImages![0]!.data).toBe(png(780, 1800).toString('base64'));
-    expect(judged[0]!.attribution).toEqual({ cwd: '/ws', sessionId: PARENT });
+    expect(judged[0]!.attribution).toMatchObject({ cwd: '/ws', sessionId: PARENT });
     // the design side settles with the normal look pinned, as a PNG within the side the app's capture keeps
     expect((deps.render()!.render as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[2])).toEqual([390, 768].map((width) => ({ width, state: null, media: DEFAULT_RENDER_MEDIA, format: 'png', maxSide: 1950, quality: 80 })));
+  });
+
+  it("records each width's judge once, on the parent's ledger line and budget", async () => {
+    const ledger = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'parity-ledger-')), 'subcalls.jsonl');
+    const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0, total: 0.03 } };
+    const { deps, charged } = setup({
+      // as PiRuntime.runStructuredCompletion records the call it ran
+      judge: async <T,>(req: StructuredCompletionRequest): Promise<StructuredCompletionResult<T>> => {
+        recordSubCallSpend({ provider: 'anthropic', model: 'claude-haiku-5-5', stopReason: 'toolUse', usage }, req.purpose, req.attribution, ledger);
+        return { kind: 'answered', value: { checks: allPass() } as T };
+      },
+    });
+    try {
+      expect((await run(deps)).isError).toBeUndefined();
+      const lines = fs.readFileSync(ledger, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(lines.map((line) => [line['purpose'], line['sessionId'], line['cwd']])).toEqual([['design-parity', PARENT, '/ws'], ['design-parity', PARENT, '/ws']]);
+      expect(charged).toEqual([0.03, 0.03]);
+    } finally {
+      fs.rmSync(path.dirname(ledger), { recursive: true, force: true });
+    }
   });
 
   it('takes the design\'s checked widths by default and a screen by its file', async () => {
@@ -267,17 +294,17 @@ describe('DesignParity', () => {
   });
 
   it('carries no images for a chat model that reads none, and still scores every width', async () => {
-    const { deps } = setup({ imageBudget: () => 0 });
-    const result = await run(deps);
+    const { deps } = setup();
+    const result = await run(deps, undefined, TEXT_MODEL);
     expect((result.details as DesignParityDetails).images).toEqual([]);
     expect((result.details as DesignParityDetails).widths).toHaveLength(2);
     expect(result.content.some((block) => block.type === 'image')).toBe(false);
   });
 
   it('refuses more images than the chat\'s model keeps from one result', async () => {
-    const { deps, captured } = setup({ imageBudget: () => 2 });
-    expect(refusalOf(await run(deps))).toBe('{0} widths need {1} images, over the {2} one result keeps. Name at most {3} widths.');
-    expect(refusalOf(await run(setup({ imageBudget: () => 1 }).deps))).toBe("The chat's model keeps too few images from one result to show the design beside the app.");
+    const { deps, captured } = setup();
+    expect(refusalOf(await run(deps, undefined, imageModel(2)))).toBe('{0} widths need {1} images, over the {2} one result keeps. Name at most {3} widths.');
+    expect(refusalOf(await run(deps, undefined, imageModel(1)))).toBe('Your model keeps too few images from one result to show the design beside the app.');
     expect(captured).toEqual([]);
   });
 
@@ -388,8 +415,8 @@ describe('DesignParity', () => {
   });
 
   it('refuses without a finished design of its own, in a design chat and with design mode off', async () => {
-    expect(refusalOf(await run(setup({ branch: () => [link] }).deps))).toBe('DesignParity runs in a chat that has a finished design. Start one with StartDesign and wait for its result.');
-    expect(refusalOf(await run(setup({ sessionId: () => 'fork-1' }).deps))).toBe('DesignParity runs in a chat that has a finished design. Start one with StartDesign and wait for its result.');
+    expect(refusalOf(await run(setup({ branch: () => [link] }).deps))).toBe('DesignParity runs in a chat that has a finished design. Ask the user to start one, and call DesignParity once its result is in.');
+    expect(refusalOf(await run(setup({ sessionId: () => 'fork-1' }).deps))).toBe('DesignParity runs in a chat that has a finished design. Ask the user to start one, and call DesignParity once its result is in.');
     expect(refusalOf(await run(setup({ designChat: () => true }).deps))).toBe('DesignParity runs in the chat that started the design, not in a design chat.');
     expect(refusalOf(await run(setup({ enabled: () => false }).deps))).toBe('Design mode is off. The user turns it on in Settings.');
     expect(refusalOf(await run(setup().deps, { screen: 'S9', url: 'http://127.0.0.1:5173/' }))).toBe('Not a screen of this design: {0}. The screens are {1}.');

@@ -109,6 +109,7 @@ function onExtraSaved(saved: LocalizedText | undefined): void {
       :change="change"
       :extra="editedExtra"
       :previous-id="view.modelId"
+      :flat-fee="builtin.flatFee === true"
       @back="backToMain"
       @saved="onExtraSaved"
     />
@@ -221,6 +222,7 @@ function onExtraSaved(saved: LocalizedText | undefined): void {
           v-if="builtin.supports.extras"
           :account="account"
           :extras="builtin.extras"
+          :flat-fee="builtin.flatFee === true"
           :change="change"
           :saved="savedExtra"
           @add="openView({ kind: 'extra', modelId: undefined }, 'builtin-add-extra')"

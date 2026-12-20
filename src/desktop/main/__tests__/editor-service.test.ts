@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { SettingsSectionId } from '../../../shared/settings-sections';
 import { EDITOR_CONFIRM_DOCUMENT_BYTES, type ExtensionToWebviewMessage } from '../../../shared/types/messages';
-import { fileBody, fileDocument, languageIdForName, memoryDocument, textBody } from '../platform/editor-document';
+import { fileBody, fileDocument, languageIdForName, memoryDocument, textBody, withEol } from '../platform/editor-document';
 import { createDesktopEditorService, type ChatTabMessenger } from '../platform/editor-service';
 import type { ActiveEditorContext } from '../../../platform/editor-service';
 import type { EditorPane } from '../editor-pane';
@@ -26,6 +26,24 @@ function write(name: string, content: string | Buffer): string {
   fs.writeFileSync(file, content);
   return file;
 }
+
+describe('withEol', () => {
+  const byRegex = (text: string, eol: '\n' | '\r\n'): string => text.replace(/\r\n|\r|\n/g, eol);
+
+  it('gives every line ending as eol, as one regex replace does, for every text of up to six of CR, LF and a letter', () => {
+    const texts = [''];
+    for (let length = 1; length <= 6; length++) for (const text of [...texts]) if (text.length === length - 1) for (const char of ['\r', '\n', 'a']) texts.push(text + char);
+    for (const text of texts) {
+      for (const eol of ['\n', '\r\n'] as const) expect(withEol(text, eol), JSON.stringify([text, eol])).toBe(byRegex(text, eol));
+    }
+  });
+
+  it('returns a text already in eol as it is', () => {
+    const crlf = 'a\r\nb\r\n';
+    expect(withEol(crlf, '\r\n')).toBe(crlf);
+    expect(withEol('a\nb\n', '\n')).toBe('a\nb\n');
+  });
+});
 
 describe('editor documents', () => {
   it('sends a file over 1 MB as text with its language', async () => {

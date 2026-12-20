@@ -245,6 +245,31 @@ describe('AgentRunner (pi-native team agent)', () => {
     expect(costDeltas.reduce((a, b) => a + b, 0)).toBeCloseTo(0.03, 5);
   });
 
+  it('rolls a tool result\'s usage into the budget before the next model call', async () => {
+    const costDeltas: number[] = [];
+    const rolledAtCall: number[] = [];
+    const fake = new FakeSession({
+      onModelCall: (call, s) => {
+        rolledAtCall.push(costDeltas.reduce((a, b) => a + b, 0));
+        // GenerateImage's cost rides on its result message
+        if (call.index === 0) void s.callTools([{ id: 'img-1', name: 'GenerateImage', usage: { input: 5, output: 1290, cacheRead: 0, cacheWrite: 0, cost: { total: 0.04 } } }]);
+        else void s.endTurn('done');
+      },
+    });
+    const usageUpdates: Array<{ outputTokens: number; costUsd: number }> = [];
+    const config = baseConfig({
+      createSession: async () => fake as never,
+      keepAlive: () => false,
+      onUsageUpdate: (u) => usageUpdates.push(u),
+      onCost: (d) => costDeltas.push(d),
+    });
+
+    await new AgentRunner().startAgent(config);
+
+    expect(rolledAtCall).toEqual([0, expect.closeTo(0.04, 10)]);
+    expect(usageUpdates[0]).toMatchObject({ outputTokens: 1290, costUsd: expect.closeTo(0.04, 10) });
+  });
+
   it('counts compaction and cache-warm tokens, so the tokens agree with the cost', async () => {
     const fake = new FakeSession({
       onModelCall: (_c, s) => {

@@ -524,11 +524,47 @@ describe('what a provider supports', () => {
     expect(allByRole('button', 'Add model')).toHaveLength(1);
   });
 
-  it('leaves out extra models where models.json\'s models are ignored', async () => {
+  // Damocles' StepFun provider supplies the address and API, so the change carries the model alone
+  it('adds a StepFun model that starts thinking at StepFun\'s levels, sending saveExtra with the model only', async () => {
     await open('builtin:stepfun');
-    await setState(state([builtin({ account: 'stepfun', provider: 'stepfun', providerName: 'StepFun', supports: { extras: false, overrides: true, route: false } })]));
-    expect(squash(document.body.textContent)).not.toContain('Extra models');
-    expect(allByRole('button', 'Change a listed model')).toHaveLength(1);
+    await setState(state([builtin({ account: 'stepfun', provider: 'stepfun', providerName: 'StepFun', listed: [], credential: text('StepFun API key') })]));
+    await click(byRole('button', 'Add model'));
+    await type(byRole('textbox', 'Model id'), 'step-x');
+    await click(byRole('button', 'Save'));
+    expect(last('changeBuiltinModels').change).toEqual({ kind: 'saveExtra', model: { id: 'step-x', reasoning: true, thinkingLevelMap: { off: null, minimal: null, xhigh: null, max: null } } });
+  });
+
+  // a price changes nothing on a flat plan; one saved in models.json stays there
+  it('offers no price for an extra of a provider that bills every credential flat, keeps a saved one, and marks none Unpriced', async () => {
+    await open('builtin:stepfun');
+    const priced = { id: 'step-x', value: 'stepfun/step-x', name: 'Step X', definition: { id: 'step-x', name: 'Step X', cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }, effortLevels: [] };
+    const bare = { id: 'step-y', value: 'stepfun/step-y', name: 'Step Y', definition: { id: 'step-y', name: 'Step Y' }, effortLevels: [] };
+    await setState(state([builtin({ account: 'stepfun', provider: 'stepfun', providerName: 'StepFun', listed: [], flatFee: true, extras: [priced, bare], credential: text('StepFun API key') })]));
+    expect(squash(labelled('Extra models').textContent)).not.toContain('Unpriced');
+    await click(byRole('button', 'Edit Step X'));
+    const form = document.querySelector<HTMLElement>('[data-testid="builtin-extra-form"]')!;
+    expect(allByRole('textbox', 'Input', form)).toHaveLength(0);
+    expect(squash(form.textContent)).not.toContain('Price per million tokens');
+    expect(squash(form.textContent)).toContain('StepFun bills a flat subscription, so this model takes no price.');
+    await click(byRole('button', 'Save'));
+    expect(last('changeBuiltinModels').change).toMatchObject({ kind: 'saveExtra', previousId: 'step-x', model: { cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } } });
+  });
+
+  // GitHub bills some accounts by tokens, so the form offers prices and the picker's mark follows the account
+  it('offers prices for an extra of a provider whose billing follows the account, marking it Unpriced as the published model list does', async () => {
+    await open('builtin:github-copilot');
+    const next = { id: 'copilot-next', value: 'github-copilot/copilot-next', name: 'Copilot Next', definition: { id: 'copilot-next', name: 'Copilot Next' }, effortLevels: [] };
+    await setState(state([builtin({ account: 'github-copilot', provider: 'github-copilot', providerName: 'GitHub Copilot', supports: { extras: true, overrides: true, route: false }, listed: [], extras: [next] })]));
+    expect(squash(labelled('Extra models').textContent)).toContain('Unpriced');
+    const published = { value: 'github-copilot/copilot-next', displayName: 'Copilot Next', description: '', piProvider: 'github-copilot' as const, flatFee: true };
+    useSettingsStore().setAvailableModels([published]);
+    await nextTick();
+    expect(squash(labelled('Extra models').textContent)).not.toContain('Unpriced');
+    useSettingsStore().setAvailableModels([{ ...published, pricing: 'unpriced' }]);
+    await nextTick();
+    expect(squash(labelled('Extra models').textContent)).toContain('Unpriced');
+    await click(byRole('button', 'Edit Copilot Next'));
+    expect(squash(document.querySelector<HTMLElement>('[data-testid="builtin-extra-form"]')!.textContent)).toContain('Price per million tokens');
   });
 
   it('shows only Sign-in and key for an account core lists no built-in entry for', async () => {

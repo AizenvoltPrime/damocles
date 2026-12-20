@@ -13,7 +13,7 @@ import { isUnsafeWindowsName } from '../../shared/relative-path';
 import { OPEN_READ_NONBLOCKING, readFileBytes, readOpenedFile, type FileBytes } from '../../core/file-bytes';
 import type { ProjectFileLocation } from './search/types';
 import { namePrefixMatches } from './outside-listing';
-import { createdThroughLink, createTransferOps, type LinkedTransferOps, type TransferOps } from './transfer-ops';
+import { createdThroughLink, createTransferOps, handleChunks, stampOf, type LinkedTransferOps, type ReadRangeResult, type TransferOps } from './transfer-ops';
 
 export interface WatchEvent {
   readonly kind: 'create' | 'change' | 'delete';
@@ -123,6 +123,9 @@ export interface WorkspaceFileSystem<R extends LinkRefusal = LinkRefusal> extend
   resolveOutside(target: string): Promise<OutsideResolution>;
   // only while filePath is still its own realpath, else outside; sessionFile as read reports it
   readOutside(filePath: string, limitBytes?: number): Promise<FileBytes | { readonly kind: 'outside' }>;
+  // at most length bytes from offset under readOutside's checks, a negative offset counting back from the end; a session file
+  // is refused
+  readOutsideRange(filePath: string, offset: number, length: number): Promise<OutsideRangeResult>;
   // resolves the written file's mtime; throws WriteRefusedError (outsideFile, replaced, notAFile, diskFull, sessionFile) for a write Damocles refuses itself
   writeOutside(filePath: string, bytes: Buffer): Promise<number>;
   // the entries of a folder outside every project whose name starts with prefix, within the listing's bounds
@@ -365,7 +368,7 @@ async function resolveOutside(target: string): Promise<OutsideResolution> {
   return { kind: entry, path: real };
 }
 
-function unreadableOf(err: unknown): FileBytes {
+function unreadableOf(err: unknown): Extract<FileBytes, { readonly kind: 'unreadable' }> {
   const code = errnoCode(err);
   return { kind: 'unreadable', error: errorText(err), ...(code !== undefined ? { code } : {}) };
 }
@@ -387,14 +390,24 @@ async function leadsToHandle(filePath: string, lexical: OutsideSegments, opened:
   return now.dev === opened.dev && now.ino === opened.ino ? 'same' : 'replaced';
 }
 
-// Read from the one handle the checks lead to: its bigint dev and ino, taken before the realpath check as a write takes them,
-// must match the opened handle, which leadsToHandle checks again.
-async function readOutside(filePath: string, limitBytes?: number): Promise<FileBytes | { readonly kind: 'outside' }> {
+// opened: the handle, which the caller closes, its stat and the file's native realpath
+type OutsideHandle =
+  | { readonly kind: 'opened'; readonly handle: fs.FileHandle; readonly stat: BigIntStats; readonly path: string }
+  | Extract<FileBytes, { readonly kind: 'missing' | 'notAFile' | 'unreadable' }>
+  | { readonly kind: 'outside' };
+
+// The one handle a file outside every project's checks lead to: its bigint dev and ino, taken before the realpath check as a
+// write takes them, must match the opened handle, which leadsToHandle checks again. damoclesHome: a file of a session store or
+// lease folder (isSessionFile) is refused before the open.
+async function openOutside(filePath: string): Promise<OutsideHandle>;
+async function openOutside(filePath: string, damoclesHome: string): Promise<OutsideHandle | { readonly kind: 'sessionFile' }>;
+async function openOutside(filePath: string, damoclesHome?: string): Promise<OutsideHandle | { readonly kind: 'sessionFile' }> {
   const lexical = outsideSegments(filePath);
   if (typeof lexical === 'string') return { kind: 'outside' };
   let checked: BigIntStats;
   let real: string;
   try {
+    await requireRootAnswers(filePath);
     // the walk comes first, so no stat follows a link to a share
     if (!(await followsLocalLinksOnly(lexical.root, lexical.segments))) return { kind: 'outside' };
     checked = await fs.stat(filePath, { bigint: true });
@@ -405,6 +418,13 @@ async function readOutside(filePath: string, limitBytes?: number): Promise<FileB
   if (folderKey(real) !== folderKey(filePath)) return { kind: 'outside' };
   // opening a FIFO blocks a libuv thread until a writer appears
   if (!checked.isFile()) return { kind: 'notAFile', folder: checked.isDirectory() };
+  if (damoclesHome !== undefined) {
+    try {
+      if (await isSessionFile(filePath, damoclesHome)) return { kind: 'sessionFile' };
+    } catch (err) {
+      return unreadableOf(err);
+    }
+  }
   let handle: fs.FileHandle;
   try {
     handle = await fs.open(filePath, OPEN_READ_NONBLOCKING);
@@ -413,14 +433,41 @@ async function readOutside(filePath: string, limitBytes?: number): Promise<FileB
   }
   try {
     const opened = await handle.stat({ bigint: true });
-    if (opened.dev !== checked.dev || opened.ino !== checked.ino) return { kind: 'outside' };
-    if ((await leadsToHandle(filePath, lexical, opened)) !== 'same') return { kind: 'outside' };
-    return await readOpenedFile(handle, limitBytes);
-  } catch (err) {
-    return unreadableOf(err);
-  } finally {
+    if (opened.dev === checked.dev && opened.ino === checked.ino && (await leadsToHandle(filePath, lexical, opened)) === 'same') return { kind: 'opened', handle, stat: opened, path: real };
     await handle.close();
+    return { kind: 'outside' };
+  } catch (err) {
+    await handle.close();
+    return unreadableOf(err);
   }
+}
+
+async function readOutside(filePath: string, limitBytes?: number): Promise<FileBytes | { readonly kind: 'outside' }> {
+  const opened = await openOutside(filePath);
+  if (opened.kind !== 'opened') return opened;
+  try {
+    return await readOpenedFile(opened.handle, limitBytes);
+  } finally {
+    await opened.handle.close();
+  }
+}
+
+// readFileRange's answer for a file outside every project: resolvedPath is its native realpath. sessionFile: a file of a
+// session store or lease folder (isSessionFile), which no ranged read opens.
+export type OutsideRangeResult = ReadRangeResult | { readonly ok: false; readonly reason: 'sessionFile' };
+
+// The handle passes to the chunks, which close it once read to the end or returned.
+async function readOutsideRange(filePath: string, offset: number, length: number, damoclesHome: string): Promise<OutsideRangeResult> {
+  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || length < 0) return { ok: false, reason: 'failed', code: 'EINVAL' };
+  const opened = await openOutside(filePath, damoclesHome);
+  if (opened.kind === 'notAFile') return { ok: false, reason: 'notAFile', folder: opened.folder };
+  if (opened.kind === 'unreadable') return { ok: false, reason: 'failed', ...(opened.code !== undefined ? { code: opened.code } : {}) };
+  if (opened.kind !== 'opened') return { ok: false, reason: opened.kind };
+  const { handle, stat } = opened;
+  const size = Number(stat.size);
+  const start = offset < 0 ? Math.max(0, size + offset) : Math.min(offset, size);
+  const count = Math.min(length, size - start);
+  return { ok: true, size, offset: start, length: count, resolvedPath: opened.path, stamp: stampOf(stat), chunks: handleChunks(handle, start + count, start) };
 }
 
 // The identity writeChecked compares the handle with, or undefined for a file to create exclusively in its folder, which
@@ -730,6 +777,7 @@ export function createFileSystem(deps: FileSystemDeps): LocalFileSystem {
     },
     resolveOutside,
     readOutside: async (filePath, limitBytes) => withSessionFlag(await readOutside(filePath, limitBytes), filePath, deps.damoclesHome),
+    readOutsideRange: (filePath, offset, length) => readOutsideRange(filePath, offset, length, deps.damoclesHome),
     writeOutside: (filePath, bytes) => writeOutside(filePath, bytes, deps.log, deps.damoclesHome),
     async trash(entryPath) {
       if (await reachesSessions(entryPath, deps.damoclesHome, true)) throw new WriteRefusedError(`${entryPath} is in or holds a chat session store, which only its engine changes`, 'sessionFile');

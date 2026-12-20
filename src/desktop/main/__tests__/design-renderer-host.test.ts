@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // the runner's module builds windows only in the renderer process, which these tests replace
 vi.mock('electron', () => ({ BrowserWindow: class {}, protocol: {}, app: {}, net: {} }));
 import { DesignRendererHost, type RendererChild } from '../design/design-renderer-host';
-import { MAX_METHOD_CHARS, MAX_URL_CHARS, parseRendererMessage, readRequest, type MainToRenderer } from '../design/design-renderer-protocol';
+import { MAX_FULL_SHOT_BYTES, MAX_METHOD_CHARS, MAX_URL_CHARS, parseRendererMessage, readRequest, RenderRefused, type MainToRenderer } from '../design/design-renderer-protocol';
 import { DesignRunner, sweepWidths } from '../design/design-runner';
 import type { JourneyStep } from '../../../shared/types/design';
 import { DEFAULT_RENDER_MEDIA } from '../../../shared/design-render';
@@ -54,8 +54,22 @@ type FakeChild = ReturnType<typeof fakeChild>;
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 3, 0x0c, 0, 0, 7, 0x08]);
 
+/** A PNG of `width` × `height` as far as its header goes. */
+function pngOf(width: number, height: number, length = 24): Uint8Array {
+  const bytes = new Uint8Array(length);
+  bytes.set(PNG.subarray(0, 16));
+  new DataView(bytes.buffer).setUint32(16, width);
+  new DataView(bytes.buffer).setUint32(20, height);
+  return bytes;
+}
+
 function defaultAnswer(message: MainToRenderer, child: FakeChild): void {
   if (message.t === 'read') return;
+  if (message.t === 'page' && message.op === 'fullShot') {
+    const [width, height] = message.args as [number, number];
+    child.emit({ t: 'done', id: message.id, ok: true, value: pngOf(width, height) });
+    return;
+  }
   if (message.t === 'page' && message.op === 'evaluate') {
     const code = message.args[0] as string;
     child.emit({ t: 'done', id: message.id, ok: true, value: code.startsWith('[') ? [1200, 390, 390] : JSON.stringify({ h: 1200, sw: 390, cw: 390, els: [], over: [] }) });
@@ -84,6 +98,7 @@ interface HostOptions {
   readonly pingMs?: number;
   readonly answerMs?: number;
   readonly idleMs?: number;
+  readonly fullShotGraceMs?: number;
   readonly now?: () => number;
   readonly read?: (method: string, url: string) => Promise<Response>;
   // the process exits at once, as one that cannot start does
@@ -261,6 +276,135 @@ describe('the design renderer process', () => {
     }
   });
 
+  it('takes a full-height shot only as a PNG of the size it asked, within 128 MiB, and kills a renderer that answers anything else', async () => {
+    const exportPage = { authority: 'local', html: new TextEncoder().encode('<html></html>') };
+    const good = setUp();
+    expect(await good.runner.exportPng(exportPage, 390, new AbortController().signal)).toMatchObject({ cssHeight: 1200, cut: false });
+    expect(good.children[0]!.sent.find((sent) => sent.t === 'page' && sent.op === 'fullShot')).toMatchObject({ args: [390, 1200] });
+    for (const value of ['iVBOR', pngOf(390, 1199), pngOf(391, 1200), pngOf(390, 1200, MAX_FULL_SHOT_BYTES + 1)]) {
+      const { runner, children } = setUp((message, child) => {
+        if (message.t === 'page' && message.op === 'fullShot') {
+          child.emit({ t: 'done', id: message.id, ok: true, value });
+          return;
+        }
+        defaultAnswer(message, child);
+      });
+      await expect(runner.exportPng(exportPage, 390, new AbortController().signal)).rejects.toThrow('The design renderer answered a full-height capture that is not a bounded PNG of the size asked');
+      expect(children[0]!.killed).toBe(1);
+    }
+  });
+
+  it('gives the renderer ping grace while a full-height shot holds it, since its encode blocks the process, and kills it past the grace', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const exportPage = { authority: 'local', html: new TextEncoder().encode('<html></html>') };
+    for (const late of [false, true]) {
+      let shot: Extract<MainToRenderer, { t: 'page' }> | undefined;
+      // what the busy process reads only once the shot is done
+      const backlog: MainToRenderer[] = [];
+      const { runner, children, logged } = setUp((message, child) => {
+        if (shot) {
+          backlog.push(message);
+          return;
+        }
+        if (message.t === 'page' && message.op === 'fullShot') {
+          shot = message;
+          return;
+        }
+        defaultAnswer(message, child);
+      }, { pingMs: 10, answerMs: 40, fullShotGraceMs: 400 });
+      const run = runner.exportPng(exportPage, 390, new AbortController().signal).then(() => 'done', (err: Error) => err.message);
+      for (let index = 0; index < 50 && !shot; index++) await flush();
+      expect(shot).toBeDefined();
+      vi.advanceTimersByTime(300);
+      expect(children[0]!.killed, String(late)).toBe(0);
+      if (late) {
+        vi.advanceTimersByTime(200);
+        expect(await run).toMatch(/it stopped answering/);
+        expect(logged).toContain('[design] ending the design renderer: it stopped answering');
+        continue;
+      }
+      const child = children[0]!;
+      const [width, height] = shot!.args as [number, number];
+      child.emit({ t: 'done', id: shot!.id, ok: true, value: pngOf(width, height) });
+      shot = undefined;
+      for (const message of backlog.splice(0)) defaultAnswer(message, child);
+      expect(await run).toBe('done');
+      expect(child.killed).toBe(0);
+    }
+  });
+
+  it("gives a page's close the full-shot grace while its full-height shot is in flight, so a Cancel during the encode costs no restart", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const exportPage = { authority: 'local', html: new TextEncoder().encode('<html></html>') };
+    let shot: Extract<MainToRenderer, { t: 'page' }> | undefined;
+    const backlog: MainToRenderer[] = [];
+    const { runner, children } = setUp((message, child) => {
+      if (shot) {
+        backlog.push(message);
+        return;
+      }
+      if (message.t === 'page' && message.op === 'fullShot') {
+        shot = message;
+        return;
+      }
+      defaultAnswer(message, child);
+    }, { pingMs: 1000, answerMs: 40, fullShotGraceMs: 400 });
+    const cancel = new AbortController();
+    const run = runner.exportPng(exportPage, 390, cancel.signal).then(() => 'done', (err: Error) => err.message);
+    for (let index = 0; index < 50 && !shot; index++) await flush();
+    cancel.abort(new Error('Cancel'));
+    expect(await run).toBe('Cancel');
+    await flush();
+    vi.advanceTimersByTime(300);
+    const child = children[0]!;
+    expect(child.killed).toBe(0);
+    const [width, height] = shot!.args as [number, number];
+    child.emit({ t: 'done', id: shot!.id, ok: true, value: pngOf(width, height) });
+    shot = undefined;
+    for (const message of backlog.splice(0)) defaultAnswer(message, child);
+    await flush();
+    vi.advanceTimersByTime(1000);
+    expect(child.killed).toBe(0);
+  });
+
+  it('kills a renderer whose page will not close past the full-shot grace', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const exportPage = { authority: 'local', html: new TextEncoder().encode('<html></html>') };
+    let shot = false;
+    const { runner, children } = setUp((message, child) => {
+      if (shot) return;
+      if (message.t === 'page' && message.op === 'fullShot') {
+        shot = true;
+        return;
+      }
+      defaultAnswer(message, child);
+    }, { pingMs: 100_000, answerMs: 40, fullShotGraceMs: 400 });
+    const cancel = new AbortController();
+    const run = runner.exportPng(exportPage, 390, cancel.signal).then(() => 'done', (err: Error) => err.message);
+    for (let index = 0; index < 50 && !shot; index++) await flush();
+    cancel.abort(new Error('Cancel'));
+    expect(await run).toBe('Cancel');
+    await flush();
+    vi.advanceTimersByTime(300);
+    expect(children[0]!.killed).toBe(0);
+    vi.advanceTimersByTime(200);
+    expect(children[0]!.killed).toBe(1);
+  });
+
+  it('names a refusal the renderer sends with its typed code, and keeps the renderer', async () => {
+    const { runner, children } = setUp((message, child) => {
+      if (message.t === 'page' && message.op === 'pdf') {
+        child.emit({ t: 'done', id: message.id, ok: false, error: 'The PDF is larger than 64 MiB', refusal: 'pdfTooLarge' });
+        return;
+      }
+      defaultAnswer(message, child);
+    });
+    const printed = runner.exportPdf({ authority: 'local', html: new TextEncoder().encode('<p>Home</p>') }, 390, new AbortController().signal);
+    await expect(printed).rejects.toEqual(new RenderRefused('pdfTooLarge'));
+    await expect(printed).rejects.toBeInstanceOf(RenderRefused);
+    expect(children[0]!.killed).toBe(0);
+  });
+
   // the outer list is the renderer's own sweepPage's, one entry a width at most; only its entries are the page's
   it('kills a renderer that answers a sweep with anything but a list of at most one entry a width', async () => {
     for (const shape of ['text', 'longer'] as const) {
@@ -311,6 +455,21 @@ describe('the design renderer process', () => {
     });
     await expect(refused.runner.artifactPdf(artifact, request, new AbortController().signal)).rejects.toThrow('The PDF is larger than 64 MiB');
     expect(refused.children[0]!.killed).toBe(0);
+  });
+
+  it("prints an export page in a design page, sending its size with the PDF op, and takes the print only as PDF bytes", async () => {
+    const pdf = new TextEncoder().encode('%PDF-1.7 page');
+    const { runner, children } = setUp((message, child) => {
+      if (message.t === 'page' && message.op === 'pdf') {
+        child.emit({ t: 'done', id: message.id, ok: true, value: pdf });
+        return;
+      }
+      defaultAnswer(message, child);
+    });
+    const printed = await runner.exportPdf({ authority: 'local', html: new TextEncoder().encode('<p>Home</p>') }, 390, new AbortController().signal);
+    expect(printed).toMatchObject({ pdf, cssHeight: 1200, contentHeight: 1200, cut: false });
+    expect(children[0]!.sent.find((sent) => sent.t === 'open')).toMatchObject({ kind: 'design' });
+    expect(children[0]!.sent.find((sent) => sent.t === 'page' && sent.op === 'pdf')).toMatchObject({ args: [{ width: 390, height: 1200 }] });
   });
 
   it("checks an artifact page in the renderer: its open carries the snapshot, and the scan's answer reaches the check unread", async () => {

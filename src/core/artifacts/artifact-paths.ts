@@ -91,15 +91,21 @@ export function isChatArtifactsFolderInPlace(chatId: string): boolean {
   return relativeWithin(canonicalPath(DAMOCLES_ARTIFACTS_DIR, queries), canonicalPath(chatArtifactsFolderOf(chatId), queries)) === chatId;
 }
 
+/** The forms of `artifactIdOf`, as a tool's `artifact` parameter and its refusals name them. */
+export const ARTIFACT_NAMED_FORMS = 'its name, for one in the artifacts folder you write new artifacts to; its id <chat id>.<name>; or the path of its folder or its index.html';
+
 /**
- * The artifact a tool names: its id `<chat id>.<name>`, or a path (against `cwd`) of its folder or a file in it, as written or as
- * it resolves. Only a name; every read through it still checks the chat may open the artifact.
+ * The artifact a tool names: a bare name (a page name, no `.`, `/` or `\`) in chat `chatId`'s folder, its id `<chat id>.<name>`,
+ * or a path (against `cwd`) of its folder or a file in it, as written or as it resolves. Only a name; every read and write through
+ * it still checks the chat may open or write the artifact.
  */
-export function artifactIdOf(named: string, cwd: string): string | undefined {
+export function artifactIdOf(named: string, chatId: string | undefined, cwd: string): string | undefined {
+  const own = chatId === undefined || /[./\\]/.test(named) ? undefined : pageFolderId(chatId, named);
+  if (own) return own;
   if (!named.includes('/') && !named.includes('\\') && parsePageFolderId(named)) return named;
   const places = placesOf(path.resolve(cwd, named), placedReads().queries);
-  const [chatId, name] = (places.spelled ?? places.canonical)?.split('/') ?? [];
-  return chatId && name ? pageFolderId(chatId, name) : undefined;
+  const [placedChatId, name] = (places.spelled ?? places.canonical)?.split('/') ?? [];
+  return placedChatId && name ? pageFolderId(placedChatId, name) : undefined;
 }
 
 /** Whether `target`, as written or as it resolves, lies in the artifacts folder (the folder itself included). */

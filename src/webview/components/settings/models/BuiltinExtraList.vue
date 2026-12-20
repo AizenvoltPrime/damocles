@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { storeToRefs } from 'pinia';
 import { CircleAlert, CircleCheck, Plus, Trash2 } from 'lucide-vue-next';
 import type { LocalizedText } from '@shared/localized-text';
 import type { SettingsAccountId } from '@shared/settings-sections';
 import type { UserModelRowModel } from '@shared/user-models';
 import { useLocalizedText } from '@/composables/useLocalizedText';
+import { useSettingsStore } from '@/stores/useSettingsStore';
 import ProviderLogo from '@/components/icons/ProviderLogo.vue';
 import ModelChips from './ModelChips.vue';
 import { focusLeftOn, type BuiltinChange } from './builtin-change';
 
-defineProps<{
+const props = defineProps<{
   account: SettingsAccountId;
   extras: readonly UserModelRowModel[];
+  /** Every credential of the provider bills flat (`BuiltinProviderModels.flatFee`). */
+  flatFee: boolean;
   change: BuiltinChange;
   /** Core's saved line of the last save on this page. */
   saved: LocalizedText | undefined;
@@ -26,6 +30,13 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const { rt } = useLocalizedText();
+const { availableModels } = storeToRefs(useSettingsStore());
+
+/** The picker's Unpriced mark, which core sets by the credential's billing; the definition's prices for a model core does not list. */
+function unpriced(extra: UserModelRowModel): boolean {
+  const published = availableModels.value.find((model) => model.value === extra.value);
+  return published ? published.pricing === 'unpriced' : !props.flatFee && extra.definition.cost === undefined;
+}
 const addButton = ref<HTMLButtonElement | null>(null);
 // core's reason the last Remove was refused, until the next one
 const refusal = ref<string | null>(null);
@@ -98,7 +109,7 @@ async function remove(change: BuiltinChange, modelId: string): Promise<void> {
             :vision="extra.definition.input?.includes('image') === true"
             :thinking="extra.definition.reasoning === true"
             :chat-only="false"
-            :unpriced="extra.definition.cost === undefined"
+            :unpriced="unpriced(extra)"
           />
         </div>
       </div>

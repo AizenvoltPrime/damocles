@@ -31,11 +31,14 @@ import {
   type ShellEditorTab,
   type ShellFileGit,
   type ShellHtmlPreview,
+  type ShellViewer,
   type ShellPatchSide,
   type ShellPatchTab,
   type ShellJobLogTab,
   type ShellTimelineTab,
 } from '../preload/shell-channels';
+import type { QuitPdfRow } from '../preload/overlay-channels';
+import type { ViewerFormat } from '../../shared/file-viewer-api';
 import type { ScmChangesTab, ScmCommitFile, ScmMergeInputsResult } from '../preload/scm-channels';
 import type { ChatReviewScope, ChatReviewTab } from '../preload/review-channels';
 import type { ChangeGroup } from '../../core/scm/repository';
@@ -58,7 +61,7 @@ import {
 } from '../local-services/desktop-configuration';
 import type { BackupRecord } from './documents/backups';
 import { filesFailureMessage, settleFilesAction, type FilesFailed, type FilesOpenResult } from './files/files-failure';
-import { isDocumentDirty, movedPath, RefusedPathError, uploadMergeLabels, type Document, type DocumentService, type Location, type ShellEdit, type TextDocument } from './documents/document-service';
+import { isDocumentDirty, isViewerDocument, movedPath, RefusedPathError, uploadMergeLabels, type Document, type DocumentService, type Location, type ShellEdit, type TextDocument } from './documents/document-service';
 import type { FormatTarget } from './formatting/format-service';
 import { DEFAULT_SEARCH_EDITOR_CONFIG, resultLocation } from './search/search-editor-format';
 import { projectOfPath, type Project } from '../local-services/confine';
@@ -101,6 +104,9 @@ export const FLUSH_TIMEOUT_MS = 2000;
 export const FORMAT_FLUSH_MS_PER_DOCUMENT: number = 2 * EDITOR_FORMAT_TIMEOUT_MS + 1000;
 
 type FileTabKind = Exclude<EditorTabKind, 'browser' | 'designPreview' | 'artifact' | 'terminal'>;
+
+// a tab whose document shows in a FileViewers view
+const isViewerKind = (kind: EditorTabKind): kind is 'media' | 'pdf' => kind === 'media' || kind === 'pdf';
 
 // Tabs that are no file, whatever document they hold.
 const NO_PATH_TAB_KINDS: ReadonlySet<EditorTabKind> = new Set(['untitled', 'changes', 'review', 'timeline', 'merge', 'jobLog', 'artifactGallery']);
@@ -234,6 +240,8 @@ const EDITS_TEXT: Readonly<Record<EditorTabKind, boolean>> = {
   artifact: false,
   terminal: false,
   jobLog: false,
+  media: false,
+  pdf: false,
 };
 
 // A persisted tab names its file; ids are issued again on restore.
@@ -245,6 +253,10 @@ export type PersistedTab =
   | { readonly kind: 'code' | 'markdownPreview' | 'image' | 'notDisplayed'; readonly authority: string; readonly path: string }
   | { readonly kind: 'settings'; readonly scope: SettingsFileScope; readonly backupId?: string }
   | { readonly kind: 'htmlPreview'; readonly file: FileRef }
+  // audio, video or a PDF, which opens at its start: a project's file, or one outside every project by its realpath as above
+  | { readonly kind: 'media' | 'pdf'; readonly file: FileRef }
+  | { readonly kind: 'media' | 'pdf'; readonly path: string }
+  | { readonly kind: 'media' | 'pdf'; readonly authority: string; readonly path: string }
   | { readonly kind: 'artifactGallery'; readonly projectKey: string }
   // a file of the logs directory, by name
   | { readonly kind: 'log'; readonly name: string }
@@ -524,10 +536,27 @@ export interface HtmlPreviewSource {
   focusPage(tabId: string): boolean;
 }
 
+// The file viewers' views, by their tab: the pane owns the tabs, their order and their persistence; FileViewers the views.
+export interface FileViewerSource {
+  // the tab's viewer state, its document's included (an offline placeholder's is offline)
+  state(tabId: string): ShellViewer;
+  // the pane's viewer tabs with the document and format each shows, and its active tab, after every change; a tab gone from the
+  // list is closed
+  viewerTabsChanged(tabs: ReadonlyArray<{ readonly tabId: string; readonly documentId: string; readonly format: ViewerFormat }>, activeTabId: string | null): void;
+  // keyboard focus into the tab's view; false while that view is not shown
+  focusPage(tabId: string): boolean;
+  // the PDF tab's view holds filled fields no saved copy holds
+  filled(tabId: string): boolean;
+  // Save a copy of the PDF tab: its Save dialog, then the copy; resolves once it ended
+  saveCopy(tabId: string): Promise<'saved' | 'cancelled' | 'failed'>;
+}
+
 export interface EditorPaneDeps {
   readonly documents: DocumentService;
   readonly settings: SettingsStore;
   readonly ask: AskMessage;
+  // a close or quit's one question for the PDFs holding filled fields no copy saved; dismissing it is cancel
+  readonly askFilledPdfs: (pdfs: readonly QuitPdfRow[]) => Promise<'cancel' | 'discard' | 'save'>;
   readonly t: (message: string, ...args: Array<string | number>) => string;
   // a LocalizedError's text in main's language
   readonly render: (text: LocalizedText) => string;
@@ -573,6 +602,7 @@ export interface EditorPaneDeps {
   // the window's terminal tabs; undefined while no window is open
   readonly terminals: () => TerminalTabSource | undefined;
   readonly htmlPreviews: HtmlPreviewSource;
+  readonly fileViewers: FileViewerSource;
   // a warning toast
   readonly warn: (message: string) => void;
   // an error toast: a user's open main refused or that failed
@@ -697,6 +727,7 @@ function diffSide(document: Document | undefined, modified: boolean): ShellDiffS
   if (!document) return { kind: 'notDisplayed', reason: 'missing', openable: false };
   // a remote file whose host is not connected shows nothing of it
   if (document.kind === 'offline') return { kind: 'notDisplayed', reason: 'unreadable', openable: false };
+  if (isViewerDocument(document)) return { kind: 'notDisplayed', reason: 'binary', ...(document.pinned ? { bytes: document.pinned.size } : {}), openable: modified };
   const bytes = document.bytes;
   return {
     kind: 'notDisplayed',
@@ -788,18 +819,19 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     ];
   }
 
-  private previewTabsChanged(): void {
+  private viewTabsChanged(): void {
     this.deps.htmlPreviews.tabsChanged(this.tabs.flatMap((tab) => (tab.htmlPreview ? [{ tabId: tab.id, file: tab.htmlPreview }] : [])), this.activeId);
+    this.deps.fileViewers.viewerTabsChanged(this.tabs.flatMap((tab) => (isViewerKind(tab.kind) && tab.documentId !== undefined ? [{ tabId: tab.id, documentId: tab.documentId, format: tab.kind }] : [])), this.activeId);
   }
 
   state(): ShellEditorState {
     return this.stateOf(this.browserTabs(), this.terminalTabs());
   }
 
-  // Every publish goes through here, so HtmlPreviews knows each preview tab before its state is read. keys: orderKeys of
+  // Every publish goes through here, so HtmlPreviews and FileViewers know each of their tabs before its state is read. keys: orderKeys of
   // these tabs, when the caller has them.
   private stateOf(pageTabs: readonly ShellEditorTab[], terminalTabs: readonly ShellEditorTab[], keys?: ReadonlyMap<string, string>): ShellEditorState {
-    this.previewTabsChanged();
+    this.viewTabsChanged();
     const tabs = [...this.tabs.map((tab) => shownTitle(this.fileFlaggedTab(tab))), ...pageTabs, ...terminalTabs];
     const byId = new Map(tabs.map((tab) => [tab.id, tab]));
     return {
@@ -860,6 +892,11 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
 
   /** An HTML preview's state changed (HtmlPreviewSource.state); nothing the layout file keeps. */
   htmlPreviewsChanged(): void {
+    this.stateChanged(false);
+  }
+
+  /** A file viewer's state changed (FileViewerSource.state); nothing the layout file keeps. */
+  viewersChanged(): void {
     this.stateChanged(false);
   }
 
@@ -958,6 +995,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   /** Keyboard focus into the page a page or HTML preview tab shows; false, moving nothing, while no live view of it shows. */
   focusPage(tabId: string): boolean {
     if (this.tabs.some((tab) => tab.id === tabId && tab.htmlPreview)) return this.deps.htmlPreviews.focusPage(tabId);
+    if (this.tabs.some((tab) => tab.id === tabId && isViewerKind(tab.kind))) return this.deps.fileViewers.focusPage(tabId);
     return this.browserTabs().some((tab) => tab.id === tabId) && this.deps.browser()?.focusPage(tabId) === true;
   }
 
@@ -1567,6 +1605,10 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
       if (choice === 'cancel') return undefined;
       if (choice === 'discard') discarded.set(document.id, document.text);
     }
+    const closing = new Set(this.documentsWhere(inside).map((document) => document.id));
+    for (const tab of this.tabs.filter((candidate) => candidate.kind === 'pdf' && candidate.documentId !== undefined && closing.has(candidate.documentId))) {
+      if (!(await this.confirmPdfClose(tab))) return undefined;
+    }
     return discarded.size === answered.size && [...discarded].every(([id, text]) => answered.get(id) === text) ? answered : discarded;
   }
 
@@ -1600,7 +1642,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     this.tabsRemoved();
     if (gone.some((tab) => tab.id === this.activeId)) this.activateFallback();
     // before the publish, so a trust recompute in the same change rebuilds no closed preview's view
-    this.previewTabsChanged();
+    this.viewTabsChanged();
     this.stateChanged();
   }
 
@@ -2006,11 +2048,13 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   }
 
   /**
-   * Quit or window close: the shell's last edits arrive first; then with "Reopen where I left off" the dirty
+   * Quit or window close: PDFs with filled fields no copy holds are asked about first, restore or not, since no backup keeps
+   * them; Save Copies… saves each in turn. Then the shell's last edits arrive; with "Reopen where I left off" the dirty
    * buffers stay as backups, and without it the user chooses Save, Don't Save or Cancel. False cancels the close.
    */
   async release(): Promise<boolean> {
     if (this.released) return true;
+    if (!(await this.releaseFilledPdfs())) return false;
     await this.flush();
     const dirty = this.dirtyDocuments();
     if (this.deps.restoreLayout() || dirty.length === 0) {
@@ -2044,6 +2088,30 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     }
     this.persist();
     this.released = true;
+    return true;
+  }
+
+  // One question for every filled PDF; a cancelled Save dialog or a failed copy cancels the close.
+  private async releaseFilledPdfs(): Promise<boolean> {
+    const filled = this.tabs.filter((tab) => tab.kind === 'pdf' && this.deps.fileViewers.filled(tab.id));
+    if (filled.length === 0) return true;
+    const rows = filled.map((tab): QuitPdfRow => {
+      const document = this.deps.documents.get(tab.documentId!)!;
+      const location = document.location!;
+      const name = visibleText(document.name);
+      if (isLocalLocation(location)) return { name, where: { kind: 'folder', path: visibleText(path.dirname(location.path)) } };
+      return { name, where: { kind: 'host', host: visibleText(this.deps.hostName(location.host ?? authorityKeyOfProject(location.projectKey!))) } };
+    });
+    const choice = await this.deps.askFilledPdfs(rows);
+    if (choice === 'cancel') return false;
+    if (choice === 'discard') return true;
+    // a saved copy may hold none of the fields (one started before them, or an edit made while it streamed): another Save
+    // dialog asks for those
+    for (const tab of filled) {
+      while (this.deps.fileViewers.filled(tab.id)) {
+        if ((await this.deps.fileViewers.saveCopy(tab.id)) !== 'saved') return false;
+      }
+    }
     return true;
   }
 
@@ -2511,6 +2579,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
 
   private kindFor(document: Document, preferred?: FileTabKind): FileTabKind {
     if (document.kind === 'offline') return preferred ?? 'code';
+    if (isViewerDocument(document)) return document.kind;
     if (document.kind === 'image') return 'image';
     if (document.kind === 'notDisplayed') return 'notDisplayed';
     if (document.searchEditor) return 'searchEditor';
@@ -2705,6 +2774,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
         else if (this.isTerminalTab(tabId)) terminalTabs.push(tabId);
         continue;
       }
+      if (opts.ask && tab.kind === 'pdf' && !(await this.confirmPdfClose(tab))) return;
       const patchId = tab.patch?.content.kind === 'patch' ? tab.patch.content.documentId : undefined;
       const documentIds = tab.diff ? [tab.diff.originalId, tab.diff.modifiedId] : tab.documentId !== undefined ? [tab.documentId] : patchId !== undefined ? [patchId] : [];
       const heldElsewhere = (id: string): boolean => this.tabs.some((other) => other !== tab && (other.documentId === id || other.diff?.originalId === id || other.diff?.modifiedId === id));
@@ -2740,6 +2810,33 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     await this.flush(this.formatsOnSave([document]));
     const result = await this.deps.documents.save(document.id, document.version, document.text);
     return result.ok ? 'saved' : 'cancel';
+  }
+
+  // Whether a PDF tab may close: asked again after a saved copy that holds none of the fields (one started before them, or an
+  // edit made while it streamed); each pass waits on the user.
+  private async confirmPdfClose(tab: Tab): Promise<boolean> {
+    while (this.deps.fileViewers.filled(tab.id)) {
+      const choice = await this.askToSaveCopy(tab);
+      if (choice !== 'saved') return choice === 'discard';
+    }
+    return true;
+  }
+
+  // A PDF tab with filled fields no copy holds: Save a Copy… (the tab closes once the copy is saved), Don't Save or Cancel;
+  // Escape keeps the tab, as Cancel does.
+  private async askToSaveCopy(tab: Tab): Promise<'saved' | 'discard' | 'cancel'> {
+    const document = this.deps.documents.get(tab.documentId!);
+    const choice = await this.deps.ask({
+      severity: 'warning',
+      message: this.deps.t('Do you want to save a copy of {0} with the filled fields?', visibleText(document?.name ?? '')),
+      detail: this.deps.t('The original file never changes. The filled fields are lost if you don\'t save a copy.'),
+      actions: [this.deps.t('Save a Copy…'), this.deps.t('Don\'t Save')],
+      cancelLabel: this.deps.t('Cancel'),
+      defaultAction: 0,
+    });
+    if (choice === undefined) return 'cancel';
+    if (choice === 1) return 'discard';
+    return (await this.deps.fileViewers.saveCopy(tab.id)) === 'saved' ? 'saved' : 'cancel';
   }
 
   // A document whose host is not connected: Don't Save or Cancel.
@@ -2940,12 +3037,13 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
       documentId: document.id,
       title: tab.kind === 'settings' ? this.settingsTitle(document) : document.kind === 'text' && document.searchEditor ? this.searchEditorTitle(document) : document.name,
       ...this.placeOf(document),
-      dirty: isDocumentDirty(document),
+      dirty: isDocumentDirty(document) || (tab.kind === 'pdf' && this.deps.fileViewers.filled(tab.id)),
       readOnly: document.kind !== 'text' || readOnlyReason !== undefined,
       ...(readOnlyReason !== undefined ? { readOnlyReason } : {}),
-      conflict: document.kind === 'text' && document.conflict,
+      conflict: document.kind === 'text' ? document.conflict : isViewerDocument(document) && document.disk === 'changed',
       ...(document.kind === 'text' && document.pendingUpload ? { pendingUpload: true as const } : {}),
-      ...(document.kind === 'text' && document.orphaned ? { deleted: true as const } : {}),
+      ...((document.kind === 'text' && document.orphaned) || (isViewerDocument(document) && document.disk === 'deleted') ? { deleted: true as const } : {}),
+      ...(isViewerKind(tab.kind) ? { viewer: this.deps.fileViewers.state(tab.id) } : {}),
       ...(settingsScope !== undefined ? { settingsScope } : {}),
       ...(document.kind === 'text' && document.searchEditor ? { searchEditor: this.searchEditorOf(document) } : {}),
       ...(git ? { git } : {}),
@@ -3024,6 +3122,14 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   private persistedTab(tab: Tab): PersistedTab | undefined {
     if (tab.saved) return tab.saved;
     if (tab.kind === 'htmlPreview') return { kind: 'htmlPreview', file: tab.htmlPreview! };
+    if (isViewerKind(tab.kind)) {
+      const document = tab.documentId === undefined ? undefined : this.deps.documents.get(tab.documentId);
+      const file = document ? fileRefOf(document) : undefined;
+      if (file) return { kind: tab.kind, file };
+      const location = document?.location;
+      if (location?.outside !== 'path') return undefined;
+      return location.host !== undefined ? { kind: tab.kind, authority: location.host, path: location.path } : { kind: tab.kind, path: location.path };
+    }
     if (tab.kind === 'artifactGallery') return { kind: 'artifactGallery', projectKey: tab.artifactGallery!.projectKey };
     if (tab.diff || tab.documentId === undefined) return undefined;
     const document = this.deps.documents.get(tab.documentId);

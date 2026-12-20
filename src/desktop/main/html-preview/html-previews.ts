@@ -515,8 +515,8 @@ export class HtmlPreviews implements HtmlPreviewSource, Disposable {
       if (preview.live !== live) return;
       contents.loadURL(url).catch((err: unknown) => {
         // a reload or a navigation that replaced this load rejects it too; did-fail-load reports a real failure. The message
-        // names the URL, whose host is the root's token, so only the code is logged.
-        this.deps.log(`[html-preview] loading a preview failed (${String((err as { code?: unknown } | undefined)?.code ?? 'no code')})`);
+        // names the URL, whose host is the root's token, so only the code is logged. destroyView's close rejects it unlogged.
+        if (preview.live === live) this.deps.log(`[html-preview] loading a preview failed (${String((err as { code?: unknown } | undefined)?.code ?? 'no code')})`);
       });
     }, () => {
       if (preview.live === live) this.setStatus(preview, 'failed');

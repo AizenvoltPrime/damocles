@@ -68,11 +68,18 @@ export type ReadResult<R extends LinkRefusal = LinkRefusal> =
   | { readonly ok: true; readonly size: number; readonly chunks: AsyncIterable<Uint8Array> }
   | { readonly ok: false; readonly reason: ConfineFailure | 'notAFile'; readonly code?: string; readonly refusal?: R; readonly error?: LocalizedText };
 
+// The opened file's version: a same-size rewrite moves mtimeMs, another file at the path has another ino (a decimal string,
+// since an inode can pass 2^53).
+export interface FileStamp {
+  readonly mtimeMs: number;
+  readonly ino: string;
+}
+
 // size: the whole file's; chunks: the length bytes from offset, both already clamped to the file; resolvedPath: the file's
-// real path relative to the project's realpath, or to the link root (confineResolved, confineEntry);
-// folder: the entry that is not a file is a folder
+// real path relative to the project's realpath, or to the link root (confineResolved, confineEntry); stamp: the opened
+// handle's, absent from a host whose server sends none; folder: the entry that is not a file is a folder
 export type ReadRangeResult =
-  | { readonly ok: true; readonly size: number; readonly offset: number; readonly length: number; readonly resolvedPath: string; readonly chunks: AsyncIterable<Uint8Array> }
+  | { readonly ok: true; readonly size: number; readonly offset: number; readonly length: number; readonly resolvedPath: string; readonly stamp?: FileStamp; readonly chunks: AsyncIterable<Uint8Array> }
   | { readonly ok: false; readonly reason: 'notAFile'; readonly folder: boolean }
   | { readonly ok: false; readonly reason: ConfineFailure; readonly code?: string };
 
@@ -127,6 +134,7 @@ function kindOf(stat: BigIntStats): TransferKind {
 
 const mtimeMsOf = (stat: BigIntStats): number => Number(stat.mtimeNs) / 1e6;
 const identityOf = (stat: BigIntStats): EntryIdentity => ({ dev: stat.dev, ino: stat.ino, birthtimeNs: stat.birthtimeNs });
+export const stampOf = (stat: BigIntStats): FileStamp => ({ mtimeMs: mtimeMsOf(stat), ino: String(stat.ino) });
 // Linux reuses a freed inode number at once, so a file made again in its place differs only in its birth time
 const sameEntry = (a: BigIntStats, b: EntryIdentity): boolean => a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
 const NO_IDENTITY: EntryIdentity = { dev: 0n, ino: 0n, birthtimeNs: 0n };
@@ -228,11 +236,11 @@ export async function* walkPath(absolute: string): AsyncGenerator<readonly Trans
 }
 
 // the file at absolute opened for reading, which must still be the file stat found, never a link swapped in after it
-async function openSame(absolute: string, stat: BigIntStats): Promise<{ readonly handle: fs.FileHandle; readonly size: number }> {
+async function openSame(absolute: string, stat: BigIntStats): Promise<{ readonly handle: fs.FileHandle; readonly size: number; readonly stamp: FileStamp }> {
   const handle = await fs.open(absolute, OPEN_READ_NONBLOCKING);
   try {
     const opened = await handle.stat({ bigint: true });
-    if (opened.isFile() && sameEntry(opened, stat)) return { handle, size: Number(opened.size) };
+    if (opened.isFile() && sameEntry(opened, stat)) return { handle, size: Number(opened.size), stamp: stampOf(opened) };
   } catch (err) {
     await handle.close();
     throw err;
@@ -312,7 +320,7 @@ async function writeAll(handle: fs.FileHandle, bytes: Uint8Array, position: numb
 
 // The handle's bytes from start up to end, fewer when the file ends sooner, so a file still growing yields a consistent prefix;
 // the handle closes at the end, on a failed read and on return, read or not.
-function handleChunks(handle: fs.FileHandle, end: number, start = 0): AsyncIterable<Uint8Array> {
+export function handleChunks(handle: fs.FileHandle, end: number, start = 0): AsyncIterable<Uint8Array> {
   let position = start;
   let closed = false;
   const close = async (): Promise<void> => {
@@ -818,15 +826,15 @@ export function createTransferOps(deps: TransferOpsDeps): TransferOps<HostLinkRe
       // without preview the entry itself is read, never followed, so a link answers notAFile
       const opened = preview ? await openPreviewFile(project, relativePath, preview, deps.log) : await openConfinedFile(project, relativePath, 'withinProject');
       if (!opened.ok) return opened;
-      const { handle, size, resolvedPath } = opened;
+      const { handle, size, resolvedPath, stamp } = opened;
       const start = offset < 0 ? Math.max(0, size + offset) : Math.min(offset, size);
       const count = Math.min(length, size - start);
-      return { ok: true, size, offset: start, length: count, resolvedPath, chunks: handleChunks(handle, start + count, start) };
+      return { ok: true, size, offset: start, length: count, resolvedPath, stamp, chunks: handleChunks(handle, start + count, start) };
     },
   };
 }
 
-type OpenedFile = { readonly ok: true; readonly handle: fs.FileHandle; readonly size: number; readonly resolvedPath: string } | Exclude<ReadRangeResult, { readonly ok: true }> | ConfineRefusal<HostLinkRefusal>;
+type OpenedFile = { readonly ok: true; readonly handle: fs.FileHandle; readonly size: number; readonly resolvedPath: string; readonly stamp: FileStamp } | Exclude<ReadRangeResult, { readonly ok: true }> | ConfineRefusal<HostLinkRefusal>;
 
 function openFailure(err: unknown): Exclude<ReadRangeResult, { readonly ok: true }> {
   const code = errnoCode(err);

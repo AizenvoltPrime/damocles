@@ -10,6 +10,7 @@ import type { ToolCatalogEntry } from '@shared/types/tools';
 import { TEAM_TOOL_LABELS } from '@shared/team-tool-labels';
 import { checkReviewActionPrecondition, checkSynthesisReadGate } from '../../team/review-gate';
 import { VERIFICATION_SECTION } from '../../team/scratchpad';
+import { nestedAgentsLackLine } from '../subagents/agent-toolset';
 import { execSafe } from '../checkpoints/exec';
 import { gitExecutable } from '../../git-executable';
 import { GIT_HARDENING_ARGS } from '../../git-hardening';
@@ -235,7 +236,7 @@ export function buildTeamMainPiTools(pi: PiCodingAgentModule, teamService: TeamS
       name: 'create_team',
       label: 'create_team',
       description:
-        'Create a collaborative team of specialist agents that work together on complex tasks. They message each other and share a scratchpad while the lead orchestrates and synthesizes the result. Use when a task benefits from multiple perspectives or an independent set of eyes, whether or not the work can run in parallel. Put the authoritative spec / acceptance criteria / architecture in `brief` (the team\'s single source of truth). Keep `title` a short label, never a place to smuggle detailed intent. Team agent models and reasoning effort are user-configured in settings (per role: lead, implementor, reviewer); you do not choose them. Blocks until team completes.',
+        'Create a collaborative team of specialist agents that work together on complex tasks. They message each other and share a scratchpad while the lead orchestrates and synthesizes the result. Use when a task benefits from multiple perspectives or an independent set of eyes, whether or not the work can run in parallel. Put the authoritative spec / acceptance criteria / architecture in `brief` (the team\'s single source of truth). Keep `title` a short label, never a place to smuggle detailed intent. Team agent models and reasoning effort are user-configured in settings (per role: lead, implementor, reviewer); you do not choose them. Blocks until team completes. ' + nestedAgentsLackLine(),
       parameters: createTeamSchema,
       execute: async (toolCallId, input, signal) => {
         const agents = input.agents as CreateTeamAgent[];

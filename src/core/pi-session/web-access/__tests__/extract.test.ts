@@ -137,6 +137,15 @@ describe('extractUrl — PDF', () => {
     expect(result.markdown).toContain('Page 1 body text');
     expect(getDocumentProxyMock).toHaveBeenCalledOnce();
   });
+
+  // unpdf fills each option not passed from pdfjs-dist where import.meta.resolve works, which the CommonJS bundle lacks.
+  it('passes the bundle\'s pdf.js options, so an unbundled run reads no pdfjs-dist file', async () => {
+    fetchMock.mockResolvedValue(pdfResponse());
+    await extractUrl('https://example.com/paper.pdf');
+    const options = getDocumentProxyMock.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(Object.keys(options).sort()).toEqual(['cMapUrl', 'standardFontDataUrl', 'useSystemFonts', 'wasmUrl']);
+    expect(options).toEqual({ useSystemFonts: true });
+  });
 });
 
 describe('extractUrl — Jina fallback', () => {

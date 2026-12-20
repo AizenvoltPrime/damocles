@@ -53,6 +53,8 @@ export interface DesignPreviewsDeps {
   // the overlay moves above a view just added
   readonly onRestack: () => void;
   readonly support: (authority: string) => DesignSupport;
+  // core bound the chat to its conversation (its entry names a sessionBinding), so it holds the chat's designs
+  readonly chatBound: (chat: DesignChat) => boolean;
   // design.info on the authority's own core
   readonly info: (target: DesignViewTarget, relPath: string) => Promise<DesignPreviewAnswer>;
   readonly setTabs: (chatPanelId: string, tabs: readonly PersistedDesignTab[]) => void;
@@ -141,6 +143,8 @@ interface DesignTab {
   lastShown: number;
   // each info request's number, so an older answer never lands over a newer one
   infoRun: number;
+  // restored before core bound its chat: no facts are asked until core holds the design (D83)
+  awaitsBind: boolean;
   // markup is on (PD-12): the shell draws over its capture, so the view stays hidden
   markup: boolean;
   // a freeze is capturing the view, so no tweak may change what it captures
@@ -593,13 +597,17 @@ export class DesignPreviews {
     this.layout();
   }
 
-  /** A relaunch's saved tabs of a restored chat; they come back without taking the active editor tab. */
+  /**
+   * A relaunch's saved tabs of a restored chat; they come back without taking the active editor tab. Core answers nothing for
+   * a design no chat of it holds, so a chat core has not bound yet reads their facts at the hold or the bind, whichever is first.
+   */
   restore(chat: DesignChat, saved: readonly PersistedDesignTab[]): void {
     const entry = this.entryOf(chat);
+    const ask = this.deps.chatBound(chat);
     for (const tab of saved) {
       if (entry.tabs.length >= MAX_DESIGN_TABS) break;
       // two tabs may show one screen, since a page's link moves a tab
-      const restored = this.newTab(chat, tab.designId, tab.relPath, tab);
+      const restored = this.newTab(chat, tab.designId, tab.relPath, tab, ask);
       if (restored) entry.tabs.push(restored);
     }
     entry.active ??= entry.tabs[0];
@@ -608,7 +616,7 @@ export class DesignPreviews {
   }
 
   // undefined for a design id the core protocol cannot carry, whose every design.info would fail
-  private newTab(chat: DesignChat, designId: string, relPath: string, saved: Partial<Pick<PersistedDesignTab, 'id' | 'width' | 'state' | 'provenance'>>): DesignTab | undefined {
+  private newTab(chat: DesignChat, designId: string, relPath: string, saved: Partial<Pick<PersistedDesignTab, 'id' | 'width' | 'state' | 'provenance'>>, ask = true): DesignTab | undefined {
     if (!isDesignId(designId)) {
       this.deps.log(`[design] refused a preview of a design whose id of ${designId.length} characters is not a design id`);
       return undefined;
@@ -633,11 +641,12 @@ export class DesignPreviews {
       live: undefined,
       lastShown: 0,
       infoRun: 0,
+      awaitsBind: !ask,
       markup: false,
       freezing: false,
       tweaks: new Map(),
     };
-    this.loadInfo(tab);
+    if (ask) this.loadInfo(tab);
     return tab;
   }
 
@@ -645,6 +654,7 @@ export class DesignPreviews {
   private loadInfo(tab: DesignTab): void {
     // before the support check, so an answer asked for before the host went away never lands after it
     const run = ++tab.infoRun;
+    tab.awaitsBind = false;
     const support = this.deps.support(tab.chat.authority);
     if (support !== 'yes') {
       this.setStatus(tab, support === 'updateServer' ? 'updateServer' : 'reconnecting');
@@ -1074,6 +1084,11 @@ export class DesignPreviews {
     this.layout();
   }
 
+  /** Core bound `chat` to its conversation, holding its designs: its restored tabs that heard no hold read their facts. */
+  chatBound(chat: DesignChat): void {
+    for (const tab of this.chats.get(chat)?.tabs ?? []) if (tab.awaitsBind) this.loadInfo(tab);
+  }
+
   // A design tab never outlives its chat (PD-33).
   chatClosed(chat: DesignChat): void {
     if (chat === this.selected) this.chatSelected(undefined);
@@ -1097,6 +1112,7 @@ export class DesignPreviews {
   // back loads again (D74). Core's listing names every file of the design, so the change's paths cannot tell a removal.
   private reread(tab: DesignTab, written: boolean): void {
     const run = ++tab.infoRun;
+    tab.awaitsBind = false;
     const support = this.deps.support(tab.chat.authority);
     if (support !== 'yes') {
       this.setStatus(tab, support === 'updateServer' ? 'updateServer' : 'reconnecting');
@@ -1345,8 +1361,9 @@ export class DesignPreviews {
       const restored = restoredHistory(tab.history, origin);
       tab.history = undefined;
       (restored ? contents.navigationHistory.restore(restored) : contents.loadURL(url)).catch((err: unknown) => {
-        // a reload or a navigation that replaced this load rejects it too; did-fail-load reports a real failure
-        this.deps.log(`[design] loading design ${tab.designId}: ${err instanceof Error ? err.message : String(err)}`);
+        // a reload or a navigation that replaced this load rejects it too; did-fail-load reports a real failure. destroyView's
+        // close rejects it unlogged.
+        if (tab.live === live) this.deps.log(`[design] loading design ${tab.designId}: ${err instanceof Error ? err.message : String(err)}`);
       });
     }, (err: unknown) => {
       this.deps.log(`[design] the preview session's proxy could not be set, so design ${tab.designId} does not load: ${err instanceof Error ? err.message : String(err)}`);

@@ -21,6 +21,7 @@ export const ASAR_UNPACK: readonly string[] = [
   'dist/console-helper.js',
   'dist/quick-open-worker.js',
   'dist/watch-worker.js',
+  'dist/pdf-merge-worker.js',
   // git and ssh execute the askpass scripts, which run the helper under the app's binary as Node.
   'dist/askpass-main.js',
   'dist/askpass/**',

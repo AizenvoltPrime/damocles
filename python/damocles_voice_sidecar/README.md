@@ -122,8 +122,8 @@ If you need a strict no-network posture for first launch, run `python -m damocle
 
 This sidecar ships with several third-party models and Python packages.
 Full attribution and license text live in the top-level
-[`THIRD-PARTY-NOTICES.md`](../../THIRD-PARTY-NOTICES.md) — the
-"Voice sidecar — model and runtime attribution" and "VibeVoice"
+[`THIRD-PARTY-NOTICES.md`](../../THIRD-PARTY-NOTICES.md). The
+"Voice sidecar model and runtime attribution" and "VibeVoice"
 sections cover Parakeet TDT 0.6B v2 (CC-BY-4.0), NeMo, sherpa-onnx and its
 GigaSpeech keyword-spotting model, sentencepiece, Silero VAD, PyTorch, transformers, diffusers, accelerate, websockets,
 sounddevice, NumPy, torchaudio, soundfile, onnxruntime, cuda-python,

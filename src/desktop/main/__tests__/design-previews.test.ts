@@ -42,6 +42,7 @@ interface Harness {
   readonly deps: DesignPreviewsDeps;
   active: string | null;
   support: DesignSupport;
+  bound: boolean;
   readonly saved: Array<[string, unknown]>;
   readonly revoked: unknown[];
   readonly logged: string[];
@@ -52,7 +53,7 @@ interface Harness {
 function setUp(infoOf: (relPath: string) => DesignPreviewAnswer = (relPath) => info(relPath)): Harness {
   webPreferences.length = 0;
   const window = fakeWindow(1600);
-  const harness = { active: null as string | null, support: 'yes' as DesignSupport, saved: [] as Array<[string, unknown]>, revoked: [] as unknown[], logged: [] as string[], progress: [] as DesignReplayProgress[], closed: [] as string[] } as Harness;
+  const harness = { active: null as string | null, support: 'yes' as DesignSupport, bound: true, saved: [] as Array<[string, unknown]>, revoked: [] as unknown[], logged: [] as string[], progress: [] as DesignReplayProgress[], closed: [] as string[] } as Harness;
   const deps: DesignPreviewsDeps = {
     editor: {
       activeTabId: () => harness.active,
@@ -69,6 +70,7 @@ function setUp(infoOf: (relPath: string) => DesignPreviewAnswer = (relPath) => i
     window: window as unknown as DesignPreviewsDeps['window'],
     onRestack: vi.fn(),
     support: () => harness.support,
+    chatBound: () => harness.bound,
     info: async (_target, relPath) => infoOf(relPath),
     setTabs: (chatPanelId, tabs) => harness.saved.push([chatPanelId, tabs]),
     retainingStates: () => false,
@@ -386,6 +388,32 @@ describe('design preview views (PD-7)', () => {
     expect(contents.reload).toHaveBeenCalledOnce();
   });
 
+  it("logs a page load that failed, but not one its view's close cancelled", async () => {
+    const aborted = (): Error => Object.assign(new Error('ERR_ABORTED (-3) loading the design'), { errno: -3, code: 'ERR_ABORTED' });
+    const loads = (): string[] => h.logged.filter((line) => line.startsWith('[design] loading design'));
+    let setProxy!: () => void;
+    const gated = (): void => void Object.assign(h.deps, { sessionReady: new Promise<void>((resolve) => (setProxy = resolve)) });
+    gated();
+    h.previews.open(chat, 'contacts-1a2b3c4d', 'screens/S1.html');
+    await flush();
+    vi.mocked(views(h)[0]!.webContents.loadURL).mockRejectedValueOnce(aborted());
+    setProxy();
+    await flush();
+    expect(loads()).toEqual(['[design] loading design contacts-1a2b3c4d: ERR_ABORTED (-3) loading the design']);
+    h.previews.close(h.active!);
+    gated();
+    h.previews.open(chat, 'contacts-1a2b3c4d', 'screens/S1.html');
+    await flush();
+    let cancel!: () => void;
+    vi.mocked(views(h)[0]!.webContents.loadURL).mockImplementationOnce(() => new Promise((_resolve, reject) => (cancel = () => reject(aborted()))));
+    setProxy();
+    await flush();
+    h.previews.close(h.active!);
+    cancel();
+    await flush();
+    expect(loads()).toHaveLength(1);
+  });
+
   it('closes a chat\'s tabs and views with the chat, revoking its design\'s URLs, and hides them while another chat is selected (PD-33)', async () => {
     const { view } = await shown(h, 'screens/S1.html');
     h.previews.chatSelected({ panelId: 'other-chat', authority: 'local' });
@@ -556,6 +584,76 @@ describe('a page the design removed', () => {
     await flush();
     expect(statusOf(r, 'screens/S1.html')).toBe('ready');
     expect(contents.reload).toHaveBeenCalledOnce();
+  });
+});
+
+// A relaunch restores a chat's tabs before core binds the chat, and core answers nothing for a design no chat of it holds (D83).
+describe('a tab restored before its chat is bound', () => {
+  const NO_SCREEN = '[design] design contacts-1a2b3c4d has no readable screen screens/S1.html';
+  let r: Harness;
+  let answer: (relPath: string) => DesignPreviewAnswer;
+  let asked: string[];
+  const tabOf = (harness: Harness) => harness.previews.tabs()[0]!;
+  beforeEach(() => {
+    asked = [];
+    answer = () => undefined;
+    r = setUp((relPath) => {
+      asked.push(relPath);
+      return answer(relPath);
+    });
+    r.bound = false;
+    r.previews.chatSelected(chat);
+    r.previews.restore(chat, [{ designId: 'contacts-1a2b3c4d', relPath: 'screens/S1.html' }]);
+  });
+
+  it('reads nothing until core holds the design, so a screen that exists never shows failed and renders when shown', async () => {
+    await flush();
+    expect(asked).toEqual([]);
+    expect(tabOf(r).designPreview?.status).toBe('loading');
+    answer = (relPath) => info(relPath);
+    r.bound = true;
+    r.previews.designChanged('local', 'contacts-1a2b3c4d', []);
+    await flush();
+    expect(asked).toEqual(['screens/S1.html']);
+    // the bind that follows the hold reads nothing again
+    r.previews.chatBound(chat);
+    await flush();
+    expect(asked).toEqual(['screens/S1.html']);
+    const tabId = tabOf(r).id;
+    r.deps.editor.activateBrowserTab(tabId, { showPane: true });
+    r.previews.setBounds(frame(tabId));
+    await flush();
+    const view = views(r).find((candidate) => candidate.webContents.getURL().endsWith('screens/S1.html'))!;
+    view.webContents.emit('did-finish-load');
+    expect(tabOf(r).designPreview?.status).toBe('ready');
+    expect(view.getVisible()).toBe(true);
+    expect(r.logged).not.toContain(NO_SCREEN);
+  });
+
+  it('reads the facts at its chat\'s bind when another chat held the design first', async () => {
+    answer = (relPath) => info(relPath);
+    r.bound = true;
+    r.previews.chatBound(chat);
+    await flush();
+    expect(asked).toEqual(['screens/S1.html']);
+    expect(tabOf(r).designPreview).toMatchObject({ status: 'loading', info: { states: ['default', 'empty'] } });
+    expect(r.logged).not.toContain(NO_SCREEN);
+  });
+
+  it('says a screen missing from the design, or one no chat holds after the bind, failed, and logs it', async () => {
+    answer = () => ({ missing: true });
+    r.bound = true;
+    r.previews.chatBound(chat);
+    await flush();
+    expect(tabOf(r).designPreview?.status).toBe('failed');
+    expect(r.logged).toContain(NO_SCREEN);
+
+    r.logged.length = 0;
+    answer = () => undefined;
+    r.previews.restore(chat, [{ designId: 'contacts-1a2b3c4d', relPath: 'screens/S1.html' }]);
+    await flush();
+    expect(r.previews.tabs()[1]!.designPreview?.status).toBe('failed');
+    expect(r.logged).toContain(NO_SCREEN);
   });
 });
 

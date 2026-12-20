@@ -25,7 +25,7 @@ import type { TerminalProfile } from './terminal/profiles';
 import type { LiveTerminal } from './terminal/terminal-backend';
 import type { FolderListing } from './tree-listing';
 import { WALK_BATCH_FILES } from '../../core/search-walk/walk-protocol';
-import { MOVE_LEFT_LISTED, WALK_PAGE_ENTRIES, type Clash, type ClashesResult, type MoveResult, type PreviewRead, type TransferFailure, type TransferKind, type TransferResult } from './transfer-ops';
+import { MOVE_LEFT_LISTED, WALK_PAGE_ENTRIES, type Clash, type ClashesResult, type FileStamp, type MoveResult, type PreviewRead, type TransferFailure, type TransferKind, type TransferResult } from './transfer-ops';
 
 // The largest message: a terminal screen of MAX_TERMINAL_SCREEN_CHARS UTF-16 units and its kept shell sequences'
 // MAX_KEPT_SHELL_SEQUENCE_CHARS, at most 3 UTF-8 bytes each, plus its envelope.
@@ -103,10 +103,15 @@ export type WireReadResult =
   | { readonly ok: true; readonly size: number }
   | { readonly ok: false; readonly reason: 'outside' | 'missing' | 'failed' | 'notAFile'; readonly code?: string; readonly refusal?: HostLinkRefusal; readonly error?: LocalizedText };
 
-// resolvedPath and folder (feature files.readFileRange.resolvedPath): ReadRangeResult's
+// resolvedPath and folder (feature files.readFileRange.resolvedPath) and stamp (feature files.readRange.stamp): ReadRangeResult's
 export type WireReadRangeResult =
-  | { readonly ok: true; readonly size: number; readonly offset: number; readonly length: number; readonly resolvedPath?: string }
+  | { readonly ok: true; readonly size: number; readonly offset: number; readonly length: number; readonly resolvedPath?: string; readonly stamp?: FileStamp }
   | { readonly ok: false; readonly reason: 'outside' | 'missing' | 'failed' | 'notAFile'; readonly code?: string; readonly folder?: boolean };
+
+// OutsideRangeResult as it crosses: resolvedPath is the file's native realpath on the host; stamp as files.readFileRange's
+export type WireReadOutsideRangeResult =
+  | { readonly ok: true; readonly size: number; readonly offset: number; readonly length: number; readonly resolvedPath: string; readonly stamp?: FileStamp }
+  | { readonly ok: false; readonly reason: 'outside' | 'missing' | 'failed' | 'notAFile' | 'sessionFile'; readonly code?: string; readonly folder?: boolean };
 
 // The rule a project path is confined under: follow, throughLinks; absent, withinProject (feature files.links).
 export interface Links {
@@ -133,6 +138,9 @@ export interface WorkspaceRequests {
   'files.resolveOutside': Call<{ readonly target: string }, OutsideResolution>;
   'files.readOutside': Call<{ readonly path: string; readonly limitBytes?: number }, WireFileBytes | { readonly kind: 'outside' }>;
   'files.writeOutside': Call<{ readonly path: string; readonly bytes: Uint8Array }, number>;
+  // (feature files.readOutsideRange) files.readFileRange's span of a file outside every project under files.readOutside's
+  // checks, a session file refused; answered before the bytes, which follow on stream
+  'files.readOutsideRange': Call<{ readonly path: string; readonly stream: number; readonly offset: number; readonly length: number }, WireReadOutsideRangeResult>;
   // a typed folder outside every project, its entries whose name starts with prefix (feature files.listOutside); main only
   'files.listOutside': Call<{ readonly folder: string; readonly prefix: string }, OutsideListing>;
   // an entry's or a transfer's sessionFile reaches only a client whose attach lists files.sessionFileRefusal; any other
@@ -374,7 +382,13 @@ const clashesResult: Parser<ClashesResult<HostLinkRefusal>> = either(
 );
 const readFailed = obj({ ok: okFalse, reason: oneOf(['outside', 'missing', 'failed', 'notAFile'] as const), code: opt(errno), refusal: linkRefusal, error: failureText });
 const readResult: Parser<WireReadResult> = either(obj({ ok: okTrue, size }), readFailed);
-const readRangeResult: Parser<WireReadRangeResult> = either(obj({ ok: okTrue, size, offset: size, length: size, resolvedPath: opt(relative) }), obj({ ok: okFalse, reason: oneOf(['outside', 'missing', 'failed', 'notAFile'] as const), code: opt(errno), folder: opt(bool) }));
+const fileStamp = obj({ mtimeMs: finite, ino: decimal });
+const readRangeResult: Parser<WireReadRangeResult> = either(obj({ ok: okTrue, size, offset: size, length: size, resolvedPath: opt(relative), stamp: opt(fileStamp) }), obj({ ok: okFalse, reason: oneOf(['outside', 'missing', 'failed', 'notAFile'] as const), code: opt(errno), folder: opt(bool) }));
+const readOutsideRangeResult: Parser<WireReadOutsideRangeResult> = either(
+  obj({ ok: okTrue, size, offset: size, length: size, resolvedPath: filePath, stamp: opt(fileStamp) }),
+  obj({ ok: okFalse, reason: oneOf(['outside', 'missing', 'failed', 'notAFile', 'sessionFile'] as const), code: opt(errno), folder: opt(bool) }),
+);
+const rangeOffset = int(-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
 
 export const CLIENT_TO_WORKSPACE: Tables<ClientToWorkspace> = {
   requests: {
@@ -394,6 +408,7 @@ export const CLIENT_TO_WORKSPACE: Tables<ClientToWorkspace> = {
     'files.resolveOutside': method(obj({ target: filePath }), outsideResolution),
     'files.readOutside': method(obj({ path: filePath, limitBytes: opt(int(0, MAX_DATA_CHARS)) }), either(fileBytes, obj({ kind: lit('outside') }))),
     'files.writeOutside': method(obj({ path: filePath, bytes: bytes(MAX_DATA_CHARS) }), num),
+    'files.readOutsideRange': method(obj({ path: filePath, stream: streamId, offset: rangeOffset, length: size }), readOutsideRangeResult),
     'files.listOutside': method(obj({ folder: filePath, prefix: namePrefix }), outsideListing),
     'files.createEntry': method(obj({ project, relativeDir: relative, name: fileName, kind: oneOf(['file', 'dir'] as const), links }), entryResult),
     'files.renameEntry': method(obj({ project, relativePath: relative, newName: fileName, links }), entryResult),
@@ -411,7 +426,7 @@ export const CLIENT_TO_WORKSPACE: Tables<ClientToWorkspace> = {
     'files.clashes': method(obj({ project, relativeDir: relative, names: arr(fileName, MAX_ITEMS), links }), clashesResult),
     'files.receiveFile': method(obj({ project, relativeDir: relative, name: fileName, stream: streamId, mode: int(0, 0o7777), mtimeMs: finite, replace: bool, size, links }), transferResult),
     'files.readFile': method(obj({ project, relativePath: relative, stream: streamId, links }), readResult),
-    'files.readFileRange': method(obj({ project, relativePath: relative, stream: streamId, offset: int(-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER), length: size, preview: opt(obj({ trusted: bool })) }), readRangeResult),
+    'files.readFileRange': method(obj({ project, relativePath: relative, stream: streamId, offset: rangeOffset, length: size, preview: opt(obj({ trusted: bool })) }), readRangeResult),
     'files.copy': method(obj({ from: project, relativePath: relative, to: project, toDir: relative, name: fileName, replace: bool, links }), transferResult),
     'files.move': method(obj({ from: project, relativePath: relative, to: project, toDir: relative, name: fileName, replace: bool, links }), moveResult),
     'files.makeFolder': method(obj({ project, relativeDir: relative, name: fileName, mode: opt(int(0, 0o7777)), links }), transferResult),

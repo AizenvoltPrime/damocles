@@ -36,7 +36,7 @@ import type { SessionJob } from '../../process-launcher';
 import { createPowerShellTool } from './powershell-tool';
 import { createPlanModeTools } from './plan-mode-tools';
 import { createAskUserQuestionTool, type QuestionAsker, type QuestionDecisions } from './ask-user-question-tool';
-import { createDesignChatTools, createDesignCheckTool, type DesignChatToolDeps } from '../../design/tools/design-chat-tools';
+import { createDesignChatTools, createDesignCheckTool, createImportAssetTool, type DesignChatToolDeps, type ImportAssetDeps } from '../../design/tools/design-chat-tools';
 import { createFinishDesignTool } from '../../design/tools/finish-design';
 import { createDesignScreenshotTool } from '../../design/tools/design-screenshot';
 import { createPreviewJourneyTool } from '../../design/tools/preview-journey';
@@ -128,15 +128,18 @@ export interface CustomToolDeps {
    * customTools are built WITHOUT this, so they never get the main team tools (no nested-team recursion).
    */
   teamService?: TeamServiceRef;
-  /** When present, `GenerateImage` is appended. Only the primary session passes it: image generation never
-   *  reaches a subagent or a team agent. */
+  /** When present, `GenerateImage` is appended, for the chat and every agent it starts. */
   imageGeneration?: Pick<ImageToolDeps, 'getRuntime' | 'getModelId'>;
   /** The chat's GitHub and GitLab tools; built while inert, like the web tools, for the chat and every agent it starts. */
   forgeTools?: ForgeToolsPort;
   /** The desktop theme tools; only the primary session of this computer's desktop core passes it, never a nested agent. */
   themeTools?: ThemeFlowDeps & { readonly backend: ThemeBackend };
-  /** ArtifactScreenshot and OpenArtifact; only the primary session of a host that shows artifacts passes it, never a nested agent. */
+  /** ArtifactScreenshot and OpenArtifact, on a host that shows artifacts; for a nested agent they name the parent chat's panel, beside which they open and render. */
   artifactTools?: ArtifactScreenshotDeps;
+  /** A nested agent's ImportAsset outside a design chat; the primary session builds it with `design`. */
+  artifactImport?: ImportAssetDeps;
+  /** A nested agent's DesignParity outside a design chat, over its parent chat's link and spend; the primary session builds it with `design`. */
+  designParity?: DesignParityDeps;
   /** Whether the multi-agent Team feature is live (`teamService` present AND `damocles.team.enabled`).
    *  Selects whether the team rung appears in the EnterPlanMode guidance's delivery-mechanism ladder. */
   isTeamEnabled?: () => boolean;
@@ -152,7 +155,8 @@ export interface CustomToolDeps {
   };
   /**
    * The design tools (PD-42), built for the primary session only, while design mode is off too: whether each is active
-   * follows the setting and the chat's role (`fullActiveToolNames`). A nested agent builds only what `nested.design` grants it.
+   * follows the setting and the chat's role (`fullActiveToolNames`). A nested agent builds only what `nested.design` grants it, and ImportAsset and
+   * DesignParity through `artifactImport` and `designParity`.
    */
   design?: {
     chat: DesignChatToolDeps;
@@ -322,6 +326,13 @@ export function buildCustomTools(deps: CustomToolDeps): ToolDefinition[] {
   // Built while inert: whether they are active follows the setting. Their renders run in an app, so the turn's Stop must not wait on them.
   if (deps.artifactTools) {
     tools.push(abortableTool(createArtifactScreenshotTool(pi, deps.artifactTools)), createOpenArtifactTool(pi, deps.artifactTools));
+  }
+  if (deps.artifactImport) {
+    tools.push(createImportAssetTool(pi, deps.artifactImport));
+  }
+  // its renders and captures run in the client, so the agent's Stop must not wait on them
+  if (deps.designParity) {
+    tools.push(abortableTool(createDesignParityTool(pi, deps.designParity)));
   }
 
   // Built while inert, like the web tools: whether they are active follows the resource servers.

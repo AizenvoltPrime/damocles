@@ -19,6 +19,7 @@ const H = vi.hoisted(() => {
     setRuntimeApiKey: vi.fn(async () => undefined),
     removeRuntimeApiKey: vi.fn(async () => undefined),
     getProviderAuthStatus: () => ({ configured: false }),
+    registerNativeProvider: vi.fn(),
     settleCredentialWrites: vi.fn(async (): Promise<void> => undefined),
     stream: vi.fn(),
     streamSimple: vi.fn(),
@@ -100,6 +101,7 @@ vi.mock('os', async (importOriginal) => {
 vi.mock('../pi-loader', () => ({
   initPiLoader: vi.fn(async () => (H.ctrl.loadable ? H.fakePi : null)),
   getPiCodingAgent: vi.fn(() => (H.ctrl.loadable ? H.fakePi : null)),
+  loadPiAi: () => import('@earendil-works/pi-ai'),
   PI_MIN_NODE_MAJOR: 22,
   nodeSupportsPi: () => true,
 }));

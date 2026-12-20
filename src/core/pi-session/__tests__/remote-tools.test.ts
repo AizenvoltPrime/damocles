@@ -10,11 +10,6 @@ import { ShellCancelStore } from '../tools/shell-cancel-registry';
 import { BROWSER_PI_TOOL_NAMES } from '../tools/browser-tools';
 import { COMPASS_PI_TOOL_NAMES } from '../tools/compass-tools';
 import { deferredToolNames, initialActiveToolNames, loadableToolNames, resolveToolSearchEntries, userScopeToolNames } from '../tools/deferred-tools';
-import { isLoopbackEndpoint, markLoopbackEndpoints } from '../pi-models';
-import { clientProviderEndpoints } from '../custom-providers';
-import type { ModelInfo } from '../../../shared/types/settings';
-import { DEFAULT_MODELS } from '../../../shared/types/constants';
-import type { OpenAIAuthStatus } from '../openai-auth';
 import { initPiLoader } from '../pi-loader';
 
 // the gate's control-file check reads pi's bin folder from pi
@@ -39,43 +34,6 @@ describe('deferred tools whose user-scope service a daemon\'s core cannot reach'
     expect(loadableToolNames(deferred, reach(true), false)).toEqual(deferred);
     expect(userScopeToolNames(reach(true)).size).toBe(0);
     expect([...userScopeToolNames(reach(false))].sort()).toEqual([...BROWSER_PI_TOOL_NAMES].sort());
-  });
-});
-
-describe('loopback provider endpoints in a remote chat\'s model list', () => {
-  it('recognises loopback hosts only', () => {
-    for (const url of ['http://127.0.0.1:8080/v1', 'http://localhost:1234', 'http://[::1]:9/v1', 'https://api.localhost/x']) expect(isLoopbackEndpoint(url), url).toBe(true);
-    for (const url of ['http://0.0.0.0:11434', 'http://localhost.:1234', 'http://api.localhost./x', 'http://[::ffff:127.0.0.1]:8080', 'http://[::ffff:7f00:1]/v1', 'http://[::]:9', 'http://[::ffff:0.0.0.0]:8080', 'http://127.1:8080', 'http://0x7f000001/v1', 'http://[0:0:0:0:0:0:0:1]/v1']) expect(isLoopbackEndpoint(url), url).toBe(true);
-    for (const url of ['https://api.anthropic.com', 'http://10.0.0.5:8080', 'http://128.0.0.1', 'http://[::ffff:a00:5]/v1', 'http://localhost.example.com', 'not a url']) expect(isLoopbackEndpoint(url), url).toBe(false);
-  });
-
-  const models: ModelInfo[] = [DEFAULT_MODELS.find((m) => m.backend === undefined && m.piProvider === undefined)!, DEFAULT_MODELS.find((m) => m.piProvider === 'deepseek')!];
-  const openai: OpenAIAuthStatus = { apiKey: false, chatgpt: false, codex: false };
-  const registryAt = (deepseekUrl: string) => ({
-    getModel: (provider: string) => ({ provider, baseUrl: provider === 'deepseek' ? deepseekUrl : 'https://api.anthropic.com' }),
-    hasConfiguredAuth: () => true,
-  });
-
-  it('marks a model whose client-configured provider endpoint is loopback unavailable, keeping it in the list', () => {
-    const registry = registryAt('http://127.0.0.1:4000/v1');
-    const marked = markLoopbackEndpoints(models, registry as never, openai, false, false, new Set(['http://127.0.0.1:4000/v1']));
-    expect(marked[0]).toEqual(models[0]);
-    expect(marked[1]).toEqual({ ...models[1], unavailable: { reason: 'loopback-endpoint', endpoint: 'http://127.0.0.1:4000/v1' } });
-  });
-
-  it('leaves a provider the target itself points at its own loopback available', () => {
-    const registry = registryAt('http://127.0.0.1:5000/v1');
-    expect(markLoopbackEndpoints(models, registry as never, openai, false, false, new Set(['http://127.0.0.1:4000/v1']))).toEqual(models);
-    expect(markLoopbackEndpoints(models, registry as never, openai, false, false, clientProviderEndpoints())).toEqual(models);
-  });
-
-  it('marks nothing on a target that shares the client loopback', () => {
-    const registry = registryAt('http://127.0.0.1:4000/v1');
-    expect(markLoopbackEndpoints(models, registry as never, openai, false, true, new Set(['http://127.0.0.1:4000/v1']))).toEqual(models);
-  });
-
-  it('counts as client-configured only the endpoints Damocles registers for the client key providers', () => {
-    expect([...clientProviderEndpoints()]).toEqual(['https://api.stepfun.ai/step_plan']);
   });
 });
 

@@ -53,7 +53,7 @@ async function openValue(answer: unknown): Promise<unknown> {
   return answered.value;
 }
 
-const CONTEXT: MenuState = { chat: true, liveChat: true, artifacts: true, editor: true, browser: false, page: false, focus: 'editor', updateCheck: false, terminalCreate: true, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
+const CONTEXT: MenuState = { chat: true, liveChat: true, artifacts: true, editor: true, browser: false, page: false, focus: 'editor', updateCheck: false, terminalCreate: true, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, pdfPrint: false, pdfSaveCopy: false, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
 
 let root: string;
 let alpha: Project;

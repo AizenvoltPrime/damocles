@@ -135,6 +135,13 @@ describe('PiRuntime.runClassification', () => {
     expect(ledger()).toEqual([expect.objectContaining({ purpose: 'memory-merge', provider: 'typesafe', model: 'jev-latest', stopReason: 'stop', usage: USAGE })]);
   });
 
+  // a classification names no chat, so its spend reaches the ledger and no chat's budget
+  it('records a classification under no chat', async () => {
+    const { runtime } = runtimeWith(['typesafe'], () => ({ answers: { contradicts: { type: 'bool', probability: 0.9 } }, usage: USAGE }));
+    await runtime.runClassification(REQ);
+    expect(ledger()).toEqual([expect.objectContaining({ purpose: 'memory-merge', cwd: null, sessionId: null, usage: USAGE })]);
+  });
+
   it('runs Jev on OpenRouter with only an OpenRouter key', async () => {
     const { runtime } = runtimeWith(['openrouter'], () => ({ answers: { contradicts: { type: 'bool', probability: 0.9 } }, usage: USAGE }));
     await runtime.runClassification({ ...REQ, purpose: 'memory-rerank' });
@@ -433,7 +440,8 @@ describe('PiRuntime memory judge', () => {
     });
     expect(await runtime.runClassification(REQ)).toEqual(ANSWERS);
     expect(fake.classify.mock.calls[0]![0]).toMatchObject({ provider: 'openai', id: 'gpt-6-luna', api: 'openai-decisions' });
-    expect(ledger()).toEqual([expect.objectContaining({ purpose: 'memory-rerank', provider: 'openai', model: 'gpt-6-luna' })]);
+    // a classification names no chat, so it charges no chat's budget
+    expect(ledger()).toEqual([expect.objectContaining({ purpose: 'memory-rerank', provider: 'openai', model: 'gpt-6-luna', cwd: null, sessionId: null })]);
   });
 
   it('never sends a Decisions request while ChatGPT is the active OpenAI credential', async () => {

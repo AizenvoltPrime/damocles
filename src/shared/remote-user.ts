@@ -6,6 +6,7 @@ import type { ControlFileBlock, UnreadableRuleFile } from './types/permissions';
 import type { LocalizedText } from './localized-text';
 import { isSwitchableToolGroup, TOOL_GROUP_SETTINGS, TOOLS_DISABLED_SETTING, type ToolGroup } from './types/tools';
 import { PROVIDER_ID_PATTERN } from './types/messages';
+import { SETTINGS_ACCOUNT_IDS } from './settings-sections';
 import { USER_MODEL_BOUNDS, type RelayedBuiltinEntry, type RelayedDefinition, type RouterModelKind, type UserModelDefinitionModel } from './user-models';
 
 /** The client id a local core's init names for its one client, main. A daemon names each client by its hello's stable clientId. */
@@ -177,7 +178,8 @@ export interface ClientUser {
 /**
  * What the client allows a daemon's core: its voice capability (HostCapabilities.voice), YOLO, the host's default mode and
  * agent forwarding.
- * sharedLoopback: the target runs on the client's own machine (the loopback authority), so a loopback endpoint is reachable.
+ * sharedLoopback: the target runs on the client's own machine (the loopback authority), so a loopback endpoint is reachable;
+ * only an older host's core reads it, since a current one marks no loopback endpoint.
  */
 export interface ClientPolicy {
   readonly voice: boolean;
@@ -602,9 +604,21 @@ export const CLIENT_MODELS_FEATURE = 'userModels';
 /** A daemon takes chat template variables (`isRelayedTemplateVar`); one without it is sent no definition or entry that holds one. */
 export const CLIENT_MODEL_TEMPLATE_VARS_FEATURE = 'userModels.templateVars';
 
+/** A daemon whose core serves Damocles' own StepFun provider, so it takes StepFun's extra models and gateway route. */
+export const CLIENT_MODEL_STEPFUN_FEATURE = 'userModels.stepfun';
+
 /** Whether a daemon's welcome lists every user models feature, so none of this app's relayed models waits for its update. */
 export function modelsFeaturesCurrent(features: readonly string[]): boolean {
-  return features.includes(CLIENT_MODELS_FEATURE) && features.includes(CLIENT_MODEL_TEMPLATE_VARS_FEATURE);
+  return features.includes(CLIENT_MODELS_FEATURE) && features.includes(CLIENT_MODEL_TEMPLATE_VARS_FEATURE) && features.includes(CLIENT_MODEL_STEPFUN_FEATURE);
+}
+
+/**
+ * The built-in provider ids whose extra models and gateway route a daemon of these features refuses: every account's for one
+ * that lacks userModels, which takes none of this computer's models, else StepFun's for one that lacks userModels.stepfun.
+ */
+export function builtinsNeedingUpdate(features: readonly string[]): string[] {
+  if (!features.includes(CLIENT_MODELS_FEATURE)) return [...SETTINGS_ACCOUNT_IDS];
+  return features.includes(CLIENT_MODEL_STEPFUN_FEATURE) ? [] : ['stepfun'];
 }
 
 /**

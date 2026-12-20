@@ -21,6 +21,7 @@ const H = vi.hoisted(() => {
 vi.mock("../../../../pi-session/pi-loader", () => ({
   initPiLoader: vi.fn(async () => (H.ctrl.loadable ? H.fakePi : null)),
   getPiCodingAgent: vi.fn(() => (H.ctrl.loadable ? H.fakePi : null)),
+  loadPiAi: () => import("@earendil-works/pi-ai"),
   PI_MIN_NODE_MAJOR: 22,
   nodeSupportsPi: () => true,
 }));

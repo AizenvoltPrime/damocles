@@ -2,15 +2,20 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-// The rail and the work column use logical properties, so they mirror in a right-to-left page without rules of their own. A
-// physical utility or a fixed popup side here stays put when the page mirrors. The frame around them (SidebarFrame.vue and
-// Sidebar.vue's width sash) is not covered.
+// These files use logical properties, so they mirror in a right-to-left page without rules of their own. A physical utility or
+// a fixed popup side here stays put when the page mirrors. The sidebar's frame (SidebarFrame.vue and Sidebar.vue's width sash)
+// is not covered.
 
-const COMPONENTS = path.resolve(__dirname, '../components');
-const FILES = [
+const SHELL = path.resolve(__dirname, '..');
+const SIDEBAR = [
   'ProjectRail.vue', 'RailAvatar.vue', 'RailCap.vue', 'ProjectHeader.vue', 'SidebarNotices.vue', 'FolderCard.vue', 'ChatGroupLabel.vue', 'ChatRow.vue',
   'TagDot.vue', 'WorktreeGroupRow.vue', 'StarredTabs.vue', 'StarredTab.vue', 'StarredGroupChip.vue', 'TabContour.vue', 'ToolsDock.vue', 'ToolTabFace.vue', 'ToolPane.vue', 'FilesBranchChip.vue', 'sidebar-section.ts',
+].map((file) => `components/${file}`);
+const VIEWERS_AND_EXPORT = [
+  'editor/MediaViewerTab.vue', 'editor/OfflinePlaceholder.vue', 'editor/PdfViewerTab.vue', 'editor/PdfToolbar.vue', 'editor/PdfFindBar.vue', 'editor/PdfPasswordCard.vue',
+  'overlay/components/QuitPdfsDialog.vue', 'overlay/components/DesignExportDialog.vue',
 ];
+const FILES = [...SIDEBAR, ...VIEWERS_AND_EXPORT];
 
 // A Tailwind utility on a physical side, after any variants and an optional minus.
 const PHYSICAL = /^(?:[^:\s]+:)*-?(?:(?:left|right|[pm][lr]|scroll-[pm][lr])-\S+|(?:border-[lr]|rounded-[lr]|rounded-[tb][lr])(?:-\S+)?|text-(?:left|right)|(?:float|clear)-(?:left|right))$/;
@@ -19,7 +24,7 @@ const AIMED = /(?:to|at)_(?:left|right)(?![a-z])/;
 
 /** The file's words, comments dropped, split where a class list or a string ends. */
 function words(file: string): string[] {
-  const text = fs.readFileSync(path.join(COMPONENTS, file), 'utf8')
+  const text = fs.readFileSync(path.join(SHELL, file), 'utf8')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/(^|[^:])\/\/.*$/gm, '$1');
@@ -28,7 +33,7 @@ function words(file: string): string[] {
 
 const mirrored = (word: string): string => `rtl:${word.replace(/_(left|right)(?![a-z])/g, (_side, side: string) => (side === 'left' ? '_right' : '_left'))}`;
 
-describe('the sidebar rail and work column', () => {
+describe('the sidebar rail and work column, the file viewers and the design export dialog', () => {
   it.each(FILES)('%s uses logical utilities only', (file) => {
     expect(words(file).filter((word) => PHYSICAL.test(word))).toEqual([]);
   });
@@ -40,7 +45,7 @@ describe('the sidebar rail and work column', () => {
   });
 
   it.each(FILES)('%s opens no popup on a fixed side', (file) => {
-    expect(fs.readFileSync(path.join(COMPONENTS, file), 'utf8')).not.toMatch(/\bside="(?:left|right)"/);
+    expect(fs.readFileSync(path.join(SHELL, file), 'utf8')).not.toMatch(/\bside="(?:left|right)"/);
   });
 
   it('catches the physical forms it forbids, and passes their logical twins', () => {

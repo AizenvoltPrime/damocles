@@ -2,6 +2,7 @@ import type { OpenFolder } from '../../platform/workspace-folders';
 import type { ChatCommand } from '../../shared/types/messages';
 import { visibleText } from '../../shared/visible-text';
 import { acceleratorLabel } from '../../shared/accelerator';
+import { PDF_FIND_ACCELERATOR, PDF_FIT_WIDTH_ACCELERATOR, PDF_ZOOM_IN_ACCELERATOR, PDF_ZOOM_OUT_ACCELERATOR, SAVE_AS_ACCELERATOR } from '../../shared/pdf-accelerators';
 import { RESET_THEME_ACCELERATOR, TOGGLE_WALLPAPERS_ACCELERATOR, type PaletteCommand } from '../preload/overlay-channels';
 import type { ScmCommitVariant } from '../preload/scm-channels';
 import { EDITOR_GIT_KEYBINDINGS, type EditorCommand, type EditorMenuShortcut, type SearchEditorCommand, type SearchViewCommand } from '../preload/shell-channels';
@@ -52,6 +53,11 @@ export const MENU_IDS = {
   save: 'damocles.editor.save',
   saveAs: 'damocles.editor.saveAs',
   formatDocument: 'damocles.editor.formatDocument',
+  pdfFitWidth: 'damocles.pdf.fitWidth',
+  pdfZoomIn: 'damocles.pdf.zoomIn',
+  pdfZoomOut: 'damocles.pdf.zoomOut',
+  pdfFind: 'damocles.pdf.find',
+  pdfPrint: 'damocles.pdf.print',
   closeEditor: 'damocles.editor.close',
   nextEditor: 'damocles.editor.next',
   previousEditor: 'damocles.editor.previous',
@@ -368,6 +374,9 @@ const hasDocument = (context: MenuState): boolean => context.editorDocument !== 
 const hasWritableDocument = (context: MenuState): boolean => context.editorDocument?.writable === true;
 const hasFormattableDocument = (context: MenuState): boolean => context.editorDocument?.formattable === true;
 const editorFocus = (context: MenuState): boolean => context.focus === 'editor';
+// A PDF tab is the active editor; its keys fire while the editor, its toolbar or its view, holds focus.
+const pdfTab = (context: MenuState): boolean => context.editorKind === 'pdf';
+const pdfFocus = (context: MenuState): boolean => editorFocus(context) && pdfTab(context);
 
 const hasChat = (context: MenuState): boolean => context.chat;
 // A command that needs the selected chat's core.
@@ -724,6 +733,7 @@ export function desktopCommands(projects: readonly OpenFolder[], actions: MenuAc
   const search = t('Search');
   const edit = t('Edit');
   const terminal = t('Terminal');
+  const pdf = t('PDF');
   // Ctrl+Tab and Ctrl+Shift+Tab: the next or previous editor while the editor holds focus, else the next or previous chat.
   const relative = (delta: 1 | -1) => (_context: MenuState, source: CommandSource): void => {
     if (source === 'accelerator') actions.relativeByKeyboard(delta);
@@ -752,7 +762,10 @@ export function desktopCommands(projects: readonly OpenFolder[], actions: MenuAc
     })),
     { id: MENU_IDS.quickOpen, title: t('Quick Open...'), category: file, accelerator: QUICK_OPEN_ACCELERATOR, inTerminal: true, run: () => actions.quickOpen() },
     { id: MENU_IDS.save, title: t('Save'), category: file, accelerator: 'CmdOrCtrl+S', enabled: hasWritableDocument, keyWhen: editorFocus, run: () => actions.saveEditor() },
-    { id: MENU_IDS.saveAs, title: t('Save As...'), category: file, accelerator: 'CmdOrCtrl+Shift+S', enabled: hasDocument, keyWhen: editorFocus, run: () => actions.saveEditorAs() },
+    // in a PDF tab Save As saves a copy, the original never changing
+    { id: MENU_IDS.saveAs, title: t('Save As...'), category: file, accelerator: SAVE_AS_ACCELERATOR, enabled: (context) => (pdfTab(context) ? context.pdfSaveCopy : hasDocument(context)), keyWhen: editorFocus, run: (context) => (pdfTab(context) ? actions.savePdfCopy() : actions.saveEditorAs()) },
+    // a PDF tab's print through the system dialog
+    { id: MENU_IDS.pdfPrint, title: t('Print...'), category: file, enabled: (context) => pdfTab(context) && context.pdfPrint, palette: pdfTab, run: () => actions.printPdf() },
     { id: MENU_IDS.addProject, title: t('Add Project...'), category: file, run: () => actions.addProject() },
     // the selected project's folder is missing or unavailable
     { id: MENU_IDS.locateProject, title: t('Locate Project Folder...'), category: file, enabled: (context) => context.locatableProject, palette: (context) => context.locatableProject, run: () => actions.locateProject() },
@@ -804,6 +817,10 @@ export function desktopCommands(projects: readonly OpenFolder[], actions: MenuAc
     },
     { id: MENU_IDS.closeEditor, title: t('Close Editor'), category: file, accelerator: CLOSE_EDITOR_ACCELERATOR, enabled: hasEditor, keyWhen: editorFocus, run: () => actions.closeEditor() },
     { id: MENU_IDS.formatDocument, title: t('Format Document'), category: edit, accelerator: FORMAT_DOCUMENT_ACCELERATOR, enabled: hasFormattableDocument, keyWhen: editorFocus, run: () => actions.formatDocument() },
+    { id: MENU_IDS.pdfFitWidth, title: t('Fit Width'), category: pdf, accelerator: PDF_FIT_WIDTH_ACCELERATOR, enabled: pdfTab, palette: pdfTab, keyWhen: pdfFocus, run: () => actions.pdfCommand({ kind: 'zoom', zoom: 'fit-width' }) },
+    { id: MENU_IDS.pdfZoomIn, title: t('Zoom In'), category: pdf, accelerator: PDF_ZOOM_IN_ACCELERATOR, enabled: pdfTab, palette: pdfTab, keyWhen: pdfFocus, run: () => actions.pdfCommand({ kind: 'zoom', zoom: 'in' }) },
+    { id: MENU_IDS.pdfZoomOut, title: t('Zoom Out'), category: pdf, accelerator: PDF_ZOOM_OUT_ACCELERATOR, enabled: pdfTab, palette: pdfTab, keyWhen: pdfFocus, run: () => actions.pdfCommand({ kind: 'zoom', zoom: 'out' }) },
+    { id: MENU_IDS.pdfFind, title: t('Find'), menuLabel: t('Find in PDF'), category: pdf, accelerator: PDF_FIND_ACCELERATOR, enabled: pdfTab, palette: pdfTab, keyWhen: pdfFocus, run: () => actions.pdfFind() },
     { id: MENU_IDS.findInFiles, title: t('Find in Files'), category: search, accelerator: FIND_IN_FILES_ACCELERATOR, run: () => actions.searchInFiles(false) },
     { id: MENU_IDS.replaceInFiles, title: t('Replace in Files'), category: search, accelerator: REPLACE_IN_FILES_ACCELERATOR, run: () => actions.searchInFiles(true) },
     // F4 walks the focused Search Editor's results, else the Search view's (VS Code's HasSearchResults and InSearchEditor rules).

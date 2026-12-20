@@ -32,6 +32,7 @@ import { createViewKeys, joinView } from './views-join';
 import { SESSION_FILE_REFUSAL_FEATURE } from './workspace-host';
 import { chipsForOlderClient } from './ci-attachment-downgrade';
 import { CI_ATTACHMENT_FEATURE } from '../../shared/types/chat-attachment';
+import { DESIGN_EXPORT_PAGES_FEATURE } from '../../shared/types/bundles';
 
 /**
  * What a route answers from when no client is attached: the features attached clients list, and whether a present client
@@ -300,6 +301,9 @@ export const CORE_EVENT_ROUTES: Readonly<Record<keyof CoreEvents, CoreEventRoute
   'user.modelsChanged': 'dropped',
   'ports.urlSeen': 'registry',
   'design.changed': { to: 'allClients', needs: 'design.changed' },
+  // every client with the feature gets each page's count and screen title; only the main whose export carries the exportId
+  // follows it, every other ignores it
+  'design.exportPages.progress': { to: 'allClients', needs: DESIGN_EXPORT_PAGES_FEATURE },
   'artifacts.changed': { to: 'allClients', needs: ARTIFACTS_FEATURE },
   'artifacts.listChanged': { to: 'allClients', needs: ARTIFACTS_GALLERY_FEATURE },
   'artifacts.versionsChanged': { to: 'allClients', needs: ARTIFACTS_VERSIONS_FEATURE },
@@ -485,6 +489,8 @@ export const MAIN_REQUEST_ROUTES: Readonly<Record<keyof MainRequests, MainReques
   'design.exportStart': 'core',
   'design.importPrepare': 'core',
   'design.importCommit': 'core',
+  // main sends this only to a daemon that lists design.exportPages
+  'design.exportPages': 'core',
   'scm.generateMessage': 'core',
   'scm.repo': 'core',
   'worktrees.call': 'core',

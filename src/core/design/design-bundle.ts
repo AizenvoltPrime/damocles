@@ -23,12 +23,13 @@ import { DAMOCLES_DESIGNS_DIR } from '../paths';
 import { isSha256, MAX_SERVED_FILE_BYTES, sha256Of } from '../page-folders';
 import { ASSET_EXTENSIONS } from './assets';
 import { MAX_DECISION_FIELD_CHARS, MAX_DECISION_REFS, MAX_TITLE_CHARS } from './design-entries';
-import { contentHashOf, designContentFiles, versionFileOf } from './design-files';
+import { contentHashOf, versionFileOf } from './design-files';
 import { designFolderOf, designStateDirOf, INVENTORY_FILE, isDesignerRelative, MAX_DESIGN_FILES, MAX_DESIGN_SCREENS, TOKENS_FILE } from './design-paths';
 import { isVersionFile, readDesignLink, readVersionRecord, versionNumbers, versionObjects, type DesignLinkFile, type DesignVersionFile, type DesignVersionRecord } from './design-state';
 import { isInventory, MAX_INVENTORY_BYTES } from './inventory';
 import { MAX_MARKUP_JSON_BYTES } from './markup';
 import { MAX_REFERENCE_JSON_BYTES } from './references';
+import { versionFiles } from './version-files';
 
 /** The bundle format this Damocles writes and reads; a bundle of a higher number is refused as newer. */
 export const DESIGN_BUNDLE_SCHEMA_VERSION = 1;
@@ -99,9 +100,16 @@ const refused = (reason: DesignBundleRefusal, text: LocalizedText, cause?: unkno
   new ArchiveRefusedError(reason, text, cause === undefined ? undefined : { cause });
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const oneLine = (text: string, max: number): string => boundedVisible(text.replace(/\s+/g, ' ').trim(), max).trim();
+// lower-casing can lengthen a title ('İ' becomes two units), so an export's file name stays within MAX_BUNDLE_FILE_NAME_CHARS
+const MAX_FILE_SLUG_CHARS = 128;
+
+/** An export file's name stem for a design titled `title`: its slug, at most MAX_FILE_SLUG_CHARS, or `design`. */
+export const designFileSlug = (title: string): string => slugify(title).slice(0, MAX_FILE_SLUG_CHARS).replace(/-+$/, '') || 'design';
+
+/** A design's title as an export names it: one line of visible text, else the design folder's name, never its chat's id. */
+export const exportedDesignTitle = (title: string, designId: string): string => oneLine(title, MAX_TITLE_CHARS) || parsePageFolderId(designId)!.name;
 const shownName = (name: string): LocalizedText => verbatim(visibleText(name).slice(0, 200));
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
-const unavailableBeforeFiles = (): LocalizedText => l('Finished before Damocles kept version files');
 const tooLarge = (): LocalizedText => l('This design holds more than a bundle carries ({0} files, {1} MB).', String(BUNDLE_LIMITS.entries), String(BUNDLE_LIMITS.uncompressedBytes / 1024 / 1024));
 
 /** Whether a design-folder-relative path is a reference image or note, or a markup feedback file, which travel only when included. */
@@ -237,38 +245,8 @@ function exportedReferenceJson(bytes: Uint8Array): Uint8Array | undefined {
   return isRecord(value) ? Buffer.from(`${JSON.stringify({ ...value, ...(value['userEntryId'] !== undefined ? { userEntryId: '' } : {}) })}\n`) : undefined;
 }
 
-/**
- * The files of version `record` that `carries` keeps, by path: from its stored objects, or, for the latest version that predates
- * them, from the folder while it still holds exactly that version's content. Why not, otherwise, as soon as they pass a bundle's
- * unpacked bytes.
- */
-async function versionFiles(designId: string, record: DesignVersionRecord, latest: boolean, imported: boolean, carries: (relPath: string) => boolean): Promise<Map<string, Uint8Array> | { readonly unavailable: LocalizedText }> {
-  const files = new Map<string, Uint8Array>();
-  if (record.files) {
-    const kept = Object.entries(record.files).filter(([relPath]) => carries(relPath));
-    if (kept.reduce((sum, [, file]) => sum + file.bytes, 0) > BUNDLE_LIMITS.uncompressedBytes) return { unavailable: tooLarge() };
-    const store = versionObjects(designStateDirOf(designId));
-    for (const [relPath, file] of kept) {
-      const bytes = await store.read(file.sha256, file.bytes);
-      if (!bytes) return { unavailable: l('The files of this version are missing.') };
-      files.set(relPath, bytes);
-    }
-    return files;
-  }
-  // an import carries the files of its exported version only
-  if (imported) return { unavailable: l('This version came in a bundle without its files.') };
-  if (!latest) return { unavailable: unavailableBeforeFiles() };
-  const hashes: Record<string, DesignVersionFile> = {};
-  let size = 0;
-  for await (const file of designContentFiles(designFolderOf(designId))) {
-    hashes[file.path] = versionFileOf(file.bytes);
-    if (!carries(file.path)) continue;
-    size += file.bytes.length;
-    if (size > BUNDLE_LIMITS.uncompressedBytes) return { unavailable: tooLarge() };
-    files.set(file.path, file.bytes);
-  }
-  return contentHashOf(hashes) === record.contentHash ? files : { unavailable: unavailableBeforeFiles() };
-}
+// a bundle reads at most its unpacked bytes of a version's files
+const BUNDLE_READ = { bytes: BUNDLE_LIMITS.uncompressedBytes, refusal: tooLarge };
 
 /** What a version's files, by path to their byte count, add to its bundle: the files it always carries, then its references and feedback. */
 function versionSizes(files: Iterable<readonly [string, number]>): Pick<Extract<DesignVersionChoice, { size: number }>, 'size' | 'referencesSize' | 'references' | 'feedback'> {
@@ -325,7 +303,7 @@ export async function designVersionList(designId: string): Promise<DesignVersion
         : { version, finishedAt, unavailable: l('The files of this version are missing.') });
       continue;
     }
-    const files = await versionFiles(designId, record, version === numbers.at(-1), link?.imported !== undefined, (relPath) => carriedDesignFile(relPath, true));
+    const files = await versionFiles(designId, record, version === numbers.at(-1), link?.imported !== undefined, (relPath) => carriedDesignFile(relPath, true), BUNDLE_READ);
     if ('unavailable' in files) versions.push({ version, finishedAt, unavailable: files.unavailable });
     else versions.push({ version, finishedAt, ...counts, ...versionSizes([...files].map(([relPath, bytes]) => [relPath, bytes.length])) });
   }
@@ -337,6 +315,8 @@ export interface DesignExportOptions {
   readonly includeReferences: boolean;
   readonly appVersion: string;
   readonly now: number;
+  /** Ends the read of the version's files and the zip write. */
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -367,7 +347,7 @@ export async function exportDesignBundle(designId: string, options: DesignExport
     if (!JOURNEY_FILE.test(relPath) && !isReferenceFile(relPath)) log('[DesignBundle] %s of design %s is no file a design folder takes in, so the bundle leaves it out', relPath, designId);
     return false;
   };
-  const read = await versionFiles(designId, chosen, chosen.version === numbers.at(-1), link?.imported !== undefined, carries);
+  const read = await versionFiles(designId, chosen, chosen.version === numbers.at(-1), link?.imported !== undefined, carries, BUNDLE_READ, options.signal);
   if ('unavailable' in read) return { refused: read.unavailable };
   const carried = new Map<string, Uint8Array>();
   for (const [relPath, bytes] of read) {
@@ -380,7 +360,7 @@ export async function exportDesignBundle(designId: string, options: DesignExport
   const unreadable = exported.findIndex((record) => record === undefined);
   if (unreadable >= 0) return { refused: l('Damocles cannot read version {0} of this design, so it cannot be exported.', String(records[unreadable]!.version)) };
   const decisions = exported.at(-1)!.decisions;
-  const title = oneLine(chosen.title, MAX_TITLE_CHARS) || parsePageFolderId(designId)!.name;
+  const title = exportedDesignTitle(chosen.title, designId);
   const encoder = new TextEncoder();
   const bundleJson = {
     kind: 'design', schemaVersion: DESIGN_BUNDLE_SCHEMA_VERSION, title, version: chosen.version,
@@ -398,7 +378,7 @@ export async function exportDesignBundle(designId: string, options: DesignExport
   if (badName) return { refused: l('This design has a file named {0}, which a bundle cannot carry. Rename it, then export again.', shownName(badName.name)) };
   const unpacked = entries.reduce((sum, entry) => sum + entry.bytes.length, 0);
   if (entries.length > BUNDLE_LIMITS.entries || unpacked > BUNDLE_LIMITS.uncompressedBytes) return { refused: tooLarge() };
-  const bytes = await writeZip(entries);
+  const bytes = await writeZip(entries, options.signal);
   if (bytes.length > MAX_BUNDLE_BYTES) return { refused: l('This design\'s bundle would be larger than {0} MB, the most Damocles writes.', String(MAX_BUNDLE_BYTES / 1024 / 1024)) };
   // one reader decides what a bundle may hold, so an export never writes a bundle its own import refuses
   try {
@@ -408,7 +388,7 @@ export async function exportDesignBundle(designId: string, options: DesignExport
     log('[DesignBundle] the bundle of design %s v%d would be refused on import: %s', designId, chosen.version, err.reason);
     return { refused: err.text };
   }
-  return { bytes, fileName: `${slugify(title) || 'design'}-v${chosen.version}${DESIGN_BUNDLE_EXTENSION}` };
+  return { bytes, fileName: `${designFileSlug(title)}-v${chosen.version}${DESIGN_BUNDLE_EXTENSION}` };
 }
 
 function parseJson(bytes: Uint8Array): unknown {

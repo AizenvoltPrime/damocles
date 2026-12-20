@@ -558,7 +558,7 @@ function stubMemberSession(): never {
   return { sessionManager: { appendCustomEntry: () => 'entry', getSessionFile: () => undefined }, subscribe: () => () => undefined } as never;
 }
 
-function makeWiringRunner(names: string[]): { runner: TeamRunner; runs: Map<string, CapturedRun>; sentToLead: string[]; messageBus: MessageBus; disposedScopes: Array<[string, boolean]>; cancelledDialogs: string[]; boundScopes: string[]; mcpContexts: AgentMcpContext[]; factoryMcpSnapshots: NestedMcpToolset[]; factoryReadOnly: boolean[]; toolsetSnapshots: NestedMcpToolset[]; sessionOpts: Array<Record<string, unknown>>; webview: ExtensionToWebviewMessage[] } {
+function makeWiringRunner(names: string[]): { runner: TeamRunner; runs: Map<string, CapturedRun>; sentToLead: string[]; messageBus: MessageBus; disposedScopes: Array<[string, boolean]>; cancelledDialogs: string[]; boundScopes: string[]; mcpContexts: AgentMcpContext[]; factoryMcpSnapshots: NestedMcpToolset[]; factoryReadOnly: boolean[]; factoryDeferrable: (readonly string[])[]; toolsetDeferrable: string[][]; toolsetSnapshots: NestedMcpToolset[]; sessionOpts: Array<Record<string, unknown>>; webview: ExtensionToWebviewMessage[] } {
   const runs = new Map<string, CapturedRun>();
   const sentToLead: string[] = [];
   const disposedScopes: Array<[string, boolean]> = [];
@@ -570,6 +570,8 @@ function makeWiringRunner(names: string[]): { runner: TeamRunner; runs: Map<stri
    *  to ONE `buildAgentToolset` call per spawn whose result reaches BOTH consumers (brief §3.2). */
   const factoryMcpSnapshots: NestedMcpToolset[] = [];
   const factoryReadOnly: boolean[] = [];
+  const factoryDeferrable: (readonly string[])[] = [];
+  const toolsetDeferrable: string[][] = [];
   const sessionOpts: Array<Record<string, unknown>> = [];
   const toolsetSnapshots: NestedMcpToolset[] = [];
 
@@ -594,13 +596,15 @@ function makeWiringRunner(names: string[]): { runner: TeamRunner; runs: Map<stri
       buildAgentToolset: (ctx: AgentMcpContext) => {
         boundScopes.push(ctx.browserScopeId);
         mcpContexts.push(ctx);
-        const { toolNames, customTools, mcp } = teamAgentToolset();
+        const { toolNames, customTools, mcp, deferrableToolNames } = teamAgentToolset();
         toolsetSnapshots.push(mcp);
-        return { toolNames, customTools, mcp, readOnly: ctx.kind === 'reviewer' };
+        toolsetDeferrable.push(deferrableToolNames);
+        return { toolNames, customTools, mcp, readOnly: ctx.kind === 'reviewer', deferrableToolNames, promptSections: [`SECTION FOR ${ctx.agentName}`] };
       },
-      buildExtensionFactory: (_agent: unknown, mcp: NestedMcpToolset, readOnly: boolean) => {
+      buildExtensionFactory: (_agent: unknown, mcp: NestedMcpToolset, readOnly: boolean, deferrableToolNames: readonly string[]) => {
         factoryMcpSnapshots.push(mcp);
         factoryReadOnly.push(readOnly);
+        factoryDeferrable.push(deferrableToolNames);
         return (() => undefined) as never;
       },
       onAgentCost: () => undefined,
@@ -629,7 +633,7 @@ function makeWiringRunner(names: string[]): { runner: TeamRunner; runs: Map<stri
     agentMap.set(spec.name, makeAgent({ name: spec.name, role: spec.role, status: 'pending' }));
   }
 
-  return { runner, runs, sentToLead, messageBus, disposedScopes, cancelledDialogs, boundScopes, mcpContexts, factoryMcpSnapshots, factoryReadOnly, toolsetSnapshots, sessionOpts, webview };
+  return { runner, runs, sentToLead, messageBus, disposedScopes, cancelledDialogs, boundScopes, mcpContexts, factoryMcpSnapshots, factoryReadOnly, factoryDeferrable, toolsetDeferrable, toolsetSnapshots, sessionOpts, webview };
 }
 
 describe('TeamRunner — per-agent browser scope disposal (success-only auto-close)', () => {
@@ -650,7 +654,7 @@ describe('TeamRunner — per-agent browser scope disposal (success-only auto-clo
     // identity can tell "threaded the same snapshot" from "read it twice". That check is only
     // meaningful because the fixture allocates a fresh object per call — against the shared empty
     // singleton it used to use, identity held across independent reads and the assertion could not fail.
-    const { runner, runs, factoryMcpSnapshots, toolsetSnapshots, sessionOpts } = makeWiringRunner(['A']);
+    const { runner, runs, factoryMcpSnapshots, factoryDeferrable, toolsetDeferrable, toolsetSnapshots, sessionOpts } = makeWiringRunner(['A']);
     runner.startSpecialist('A', 'Test label', 'task for A that is descriptive enough');
     await settle();
     // The runner composes the spawn INSIDE `createSession`; the stubbed AgentRunner never calls it, so
@@ -660,6 +664,8 @@ describe('TeamRunner — per-agent browser scope disposal (success-only auto-clo
     expect(toolsetSnapshots).toHaveLength(1);
     expect(factoryMcpSnapshots).toHaveLength(1);
     expect(factoryMcpSnapshots[0]).toBe(toolsetSnapshots[0]);
+    // the spawn's own deferrable set, never one read from the panel apart from its names
+    expect(factoryDeferrable[0]).toBe(toolsetDeferrable[0]);
 
     // …and the snapshot actually reached the session options. Identity alone would still pass if the
     // spawn threaded the right object into the factory and then dropped it from `tools:`/`customTools`.
@@ -882,8 +888,8 @@ describe('TeamRunner — per-agent browser scope disposal (success-only auto-clo
     await settle();
   });
 
-  it("hands each launch's session the signal its Stop aborts, so the hooks its session runs end with the Stop", async () => {
-    const { runner, runs, mcpContexts } = makeWiringRunner(['A']);
+  it("hands each launch's session the signal its Stop aborts, and ends its prompt with its toolset's sections, at both spawn sites", async () => {
+    const { runner, runs, mcpContexts, sessionOpts } = makeWiringRunner(['A']);
     const agents = (runner as unknown as { agents: Map<string, TeamAgent> }).agents;
     runner.startSpecialist('A', 'Test label', 'task for A that is descriptive enough');
     await settle();
@@ -893,6 +899,9 @@ describe('TeamRunner — per-agent browser scope disposal (success-only auto-clo
       .launchLead(lead, { kind: 'fresh', resolution: { modelLabel: 'lead-model' }, prompt: 'begin', redeliver: [] });
     await runs.get('Lead')!.config.createSession();
     const [specialist, leadContext] = mcpContexts;
+    const [specialistPrompt, leadPrompt] = sessionOpts.map((opts) => String(opts['systemPrompt']));
+    expect(specialistPrompt!.endsWith('\n\nSECTION FOR A')).toBe(true);
+    expect(leadPrompt!.endsWith('\n\nSECTION FOR Lead')).toBe(true);
 
     expect(specialist!.stopSignal).toBe(runs.get('A')!.config.abortSignal);
     expect(leadContext!.stopSignal).toBe(runs.get('Lead')!.config.abortSignal);
@@ -1277,8 +1286,8 @@ function makeModelWiringRunner(
       // stand-in — a fake that returned `{}` or dropped the second arg would fake away exactly the
       // `tools:` ⟺ `customTools` correspondence acceptance criterion 1 exists to catch (brief §4.9).
       buildAgentToolset: () => {
-        const { toolNames, customTools, mcp } = teamAgentToolset();
-        return { toolNames, customTools, mcp };
+        const { toolNames, customTools, mcp, promptSections } = teamAgentToolset();
+        return { toolNames, customTools, mcp, promptSections };
       },
       buildExtensionFactory: (_agent: unknown, _mcp: NestedMcpToolset) => (() => undefined) as never,
       onAgentCost: () => undefined,
@@ -1416,8 +1425,8 @@ function makeRedispatchHarness(names: string[]): RedispatchHarness {
       // stand-in — a fake that returned `{}` or dropped the second arg would fake away exactly the
       // `tools:` ⟺ `customTools` correspondence acceptance criterion 1 exists to catch (brief §4.9).
       buildAgentToolset: () => {
-        const { toolNames, customTools, mcp } = teamAgentToolset();
-        return { toolNames, customTools, mcp };
+        const { toolNames, customTools, mcp, promptSections } = teamAgentToolset();
+        return { toolNames, customTools, mcp, promptSections };
       },
       buildExtensionFactory: (_agent: unknown, _mcp: NestedMcpToolset) => (() => undefined) as never,
       onAgentCost: () => undefined,

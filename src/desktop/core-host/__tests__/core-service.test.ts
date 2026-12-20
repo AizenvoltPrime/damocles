@@ -226,6 +226,7 @@ vi.mock('../../../core/chat-panel', () => {
   };
 });
 
+import { BundleTransfers } from '../../../core/bundles';
 import { startCoreService } from '../core-service';
 import { createFinishHolds } from '../worktrees';
 
@@ -1125,6 +1126,54 @@ describe("a chat's artifact bundles", () => {
     expect(await main.request('design.importCommit', { importId: first, panelId: 'panel-1' })).toEqual({ designId: 's-1.dashboard-i0a1b2c3d', title: 'Dashboard' });
     expect(await main.request('design.versions', { panelId: 'panel-1', designId: 's-1.design' })).toMatchObject({ title: 'Dashboard' });
     expect(await main.request('design.versions', { panelId: 'panel-1', designId: 'other.design' })).toBeUndefined();
+  });
+
+  it('build a design\'s pages with the request\'s signal, report each page by its export id, and hold the zip for bundles.chunk only while the asker waits', async () => {
+    const { main, addChat } = start();
+    const chat = addChat('panel-1', 'view-1');
+    const signals: AbortSignal[] = [];
+    const session = chat.instance.session as unknown as { design: Record<string, unknown> };
+    session.design = {
+      ...session.design,
+      exportPages: async (designId: string, version: number, screens: readonly string[], includeStates: boolean, onProgress: (built: number, total: number, page: string) => void, signal: AbortSignal) => {
+        signals.push(signal);
+        if (designId !== 's-1.design') return undefined;
+        if (version === 9) return { refused: { message: 'This design has no version {0}.', args: ['9'] } };
+        if (version === 8) return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason as Error), { once: true }));
+        // the zip is made, and only then does the asker give up
+        if (version === 7) return new Promise((resolve) => signal.addEventListener('abort', () => resolve({ bytes: new Uint8Array([7]), fileName: 'late.zip' }), { once: true }));
+        expect([screens, includeStates]).toEqual([['S1-home:0123456789ab'], true]);
+        onProgress(1, 2, 'Home');
+        onProgress(2, 2, 'Home');
+        return { bytes: new Uint8Array([4, 5, 6]), fileName: 'shop-v2-html.zip' };
+      },
+    };
+    const progress: unknown[] = [];
+    main.onEvent('design.exportPages.progress', (event) => progress.push(event));
+    const exportId = 'a'.repeat(32);
+    const params = { panelId: 'panel-1', designId: 's-1.design', version: 2, screens: ['S1-home:0123456789ab'], includeStates: true, exportId };
+    const made = await main.request('design.exportPages', params, new AbortController().signal) as { transferId: string; size: number; fileName: string };
+    expect(made).toMatchObject({ size: 3, fileName: 'shop-v2-html.zip' });
+    expect(progress).toEqual([{ exportId, built: 1, total: 2, page: 'Home' }, { exportId, built: 2, total: 2, page: 'Home' }]);
+    expect(await main.request('bundles.chunk', { transferId: made.transferId, index: 0 })).toEqual({ bytes: new Uint8Array([4, 5, 6]) });
+    expect(await main.request('design.exportPages', { ...params, version: 9 })).toEqual({ refused: { message: 'This design has no version {0}.', args: ['9'] } });
+    expect(await main.request('design.exportPages', { ...params, designId: 'other.design' })).toBeUndefined();
+    const cancel = new AbortController();
+    const cancelled = main.request('design.exportPages', { ...params, version: 8 }, cancel.signal);
+    await vi.waitFor(() => expect(signals).toHaveLength(4));
+    cancel.abort();
+    await expect(cancelled).rejects.toThrow();
+    expect(signals[3]!.aborted).toBe(true);
+    const offer = vi.spyOn(BundleTransfers.prototype, 'offer');
+    const late = new AbortController();
+    const built = main.request('design.exportPages', { ...params, version: 7 }, late.signal);
+    await vi.waitFor(() => expect(signals).toHaveLength(5));
+    late.abort();
+    await expect(built).rejects.toThrow();
+    await vi.waitFor(() => expect(signals[4]!.aborted).toBe(true));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(offer).not.toHaveBeenCalled();
+    offer.mockRestore();
   });
 
   it('drop an import whose summary is a refusal, and one cancelled', async () => {

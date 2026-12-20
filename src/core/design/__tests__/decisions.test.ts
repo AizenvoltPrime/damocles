@@ -397,6 +397,12 @@ describe('the decision conflict check sub-call', () => {
     expect(request.userMessage).toContain('"id":"D18","title":"Accent colour","chosen":"graphite"');
   });
 
+  it('names no chat for a check with no bound session, never an empty session id', async () => {
+    const judge = judgeOf(() => ({ kind: 'answered', value: { flags: [] } }), true, { cwd: '/ws' });
+    await checkDecisionConflicts(judge, { title: 'Accent', chosen: 'taupe', rejected: [] }, current, signal());
+    expect(judge.requests[0]!.attribution).toEqual({ cwd: '/ws' });
+  });
+
   it('flags nothing for an empty answer, and makes no call with no current decision', async () => {
     const judge = cleanJudge();
     expect(await checkDecisionConflicts(judge, { title: 'Accent', chosen: 'taupe', rejected: [] }, current, signal())).toEqual({ kind: 'checked', flags: [] });

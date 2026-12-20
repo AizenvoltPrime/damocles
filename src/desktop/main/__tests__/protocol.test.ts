@@ -9,7 +9,7 @@ vi.mock('electron', () => ({ protocol: { registerSchemesAsPrivileged: vi.fn(), h
 import { protocol } from 'electron';
 import { ThemeRenderer, type RenderPage, type RenderServed } from '../themes/theme-renderer';
 import type { ThemeRenderJob } from '../../../shared/themes/agent';
-import { appResourceUri, handleAppProtocol, handleThemeRenderProtocol, mimeTypeFor, NOTIFIER_PAGE_URL, panelPageUrl, registerAppScheme, resolveAppRequest, SHELL_PAGE_URL, THEME_RENDER_PAGE_URL, THEME_SHOT_URL_PREFIX, type AppPages, type ThemeRenderPages } from '../protocol';
+import { appResourceUri, handleAppProtocol, handleThemeRenderProtocol, mimeTypeFor, NOTIFIER_PAGE_URL, panelPageUrl, registerAppScheme, resolveAppRequest, SHELL_PAGE_URL, THEME_RENDER_PAGE_URL, THEME_SHOT_URL_PREFIX, VIEWER_SCHEME, type AppPages, type ThemeRenderPages } from '../protocol';
 
 const SHOT = 'f'.repeat(32);
 const SHOT_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
@@ -40,7 +40,7 @@ afterAll(() => {
 });
 
 describe('registerAppScheme', () => {
-  it('registers the design, preview and artifact schemes in the same call as app; only the preview scheme gets fetch and CORS (PD-31), only app streams', () => {
+  it('registers the design, preview, artifact, viewer and print schemes in the same call as app; only the preview scheme gets CORS (PD-31), only app and the viewer stream', () => {
     registerAppScheme();
     expect(protocol.registerSchemesAsPrivileged).toHaveBeenCalledOnce();
     expect(protocol.registerSchemesAsPrivileged).toHaveBeenCalledWith([
@@ -50,7 +50,11 @@ describe('registerAppScheme', () => {
       // no service worker, code cache, stream or CSP bypass privilege
       { scheme: 'damocles-preview', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
       { scheme: 'damocles-artifact', privileges: { standard: true, secure: true } },
+      // a media element seeks a custom scheme's file only with stream; fetch for a page's own ranged reads; no CORS
+      { scheme: 'damocles-viewer', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
+      { scheme: 'damocles-print', privileges: { standard: true, secure: true } },
     ]);
+    expect(VIEWER_SCHEME).toBe('damocles-viewer');
   });
 });
 

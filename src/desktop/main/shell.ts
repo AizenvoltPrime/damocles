@@ -3,6 +3,7 @@ import { ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent
 import { HOST_THEME_STYLE_ID, HOST_TRUSTED_STYLE_ID } from '../../shared/host-theme';
 import { isSettingsSectionId, type SettingsSectionId } from '../../shared/settings-sections';
 import { MAX_BROWSER_URL_LENGTH } from '../../shared/typed-address';
+import { parsePdfCommand } from '../../shared/file-viewer-api';
 import { isArtifactId, type ArtifactDeleteResult, type ArtifactList, type SessionArtifactsSummary } from '../../shared/types/artifacts';
 import { isTimeZone } from '../../shared/themes/schedule';
 import { isTagColor, type TagColor } from '../../shared/tag-colors';
@@ -21,6 +22,7 @@ import {
   type DesignPreviewSet,
   HTML_PREVIEW_ACTIONS,
   type HtmlPreviewActionRequest,
+  type ViewerActionRequest,
   ARTIFACT_ACTIONS,
   type ArtifactGalleryImportFile,
   type ArtifactGalleryRequest,
@@ -371,6 +373,7 @@ export interface ShellActions {
   readonly browser: ShellBrowserActions;
   readonly design: ShellDesignActions;
   readonly htmlPreview: ShellHtmlPreviewActions;
+  readonly viewer: ShellViewerActions;
   readonly artifact: ShellArtifactActions;
   readonly terminal: ShellTerminalActions;
   readonly scm: ShellScmActions;
@@ -527,6 +530,13 @@ export interface ShellDesignActions {
 export interface ShellHtmlPreviewActions {
   action(request: HtmlPreviewActionRequest): Promise<void>;
   // window DIP; undefined while no preview tab shows its page card
+  setBounds(frame: { readonly tabId: string; readonly bounds: Rectangle; readonly radius: number } | undefined): void;
+}
+
+// File viewer tabs: main/file-viewer/file-viewers.ts.
+export interface ShellViewerActions {
+  action(request: ViewerActionRequest): Promise<void>;
+  // window DIP; undefined while no viewer tab shows its card
   setBounds(frame: { readonly tabId: string; readonly bounds: Rectangle; readonly radius: number } | undefined): void;
 }
 
@@ -1329,7 +1339,20 @@ export function parseHtmlPreviewAction(raw: unknown): HtmlPreviewActionRequest |
   return isShellId(tabId) && oneOf(HTML_PREVIEW_ACTIONS, action) ? { tabId, action } : undefined;
 }
 
-/** An HTML preview tab's page card in window DIP, its radius scaled as browserPageAreaToDip does; undefined when malformed. */
+export function parseViewerAction(raw: unknown): ViewerActionRequest | undefined {
+  const value = exactRecord(raw, ['tabId', 'action']);
+  const tabId = value?.['tabId'];
+  const action = value?.['action'];
+  if (!isShellId(tabId)) return undefined;
+  if (action === 'reload') return { tabId, action };
+  const copy = exactRecord(action, ['kind']);
+  const kind = copy?.['kind'];
+  if (kind === 'save-copy' || kind === 'cancel-copy' || kind === 'print' || kind === 'cancel-print') return { tabId, action: { kind } };
+  const command = parsePdfCommand(action);
+  return command ? { tabId, action: command } : undefined;
+}
+
+/** An HTML preview's or viewer's tab card in window DIP, its radius scaled as browserPageAreaToDip does; undefined when malformed. */
 export function htmlPreviewAreaToDip(raw: unknown, shellZoom: number): { readonly tabId: string; readonly bounds: Rectangle; readonly radius: number } | undefined {
   const value = exactRecord(raw, ['tabId', 'x', 'y', 'width', 'height', 'radius']);
   const area = value ? browserPageAreaToDip(value, shellZoom) : undefined;
@@ -2273,6 +2296,20 @@ export class ShellHost {
         return;
       }
       htmlPreview.setBounds(frame);
+    });
+    const viewer = this.actions.viewer;
+    this.handle(SHELL_CHANNELS.viewerAction, (raw) => {
+      const request = parseViewerAction(raw);
+      if (!request) throw new Error('Malformed viewer action from the shell');
+      return viewer.action(request);
+    });
+    this.on(SHELL_CHANNELS.viewerBounds, (raw) => {
+      const frame = raw === null ? undefined : htmlPreviewAreaToDip(raw, this.window.webContents.getZoomFactor());
+      if (raw !== null && !frame) {
+        this.log('[shell] ignoring malformed viewer bounds');
+        return;
+      }
+      viewer.setBounds(frame);
     });
     const artifact = this.actions.artifact;
     this.handle(SHELL_CHANNELS.artifactAction, (raw) => {

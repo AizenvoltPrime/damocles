@@ -39,7 +39,7 @@ SOFTWARE.
 
 ## Agency Agents (AgentLand)
 
-The team module's specialist agent profiles (`agent-profiles/`) are based on agent personality definitions from the Agency Agents project. The native subagent prompts (`src/core/pi-session/subagents/default-agents.ts`) also distill three of its engineering templates — Explore from codebase-onboarding-engineer, Plan from software-architect, and general-purpose from minimal-change-engineer.
+The team module's specialist agent profiles (`agent-profiles/`) are based on agent personality definitions from the Agency Agents project. The native subagent prompts (`src/core/pi-session/subagents/default-agents.ts`) also distill three of its engineering templates: Explore from codebase-onboarding-engineer, Plan from software-architect, and general-purpose from minimal-change-engineer.
 
 - **Source**: https://github.com/msitarzewski/agency-agents
 - **Ported patterns**: Agent identity profiles, domain expertise definitions, core mission descriptions, critical rules and guardrails; distilled exploration/planning/minimal-change guidance for the native subagents
@@ -72,7 +72,7 @@ SOFTWARE.
 
 ## Caveman
 
-The custom system prompt (`src/core/pi-session/system-prompt.ts`) integrates caveman-lite output rules — terse communication style adapted from the Caveman Claude Code skill.
+The custom system prompt (`src/core/pi-session/system-prompt.ts`) integrates caveman-lite output rules, a terse communication style adapted from the Caveman Claude Code skill.
 
 - **Source**: https://github.com/JuliusBrussee/caveman
 - **Ported patterns**: Lite-level filler/hedging/pleasantry elimination rules, action-first response pattern, auto-clarity exception for safety-critical text, code/commit boundary rules
@@ -105,7 +105,7 @@ SOFTWARE.
 
 ## Code Review Graph
 
-The compass module (`src/core/compass/`) v2 rewrite (v1.7.0) is a TypeScript port of the code-review-graph Python project's architecture — SQLite schema, AST extraction pipeline, impact analysis via BFS, execution flow tracing, community detection, FTS5 search, and incremental update strategy.
+The compass module (`src/core/compass/`) v2 rewrite (v1.7.0) is a TypeScript port of the code-review-graph Python project's architecture: SQLite schema, AST extraction pipeline, impact analysis via BFS, execution flow tracing, community detection, FTS5 search, and incremental update strategy.
 
 - **Source**: https://github.com/tirth8205/code-review-graph
 - **Ported patterns**: SQLite graph schema (nodes/edges/flows/communities tables), FTS5 content-sync triggers, recursive impact traversal, git-based incremental updates, risk scoring factors, flow criticality formula, Louvain community detection pipeline, Vue SFC script block extraction, tsconfig path alias resolution
@@ -182,7 +182,7 @@ limitations under the License.
 
 ## fflate
 
-Damocles Core (`dist/extension.cjs` and the desktop app's `dist/core-host.js`) bundles fflate 0.8.3's zip reader, writer and streaming inflate to read and write `.damocles-theme` files and read a VS Code `.vsix` (`src/core/themes/archive.ts`, `src/core/themes/vscode-import.ts`). It reads no file itself.
+Damocles Core (`dist/extension.cjs` and the desktop app's `dist/core-host.js`) and the desktop app's main process (`dist/desktop/main.js`) bundle fflate 0.8.3's zip writer and deflate as the bundle and export zip writer (`src/core/bundles/zip-write.ts`), which writes artifact, design and theme bundles and a design's image export. It reads no file itself, and Damocles reads zips with Node's zlib (`src/core/bundles/zip-read.ts`). The desktop app's PDF merge worker (`dist/pdf-merge-worker.js`) and PDF view (`dist/desktop-viewer/assets/pdf.js`) bundle it with pdf-lib (below).
 
 - **Source**: https://github.com/101arrowz/fflate
 - **License**: MIT
@@ -209,6 +209,329 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## es-module-lexer
+
+Damocles Core (`dist/extension.cjs` and the desktop app's `dist/core-host.js`) bundles es-module-lexer 3.0.6's pure JavaScript build (`dist/lexer.asm.js`, its only module in the bundle) to find the imports of a standalone page's module scripts (`src/core/page-folders/standalone-page.ts`). Core loads none of its WebAssembly builds.
+
+- **Source**: https://github.com/guybedford/es-module-lexer
+- **License**: MIT
+
+```
+MIT License
+-----------
+
+Copyright (C) 2018-2022 Guy Bedford
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## pdf-lib (@cantoo/pdf-lib), the PDF merge worker's bundle and the PDF view's print copy
+
+The desktop app's PDF merge worker (`dist/pdf-merge-worker.js`, `src/desktop/pdf-merge-worker/`) bundles @cantoo/pdf-lib 2.11.1 to merge the pages of a design's PDF export into one file with its bookmarks and metadata. esbuild bundles pdf-lib's ES build whole, so the worker also holds what pdf-lib carries and imports, each listed below: its vendored standard font metrics and UPNG, code it ported from base64-arraybuffer, PDFKit, pdf.js and XPDF, and its dependencies fflate 0.8.3, tslib 2.8.1, culori 4.0.2 (color conversion), node-html-better-parser 1.5.9 (pdf-lib's SVG and XFA form parsing) and html-entities 2.6.0 (that parser's entities).
+
+The desktop app's PDF view (`dist/desktop-viewer/assets/pdf.js`, built by `vite.viewer.config.ts`) bundles the same pdf-lib, with everything above, to build the clean copy a PDF tab prints (`src/desktop/viewer/clean-print-copy.ts`). Per the build's module list it also holds @cantoo/fontkit 2.0.12, which embeds the Liberation Sans font the view already ships for a filled field pdf.js drew no appearance for, and what fontkit carries and imports, each listed below: its vendored unicode-properties and unicode-trie, restructure 3.0.2, dfa 1.2.0, brotli 1.3.3 (its decoder only) and base64-js 1.5.1. No other bundle of the app holds pdf-lib or fontkit.
+
+### @cantoo/pdf-lib
+
+- **Source**: https://github.com/cantoo-scribe/pdf-lib (a maintained fork of https://github.com/Hopding/pdf-lib)
+- **License**: MIT
+
+```
+MIT License
+
+Copyright (c) 2019 Andrew Dillon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### pdf-lib's standard fonts (vendored `@pdf-lib/standard-fonts`)
+
+The metrics of the 14 standard PDF fonts, from Adobe's Core 14 AFM files, packaged by Andrew Dillon.
+
+- **License**: MIT (the package); the AFM files' own terms (the metrics)
+
+```
+MIT License
+
+Copyright (c) 2018 Andrew Dillon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+Each font's metrics keep its AFM file's notice: Copyright (c) 1985, 1987, 1988, 1989, 1990, 1991, 1992, 1993, 1997 Adobe
+Systems Incorporated (the years vary by font). All Rights Reserved. Helvetica and Times are trademarks of Linotype-Hell AG
+and/or its subsidiaries; ITC Zapf Dingbats is a registered trademark of International Typeface Corporation. Adobe's terms
+for the AFM files (`MustRead.html`):
+
+```
+This file and the 14 PostScript(R) AFM files it accompanies may be used, copied, and distributed for any purpose and
+without charge, with or without modification, provided that all copyright notices are retained; that the AFM files are not
+distributed without this file; that all modifications to this file or any of the AFM files are prominently noted in the
+modified file(s); and that this paragraph is not modified. Adobe Systems has no responsibility or obligation to support the
+use of the AFM files.
+```
+
+pdf-lib modified the AFM files by converting each into compressed JSON of its fields, its copyright `Notice` kept.
+
+### UPNG (vendored `@pdf-lib/upng`)
+
+- **Source**: https://github.com/photopea/UPNG.js
+- **License**: MIT
+
+```
+MIT License
+
+Copyright (c) 2017 Photopea
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Code pdf-lib ported
+
+- **base64-arraybuffer**: MIT, Copyright (c) 2012 Niklas von Hertzen, https://github.com/niklasvh/base64-arraybuffer.
+  The base64 tables and coders of pdf-lib's `utils/base64.js` and its standard fonts' `utils.js`.
+- **PDFKit**: MIT, Copyright (c) 2014 Devon Govett, https://github.com/foliojs/pdfkit.
+  The SVG path parser of pdf-lib's `api/svgPath.js`.
+- **pdf.js**: Apache-2.0, Copyright 2012 Mozilla Foundation, https://github.com/mozilla/pdf.js.
+  pdf-lib's stream decoders (`core/streams/`) and `core/crypto.js`.
+- **XPDF**: Apache-2.0 as ported by pdf.js, Copyright 1996-2003 Glyph & Cog, LLC, https://www.xpdfreader.com.
+  The flate decoder of pdf-lib's `core/streams/FlateStream.js`.
+
+The Apache-2.0 ports are distributed under the Apache License 2.0, whose full text is under "Apache License 2.0" below.
+
+### fflate
+
+fflate 0.8.3, under the MIT license whose text is in the "fflate" section above, inflates and deflates pdf-lib's streams.
+
+### tslib
+
+- **Source**: https://github.com/Microsoft/tslib
+- **License**: 0BSD
+
+```
+Copyright (c) Microsoft Corporation.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+```
+
+### culori
+
+- **Source**: https://github.com/Evercoder/culori
+- **License**: MIT
+
+```
+MIT License
+
+Copyright (c) 2018 Dan Burzo
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### node-html-better-parser
+
+- **Source**: https://github.com/Sharcoux/node-html-parser
+- **License**: MIT
+
+```
+Copyright 2019 Tao Qiufeng
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### html-entities
+
+- **Source**: https://github.com/mdevils/html-entities
+- **License**: MIT
+
+```
+Copyright (c) 2021 Dulin Marat
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+### @cantoo/fontkit
+
+In the PDF view's bundle only. Its vendored unicode-properties and unicode-trie (Devon Govett, MIT, the same terms below)
+carry character properties derived from the Unicode Character Database, © Unicode, Inc., under the Unicode License v3
+(https://www.unicode.org/license.txt).
+
+- **Source**: https://github.com/cantoo-scribe/fontkit (a maintained fork of https://github.com/foliojs/fontkit)
+- **License**: MIT
+
+```
+MIT License
+
+Copyright (c) 2014-present Devon Govett
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### restructure
+
+In the PDF view's bundle only, fontkit's binary table reader.
+
+- **Source**: https://github.com/foliojs/restructure
+- **License**: MIT, Copyright (c) 2015-present Devon Govett, under the MIT terms quoted for @cantoo/fontkit above.
+
+### dfa
+
+In the PDF view's bundle only, fontkit's state machines for complex script shaping.
+
+- **Source**: https://github.com/foliojs/dfa
+- **License**: MIT, Copyright (c) Devon Govett, under the MIT terms quoted for @cantoo/fontkit above.
+
+### brotli
+
+In the PDF view's bundle only, fontkit's WOFF2 decoder (`brotli/decompress.js`; the encoder is not bundled). brotli.js is
+MIT, Copyright (c) Devon Govett, under the MIT terms quoted for @cantoo/fontkit above; its decoder is a port of Google's
+Brotli decoder, Copyright 2013 Google Inc., under the Apache License 2.0, whose full text is under "Apache License 2.0" below.
+
+- **Source**: https://github.com/foliojs/brotli.js
+
+### base64-js
+
+In the PDF view's bundle only, brotli's decoder dictionary's decoder.
+
+- **Source**: https://github.com/beatgammit/base64-js
+- **License**: MIT
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2014 Jameson Little
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ```
 
 ## axe-core
@@ -514,7 +837,7 @@ SOFTWARE.
 
 ---
 
-## Voice sidecar — model and runtime attribution
+## Voice sidecar model and runtime attribution
 
 The voice sidecar (`python/damocles_voice_sidecar/`) downloads and loads several
 third-party models at runtime, and ships against several third-party Python
@@ -522,14 +845,14 @@ packages installed into the sidecar venv. This section lists every model and
 runtime component whose license requires attribution or whose origin we want
 recorded for supply-chain provenance.
 
-### Parakeet TDT 0.6B v2 (NVIDIA) — CC-BY-4.0
+### Parakeet TDT 0.6B v2 (NVIDIA), CC-BY-4.0
 
 The English ASR model used by the wake-word path is NVIDIA's
 `parakeet-tdt-0.6b-v2`. CC-BY-4.0 requires visible attribution.
 
 - **Model**: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
-- **License**: Creative Commons Attribution 4.0 International (CC-BY-4.0)
-  — https://creativecommons.org/licenses/by/4.0/
+- **License**: Creative Commons Attribution 4.0 International (CC-BY-4.0),
+  https://creativecommons.org/licenses/by/4.0/
 - **Use**: downloaded by the voice runtime installer to
   `<modelsDir>/parakeet_tdt_0_6b_v2/v2.0.0/parakeet-tdt-0.6b-v2.nemo` and
   loaded by `engines/asr_parakeet.py` via NeMo's
@@ -538,7 +861,7 @@ The English ASR model used by the wake-word path is NVIDIA's
 - **Attribution**: "Parakeet TDT 0.6B v2 by NVIDIA, licensed under
   CC-BY-4.0."
 
-### NeMo Toolkit (NVIDIA) — Apache-2.0
+### NeMo Toolkit (NVIDIA), Apache-2.0
 
 `nemo_toolkit[asr]` is the inference framework loading Parakeet.
 
@@ -546,7 +869,7 @@ The English ASR model used by the wake-word path is NVIDIA's
 - **License**: Apache License 2.0 (full text under "Apache License 2.0" below)
 - **Use**: `engines/asr_parakeet.py` imports `nemo.collections.asr`.
 
-### sherpa-onnx (k2-fsa) — Apache-2.0
+### sherpa-onnx (k2-fsa), Apache-2.0
 
 The wake-phrase detector: streaming keyword spotting for the phrase set in
 `damocles.voice.wakeWord`. The `sherpa_onnx` Python package (pinned at
@@ -558,7 +881,7 @@ The wake-phrase detector: streaming keyword spotting for the phrase set in
 - **Use**: the sidecar's wake engine imports `sherpa_onnx` and runs its
   keyword spotter on the bundled model below.
 
-### sherpa-onnx-core (k2-fsa) — Apache-2.0
+### sherpa-onnx-core (k2-fsa), Apache-2.0
 
 The native half of sherpa-onnx, which `sherpa-onnx==1.13.8` requires at
 the same version: the sherpa-onnx C and C++ API libraries and their own
@@ -572,7 +895,7 @@ build of onnxruntime (MIT, see below), installed into the sidecar venv.
 - **Use**: loaded by `sherpa_onnx` when the wake engine creates its
   keyword spotter.
 
-### SentencePiece (Google) — Apache-2.0
+### SentencePiece (Google), Apache-2.0
 
 The tokenizer that turns the wake phrase into the keyword-spotting
 model's BPE pieces.
@@ -586,7 +909,7 @@ model's BPE pieces.
 - **Use**: the wake engine encodes the phrase with the bundled
   `bpe.model` through `sentencepiece.SentencePieceProcessor`.
 
-### sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01 — Apache-2.0
+### sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01, Apache-2.0
 
 The keyword-spotting model, a 3.3M-parameter streaming zipformer
 transducer. Its int8 encoder, decoder and joiner (`.onnx`), `tokens.txt`
@@ -607,7 +930,7 @@ bundled in
   dataset; the released weights are licensed by their authors under
   Apache-2.0.
 
-### Silero VAD — MIT
+### Silero VAD, MIT
 
 Voice-activity detection inserted between the wake detector and ASR.
 
@@ -616,7 +939,7 @@ Voice-activity detection inserted between the wake detector and ASR.
 - **Use**: `engines/vad_silero.py` loads the bundled `silero_vad.onnx`
   via `onnxruntime`.
 
-### PyTorch — BSD-3-Clause
+### PyTorch, BSD-3-Clause
 
 The tensor + inference backend for VibeVoice and Parakeet.
 
@@ -626,7 +949,7 @@ The tensor + inference backend for VibeVoice and Parakeet.
   python-build-standalone runtime, with CUDA wheels matched to the host
   driver.
 
-### Hugging Face Transformers — Apache-2.0
+### Hugging Face Transformers, Apache-2.0
 
 VibeVoice's `from_pretrained` plumbing.
 
@@ -634,7 +957,7 @@ VibeVoice's `from_pretrained` plumbing.
 - **License**: Apache License 2.0 (full text under "Apache License 2.0" below)
 - **Use**: vendored VibeVoice modules subclass `PreTrainedModel`.
 
-### diffusers + accelerate (Hugging Face) — Apache-2.0
+### diffusers + accelerate (Hugging Face), Apache-2.0
 
 The DPM-Solver scheduler used by VibeVoice's diffusion head.
 
@@ -642,7 +965,7 @@ The DPM-Solver scheduler used by VibeVoice's diffusion head.
   https://github.com/huggingface/accelerate
 - **License**: Apache License 2.0 (full text under "Apache License 2.0" below)
 
-### websockets (Aymeric Augustin) — BSD-3-Clause
+### websockets (Aymeric Augustin), BSD-3-Clause
 
 The Python WebSocket server.
 
@@ -650,7 +973,7 @@ The Python WebSocket server.
 - **License**: BSD 3-Clause
 - **Use**: `server.py`.
 
-### sounddevice (Matthias Geier) — MIT
+### sounddevice (Matthias Geier), MIT
 
 Native microphone capture in the sidecar.
 
@@ -658,7 +981,7 @@ Native microphone capture in the sidecar.
 - **License**: MIT
 - **Use**: `mic_input.py`.
 
-### NumPy — BSD-3-Clause
+### NumPy, BSD-3-Clause
 
 Tensor / array math throughout the sidecar (frame buffering, PCM
 conversions, ASR input prep).
@@ -668,7 +991,7 @@ conversions, ASR input prep).
 - **Use**: `pipeline.py`, every `engines/*.py` module, mic frame
   reshaping in `mic_input.py`.
 
-### torchaudio — BSD-2-Clause
+### torchaudio, BSD-2-Clause
 
 Required by VibeVoice's vendored streaming-inference path for
 resampling and tensor I/O.
@@ -678,7 +1001,7 @@ resampling and tensor I/O.
 - **Use**: pulled in alongside torch by the runtime installer; imported
   transitively from `engines/tts_vibevoice.py`.
 
-### soundfile (PySoundFile) — BSD-3-Clause
+### soundfile (PySoundFile), BSD-3-Clause
 
 Backend for `sounddevice`'s file-IO helpers and used directly by
 `engines/audio_utils.py` (vendored VibeVoice's `AudioNormalizer`) for
@@ -689,7 +1012,7 @@ PCM resampling routines.
 - **Use**: pulled into the sidecar venv as a `sounddevice`/VibeVoice
   transitive dep.
 
-### onnxruntime (Microsoft) — MIT
+### onnxruntime (Microsoft), MIT
 
 Inference runtime for the ONNX VAD model, and the runtime the
 sherpa-onnx-core wheel carries for the keyword-spotting model.
@@ -699,7 +1022,7 @@ sherpa-onnx-core wheel carries for the keyword-spotting model.
 - **Use**: loaded by `engines/vad_silero.py` (Silero VAD); sherpa-onnx's
   keyword spotter runs on its own bundled build.
 
-### cuda-python (NVIDIA) — Apache-2.0
+### cuda-python (NVIDIA), Apache-2.0
 
 Required by NeMo's conditional compute graphs on CUDA. Installed only
 when the runtime detects a CUDA-capable GPU and selects the cu121
@@ -710,7 +1033,7 @@ torch channel; absent on CPU-only installs.
 - **Use**: imported transitively by `nemo.collections.asr` for
   conditional graphs on Parakeet's TDT decoder.
 
-### node-tar (npm) — ISC
+### node-tar (npm), ISC
 
 Streaming tarball extractor used by the runtime installer to unpack
 the python-build-standalone interpreter bundle.
@@ -719,7 +1042,7 @@ the python-build-standalone interpreter bundle.
 - **License**: ISC
 - **Use**: `src/core/voice/runtime/python-installer.ts`.
 
-### ws (websockets/ws) — MIT
+### ws (websockets/ws), MIT
 
 Node WebSocket client connecting the extension host to the Python
 sidecar's local server.
@@ -728,7 +1051,7 @@ sidecar's local server.
 - **License**: MIT
 - **Use**: `src/core/voice/sidecar/manager.ts`.
 
-### python-build-standalone (indygreg) — Python Software Foundation License
+### python-build-standalone (indygreg), Python Software Foundation License
 
 The hermetic Python interpreter the runtime installer downloads to
 `~/.damocles/voice/runtime/python/`.
@@ -743,7 +1066,7 @@ The hermetic Python interpreter the runtime installer downloads to
 
 ## VibeVoice
 
-The voice sidecar's TTS engine vendors a subset of microsoft/VibeVoice — the model architecture, processor, and DPM-Solver scheduler required to run `VibeVoice-Realtime-0.5B`. The upstream `streamingtts` install pulls heavy unused dependencies (gradio, fastapi, uvicorn, aiortc), so only the streaming-inference closure is copied.
+The voice sidecar's TTS engine vendors a subset of microsoft/VibeVoice: the model architecture, processor, and DPM-Solver scheduler required to run `VibeVoice-Realtime-0.5B`. The upstream `streamingtts` install pulls heavy unused dependencies (gradio, fastapi, uvicorn, aiortc), so only the streaming-inference closure is copied.
 
 - **Source**: https://github.com/microsoft/VibeVoice
 - **Pinned commit**: `e73d1e17c3754f046352014856a922f8208fb5d3`
@@ -751,7 +1074,7 @@ The voice sidecar's TTS engine vendors a subset of microsoft/VibeVoice — the m
 - **Vendored modules**: `modular/configuration_vibevoice.py`, `modular/configuration_vibevoice_streaming.py`, `modular/modeling_vibevoice_streaming.py`, `modular/modeling_vibevoice_streaming_inference.py`, `modular/modular_vibevoice_diffusion_head.py`, `modular/modular_vibevoice_text_tokenizer.py`, `modular/modular_vibevoice_tokenizer.py`, `modular/streamer.py`, `processor/audio_utils.py`, `processor/vibevoice_streaming_processor.py`, `processor/vibevoice_tokenizer_processor.py`, `schedule/dpm_solver.py`
 - **Local modifications**:
   - Every absolute `from vibevoice.X …` import was rewritten to a relative form so the vendored package resolves without a top-level `vibevoice` install on `sys.path`. Specifically: two `from vibevoice.schedule.dpm_solver import DPMSolverMultistepScheduler` (in `modular/modeling_vibevoice_streaming.py` and `modular/modeling_vibevoice_streaming_inference.py`) → `from ..schedule.dpm_solver import …`, and one in-function `from vibevoice.modular.modular_vibevoice_text_tokenizer import …` (inside `processor/vibevoice_streaming_processor.py:VibeVoiceStreamingProcessor.from_pretrained`) → `from ..modular.modular_vibevoice_text_tokenizer import …`
-  - `processor/audio_utils.py` was reduced to just the `AudioNormalizer` class. The upstream file's ffmpeg-based decoders (`load_audio_use_ffmpeg`, `load_audio_bytes_use_ffmpeg`, `_run_ffmpeg`, `_FFMPEG_SEM`, `COMMON_AUDIO_EXTS`) were removed because the streaming-inference path receives PCM directly from the sidecar — those helpers were unreachable in our build, and shelling out to ffmpeg with raw filenames is an attractive nuisance for a future caller.
+  - `processor/audio_utils.py` was reduced to just the `AudioNormalizer` class. The upstream file's ffmpeg-based decoders (`load_audio_use_ffmpeg`, `load_audio_bytes_use_ffmpeg`, `_run_ffmpeg`, `_FFMPEG_SEM`, `COMMON_AUDIO_EXTS`) were removed because the streaming-inference path receives PCM directly from the sidecar. Those helpers were unreachable in our build, and shelling out to ffmpeg with raw filenames is an attractive nuisance for a future caller.
 ```
 MIT License
 
@@ -780,7 +1103,7 @@ SOFTWARE.
 
 ## pi (agent runtime)
 
-Damocles runs on the **pi** agent runtime and redistributes it: the `@earendil-works/pi-coding-agent`, `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-tui`, `@earendil-works/pi-mcp`, `@earendil-works/pi-schema`, `@earendil-works/pi-codemode` and `@earendil-works/pi-telemetry` packages ship in the VSIX and the desktop app as real `node_modules` (kept external and loaded via dynamic `import()`, not bundled into `dist/extension.cjs`). They are the agent engine behind every session — provider auth, the streaming agent loop, tool dispatch, the extension plumbing Damocles builds on, (pi-mcp) the MCP client protocol, transports and OAuth, (pi-schema) the validation of tool arguments, (pi-codemode) sandboxed JavaScript that calls injected tools, and (pi-telemetry) pi-ai's telemetry contracts. Listed here for attribution and MIT compliance because the published packages declare `"license": "MIT"` but do not carry their own `LICENSE` file. `@earendil-works/pi-schema` adapts TypeBox's string format checks (`dist/formats/typebox/`) and ships TypeBox's license as `THIRD_PARTY_NOTICES/typebox-LICENSE`, which the VSIX and the desktop app keep.
+Damocles runs on the **pi** agent runtime and redistributes it: the `@earendil-works/pi-coding-agent`, `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-tui`, `@earendil-works/pi-mcp`, `@earendil-works/pi-schema`, `@earendil-works/pi-codemode` and `@earendil-works/pi-telemetry` packages ship in the VSIX and the desktop app as real `node_modules` (kept external and loaded via dynamic `import()`, not bundled into `dist/extension.cjs`). They are the agent engine behind every session: provider auth, the streaming agent loop, tool dispatch, the extension plumbing Damocles builds on, (pi-mcp) the MCP client protocol, transports and OAuth, (pi-schema) the validation of tool arguments, (pi-codemode) sandboxed JavaScript that calls injected tools, and (pi-telemetry) pi-ai's telemetry contracts. Listed here for attribution and MIT compliance because the published packages declare `"license": "MIT"` but do not carry their own `LICENSE` file. `@earendil-works/pi-schema` adapts TypeBox's string format checks (`dist/formats/typebox/`) and ships TypeBox's license as `THIRD_PARTY_NOTICES/typebox-LICENSE`, which the VSIX and the desktop app keep.
 
 - **Source**: https://github.com/earendil-works/pi
 - **Packages**: `@earendil-works/pi-coding-agent`, `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-tui`, `@earendil-works/pi-mcp`, `@earendil-works/pi-schema`, `@earendil-works/pi-codemode`, `@earendil-works/pi-telemetry`
@@ -814,7 +1137,7 @@ SOFTWARE.
 
 ## pi-subagents
 
-The native subagent engine (`src/core/pi-session/subagents/`) is a port of the pi-subagents extension's core engine — the agent registry, markdown-agent frontmatter parser, embedded default agents, concurrency-limited agent manager, session runner, prompt builder, skill preloader, enabled-models scope resolver, JSONL transcript writer, and filesystem-safety helpers. The source repo's TUI, CLI, scheduler, worktree isolation, context-inheritance, agent-memory, and cross-extension RPC were dropped; the pi-runtime boundary was rewired onto Damocles' own runtime, permission gate, and webview.
+The native subagent engine (`src/core/pi-session/subagents/`) is a port of the pi-subagents extension's core engine: the agent registry, markdown-agent frontmatter parser, embedded default agents, concurrency-limited agent manager, session runner, prompt builder, skill preloader, enabled-models scope resolver, JSONL transcript writer, and filesystem-safety helpers. The source repo's TUI, CLI, scheduler, worktree isolation, context-inheritance, agent-memory, and cross-extension RPC were dropped; the pi-runtime boundary was rewired onto Damocles' own runtime, permission gate, and webview.
 
 - **Source**: https://github.com/tintinweb/pi-subagents (`@tintinweb/pi-subagents` v0.10.3)
 - **Ported patterns**: unified default+markdown agent registry, `tools:`/`extensions:`/`skills:` frontmatter parsing, embedded `general-purpose`/`Explore`/`Plan` agents, background concurrency queue with FIFO drain, per-agent session lifecycle + steering + graceful turn-limit enforcement, `replace`/`append` system-prompt builder, skill preloading, `enabledModels` scope resolution, JSONL output transcripts, symlink/path-traversal filesystem guards
@@ -1136,7 +1459,7 @@ SOFTWARE.
 
 ## pi-web-access
 
-The native web tools (`src/core/pi-session/web-access/`) port the key-free core of the pi-web-access extension — the free Exa MCP client (`web_search_exa` / `get_code_context_exa` over `https://mcp.exa.ai/mcp`, with SSE-or-JSON response parsing and the code-context → web-search fallback), the HTTP fetch + extraction pipeline (Readability over linkedom + Turndown, the dependency-free Next.js RSC flight-payload parser, the inline PDF text extractor via unpdf, and the `r.jina.ai` reader fallback). The source repo's keyed Exa Answer/Search API path, `~/.pi` usage tracking and config, activity monitor, Gemini/Perplexity providers, browser-cookie scraping, YouTube/video analysis, GitHub repo cloning, the curator browser UI, result storage + retrieval tool, and the slash commands/CLI were all dropped; the PDF extractor's `~/Downloads` write was removed (text is returned inline), and the tools were rewrapped as native per-session `pi.defineTool`s behind Damocles' central permission gate.
+The native web tools (`src/core/pi-session/web-access/`) port the key-free core of the pi-web-access extension: the free Exa MCP client (`web_search_exa` / `get_code_context_exa` over `https://mcp.exa.ai/mcp`, with SSE-or-JSON response parsing and the code-context → web-search fallback), the HTTP fetch + extraction pipeline (Readability over linkedom + Turndown, the dependency-free Next.js RSC flight-payload parser, the inline PDF text extractor via unpdf, and the `r.jina.ai` reader fallback). The source repo's keyed Exa Answer/Search API path, `~/.pi` usage tracking and config, activity monitor, Gemini/Perplexity providers, browser-cookie scraping, YouTube/video analysis, GitHub repo cloning, the curator browser UI, result storage + retrieval tool, and the slash commands/CLI were all dropped; the PDF extractor's `~/Downloads` write was removed (text is returned inline), and the tools were rewrapped as native per-session `pi.defineTool`s behind Damocles' central permission gate.
 
 - **Source**: https://github.com/nicobailon/pi-web-access (`pi-web-access` v0.10.7)
 - **Ported patterns**: free Exa MCP JSON-RPC `tools/call` client with SSE/JSON dual parsing, `Title:/URL:/Text:` result parsing + answer/source assembly, code-context tool with sticky web-search fallback, browser-like HTTP fetch with size caps + recoverable/non-recoverable error tiers, Readability(linkedom)+Turndown HTML→markdown, Next.js RSC `self.__next_f` flight-payload extractor, unpdf page-text extraction, Jina Reader (`r.jina.ai`) markdown fallback
@@ -1170,29 +1493,250 @@ SOFTWARE.
 ## Bundled web-extraction libraries (WebFetch)
 
 `WebFetch`'s extraction pipeline (`src/core/pi-session/web-access/extract.ts`) depends on four npm
-packages that esbuild bundles directly into `dist/extension.cjs` (they are not externals), so their code
-physically ships in the VSIX. Listed here for attribution and marketplace compliance.
+packages that esbuild bundles directly into `dist/extension.cjs` and the desktop app's `dist/core-host.js` (they are not
+externals), so their code physically ships in the VSIX and the desktop app. Listed here for attribution and marketplace
+compliance.
 
-- **@mozilla/readability** (v0.6.0) — Apache-2.0 — https://github.com/mozilla/readability
-  — HTML article extraction (`new Readability(...).parse()`).
-- **pdf.js** (vendored, serverless build) — Apache-2.0 — https://github.com/mozilla/pdf.js
-  — shipped inside `unpdf`'s bundle; powers the inline PDF text extraction.
-- **unpdf** (v1.6.2) — MIT, Copyright (c) Pooya Parsa — https://github.com/unjs/unpdf
-  — the `getDocumentProxy` wrapper around the vendored pdf.js build.
-- **linkedom** (v0.18.12) — ISC, Copyright (c) Andrea Giammarchi — https://github.com/WebReflection/linkedom
-  — server-side DOM that Readability parses.
-- **turndown** (v7.2.4) — MIT, Copyright (c) Dom Christie — https://github.com/mixmark-io/turndown
-  — HTML → markdown conversion of the extracted article.
+- **@mozilla/readability** (v0.6.0): Apache-2.0, https://github.com/mozilla/readability.
+  HTML article extraction (`new Readability(...).parse()`).
+- **pdf.js** (vendored, serverless build of pdf.js 6.5): Apache-2.0, https://github.com/mozilla/pdf.js.
+  Shipped inside `unpdf`'s bundle; powers the inline PDF text extraction.
+- **unpdf** (v2.2.3): MIT, Copyright (c) 2023-PRESENT Johann Schopplich, https://github.com/unjs/unpdf.
+  The `getDocumentProxy` wrapper around the vendored pdf.js build. Per the build's metafile, the bundle holds unpdf's
+  `dist/index.mjs`, `pdfjs.mjs`, `pdfjs-loader.mjs`, `pdfjs-rolldown-runtime.mjs`, `pdfjs-decoders.mjs` and pdf.js's
+  JBIG2 and OpenJPEG image decoders (`pdfjs-jbig2.mjs`, `pdfjs-openjpeg.mjs` and their JavaScript fallbacks), whose
+  licenses are under "pdf.js's image and color decoders" below. It names `@napi-rs/canvas` only in an error message and
+  never loads it.
+- **linkedom** (v0.18.12): ISC, Copyright (c) Andrea Giammarchi, https://github.com/WebReflection/linkedom.
+  The server-side DOM that Readability parses.
+- **turndown** (v7.2.4): MIT, Copyright (c) Dom Christie, https://github.com/mixmark-io/turndown.
+  HTML → markdown conversion of the extracted article.
 
 The Apache-2.0 components (`@mozilla/readability` and the vendored pdf.js) are distributed under the
-Apache License 2.0, whose full text is the next section.
+Apache License 2.0, whose full text is under "Apache License 2.0" below.
+
+---
+
+## pdf.js in the desktop app's PDF viewer (pdfjs-dist)
+
+The desktop app's PDF view (`src/desktop/viewer/pdf.ts`, built by `vite.viewer.config.ts`) bundles pdfjs-dist 6.5.438 into
+`dist/desktop-viewer/assets/pdf.js`; per the build's module list, the bundle holds pdfjs-dist's `build/pdf.mjs` and
+`web/pdf_viewer.mjs`, and otherwise only the print copy's pdf-lib and fontkit with what they carry (see "pdf-lib
+(@cantoo/pdf-lib), the PDF merge worker's bundle and the PDF view's print copy" above). The viewer build copies, unchanged, into `dist/desktop-viewer/pdfjs/`: pdf.js's
+worker (`build/pdf.worker.min.mjs`), `web/pdf_viewer.css` with the images it names, the Adobe CMaps, the standard fonts, the
+JBIG2, OpenJPEG and qcms WebAssembly decoders, the CMYK ICC profile, pdf.js's English and Greek strings, and every license
+file below next to the files it covers (`src/desktop/main/file-viewer/pdfjs-files.ts`). pdf.js's script sandbox (QuickJS)
+and the decoders' JavaScript fallbacks are not shipped.
+
+### pdf.js
+
+- **Source**: https://github.com/mozilla/pdf.js (npm `pdfjs-dist`)
+- **License**: Apache-2.0, Copyright Mozilla Foundation; full text under "Apache License 2.0" below and in
+  `dist/desktop-viewer/pdfjs/LICENSE`.
+
+### pdf.js's strings (`l10n/en-US/viewer.ftl`, `l10n/el/viewer.ftl`)
+
+From the pdf.js repository at tag `v6.5.438` (pdfjs-dist ships none), kept with their headers in `resources/pdfjs-l10n/`
+and shipped as `dist/desktop-viewer/pdfjs/locale/`.
+
+- **License**: Mozilla Public License 2.0, https://mozilla.org/MPL/2.0/; the files are unmodified and their source is the
+  pdf.js repository above.
+
+### Adobe CMaps (`cmaps/*.bcmap`)
+
+- **License**: BSD-3-Clause, also shipped as `dist/desktop-viewer/pdfjs/cmaps/LICENSE`
+
+```
+Copyright 1990-2009 Adobe Systems Incorporated.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or
+without modification, are permitted provided that the
+following conditions are met:
+
+Redistributions of source code must retain the above
+copyright notice, this list of conditions and the following
+disclaimer.
+
+Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials
+provided with the distribution.
+
+Neither the name of Adobe Systems Incorporated nor the names
+of its contributors may be used to endorse or promote
+products derived from this software without specific prior
+written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Foxit standard fonts (`standard_fonts/Foxit*.pfb`)
+
+- **License**: BSD-3-Clause (PDFium), also shipped as `dist/desktop-viewer/pdfjs/standard_fonts/LICENSE_FOXIT`
+
+```
+Copyright 2014 PDFium Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Liberation Sans (`standard_fonts/LiberationSans-*.ttf`)
+
+- **Source**: https://github.com/liberationfonts/liberation-fonts (Red Hat, Inc.)
+- **License**: the Liberation Font Software license (GNU GPL v2 with the font embedding exception), shipped whole and
+  unmodified beside the fonts as `dist/desktop-viewer/pdfjs/standard_fonts/LICENSE_LIBERATION`. The fonts are unmodified.
+
+### pdf.js's image and color decoders (`wasm/jbig2.wasm`, `wasm/openjpeg.wasm`, `wasm/qcms_bg.wasm`)
+
+pdf.js compiles three libraries to WebAssembly. The viewer ships the `.wasm` files with each license file beside them in
+`dist/desktop-viewer/pdfjs/wasm/`; Damocles Core bundles the JBIG2 and OpenJPEG ones inside unpdf (above).
+
+- **JBIG2 decoder (PDFium)**: BSD-3-Clause, Copyright 2014 The PDFium Authors; pdf.js's wrapper Apache-2.0, Copyright
+  Mozilla Foundation (`LICENSE_JBIG2`, `LICENSE_PDFJS_JBIG2`).
+- **OpenJPEG**: BSD-2-Clause, Copyright (c) 2002-2014 Universite catholique de Louvain (UCL), Belgium, and the other
+  holders its license names; pdf.js's wrapper BSD-2-Clause, Copyright (c) 2024 Mozilla Foundation (`LICENSE_OPENJPEG`,
+  `LICENSE_PDFJS_OPENJPEG`).
+- **qcms**: MIT, Copyright (C) 2009-2024 Mozilla Corporation, Copyright (C) 1998-2007 Marti Maria; pdf.js's wrapper MIT
+  (`LICENSE_QCMS`, `LICENSE_PDFJS_QCMS`).
+
+OpenJPEG:
+
+```
+Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium
+Copyright (c) 2002-2014, Professor Benoit Macq
+Copyright (c) 2003-2014, Antonin Descampe
+Copyright (c) 2003-2009, Francois-Olivier Devaux
+Copyright (c) 2005, Herve Drolon, FreeImage Team
+Copyright (c) 2002-2003, Yannick Verschueren
+Copyright (c) 2001-2003, David Janssens
+Copyright (c) 2011-2012, Centre National d'Etudes Spatiales (CNES), France
+Copyright (c) 2012, CS Systemes d'Information, France
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS `AS IS'
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```
+
+pdf.js's OpenJPEG wrapper:
+
+```
+Copyright (c) 2024, Mozilla Foundation
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+The JBIG2 decoder's PDFium license is the BSD-3-Clause text quoted under "Foxit standard fonts" above with the holder
+"The PDFium Authors". qcms:
+
+```
+qcms
+Copyright (C) 2009-2024 Mozilla Corporation
+Copyright (C) 1998-2007 Marti Maria
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### CMYK ICC profile (`iccs/CGATS001Compat-v2-micro.icc`)
+
+- **License**: CC0 1.0 Universal, shipped as `dist/desktop-viewer/pdfjs/iccs/LICENSE`
 
 ---
 
 ## Apache License 2.0
 
 Every component this file lists as Apache-2.0 is distributed under the following license: Material Color
-Utilities, `@mozilla/readability`, the vendored pdf.js, and the voice sidecar's NeMo Toolkit, sherpa-onnx,
+Utilities, `@mozilla/readability`, the vendored pdf.js, pdf.js in the PDF viewer and its JBIG2 wrapper, pdf-lib's ports of pdf.js and XPDF, brotli.js's port of Google's Brotli decoder in fontkit, detect-libc, and the voice sidecar's NeMo Toolkit, sherpa-onnx,
 sherpa-onnx-core, SentencePiece, wake model, Hugging Face Transformers, diffusers, accelerate, cuda-python and the
 SGLang mark (Copyright 2023-2024 SGLang Team).
 
@@ -1379,7 +1923,7 @@ SGLang mark (Copyright 2023-2024 SGLang Team).
 
 ## Supermemory
 
-The memory module (`src/core/memory/`) revamp is a conceptual, local-first reimplementation inspired by supermemory's published memory model. No supermemory code was incorporated — its core engine is closed-source and was not used; the graph storage mechanics are ported separately from code-review-graph (see Compass), and this implementation uses no embeddings or vector store.
+The memory module (`src/core/memory/`) revamp is a conceptual, local-first reimplementation inspired by supermemory's published memory model. No supermemory code was incorporated; its core engine is closed-source and was not used; the graph storage mechanics are ported separately from code-review-graph (see Compass), and this implementation uses no embeddings or vector store.
 
 - **Source**: https://github.com/supermemoryai/supermemory
 - **Inspired concepts** (ideas / data-model only, not code): fact-over-fact graph with `updates`/`extends`/`derives` relation semantics and version chains, temporal forgetting (`forget_after`/`forgotten`/`forget_reason`), content-hash deduplication with repetition strengthening, and the static/dynamic user-profile split.
@@ -1412,7 +1956,7 @@ SOFTWARE.
 
 ## Agent Reach
 
-The web tools' capability set for `FeedRead` and `YouTubeTranscript` (`src/core/pi-session/web-access/feed.ts`, `src/core/pi-session/web-access/youtube.ts`) was informed by Agent Reach's channel design — which capabilities are worth giving an agent (RSS/Atom feed reading, YouTube transcript retrieval) and which to leave out (social/auth platforms, the Whisper audio pipeline). No Agent Reach code was incorporated: it is a Python CLI/installer that routes an agent to external CLIs/MCP servers/public APIs, so it is not importable into this TypeScript extension. Only the *capability patterns* — what to build and, deliberately, what not to — were ported; the implementations here are original, dependency-free, and SSRF-guarded.
+The web tools' capability set for `FeedRead` and `YouTubeTranscript` (`src/core/pi-session/web-access/feed.ts`, `src/core/pi-session/web-access/youtube.ts`) was informed by Agent Reach's channel design: which capabilities are worth giving an agent (RSS/Atom feed reading, YouTube transcript retrieval) and which to leave out (social/auth platforms, the Whisper audio pipeline). No Agent Reach code was incorporated: it is a Python CLI/installer that routes an agent to external CLIs/MCP servers/public APIs, so it is not importable into this TypeScript extension. Only the *capability patterns* (what to build and, deliberately, what not to) were ported; the implementations here are original, dependency-free, and SSRF-guarded.
 
 - **Source**: https://github.com/Panniantong/Agent-Reach
 - **Referenced patterns** (design/scope only, not code): treating RSS/Atom feed reading and YouTube transcript retrieval as first-class agent web capabilities; the dependency-light, key-free posture; and the explicit scope exclusion of social/auth platforms and the audio-transcription (Whisper/`yt-dlp`/`ffmpeg`) pipeline
@@ -1514,38 +2058,38 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 These npm packages ship inside the VSIX, the desktop app or both. esbuild bundles the first eight into the bundle each entry names (they are not externals; Vite also bundles jsdiff into the webview and the desktop shell), Vite bundles Monaco into the desktop app's `dist/webview/assets/monaco-*`, and the rest ship as `node_modules` where each entry says. Listed here for attribution and license compliance.
 
-- **proper-lockfile** (v4.1.2) — MIT, Copyright (c) 2018 Made With MOXY Lda <hello@moxy.studio> — https://github.com/moxystudio/node-proper-lockfile
-  — cross-process locks for config, auth and session-lease writes; bundled into `dist/extension.cjs` and `dist/desktop/main.js`.
-- **graceful-fs** (v4.2.11) — ISC, Copyright (c) 2011-2022 Isaac Z. Schlueter, Ben Noordhuis, and Contributors — https://github.com/isaacs/node-graceful-fs
-  — proper-lockfile's file system layer; bundled with it.
-- **signal-exit** (v3.0.7) — ISC, Copyright (c) 2015, Contributors — https://github.com/tapjs/signal-exit
-  — releases proper-lockfile's locks on exit; bundled with it.
-- **retry** (v0.12.0) — MIT, Copyright (c) 2011: Tim Koschützki (tim@debuggable.com), Felix Geisendörfer (felix@debuggable.com) — https://github.com/tim-kos/node-retry
-  — proper-lockfile's retry backoff; bundled with it.
-- **undici** (v8.12.4) — MIT, Copyright (c) Matteo Collina and Undici contributors — https://github.com/nodejs/undici
-  — the desktop app's process-wide HTTP dispatcher and proxy support; bundled into `dist/desktop/main.js`.
-- **picomatch** (v4.0.7) — MIT, Copyright (c) 2017-present, Jon Schlinkert. — https://github.com/micromatch/picomatch
-  — glob matching for the desktop file watchers; bundled into `dist/desktop/main.js`, and shipped as `node_modules/picomatch` with @parcel/watcher, whose loader requires it.
-- **ignore** (v7.0.12) — MIT, Copyright (c) 2013 Kael Zhang <i@kael.me>, contributors — https://github.com/kaelzhang/node-ignore
-  — gitignore-style path matching for permission rules; bundled into `dist/extension.cjs` and `dist/desktop/main.js`.
-- **jsdiff** (`diff`, v8.0.4) — BSD-3-Clause, Copyright (c) 2009-2015, Kevin Decker <kpdecker@gmail.com> — https://github.com/kpdecker/jsdiff
-  — line and patch diffs: bundled into `dist/extension.cjs` and `dist/desktop/main.js` (tool patches, edit proposals and chat review), the chat webview (`dist/webview/`) and the desktop shell, its quick diff worker included.
-- **monaco-editor** (v0.57.0) — MIT, Copyright (c) 2016 - present Microsoft Corporation — https://github.com/microsoft/monaco-editor
-  — the desktop app's file and diff editor. Monaco vendors further components (among them marked and DOMPurify); their notices are in Monaco's `ThirdPartyNotices.txt`, which the desktop app ships as `resources/monaco-editor-ThirdPartyNotices.txt`, and DOMPurify's license comment stays in the bundle.
-- **koffi** (v3.1.6) — MIT, Copyright (C) 2026 Niels Martignène <niels.martignene@protonmail.com> — https://github.com/Koromix/koffi
-  — Windows API calls (job objects, process identity and kill, terminal console processes, ports, DOS device paths, network share folders); shipped as `node_modules/koffi` with its license file in the VSIX, the desktop app and Windows server packages, never bundled.
-- **electron-updater** (v6.8.9) — MIT, Copyright (c) 2015 Loopline Systems — https://github.com/electron-userland/electron-builder
-  — the desktop app's update client; shipped as `node_modules/electron-updater` with its dependencies and their license files.
-- **@parcel/watcher** (v2.6.0) — MIT, Copyright (c) 2017-present Devon Govett — https://github.com/parcel-bundler/watcher
-  — the native file watcher on macOS of the desktop app and of the extension's link index; shipped as `node_modules/@parcel/watcher` with its license file and platform prebuild in the VSIX (of the package itself only its loader), the macOS, Linux and Alpine server packages and the desktop app on macOS and Linux; the Windows desktop package carries no prebuild, since nothing there loads it.
-- **detect-libc** (v2.1.2) — Apache-2.0 (full text under "Apache License 2.0" above), Copyright 2017 Lovell Fuller and others — https://github.com/lovell/detect-libc
-  — @parcel/watcher's loader's check of the C library on Linux; shipped with it as `node_modules/detect-libc`.
-- **is-glob** (v4.0.3) — MIT, Copyright (c) 2014-2017, Jon Schlinkert. — https://github.com/micromatch/is-glob
-  — @parcel/watcher's reading of its ignore option; shipped with it as `node_modules/is-glob`.
-- **is-extglob** (v2.1.1) — MIT, Copyright (c) 2014-2016, Jon Schlinkert — https://github.com/jonschlinkert/is-extglob
-  — is-glob's extglob test; shipped with it as `node_modules/is-extglob`.
-- **node-addon-api** (v7.1.1) — MIT, Copyright (c) 2017 Node.js API collaborators — https://github.com/nodejs/node-addon-api
-  — the C++ headers @parcel/watcher's prebuild is compiled against, a dependency it declares; shipped with it as `node_modules/node-addon-api` in the macOS, Linux and Alpine server packages and the desktop app, where nothing loads it, and left out of the VSIX.
+- **proper-lockfile** (v4.1.2): MIT, Copyright (c) 2018 Made With MOXY Lda <hello@moxy.studio>, https://github.com/moxystudio/node-proper-lockfile.
+  Cross-process locks for config, auth and session-lease writes; bundled into `dist/extension.cjs` and `dist/desktop/main.js`.
+- **graceful-fs** (v4.2.11): ISC, Copyright (c) 2011-2022 Isaac Z. Schlueter, Ben Noordhuis, and Contributors, https://github.com/isaacs/node-graceful-fs.
+  proper-lockfile's file system layer; bundled with it.
+- **signal-exit** (v3.0.7): ISC, Copyright (c) 2015, Contributors, https://github.com/tapjs/signal-exit.
+  Releases proper-lockfile's locks on exit; bundled with it.
+- **retry** (v0.12.0): MIT, Copyright (c) 2011: Tim Koschützki (tim@debuggable.com), Felix Geisendörfer (felix@debuggable.com), https://github.com/tim-kos/node-retry.
+  proper-lockfile's retry backoff; bundled with it.
+- **undici** (v8.12.4): MIT, Copyright (c) Matteo Collina and Undici contributors, https://github.com/nodejs/undici.
+  The desktop app's process-wide HTTP dispatcher and proxy support; bundled into `dist/desktop/main.js`.
+- **picomatch** (v4.0.7): MIT, Copyright (c) 2017-present, Jon Schlinkert, https://github.com/micromatch/picomatch.
+  Glob matching for the desktop file watchers; bundled into `dist/desktop/main.js`, and shipped as `node_modules/picomatch` with @parcel/watcher, whose loader requires it.
+- **ignore** (v7.0.12): MIT, Copyright (c) 2013 Kael Zhang <i@kael.me>, contributors, https://github.com/kaelzhang/node-ignore.
+  Gitignore-style path matching for permission rules; bundled into `dist/extension.cjs` and `dist/desktop/main.js`.
+- **jsdiff** (`diff`, v8.0.4): BSD-3-Clause, Copyright (c) 2009-2015, Kevin Decker <kpdecker@gmail.com>, https://github.com/kpdecker/jsdiff.
+  Line and patch diffs, bundled into `dist/extension.cjs` and `dist/desktop/main.js` (tool patches, edit proposals and chat review), the chat webview (`dist/webview/`) and the desktop shell, its quick diff worker included.
+- **monaco-editor** (v0.57.0): MIT, Copyright (c) 2016 - present Microsoft Corporation, https://github.com/microsoft/monaco-editor.
+  The desktop app's file and diff editor. Monaco vendors further components (among them marked and DOMPurify); their notices are in Monaco's `ThirdPartyNotices.txt`, which the desktop app ships as `resources/monaco-editor-ThirdPartyNotices.txt`, and DOMPurify's license comment stays in the bundle.
+- **koffi** (v3.1.6): MIT, Copyright (C) 2026 Niels Martignène <niels.martignene@protonmail.com>, https://github.com/Koromix/koffi.
+  Windows API calls (job objects, process identity and kill, terminal console processes, ports, DOS device paths, network share folders); shipped as `node_modules/koffi` with its license file in the VSIX, the desktop app and Windows server packages, never bundled.
+- **electron-updater** (v6.8.9): MIT, Copyright (c) 2015 Loopline Systems, https://github.com/electron-userland/electron-builder.
+  The desktop app's update client; shipped as `node_modules/electron-updater` with its dependencies and their license files.
+- **@parcel/watcher** (v2.6.0): MIT, Copyright (c) 2017-present Devon Govett, https://github.com/parcel-bundler/watcher.
+  The native file watcher on macOS of the desktop app and of the extension's link index; shipped as `node_modules/@parcel/watcher` with its license file and platform prebuild in the VSIX (of the package itself only its loader), the macOS, Linux and Alpine server packages and the desktop app on macOS and Linux; the Windows desktop package carries no prebuild, since nothing there loads it.
+- **detect-libc** (v2.1.2): Apache-2.0 (full text under "Apache License 2.0" above), Copyright 2017 Lovell Fuller and others, https://github.com/lovell/detect-libc.
+  @parcel/watcher's loader's check of the C library on Linux; shipped with it as `node_modules/detect-libc`.
+- **is-glob** (v4.0.3): MIT, Copyright (c) 2014-2017, Jon Schlinkert, https://github.com/micromatch/is-glob.
+  @parcel/watcher's reading of its ignore option; shipped with it as `node_modules/is-glob`.
+- **is-extglob** (v2.1.1): MIT, Copyright (c) 2014-2016, Jon Schlinkert, https://github.com/jonschlinkert/is-extglob.
+  is-glob's extglob test; shipped with it as `node_modules/is-extglob`.
+- **node-addon-api** (v7.1.1): MIT, Copyright (c) 2017 Node.js API collaborators, https://github.com/nodejs/node-addon-api.
+  The C++ headers @parcel/watcher's prebuild is compiled against, a dependency it declares; shipped with it as `node_modules/node-addon-api` in the macOS, Linux and Alpine server packages and the desktop app, where nothing loads it, and left out of the VSIX.
 
 The desktop app also ships Electron (MIT, Copyright (c) Electron contributors, Copyright (c) 2013-2020 GitHub Inc.), whose license and Chromium's third-party licenses (`LICENSE.electron.txt`, `LICENSES.chromium.html`) electron-builder packages with the app.
 
@@ -1669,25 +2213,25 @@ SOFTWARE.
 
 ---
 
-## Desktop terminal: xterm.js and node-pty — MIT
+## Desktop terminal: xterm.js and node-pty, MIT
 
 The desktop app's integrated terminal. Vite bundles xterm.js and its addons into the shell renderer (`dist/desktop-shell/`), and esbuild bundles the headless xterm.js with the serialize and Unicode 11 addons into the pty host (`dist/pty-host.js`); electron-builder ships node-pty as `node_modules/node-pty` with its license file and only the target platform's prebuild. Each remote server package (`damocles-server-<version>-<target>`) carries the terminal host (`dist/terminal-host.js`), into which esbuild bundles the same headless xterm.js and addons, and node-pty as `node_modules/node-pty`, with node-pty's license file and only its target's prebuild (on Alpine, node-pty compiled against musl).
 
-- **@xterm/xterm** (v6.0.0) — MIT, Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js); Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com); Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/) — https://github.com/xtermjs/xterm.js
-  — the terminal emulator.
-- **@xterm/addon-fit** (v0.11.0) — MIT, Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
-  — fitting the terminal to its pane.
-- The URL pattern in `src/desktop/shell/terminal/terminal-links.ts` is adapted from **@xterm/addon-web-links** (v0.12.0) — MIT, Copyright (c) 2017, The xterm.js authors (https://github.com/xtermjs/xterm.js).
-- **@xterm/addon-search** (v0.16.0) — MIT, Copyright (c) 2017, The xterm.js authors (https://github.com/xtermjs/xterm.js)
-  — find in the terminal.
-- **@xterm/addon-unicode11** (v0.9.0) — MIT, Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
-  — Unicode 11 character widths.
-- **@xterm/headless** (v6.0.0) — MIT, Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js); Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com); Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/) — https://github.com/xtermjs/xterm.js
-  — each terminal's screen, kept in the pty host or the terminal host.
-- **@xterm/addon-serialize** (v0.14.0) — MIT, Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
-  — the screen as the sequences that redraw it.
-- **node-pty** (v1.2.0-beta.15) — MIT, Copyright (c) 2012-2015, Christopher Jeffrey (https://github.com/chjj/); Copyright (c) 2016, Daniel Imms (http://www.growingwiththeweb.com); Copyright (c) 2018 - present Microsoft Corporation — https://github.com/microsoft/node-pty
-  — the pseudoterminal the pty host and the terminal host run shells in. Its Windows prebuild includes `conpty.dll` and `OpenConsole.exe` from Microsoft's Windows Terminal (MIT, Copyright (c) Microsoft Corporation, https://github.com/microsoft/terminal).
+- **@xterm/xterm** (v6.0.0): MIT, Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js); Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com); Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/), https://github.com/xtermjs/xterm.js.
+  The terminal emulator.
+- **@xterm/addon-fit** (v0.11.0): MIT, Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js).
+  Fitting the terminal to its pane.
+- The URL pattern in `src/desktop/shell/terminal/terminal-links.ts` is adapted from **@xterm/addon-web-links** (v0.12.0), MIT, Copyright (c) 2017, The xterm.js authors (https://github.com/xtermjs/xterm.js).
+- **@xterm/addon-search** (v0.16.0): MIT, Copyright (c) 2017, The xterm.js authors (https://github.com/xtermjs/xterm.js).
+  Find in the terminal.
+- **@xterm/addon-unicode11** (v0.9.0): MIT, Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js).
+  Unicode 11 character widths.
+- **@xterm/headless** (v6.0.0): MIT, Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js); Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com); Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/), https://github.com/xtermjs/xterm.js.
+  Each terminal's screen, kept in the pty host or the terminal host.
+- **@xterm/addon-serialize** (v0.14.0): MIT, Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js).
+  The screen as the sequences that redraw it.
+- **node-pty** (v1.2.0-beta.15): MIT, Copyright (c) 2012-2015, Christopher Jeffrey (https://github.com/chjj/); Copyright (c) 2016, Daniel Imms (http://www.growingwiththeweb.com); Copyright (c) 2018 - present Microsoft Corporation, https://github.com/microsoft/node-pty.
+  The pseudoterminal the pty host and the terminal host run shells in. Its Windows prebuild includes `conpty.dll` and `OpenConsole.exe` from Microsoft's Windows Terminal (MIT, Copyright (c) Microsoft Corporation, https://github.com/microsoft/terminal).
 
 These components are distributed under the MIT License, with the copyright lines given for each above:
 
@@ -1717,7 +2261,7 @@ SOFTWARE.
 
 ---
 
-## Node.js (remote server packages) — MIT and bundled licenses
+## Node.js (remote server packages), MIT and bundled licenses
 
 Each remote server package (`damocles-server-<version>-<target>`) runs on its own Node.js: the `node` binary of the release the desktop app's Electron embeds, from nodejs.org (or unofficial-builds.nodejs.org for Alpine's musl builds), pinned by SHA-256 in `scripts/server-targets.ts`.
 
@@ -1726,7 +2270,7 @@ Each remote server package (`damocles-server-<version>-<target>`) runs on its ow
 
 ---
 
-## English word frequencies (Google Books Ngram) — CC-BY-3.0
+## English word frequencies (Google Books Ngram), CC-BY-3.0
 
 The memory injection gate bundles the Porter stems of the 49,104 most frequent single-token English words (`src/core/memory/injection/reference-stems.generated.ts`, generated from `english-reference.generated.ts`), used to tell ordinary English words from names and identifiers.
 
@@ -1738,7 +2282,7 @@ The memory injection gate bundles the Porter stems of the 49,104 most frequent s
 
 ---
 
-## Software vocabulary (cspell-dicts) — MIT
+## Software vocabulary (cspell-dicts), MIT
 
 The memory injection gate bundles the Porter stems of 3,682 software words absent from the English list above (`reference-stems.generated.ts`, generated from `software-reference.generated.ts`), such as `repo`, `json` and `regex`, so that everyday software vocabulary is not mistaken for a name.
 
@@ -1770,7 +2314,7 @@ THE SOFTWARE.
 ```
 ---
 
-## Desktop fonts: Geist, Geist Mono and Inter — OFL-1.1
+## Desktop fonts: Geist, Geist Mono and Inter, OFL-1.1
 
 The desktop app ships the upright variable woff2 subsets of Geist and Geist Mono and the Greek subsets of Inter in `dist/desktop-shell/fonts/` (`src/desktop/main/desktop-fonts.ts`), each with its license text beside it. The fonts come from the Fontsource packages `@fontsource-variable/geist`, `@fontsource-variable/geist-mono` and `@fontsource-variable/inter` 5.3.0 (https://github.com/fontsource/font-files) and are unmodified. The VS Code extension ships no font.
 
@@ -1875,7 +2419,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ---
 
-## Provider logos: Lobe Icons — MIT
+## Provider logos: Lobe Icons, MIT
 
 The model provider logos in `src/webview/components/icons/provider-logos.ts` (Anthropic Claude, OpenAI, DeepSeek, StepFun, MiniMax, xAI, Kimi, Meta, OpenRouter, Google Gemini and GitHub Copilot) are SVGs copied from `@lobehub/icons-static-svg` 1.45.0 (https://github.com/lobehub/lobe-icons), with their `<title>` and sizing attributes removed. The endpoint and model-family logos in `src/webview/components/icons/endpoint-logos.ts` (LM Studio, Ollama, vLLM, Qwen, Gemma, ChatGLM, Cohere and Perplexity) and the pi provider logos in `src/webview/components/icons/pi-provider-logos.ts` (Amazon Bedrock, Ling, Azure, Baseten, Cerebras, Cloudflare, Fireworks, Vertex AI, Groq, Hugging Face, Mistral, Moonshot, NVIDIA, OpenCode, Together, Vercel, Xiaomi MiMo and Z.ai) are SVGs copied from `@lobehub/icons-static-svg` 1.106.0 the same way, with their gradient ids renamed. The logos are trademarks of their respective owners.
 
@@ -1921,7 +2465,7 @@ The GitHub and GitLab marks in `src/webview/components/icons/GithubMark.vue` and
 
 ---
 
-## open-codesign — MIT
+## open-codesign, MIT
 
 Design mode's skills and its parity judge are adapted from open-codesign.
 

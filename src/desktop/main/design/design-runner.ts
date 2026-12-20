@@ -3,12 +3,13 @@
 import { randomBytes } from 'node:crypto';
 import * as path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, nativeImage } from 'electron';
 import { ARTIFACT_CHECK_PAGE_MS, ARTIFACT_CHECK_SETTLE_MS, AXE_RULE_TAGS, KEPT_AXE_IMPACTS, MAX_AXE_HELP_CHARS, MAX_AXE_SELECTOR_CHARS, MAX_AXE_SELECTORS, MAX_AXE_VIOLATIONS, type ArtifactRender, type ArtifactRenderRequest as ArtifactFrameRequest } from '../../../shared/artifact-check';
 import {
   DEFAULT_RENDER_MEDIA,
   imageSize,
   MAX_CONSOLE_ERRORS,
+  MAX_EXPORT_HEIGHT,
   MAX_FULL_PAGE_FRAMES,
   MAX_OVERFLOWING,
   MAX_PROBE_ELEMENTS,
@@ -41,8 +42,8 @@ import { ARTIFACT_PARTITION, type ArtifactViewTarget } from '../artifacts/artifa
 import { ARTIFACT_SCHEME, DESIGN_SCHEME } from '../protocol';
 import { registerLockedContents } from '../security';
 import { runJourney, untilAborted, type JourneyCdpMethod } from './design-journey';
-import type { PageKind } from './design-renderer-protocol';
-import { DESIGN_PARTITION, type DesignViewTarget } from './design-session';
+import type { PageKind, PdfPageSize } from './design-renderer-protocol';
+import { DESIGN_PARTITION, EXPORT_PAGE_FILE, type DesignViewTarget } from './design-session';
 
 export const MAX_CONCURRENT_RUNS = 2;
 // a core, a remote one included, queues at most this many runs behind the running ones; one past it is refused
@@ -78,8 +79,13 @@ export interface RunnerPage {
   sweep(widths: readonly number[], height: number): Promise<unknown>;
   /** An image of the clip, `scale` device px per CSS px; a PNG of the top left unless `options` says otherwise. */
   screenshot(width: number, height: number, scale: number, options?: ShotOptions): Promise<Uint8Array>;
-  /** The page printed by Chromium (webContents.printToPDF) with its print styles and backgrounds. */
-  pdf(): Promise<Uint8Array>;
+  /** One PNG of the window's top `width` × `height` CSS px at scale 1; the window must already be at least that tall. */
+  fullShot(width: number, height: number): Promise<Uint8Array>;
+  /**
+   * The page printed by Chromium (webContents.printToPDF) with its backgrounds: with `size`, on one page of that size with no
+   * margins and in the run's emulated media; without, sized and styled by the page's print styles.
+   */
+  pdf(size?: PdfPageSize): Promise<Uint8Array>;
   /** A CDP command on the page's own webContents, through its debugger; the answer is the page's. */
   cdp(method: RunnerCdpMethod, params: Record<string, unknown>): Promise<unknown>;
   /** axe-core's serious and critical violations of the page, scanned in an isolated world of their own (AXE_SCAN). */
@@ -167,8 +173,33 @@ export interface ArtifactFrameRenderRequest extends ArtifactFrameRequest {
   readonly state: readonly (readonly [string, string])[];
 }
 
-/** What a run loads: a design's file, or an artifact's page through its host chat. */
-export type RunTarget = { readonly kind: 'design'; readonly target: DesignViewTarget } | { readonly kind: 'artifact'; readonly target: ArtifactViewTarget };
+/** A standalone page core built for an export, served from main's memory; `authority` is that core's, whose queue it waits in. */
+export interface ExportPageTarget {
+  readonly authority: string;
+  readonly html: Uint8Array;
+}
+
+/** An export page rendered as one PNG; `cut` when its content passed MAX_EXPORT_HEIGHT, where the image stops. */
+export interface ExportPageImage {
+  readonly png: Uint8Array;
+  readonly cssHeight: number;
+  readonly contentHeight: number;
+  readonly cut: boolean;
+}
+
+/** An export page printed as one PDF page `cssHeight` CSS px high; `cut` when its content passed MAX_EXPORT_HEIGHT, where the page stops. */
+export interface ExportPagePdf {
+  readonly pdf: Uint8Array;
+  readonly cssHeight: number;
+  readonly contentHeight: number;
+  readonly cut: boolean;
+}
+
+/** What a run loads: a design's file, an artifact's page through its host chat, or an export page. */
+export type RunTarget =
+  | { readonly kind: 'design'; readonly target: DesignViewTarget }
+  | { readonly kind: 'artifact'; readonly target: ArtifactViewTarget }
+  | { readonly kind: 'page'; readonly target: ExportPageTarget };
 
 const ARTIFACT_PAGE = 'index.html';
 
@@ -209,6 +240,13 @@ function runSheet(state: string | null): string {
   if (!DESIGN_NAME.test(shown)) throw new Error('Not a state name');
   return `html { scrollbar-width: none !important; }\nhtml [data-ds-state-only]:not([data-ds-state-only~="${shown}"]) { display: none !important; }`;
 }
+
+// An export page carries its own state's sheet, so its run adds only runSheet's scrollbar rule.
+const EXPORT_SHEET = 'html { scrollbar-width: none !important; }';
+// A full-height capture's slices, each a clip of the laid-out window (docs/invariants.md D85 "Measurements").
+const FULL_SHOT_SLICE = 4096;
+// printToPDF sizes pages in inches
+const CSS_PX_PER_INCH = 96;
 
 // The root's scrollHeight is never below the viewport, so the content's own height comes from the root's box and the body's
 // scroll height.
@@ -501,8 +539,6 @@ export function parseSweep(raw: unknown, widths: readonly number[]): { overflowA
 const MAX_SHRINKS = 3;
 const base64Length = (bytes: Uint8Array): number => Math.ceil(bytes.byteLength / 3) * 4;
 
-const runHeight = (contentHeight: number): number => Math.min(MAX_RENDER_HEIGHT, Math.max(1, contentHeight));
-
 interface Run {
   readonly controller: AbortController;
   page: RunnerPage | undefined;
@@ -527,6 +563,12 @@ export class DesignRunner {
     return run?.kind === 'design' ? run.target : undefined;
   }
 
+  /** The export page a running page's token names, for the design scheme's handler. */
+  exportPageOf(token: string): ExportPageTarget | undefined {
+    const run = this.tokens.get(token);
+    return run?.kind === 'page' ? run.target : undefined;
+  }
+
   /** The artifact a running page's token names, for the artifact scheme's handler. */
   artifactTargetOf(token: string): ArtifactViewTarget | undefined {
     const run = this.tokens.get(token);
@@ -544,17 +586,40 @@ export class DesignRunner {
     }, undefined, request.media);
   }
 
-  /** A PNG of an artifact page at W CSS px and scale 1, as tall as its content up to MAX_RENDER_HEIGHT; `leftOut` names the rest. */
+  /** A PNG of an artifact page at W CSS px and scale 1, as tall as its content up to MAX_EXPORT_HEIGHT; `leftOut` names the rest. */
   async artifactPng(target: ArtifactViewTarget, request: ArtifactRenderRequest, signal: AbortSignal): Promise<ArtifactImage> {
     const { width } = request;
     if (!Number.isInteger(width) || width < MIN_RENDER_WIDTH || width > MAX_RENDER_WIDTH) throw new Error('Not a page width');
     return this.run({ kind: 'artifact', target }, ARTIFACT_PAGE, width, signal, async (page, abort) => {
       await untilAborted(page.insertCss(request.css), abort);
-      const { windowHeight, contentHeight } = await this.fit(page, width, abort);
-      const cssHeight = Math.max(1, Math.min(windowHeight, contentHeight));
-      const png = await untilAborted(page.screenshot(width, cssHeight, 1), abort);
+      const { png, cssHeight, contentHeight } = await this.fullHeight(page, width, abort);
       return { png, cssWidth: width, cssHeight, contentHeight, leftOut: Math.max(0, contentHeight - cssHeight) };
     }, undefined, request.media);
+  }
+
+  /** A PNG of an export page at W CSS px and scale 1 with the default media, as tall as its content up to MAX_EXPORT_HEIGHT. */
+  async exportPng(target: ExportPageTarget, width: number, signal: AbortSignal): Promise<ExportPageImage> {
+    if (!Number.isInteger(width) || width < MIN_RENDER_WIDTH || width > MAX_RENDER_WIDTH) throw new Error('Not a page width');
+    return this.run({ kind: 'page', target }, EXPORT_PAGE_FILE, width, signal, async (page, abort) => {
+      await untilAborted(page.insertCss(EXPORT_SHEET), abort);
+      const shot = await this.fullHeight(page, width, abort);
+      return { ...shot, cut: shot.cssHeight === MAX_EXPORT_HEIGHT && shot.contentHeight > MAX_EXPORT_HEIGHT };
+    });
+  }
+
+  /**
+   * An export page printed on one PDF page W CSS px wide and as tall as its content up to MAX_EXPORT_HEIGHT, under the run's
+   * screen media, so the page's print rules never apply.
+   */
+  async exportPdf(target: ExportPageTarget, width: number, signal: AbortSignal): Promise<ExportPagePdf> {
+    if (!Number.isInteger(width) || width < MIN_RENDER_WIDTH || width > MAX_RENDER_WIDTH) throw new Error('Not a page width');
+    return this.run({ kind: 'page', target }, EXPORT_PAGE_FILE, width, signal, async (page, abort) => {
+      await untilAborted(page.insertCss(EXPORT_SHEET), abort);
+      const { windowHeight, contentHeight } = await this.fit(page, width, abort, MAX_EXPORT_HEIGHT);
+      const cssHeight = Math.max(1, Math.min(windowHeight, contentHeight));
+      const pdf = await untilAborted(page.pdf({ width, height: cssHeight }), abort);
+      return { pdf, cssHeight, contentHeight, cut: cssHeight === MAX_EXPORT_HEIGHT && contentHeight > MAX_EXPORT_HEIGHT };
+    });
   }
 
   /** An artifact scheme request of a running page answered 404: its run collects the missing asset's line. */
@@ -742,13 +807,19 @@ export class DesignRunner {
     }
   }
 
-  // The window is W wide and as tall as the content measured at RENDER_FRAME_HEIGHT, up to MAX_RENDER_HEIGHT, once the page
+  private async fullHeight(page: RunnerPage, width: number, abort: AbortSignal): Promise<{ readonly png: Uint8Array; readonly cssHeight: number; readonly contentHeight: number }> {
+    const { windowHeight, contentHeight } = await this.fit(page, width, abort, MAX_EXPORT_HEIGHT);
+    const cssHeight = Math.max(1, Math.min(windowHeight, contentHeight));
+    return { png: await untilAborted(page.fullShot(width, cssHeight), abort), cssHeight, contentHeight };
+  }
+
+  // The window is W wide and as tall as the content measured at RENDER_FRAME_HEIGHT, up to `maxHeight`, once the page
   // settled; content sized by the viewport (100vh, 150vh) then measures past the window, which only `windowHeight` bounds.
-  private async fit(page: RunnerPage, width: number, abort: AbortSignal): Promise<{ readonly windowHeight: number; readonly contentHeight: number }> {
+  private async fit(page: RunnerPage, width: number, abort: AbortSignal, maxHeight: number = MAX_RENDER_HEIGHT): Promise<{ readonly windowHeight: number; readonly contentHeight: number }> {
     await untilAborted(page.resize(width, RENDER_FRAME_HEIGHT), abort);
     await this.settle(page, abort);
     const first = parseMeasure(await untilAborted(page.evaluate(MEASURE), abort));
-    const windowHeight = runHeight(first.height);
+    const windowHeight = Math.min(maxHeight, Math.max(1, first.height));
     await untilAborted(page.resize(width, windowHeight), abort);
     return { windowHeight, contentHeight: parseMeasure(await untilAborted(page.evaluate(MEASURE), abort)).height };
   }
@@ -841,7 +912,7 @@ export class DesignRunner {
       run.page = this.deps.openPage(origin, width, {
         consoleError,
         gone: (reason) => run.controller.abort(new Error(`The design's page ended: ${reason}`)),
-      }, loads.kind, options.state);
+      }, loads.kind === 'artifact' ? 'artifact' : 'design', options.state);
       // pinned before the load, so the page's first script and style already see it, never the system's or the app's theme;
       // an artifact keeps no media type override, so its PDF prints with the page's print styles
       await untilAborted(run.page.cdp('Emulation.setEmulatedMedia', { media: loads.kind === 'artifact' ? '' : 'screen', features: mediaFeatures(media) }), abort);
@@ -911,7 +982,7 @@ export function openOffscreenPage(origin: string, width: number, events: RunnerP
     useContentSize: true,
     skipTaskbar: true,
     focusable: false,
-    // only macOS keeps a window within the screen by default, and a run sizes it up to MAX_RENDER_WIDTH × MAX_RENDER_HEIGHT
+    // only macOS keeps a window within the screen by default, and a run sizes it up to MAX_RENDER_WIDTH × MAX_EXPORT_HEIGHT
     enableLargerThanScreen: true,
     webPreferences: {
       partition: kind === 'artifact' ? ARTIFACT_PARTITION : DESIGN_PARTITION,
@@ -973,7 +1044,31 @@ export function openOffscreenPage(origin: string, width: number, events: RunnerP
       if (typeof shot.data !== 'string') throw new Error('The capture returned no image');
       return Buffer.from(shot.data, 'base64');
     },
-    pdf: () => contents.printToPDF({ printBackground: true, preferCSSPageSize: true }),
+    // clips of a window already laid out that tall, so nothing scrolls; the join and the encode stay in this process
+    fullShot: async (w, h) => {
+      if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
+      const joined = Buffer.alloc(w * h * 4);
+      for (let top = 0; top < h; top += FULL_SHOT_SLICE) {
+        const height = Math.min(FULL_SHOT_SLICE, h - top);
+        const shot = await contents.debugger.sendCommand('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: top, width: w, height, scale: 1 } }) as { data?: unknown };
+        if (typeof shot.data !== 'string') throw new Error('The capture returned no image');
+        const slice = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'));
+        const size = slice.getSize();
+        if (size.width !== w || size.height !== height) throw new Error(`A slice of the capture is ${size.width} × ${size.height} px, not ${w} × ${height} px`);
+        slice.toBitmap().copy(joined, top * w * 4);
+      }
+      return nativeImage.createFromBitmap(joined, { width: w, height: h }).toPNG();
+    },
+    // pageRanges '1': a content height that rounds past the page in Chromium's units would otherwise spill onto a second page
+    pdf: (size) => contents.printToPDF(size === undefined ? { printBackground: true, preferCSSPageSize: true } : {
+      printBackground: true,
+      preferCSSPageSize: false,
+      pageSize: { width: size.width / CSS_PX_PER_INCH, height: size.height / CSS_PX_PER_INCH },
+      margins: { top: 0, bottom: 0, left: 0, right: 0 },
+      pageRanges: '1',
+      generateTaggedPDF: false,
+      generateDocumentOutline: false,
+    }),
     cdp: async (method, params) => {
       await commit();
       if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');

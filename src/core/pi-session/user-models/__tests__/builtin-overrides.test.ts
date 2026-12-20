@@ -10,11 +10,13 @@ import type { Api, Model } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { gatewayAddress } from '../../../../shared/user-models';
 import {
+  builtinAccountOf,
   builtinApiBases,
   builtinChangeErrors,
   builtinCredential,
   builtinModelInfos,
   builtinProvidersState,
+  listedModelIds,
   localBuiltinRoute,
   routeRequests,
   type BuiltinApiBases,
@@ -24,6 +26,8 @@ import {
 import { UserModelsStore, UserModelSaveRefused, type UserModelsApplied } from '../definitions-store';
 import { baseUrlRefusal } from '../validate';
 import { loadPiAi } from '../../pi-loader';
+import { dollarBilled } from '../../account-billing';
+import { isDollarBilled } from '../../pi-models';
 
 const CHAT_APIS = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'];
 const LISTED = new Set(['deepseek-v4-pro', 'deepseek-flash']);
@@ -266,7 +270,7 @@ describe('writes of built-in changes', () => {
 });
 
 // pi's own addresses of the providers these tests touch; OpenRouter has no Damocles catalog entry
-const DIRECT: Readonly<Record<string, string>> = { deepseek: 'https://api.deepseek.com', openrouter: 'https://openrouter.ai/api/v1' };
+const DIRECT: Readonly<Record<string, string>> = { deepseek: 'https://api.deepseek.com', openrouter: 'https://openrouter.ai/api/v1', stepfun: 'https://api.stepfun.ai/step_plan' };
 
 function model(provider: string, id: string, name: string, baseUrl: string, contextWindow: number): Model<Api> {
   return { id, name, api: 'openai-completions', provider, baseUrl, reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow, maxTokens: 8192 } as Model<Api>;
@@ -278,6 +282,15 @@ function baseModel(provider: string, id: string): Model<Api> | undefined {
 }
 
 const builtinAddresses = (provider: string): ReadonlySet<string> => new Set(DIRECT[provider] === undefined ? [] : [DIRECT[provider]]);
+
+// One unpriced extra under each billing kind: flat with every credential, flat by account, flat by key kind, per token.
+const EXTRA_PER_PROVIDER = {
+  stepfun: { models: [{ id: 'step-x' }] },
+  'kimi-coding': { models: [{ id: 'kimi-next' }] },
+  'github-copilot': { models: [{ id: 'copilot-next' }] },
+  minimax: { models: [{ id: 'MiniMax-Next' }] },
+  deepseek: { models: [{ id: 'ds-next' }] },
+};
 
 type Entry = { baseUrl?: string; models?: { id: string; name?: string; baseUrl?: string; contextWindow?: number }[]; modelOverrides?: Record<string, { baseUrl?: string }> };
 
@@ -340,6 +353,72 @@ describe('what the pickers get', () => {
     expect(pro(applied).routedThrough).toBe('10.0.0.5:4000');
   });
 
+  // Damocles' own StepFun provider supplies the API and address an extra composes with
+  it('writes a StepFun extra as the model alone, refuses a listed id, and lists the extra as stepfun/<id>, routed with the provider', async () => {
+    const dir = agentDir(COMMENTED);
+    const s = store(dir);
+    const stepfun = { supports: builtinAccountOf('stepfun')!.supports, listedIds: listedModelIds('stepfun', DEFAULT_MODELS) };
+    expect(stepfun.supports).toEqual({ extras: true, overrides: true, route: true });
+    const errors = await refusedWith(changeOn(s, 'stepfun', { kind: 'saveExtra', model: { id: 'step-5-preview' } }, stepfun));
+    expect(fields(errors)).toEqual([['id', 'Use a model id Damocles does not list yet.']]);
+    const added = await changeOn(s, 'stepfun', { kind: 'saveExtra', model: { id: 'step-x', reasoning: true, thinkingLevelMap: { off: null, minimal: null, xhigh: null, max: null } } }, stepfun);
+    expect(models(dir).providers['stepfun']).toEqual({ models: [{ id: 'step-x', reasoning: true, thinkingLevelMap: { off: null, minimal: null, xhigh: null, max: null } }] });
+    expect(infos(added).extras).toEqual([expect.objectContaining({ value: 'stepfun/step-x', piProvider: 'stepfun', piModelId: 'step-x' })]);
+    const routed = await changeOn(s, 'stepfun', { kind: 'setRoute', baseUrl: GATEWAY }, stepfun);
+    expect(infos(routed).extras[0]!.routedThrough).toBe('gw.corp.example:8443');
+  });
+
+  // the Unpriced mark says Damocles cannot estimate a dollar charge, which a flat plan never makes
+  it('gives an extra its provider\'s catalog billing: flatFee where the catalog has it, and no Unpriced mark where every credential bills flat', async () => {
+    const applied = await store(agentDir(JSON.stringify({ providers: EXTRA_PER_PROVIDER }))).applyModelsFile();
+    const extras = infos(applied).extras;
+    const billing = (value: string) => {
+      const info = extras.find((m) => m.value === value);
+      return info && { flatFee: info.flatFee, pricing: info.pricing };
+    };
+    expect(billing('stepfun/step-x')).toEqual({ flatFee: true, pricing: undefined });
+    expect(billing('kimi-coding/kimi-next')).toEqual({ flatFee: true, pricing: undefined });
+    // GitHub bills some accounts by tokens and a MiniMax key may bill per token, so the credential decides their mark
+    expect(billing('github-copilot/copilot-next')).toEqual({ flatFee: true, pricing: 'unpriced' });
+    expect(billing('minimax/MiniMax-Next')).toEqual({ flatFee: undefined, pricing: 'unpriced' });
+    expect(billing('deepseek/ds-next')).toEqual({ flatFee: undefined, pricing: 'unpriced' });
+  });
+
+  it('leaves every extra\'s dollar billing as it was without the catalog billing fields, whatever the credential', async () => {
+    const applied = await store(agentDir(JSON.stringify({ providers: EXTRA_PER_PROVIDER }))).applyModelsFile();
+    const expected: Record<string, (tokenBilled: boolean, flatKey: boolean) => boolean> = {
+      'stepfun/step-x': () => false,
+      'kimi-coding/kimi-next': () => false,
+      'github-copilot/copilot-next': (tokenBilled) => tokenBilled,
+      'minimax/MiniMax-Next': (_tokenBilled, flatKey) => !flatKey,
+      'deepseek/ds-next': () => true,
+    };
+    const extras = infos(applied).extras;
+    expect(extras.map((m) => m.value).sort()).toEqual(Object.keys(expected).sort());
+    for (const info of extras) {
+      const { flatFee: _flatFee, ...bare } = { ...info, pricing: 'unpriced' as const };
+      for (const tokenBilled of [false, true]) {
+        for (const flatKey of [false, true]) {
+          for (const claudeAuthMode of ['apikey', 'allowance']) {
+            const deps = {
+              modelValue: info.value,
+              claudeAuthMode,
+              openaiAuthStatus: { apiKey: false, chatgpt: false, codex: false },
+              preferApiKey: false,
+              flatFeeKeyProviders: new Set(flatKey ? ['minimax'] : []),
+              tokenBilledProviders: new Set(tokenBilled ? ['github-copilot'] : []),
+            };
+            const billed = dollarBilled({ ...deps, modelInfo: info });
+            expect([info.value, tokenBilled, flatKey, claudeAuthMode, billed]).toEqual([info.value, tokenBilled, flatKey, claudeAuthMode, dollarBilled({ ...deps, modelInfo: bare })]);
+            expect([info.value, tokenBilled, flatKey, billed]).toEqual([info.value, tokenBilled, flatKey, expected[info.value]!(tokenBilled, flatKey)]);
+          }
+        }
+      }
+      // the catalog rule alone now agrees with the account rule wherever the account does not outrank it
+      expect([info.value, isDollarBilled(info, info.piProvider!)]).toEqual([info.value, expected[info.value]!(false, false)]);
+    }
+  });
+
   it('marks only the model a hand-written model-level address sends elsewhere', async () => {
     const dir = agentDir(JSON.stringify({ providers: { deepseek: { modelOverrides: { 'deepseek-v4-pro': { baseUrl: 'http://10.0.0.9:7000/v1' } } } } }, null, 2));
     const published = infos(await store(dir).applyModelsFile());
@@ -393,6 +472,12 @@ describe('the extras Settings shows', () => {
       .find((entry) => entry.provider === 'deepseek')!.extras[0]!;
     expect(extra.definition.headers).toEqual({ Authorization: '****', 'X-Api-Key': '$DS_KEY', 'X-Lit': 'a$b' });
     expect(JSON.stringify(extra)).not.toContain('sk-extra');
+  });
+
+  it('says which providers bill every credential flat, whose extras take no price', async () => {
+    const applied = await store(agentDir(JSON.stringify({ providers: EXTRA_PER_PROVIDER }))).applyModelsFile();
+    const builtins = builtinProvidersState(applied, { catalog: DEFAULT_MODELS, baseModel, piModel: () => undefined, credential: () => ({ message: 'key' }), apiBases: () => undefined });
+    expect(builtins.filter((entry) => entry.flatFee === true).map((entry) => entry.provider)).toEqual(['stepfun', 'kimi-coding']);
   });
 
   // a hand-written name: Settings refuses these characters in a name it saves

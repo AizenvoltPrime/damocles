@@ -83,25 +83,34 @@ export function entryText(name: string): string | undefined {
 const sharedKey = (relPath: string): string => nameKey(relPath.normalize('NFC'), true);
 
 /**
- * Why `paths`, '/' separated below one folder, cannot all be written there on every host: two a volume may open as one file, or
- * one that is a file and a folder on another's path, each named as `shown` names it; undefined when none.
+ * Why `paths`, '/' separated below one folder, cannot all be written there on every host: two a volume may open as one file
+ * (`twins`, their indexes in order), or one that is a file and a folder on another's path (its index); undefined when none.
  */
-export function pathClash(paths: Iterable<string>, shown: (relPath: string) => LocalizedText): LocalizedText | undefined {
-  const byKey = new Map<string, string>();
-  for (const relPath of paths) {
+export function clashingPaths(paths: readonly string[]): { readonly twins: readonly [number, number] } | { readonly fileAndFolder: number } | undefined {
+  const byKey = new Map<string, number>();
+  for (const [at, relPath] of paths.entries()) {
     const key = sharedKey(relPath);
     const twin = byKey.get(key);
-    if (twin !== undefined) return l('This bundle names {0} and {1}, which a file system may read as one file.', shown(twin), shown(relPath));
-    byKey.set(key, relPath);
+    if (twin !== undefined) return { twins: [twin, at] };
+    byKey.set(key, at);
   }
   for (const key of byKey.keys()) {
     const segments = key.split('/');
     for (let depth = 1; depth < segments.length; depth++) {
       const file = byKey.get(segments.slice(0, depth).join('/'));
-      if (file !== undefined) return l('This bundle holds {0} both as a file and as a folder.', shown(file));
+      if (file !== undefined) return { fileAndFolder: file };
     }
   }
   return undefined;
+}
+
+/** `clashingPaths` of a bundle's `paths` in words, each path named as `shown` names it. */
+export function pathClash(paths: Iterable<string>, shown: (relPath: string) => LocalizedText): LocalizedText | undefined {
+  const list = [...paths];
+  const clash = clashingPaths(list);
+  if (clash === undefined) return undefined;
+  if ('twins' in clash) return l('This bundle names {0} and {1}, which a file system may read as one file.', shown(list[clash.twins[0]]!), shown(list[clash.twins[1]]!));
+  return l('This bundle holds {0} both as a file and as a folder.', shown(list[clash.fileAndFolder]!));
 }
 
 /** The central directory's entries, names as their bytes read one character per byte; sizes are bounds, never trusted. */

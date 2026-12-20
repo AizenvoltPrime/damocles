@@ -8,8 +8,8 @@ function setUp(open: { readonly settings?: boolean; readonly pipeline?: string; 
   let listener: ((changed: ForgeChanged) => void) | undefined;
   let ciListener: ((changed: CiChanged) => void) | undefined;
   const overlay = {
-    handleWhileOpen: vi.fn((channel: string, isOpen: () => boolean, handler: (...args: unknown[]) => unknown) => {
-      handlers.set(channel, (raw) => (isOpen() ? handler(raw) : 'closed'));
+    handleWhileOpen: vi.fn((channel: string, isOpen: (raw: unknown) => boolean, handler: (...args: unknown[]) => unknown) => {
+      handlers.set(channel, (raw) => (isOpen(raw) ? handler(raw) : 'closed'));
     }),
     isOpen: vi.fn((kind: 'settings' | 'pipeline' | 'cloneFromAccount' | 'forgePublish' | 'forgeFork' | 'forgeProtectedBranch') => {
       if (kind === 'forgeProtectedBranch') return open.protectedBranch !== undefined;
@@ -103,7 +103,8 @@ describe('the job list\'s forge channels', () => {
     await call(FORGE_CHANNELS.jobLogOpen, { repoId: 'repo-1', jobId: 9101 });
     expect(actions.jobLogOpen).toHaveBeenCalledWith('repo-1', 9101);
     expect(await call(FORGE_CHANNELS.openOnServer, { repoId: 'repo-1', target: { pipelineId: 4312 } })).toBe('gitlab.indigital.gr');
-    expect(() => call(FORGE_CHANNELS.ciStatus, { repoId: 'repo-2' })).toThrow(/does not show/);
+    expect(call(FORGE_CHANNELS.ciStatus, { repoId: 'repo-2' })).toBe('closed');
+    expect(actions.pipeline).toHaveBeenCalledTimes(1);
     expect(setUp({ settings: true }).call(FORGE_CHANNELS.jobAction, { repoId: 'repo-1', target: { jobId: 1 }, action: 'retry' })).toBe('closed');
   });
 
@@ -115,6 +116,8 @@ describe('the job list\'s forge channels', () => {
     expect(() => call(FORGE_CHANNELS.jobLogOpen, { repoId: 'repo-1', jobId: 1.5 })).toThrow(/Malformed/);
     expect(() => call(FORGE_CHANNELS.openOnServer, { repoId: 'repo-1', target: { url: 'https://evil.test' } })).toThrow(/Malformed/);
     expect(() => call(FORGE_CHANNELS.ciStatus, { repoId: 'repo-1', extra: true })).toThrow(/Malformed/);
+    expect(() => call(FORGE_CHANNELS.ciStatus, { repoId: 7 })).toThrow(/Malformed/);
+    expect(() => call(FORGE_CHANNELS.ciStatus, Object.create({ repoId: 'repo-1' }))).toThrow(/Malformed/);
   });
 
   it('copy the shown pipeline\'s link and add it to the chat only for the open job list\'s repository, and refuse a malformed call', async () => {
@@ -125,7 +128,7 @@ describe('the job list\'s forge channels', () => {
     expect(actions.pipelineToChat).toHaveBeenCalledWith('repo-1');
     expect(() => call(FORGE_CHANNELS.copyLink, { repoId: 'repo-1', target: { url: 'https://evil.test' } })).toThrow(/Malformed/);
     expect(() => call(FORGE_CHANNELS.pipelineToChat, { repoId: 'repo-1', text: 'forged log' })).toThrow(/Malformed/);
-    expect(() => call(FORGE_CHANNELS.pipelineToChat, { repoId: 'repo-2' })).toThrow(/does not show/);
+    expect(call(FORGE_CHANNELS.pipelineToChat, { repoId: 'repo-2' })).toBe('closed');
     expect(setUp({ settings: true }).call(FORGE_CHANNELS.copyLink, { repoId: 'repo-1', target: { pipelineId: 1 } })).toBe('closed');
   });
 
@@ -172,8 +175,10 @@ describe('the Publish and fork dialogs\' forge channels', () => {
     expect(actions.publishSubmit).toHaveBeenCalledWith('p1', 'gitlab.com|alexios-s|personal', 'damocles fork', 'public');
     expect(call(FORGE_CHANNELS.forkStart, { requestId: 'f1' })).toBe('ignored');
     expect(actions.forkStart).toHaveBeenCalledWith('f1');
-    expect(() => call(FORGE_CHANNELS.publishSubmit, { requestId: 'p2', owner: 'o', name: 'n', visibility: 'private' })).toThrow(/not open/);
-    expect(() => call(FORGE_CHANNELS.forkStart, { requestId: 'f2' })).toThrow(/not open/);
+    expect(call(FORGE_CHANNELS.publishSubmit, { requestId: 'p2', owner: 'o', name: 'n', visibility: 'private' })).toBe('closed');
+    expect(call(FORGE_CHANNELS.forkStart, { requestId: 'f2' })).toBe('closed');
+    expect(actions.publishSubmit).toHaveBeenCalledTimes(1);
+    expect(actions.forkStart).toHaveBeenCalledTimes(1);
     expect(setUp({ settings: true }).call(FORGE_CHANNELS.forkStart, { requestId: 'f1' })).toBe('closed');
   });
 
@@ -183,6 +188,8 @@ describe('the Publish and fork dialogs\' forge channels', () => {
     expect(() => call(FORGE_CHANNELS.publishSubmit, { requestId: 'p1', owner: 'o', name: 'n', visibility: 'private', url: 'https://evil.test/x.git' })).toThrow(/Malformed/);
     expect(() => call(FORGE_CHANNELS.publishSubmit, { requestId: 'p1', owner: 'o'.repeat(1025), name: 'n', visibility: 'private' })).toThrow(/Malformed/);
     expect(() => call(FORGE_CHANNELS.forkStart, { requestId: 'f1', path: 'grp/other' })).toThrow(/Malformed/);
+    expect(() => call(FORGE_CHANNELS.forkStart, { requestId: '' })).toThrow(/Malformed/);
+    expect(() => call(FORGE_CHANNELS.forkStart, Object.create({ requestId: 'f1' }))).toThrow(/Malformed/);
     expect(actions.publishSubmit).not.toHaveBeenCalled();
     expect(actions.forkStart).not.toHaveBeenCalled();
   });
@@ -191,7 +198,7 @@ describe('the Publish and fork dialogs\' forge channels', () => {
     const { call, actions } = setUp({ publish: 'p1' });
     await call(FORGE_CHANNELS.publishOwners, { requestId: 'p1', accountId: 'gitlab.com|2001' });
     expect(actions.publishOwners).toHaveBeenCalledWith('p1', 'gitlab.com|2001');
-    expect(() => call(FORGE_CHANNELS.publishOwners, { requestId: 'p2', accountId: 'gitlab.com|2001' })).toThrow(/not open/);
+    expect(call(FORGE_CHANNELS.publishOwners, { requestId: 'p2', accountId: 'gitlab.com|2001' })).toBe('closed');
     expect(() => call(FORGE_CHANNELS.publishOwners, { requestId: 'p1', accountId: '' })).toThrow(/Malformed/);
     expect(setUp({ settings: true }).call(FORGE_CHANNELS.publishOwners, { requestId: 'p1', accountId: 'a' })).toBe('closed');
   });
@@ -203,7 +210,8 @@ describe('the protected-branch dialog\'s forge channels', () => {
     expect(await call(FORGE_CHANNELS.protectedCheckName, { requestId: 'b1', name: 'alexios-s/main' })).toEqual({ name: 'alexios-s/main' });
     expect(call(FORGE_CHANNELS.protectedPush, { requestId: 'b1', name: 'alexios-s/main' })).toBe('started');
     expect(actions.protectedPush).toHaveBeenCalledWith('b1', 'alexios-s/main');
-    expect(() => call(FORGE_CHANNELS.protectedPush, { requestId: 'b2', name: 'x' })).toThrow(/not open/);
+    expect(call(FORGE_CHANNELS.protectedPush, { requestId: 'b2', name: 'x' })).toBe('closed');
+    expect(actions.protectedPush).toHaveBeenCalledTimes(1);
     expect(() => call(FORGE_CHANNELS.protectedPush, { requestId: 'b1', name: 'x'.repeat(256) })).toThrow(/Malformed/);
     expect(() => call(FORGE_CHANNELS.protectedCheckName, { requestId: 'b1', name: 'x', remote: 'evil' })).toThrow(/Malformed/);
     expect(setUp({ settings: true }).call(FORGE_CHANNELS.protectedPush, { requestId: 'b1', name: 'x' })).toBe('closed');

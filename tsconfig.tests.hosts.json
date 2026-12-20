@@ -12,6 +12,8 @@
     "src/desktop/preload",
     // The Vue shell app and its tests, checked by vue-tsc through tsconfig.webview.json.
     "src/desktop/shell",
+    // The file viewers' pages, checked by tsconfig.desktop-viewer.json, and with their tests by tsconfig.tests.dom.json.
+    "src/desktop/viewer",
     // DOM-lib suites, checked by tsconfig.tests.dom.json.
     "src/vscode/panels/__tests__/browser-page-strings.test.ts",
     "src/desktop/core-host/__tests__/panel-views.test.ts"

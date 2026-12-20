@@ -105,9 +105,8 @@ function innerError(message: string): string {
  * only these exact shapes match, each naming that provider.
  */
 function lacksCredential(provider: string, message: string): boolean {
-  // pi `ModelRuntime.prepareRequest`, the failed model call's whole `errorMessage`: no credential, or a provider Damocles
-  // registers only with its key (StepFun) once that key is cleared.
-  if (message === `Provider is not configured: ${provider}` || message === `Unknown provider: ${provider}`) return true;
+  // pi `ModelRuntime.prepareRequest`, the failed model call's whole `errorMessage`.
+  if (message === `Provider is not configured: ${provider}`) return true;
   // pi's `formatNoApiKeyFoundMessage` (`auth-guidance.js`), thrown by `AgentSession.prompt` before it opens a run.
   const lines = message.split('\n');
   return (

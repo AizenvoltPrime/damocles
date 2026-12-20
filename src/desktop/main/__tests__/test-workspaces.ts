@@ -131,6 +131,8 @@ export function testRemote(options: TestWorkspaceOptions & { readonly authorityK
     watchReady: true,
     transfers: false,
     rangedReads: false,
+    outsideRangedReads: false,
+    rangeStamps: false,
     outside: true,
     listing: true,
     links: true,

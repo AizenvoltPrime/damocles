@@ -29,7 +29,7 @@ const workspaceOver = (answers: Record<string, unknown>, sent: Array<[string, un
   notConnected,
   watchReady: false,
   transfers: false,
-  rangedReads: false,
+  rangedReads: false, outsideRangedReads: false, rangeStamps: false,
   outside: false,
   listing: false,
   links,
@@ -157,7 +157,7 @@ describe('remote workspace client', () => {
       notConnected,
       watchReady: false,
       transfers: false,
-      rangedReads: false,
+      rangedReads: false, outsideRangedReads: false, rangeStamps: false,
       outside: false,
       listing: false,
       links: true,
@@ -197,7 +197,7 @@ describe('remote workspace client', () => {
       notConnected,
       watchReady: false,
       transfers: false,
-      rangedReads: false,
+      rangedReads: false, outsideRangedReads: false, rangeStamps: false,
       outside: false,
       listing: false,
       links: true,
@@ -245,7 +245,7 @@ describe('remote workspace client', () => {
       notConnected,
       watchReady: false,
       transfers: false,
-      rangedReads: false,
+      rangedReads: false, outsideRangedReads: false, rangeStamps: false,
       outside: false,
       listing: false,
       links: true,
@@ -267,7 +267,7 @@ describe('remote workspace client', () => {
       ...fakeEndpoint({}, []),
       request: (method: string) => (method === 'files.watch' ? new Promise<void>((resolve, reject) => answers.push({ resolve, reject })) : Promise.resolve()),
     } as unknown as Endpoint<ClientToWorkspace, WorkspaceToClient>;
-    const over = (watchReady: boolean) => createRemoteWorkspace({ endpoint, authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady, transfers: false, rangedReads: false, outside: false, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => { throw new Error('no transfer streams in this suite'); }, log: () => undefined });
+    const over = (watchReady: boolean) => createRemoteWorkspace({ endpoint, authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady, transfers: false, rangedReads: false, outsideRangedReads: false, rangeStamps: false, outside: false, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => { throw new Error('no transfer streams in this suite'); }, log: () => undefined });
     const settled = (ready: Promise<void>): { done: boolean } => {
       const state = { done: false };
       void ready.then(() => {
@@ -344,7 +344,7 @@ describe('remote workspace client', () => {
       const ended: number[] = [];
       const stream = { id: 7, closed: false, write: () => true, end: () => ended.push(7), onData: () => ({ dispose: () => undefined }), onEnd: () => ({ dispose: () => undefined }), onDrain: () => ({ dispose: () => undefined }), pause: () => undefined, resume: () => undefined } satisfies StreamChannel;
       const logged: string[] = [];
-      const { files } = createRemoteWorkspace({ endpoint: fakeEndpoint({ 'files.readFileRange': { ok: true, resolvedPath: 'media/clip.mp4', ...answer } }, []), authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: true, outside: false, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => stream, log: (line) => logged.push(line) });
+      const { files } = createRemoteWorkspace({ endpoint: fakeEndpoint({ 'files.readFileRange': { ok: true, resolvedPath: 'media/clip.mp4', ...answer } }, []), authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: true, outsideRangedReads: false, rangeStamps: false, outside: false, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => stream, log: (line) => logged.push(line) });
       const read = await files.readFileRange(project, 'clip.mp4', offset, length);
       const label = JSON.stringify([offset, length, answer]);
       if (ok) {
@@ -359,26 +359,133 @@ describe('remote workspace client', () => {
     }
   });
 
+  it('yields exactly the declared length of a ranged read, cutting bytes past it and failing a read that ends short', async () => {
+    const collect = async (chunks: AsyncIterable<Uint8Array>): Promise<number[]> => {
+      const bytes: number[] = [];
+      for await (const chunk of chunks) bytes.push(...chunk);
+      return bytes;
+    };
+    for (const call of ['files.readFileRange', 'files.readOutsideRange'] as const) {
+      for (const sent of [[1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3]]) {
+        let deliver: ((bytes: Uint8Array) => void) | undefined;
+        let finish: (() => void) | undefined;
+        const stream = { id: 7, closed: false, write: () => true, end: () => undefined, onData: (listener: (bytes: Uint8Array) => void) => { deliver = listener; return { dispose: () => undefined }; }, onEnd: (listener: () => void) => { finish = listener; return { dispose: () => undefined }; }, onDrain: () => ({ dispose: () => undefined }), pause: () => undefined, resume: () => undefined } satisfies StreamChannel;
+        const answer = { ok: true, size: 100, offset: 10, length: 5, resolvedPath: call === 'files.readFileRange' ? 'media/clip.mp4' : '/srv/media/clip.mp4' };
+        const { files } = createRemoteWorkspace({ endpoint: fakeEndpoint({ [call]: answer }, []), authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: true, outsideRangedReads: true, rangeStamps: false, outside: true, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => stream, log: () => undefined });
+        const read = call === 'files.readFileRange' ? await files.readFileRange(project, 'clip.mp4', 10, 5) : await files.readOutsideRange('/srv/media/clip.mp4', 10, 5);
+        if (!read.ok) throw new Error(`${call} failed`);
+        deliver?.(Uint8Array.from(sent));
+        finish?.();
+        const label = `${call} sending ${sent.length} bytes`;
+        if (sent.length > 5) expect(await collect(read.chunks), label).toEqual([1, 2, 3, 4, 5]);
+        else await expect(collect(read.chunks), label).rejects.toThrow(/short/);
+      }
+    }
+  });
+
+  it('passes a ranged read\'s stamp on only from a daemon that lists files.readRange.stamp, and fails such a daemon\'s answer without one', async () => {
+    const stamp = { mtimeMs: 1700000000000.5, ino: '18446744073709551615' };
+    for (const call of ['files.readFileRange', 'files.readOutsideRange'] as const) {
+      for (const [rangeStamps, answered, expected] of [[true, stamp, stamp], [false, stamp, undefined], [false, undefined, undefined], [true, undefined, 'failed']] as const) {
+        const ended: number[] = [];
+        const stream = { id: 7, closed: false, write: () => true, end: () => ended.push(7), onData: () => ({ dispose: () => undefined }), onEnd: () => ({ dispose: () => undefined }), onDrain: () => ({ dispose: () => undefined }), pause: () => undefined, resume: () => undefined } satisfies StreamChannel;
+        const answer = { ok: true, size: 100, offset: 10, length: 5, resolvedPath: call === 'files.readFileRange' ? 'media/clip.mp4' : '/srv/media/clip.mp4', ...(answered ? { stamp: answered } : {}) };
+        const { files } = createRemoteWorkspace({ endpoint: fakeEndpoint({ [call]: answer }, []), authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: true, outsideRangedReads: true, rangeStamps, outside: true, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => stream, log: () => undefined });
+        const read = call === 'files.readFileRange' ? await files.readFileRange(project, 'clip.mp4', 10, 5) : await files.readOutsideRange('/srv/media/clip.mp4', 10, 5);
+        const label = JSON.stringify([call, rangeStamps, answered]);
+        if (expected === 'failed') {
+          expect(read, label).toEqual({ ok: false, reason: 'failed' });
+          expect(ended, label).toEqual([7]);
+          continue;
+        }
+        if (!read.ok) throw new Error(`${label} failed`);
+        expect(read.stamp, label).toEqual(expected);
+        await read.chunks[Symbol.asyncIterator]().return?.();
+      }
+    }
+  });
+
   it('answers a folder as one, and a link or FIFO as no folder, from a daemon that may leave folder out', async () => {
     const stream = { id: 7, closed: false, write: () => true, end: () => undefined, onData: () => ({ dispose: () => undefined }), onEnd: () => ({ dispose: () => undefined }), onDrain: () => ({ dispose: () => undefined }), pause: () => undefined, resume: () => undefined } satisfies StreamChannel;
     for (const [answer, folder] of [[{ ok: false, reason: 'notAFile', folder: true }, true], [{ ok: false, reason: 'notAFile', folder: false }, false], [{ ok: false, reason: 'notAFile' }, false]] as const) {
-      const { files } = createRemoteWorkspace({ endpoint: fakeEndpoint({ 'files.readFileRange': answer }, []), authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: true, outside: false, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => stream, log: () => undefined });
+      const { files } = createRemoteWorkspace({ endpoint: fakeEndpoint({ 'files.readFileRange': answer }, []), authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: true, outsideRangedReads: false, rangeStamps: false, outside: false, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => stream, log: () => undefined });
       expect(await files.readFileRange(project, 'docs', 0, 1)).toEqual({ ok: false, reason: 'notAFile', folder });
     }
   });
 
   it('sends no ranged read to a daemon that does not list files.readFileRange.resolvedPath', async () => {
     const sent: Array<[string, unknown]> = [];
-    const { files } = createRemoteWorkspace({ endpoint: fakeEndpoint({}, sent), authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: false, outside: false, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => { throw new Error('no stream for a refused read'); }, log: () => undefined });
+    const { files } = createRemoteWorkspace({ endpoint: fakeEndpoint({}, sent), authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: false, outsideRangedReads: false, rangeStamps: false, outside: false, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => { throw new Error('no stream for a refused read'); }, log: () => undefined });
     await expect(files.readFileRange(project, 'clip.mp4', 0, 1)).rejects.toBeInstanceOf(RangedReadsUnsupportedError);
     expect(sent).toEqual([]);
+  });
+
+  it('fails a ranged read outside every project whose answer is not exactly the span asked for, clamped to the file, and releases its stream', async () => {
+    const cases: Array<[offset: number, length: number, answer: { size: number; offset: number; length: number }, ok: boolean]> = [
+      [0, 0, { size: 100, offset: 0, length: 0 }, true],
+      [10, 5, { size: 100, offset: 10, length: 5 }, true],
+      [200, 5, { size: 100, offset: 100, length: 0 }, true],
+      [-5, 5, { size: 100, offset: 95, length: 5 }, true],
+      [0, Number.MAX_SAFE_INTEGER, { size: 100, offset: 0, length: 100 }, true],
+      [0, 0, { size: 100, offset: 0, length: 1 }, false],
+      [10, 5, { size: 100, offset: 10, length: 4 }, false],
+      [10, 5, { size: 100, offset: 10, length: 6 }, false],
+      [10, 5, { size: 100, offset: 11, length: 5 }, false],
+      [98, 5, { size: 100, offset: 98, length: 5 }, false],
+      [-5, 5, { size: 100, offset: 0, length: 5 }, false],
+    ];
+    for (const [offset, length, answer, ok] of cases) {
+      const ended: number[] = [];
+      const stream = { id: 7, closed: false, write: () => true, end: () => ended.push(7), onData: () => ({ dispose: () => undefined }), onEnd: () => ({ dispose: () => undefined }), onDrain: () => ({ dispose: () => undefined }), pause: () => undefined, resume: () => undefined } satisfies StreamChannel;
+      const logged: string[] = [];
+      const sent: Array<[string, unknown]> = [];
+      const { files } = createRemoteWorkspace({ endpoint: fakeEndpoint({ 'files.readOutsideRange': { ok: true, resolvedPath: '/srv/media/clip.mp4', ...answer } }, sent), authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: false, rangedReads: false, outsideRangedReads: true, rangeStamps: false, outside: true, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => stream, log: (line) => logged.push(line) });
+      const read = await files.readOutsideRange('/srv/media/clip.mp4', offset, length);
+      const label = JSON.stringify([offset, length, answer]);
+      expect(sent, label).toEqual([['files.readOutsideRange', { path: '/srv/media/clip.mp4', stream: 7, offset, length }]]);
+      if (ok) {
+        expect(read, label).toMatchObject({ ok: true, resolvedPath: '/srv/media/clip.mp4', ...answer });
+        expect(ended, label).toEqual([]);
+        if (read.ok) await read.chunks[Symbol.asyncIterator]().return?.();
+      } else {
+        expect(read, label).toEqual({ ok: false, reason: 'failed' });
+        expect(ended, label).toEqual([7]);
+        expect(logged, label).toHaveLength(1);
+      }
+    }
+  });
+
+  it('passes a host\'s refusal of a ranged read outside every project on, ending its stream', async () => {
+    const answers = [
+      [{ ok: false, reason: 'outside' }, { ok: false, reason: 'outside' }],
+      [{ ok: false, reason: 'missing' }, { ok: false, reason: 'missing' }],
+      [{ ok: false, reason: 'sessionFile' }, { ok: false, reason: 'sessionFile' }],
+      [{ ok: false, reason: 'failed', code: 'EACCES' }, { ok: false, reason: 'failed', code: 'EACCES' }],
+      [{ ok: false, reason: 'notAFile', folder: true }, { ok: false, reason: 'notAFile', folder: true }],
+      [{ ok: false, reason: 'notAFile' }, { ok: false, reason: 'notAFile', folder: false }],
+    ] as const;
+    for (const [answer, expected] of answers) {
+      const ended: number[] = [];
+      const stream = { id: 7, closed: false, write: () => true, end: () => ended.push(7), onData: () => ({ dispose: () => undefined }), onEnd: () => ({ dispose: () => undefined }), onDrain: () => ({ dispose: () => undefined }), pause: () => undefined, resume: () => undefined } satisfies StreamChannel;
+      const { files } = createRemoteWorkspace({ endpoint: fakeEndpoint({ 'files.readOutsideRange': answer }, []), authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: false, rangedReads: false, outsideRangedReads: true, rangeStamps: false, outside: true, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => stream, log: () => undefined });
+      expect(await files.readOutsideRange('/srv/a.mp4', 0, 0), JSON.stringify(answer)).toEqual(expected);
+      expect(ended).toEqual([7]);
+    }
+  });
+
+  it('sends no ranged read outside every project to a daemon that does not list files.readOutsideRange, while it opens other outside files', async () => {
+    const sent: Array<[string, unknown]> = [];
+    const { files } = createRemoteWorkspace({ endpoint: fakeEndpoint({ 'files.readOutside': { kind: 'missing' } }, sent), authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: true, outsideRangedReads: false, rangeStamps: false, outside: true, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => { throw new Error('no stream for a refused read'); }, log: () => undefined });
+    await expect(files.readOutsideRange('/srv/a.mp4', 0, 0)).rejects.toBeInstanceOf(RangedReadsUnsupportedError);
+    expect(sent).toEqual([]);
+    expect(await files.readOutside('/srv/a.txt')).toEqual({ kind: 'missing' });
   });
 
   it('reads every transfer request\'s outside from an older daemon as oldDaemon, and passes a current daemon\'s refusal and words on', async () => {
     const stream = { id: 7, closed: false, write: () => true, end: () => undefined, onData: () => ({ dispose: () => undefined }), onEnd: () => ({ dispose: () => undefined }), onDrain: () => ({ dispose: () => undefined }), pause: () => undefined, resume: () => undefined } satisfies StreamChannel;
     const over = (answer: unknown, links: boolean) => createRemoteWorkspace({
       endpoint: { ...fakeEndpoint({}, []), request: async () => answer } as unknown as Endpoint<ClientToWorkspace, WorkspaceToClient>,
-      authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: false, outside: false, listing: false, links, walks: true,
+      authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: false, outsideRangedReads: false, rangeStamps: false, outside: false, listing: false, links, walks: true,
       searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => stream, log: () => undefined,
     }).files;
     async function* none(): AsyncGenerator<Uint8Array> {
@@ -414,7 +521,7 @@ describe('remote workspace client', () => {
         return { ok: true };
       },
     } as unknown as Endpoint<ClientToWorkspace, WorkspaceToClient>;
-    const { files } = createRemoteWorkspace({ endpoint, authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: false, outside: false, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => { throw new Error('no transfer streams in this suite'); }, log: () => undefined });
+    const { files } = createRemoteWorkspace({ endpoint, authorityKey: 'loopback', projectOfCwd: () => undefined, onClose: () => ({ dispose: () => undefined }), notConnected, watchReady: false, transfers: true, rangedReads: false, outsideRangedReads: false, rangeStamps: false, outside: false, listing: false, links: true, walks: true, searchUnsupported: () => 'Update the Damocles server on this host to search it.', openStream: () => { throw new Error('no transfer streams in this suite'); }, log: () => undefined });
     const controller = new AbortController();
     await files.makeFolder(project, '', 'lib', 0o700);
     await files.copy(project, 'a.ts', project, 'lib', 'a.ts', false, controller.signal);

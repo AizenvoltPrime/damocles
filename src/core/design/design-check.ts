@@ -1,6 +1,7 @@
 // DesignCheck (PD-5, PD-14, PD-21, PD-52): the static rules over every screen against inventory.json, tokens.css and the
 // decisions, the width rules over a screen's probe, and the journey gate, with no model call. Each rule's severity is fixed
 // here; the model never chooses one. Every pattern over design text is linear, and so is the DOM work per screen.
+import { promises as fs, type Dirent } from 'node:fs';
 import * as path from 'node:path';
 import { parseHTML } from 'linkedom';
 import { parse as parseYaml } from 'yaml';
@@ -10,8 +11,8 @@ import type { DesignCheckIssue, DesignCheckSummary, DesignFidelity, DesignProbeR
 import {
   cssResourceRefs, declarationsOf, elementRefs, fileHash, isRemoteRef, pageRefPath, readFolderFile, scanCss, SVG_RESOURCE_TAGS, withoutCalls, type CssDeclaration,
 } from '../page-folders';
-import { listScreenFiles, listSharedFiles } from './design-files';
-import { renderInputHashes } from './render-inputs';
+import { listDesignFiles, listScreenFiles, listSharedFiles } from './design-files';
+import { pageStylesheets, renderInputHashes, type InputCache } from './render-inputs';
 import { activeConflicts, currentDecisions, replacedBy, type DesignDecisionRecord } from './design-entries';
 import { ASSETS_DIR, DECISIONS_FILE, DESIGN_DOC_FILE, isDesignerRelative, MAX_DESIGN_DOC_BYTES, MAX_DESIGN_FILES, MAX_DESIGN_SCREENS, MAX_SCREEN_BYTES, SCREENS_DIR, SHARED_DIR, TOKENS_FILE } from './design-paths';
 import { resolveDesignViewports, resolveViewportWidth, viewportPresetNames } from './design-preview';
@@ -21,8 +22,8 @@ import type { DesignSkillRule, LoadedSkillHint } from './skills';
 
 export type DesignCheckRule =
   | 'ds.component-known' | 'ds.variant-known' | 'ds.bind-known' | 'ds.decision-known' | 'ds.new-cites-decision'
-  | 'tokens.color' | 'tokens.spacing' | 'tokens.radius' | 'tokens.unknown-var' | 'tokens.redefined'
-  | 'screen.states' | 'screen.size' | 'design.frontmatter' | 'fidelity.static-no-scripts' | 'links.no-javascript' | 'net.no-external' | 'assets.local-only' | 'a11y.control-name'
+  | 'tokens.color' | 'tokens.spacing' | 'tokens.radius' | 'tokens.unknown-var' | 'tokens.redefined' | 'tokens.not-loaded'
+  | 'screen.states' | 'screen.size' | 'design.frontmatter' | 'fidelity.static-no-scripts' | 'links.no-javascript' | 'net.no-external' | 'assets.local-only' | 'assets.exact-case' | 'a11y.control-name'
   | 'layout.overflow' | 'ds.hidden-required' | 'journey.required' | 'motion.reduced-motion'
   | 'decisions.conflict' | 'decisions.unchecked' | 'ds.decision-replaced';
 
@@ -38,6 +39,7 @@ export const DESIGN_CHECK_SEVERITY: Readonly<Record<DesignCheckRule, 'error' | '
   'tokens.radius': 'error',
   'tokens.unknown-var': 'error',
   'tokens.redefined': 'error',
+  'tokens.not-loaded': 'error',
   'screen.states': 'error',
   'screen.size': 'error',
   'design.frontmatter': 'error',
@@ -45,6 +47,7 @@ export const DESIGN_CHECK_SEVERITY: Readonly<Record<DesignCheckRule, 'error' | '
   'links.no-javascript': 'error',
   'net.no-external': 'error',
   'assets.local-only': 'error',
+  'assets.exact-case': 'warning',
   'a11y.control-name': 'error',
   'layout.overflow': 'error',
   'ds.hidden-required': 'warning',
@@ -286,6 +289,7 @@ export async function runDesignCheck(input: DesignCheckInput): Promise<DesignChe
   if (files.length > MAX_DESIGN_SCREENS) report('screen.size', SCREENS_DIR, SCREENS_DIR, `A design holds at most ${MAX_DESIGN_SCREENS} screens; this one has ${files.length}.`);
   const checked: CheckedScreen[] = [];
   const tokens = new Set(input.tokenNames);
+  const spelling = await folderSpelling(input.folder);
   const decisions = new Set(input.decisions.map((decision) => decision.id));
   const replaced = replacedBy(input.decisions);
   checkDecisions(input.decisions, report);
@@ -293,6 +297,7 @@ export async function runDesignCheck(input: DesignCheckInput): Promise<DesignChe
   const types = new Map(input.inventory.types.map((type) => [type.name, new Set(type.fields)]));
   // a script or stylesheet several screens link is read once
   const linked = new Map<string, Promise<string>>();
+  const stylesheets: InputCache = { reads: new Map() };
 
   for (const file of files.slice(0, MAX_DESIGN_SCREENS)) {
     const fallbackId = path.posix.basename(file).replace(/\.html$/i, '');
@@ -320,6 +325,7 @@ export async function runDesignCheck(input: DesignCheckInput): Promise<DesignChe
 
     const elements = Array.from(document.querySelectorAll('*'));
     const index = indexScreen(elements);
+    const ownDeclarations: CssDeclaration[] = [];
     const describe = (element: CheckElement): string => {
       const tag = element.tagName.toLowerCase();
       const id = element.getAttribute('id');
@@ -331,7 +337,7 @@ export async function runDesignCheck(input: DesignCheckInput): Promise<DesignChe
       const tag = element.tagName.toLowerCase();
       for (const attribute of Array.from(element.attributes)) {
         if (attribute.name.startsWith('data-ds-')) attributesChecked++;
-        if (attribute.name.startsWith('on') && input.fidelity === 'static') {
+        if (attribute.name.startsWith('on') && input.fidelity !== 'interactive') {
           at('fidelity.static-no-scripts', describe(element), `A static design runs no scripts; remove the ${echo(attribute.name)} handler.`);
         }
       }
@@ -368,8 +374,8 @@ export async function runDesignCheck(input: DesignCheckInput): Promise<DesignChe
       if (newRef !== null && !decisions.has(newRef.trim())) at('ds.new-cites-decision', describe(element), `data-ds-new must cite the decision that introduced this UI; "${echo(newRef)}" is not one.`);
       else if (newRef !== null && replaced.has(newRef.trim())) at('ds.decision-replaced', describe(element), `${newRef.trim()} was replaced by ${replaced.get(newRef.trim())!}; cite the current decision.`);
 
-      if (tag === 'script' && input.fidelity === 'static') at('fidelity.static-no-scripts', describe(element), 'A static design runs no scripts; remove the <script>.');
-      checkReferences(element, tag, describe(element), file, at);
+      if (tag === 'script' && input.fidelity !== 'interactive') at('fidelity.static-no-scripts', describe(element), 'A static design runs no scripts; remove the <script>.');
+      checkReferences(element, tag, describe(element), file, spelling, at);
       for (const name of COLOR_ATTRIBUTES) {
         const value = element.getAttribute(name);
         if (value !== null && hasLiteralColor(value)) at('tokens.color', describe(element), `${name}="${echo(value)}" uses a color that is not a token; set it in a style with var(--token).`);
@@ -377,29 +383,32 @@ export async function runDesignCheck(input: DesignCheckInput): Promise<DesignChe
       const style = element.getAttribute('style');
       if (style !== null) {
         const declarations = declarationsOf(style, 1);
+        ownDeclarations.push(...declarations);
         const where = (): string => describe(element);
-        checkDeclarations(declarations, where, file, tokens, at);
+        checkDeclarations(declarations, where, file, tokens, spelling, at);
         if (hints.size > 0) checkSkillDeclarations(declarations, where, hintAt);
       }
       if (tag === 'style') {
         const { declarations, imports } = scanCss(element.textContent ?? '');
+        ownDeclarations.push(...declarations);
         const where = (declaration: CssDeclaration): string => `<style> ${echo(declaration.name)}: ${declaration.value.slice(0, 60)}`;
-        checkDeclarations(declarations, where, file, tokens, at);
+        checkDeclarations(declarations, where, file, tokens, spelling, at);
         if (hints.size > 0) checkSkillDeclarations(declarations, where, hintAt);
-        for (const url of imports) checkResourceRef(url, '<style>', file, at, true);
+        for (const url of imports) checkResourceRef(url, '<style>', file, spelling, at, true);
       }
       if (isControl(element, tag) && !hasAccessibleName(element, tag, index)) {
         at('a11y.control-name', describe(element), 'This control has no accessible name: give it text, aria-label, aria-labelledby, a <label>, or title.');
       }
     }
     if (hints.size > 0) checkSkillElements(elements, index, states, describe, hintAt);
+    await checkTokensLoaded(input.folder, file, bytes.toString('utf8'), ownDeclarations, tokens, stylesheets, at);
     await checkReducedMotion(input.folder, file, elements, linked, input.screenshots, at);
     const contentHash = screenContentHash(bytes);
     const journey = input.journeys && input.fidelity === 'interactive' ? await gateJourney(input.folder, screenId, file, elements, input.journeys.widths, at) : undefined;
     checked.push({ id: screenId, file, contentHash, ...(journey ? { journey } : {}) });
   }
   for (const file of (await listSharedFiles(input.folder)).slice(0, MAX_DESIGN_FILES)) {
-    await checkSharedFile(input, file, tokens, report, hints.size > 0 ? (rule, element, message) => reportHint(rule, file, element, message) : undefined);
+    await checkSharedFile(input, file, tokens, spelling, report, hints.size > 0 ? (rule, element, message) => reportHint(rule, file, element, message) : undefined);
   }
   return {
     summary: { errors: capIssues(errors), warnings: capIssues(warnings), attributesChecked, tokensChecked: tokens.size, skillHints: input.skillHints.length, widths: [] },
@@ -415,6 +424,7 @@ async function checkSharedFile(
   input: DesignCheckInput,
   file: string,
   tokens: ReadonlySet<string>,
+  spelling: FolderSpelling,
   report: (rule: DesignCheckRule, screen: string, element: string, message: string) => void,
   hintAt: ((rule: DesignSkillRule, element: string, message: string) => void) | undefined,
 ): Promise<void> {
@@ -430,13 +440,32 @@ async function checkSharedFile(
   if (/\.css$/i.test(file)) {
     const { declarations, imports } = scanCss(text);
     const where = (declaration: CssDeclaration): string => `line ${declaration.line} ${echo(declaration.name)}: ${declaration.value.slice(0, 60)}`;
-    checkDeclarations(declarations, where, file, tokens, at);
+    checkDeclarations(declarations, where, file, tokens, spelling, at);
     if (hintAt) checkSkillDeclarations(declarations, where, hintAt);
-    for (const url of imports) checkResourceRef(url, '@import', file, at, true);
+    for (const url of imports) checkResourceRef(url, '@import', file, spelling, at, true);
     return;
   }
-  if (input.fidelity === 'static') at('fidelity.static-no-scripts', file, `A static design runs no scripts; remove ${file} with RemoveDesignFile.`);
+  if (input.fidelity !== 'interactive') at('fidelity.static-no-scripts', file, `A static design runs no scripts; remove ${file} with RemoveDesignFile.`);
   if (SCRIPTED_MOTION.test(text) && !REDUCED_MOTION.test(text)) at('motion.reduced-motion', file, scriptMotionMessage(file, input.screenshots));
+}
+
+/**
+ * `tokens.not-loaded` on one screen: it uses a token that none of its styles defines, from its own styles or a stylesheet it
+ * loads, while neither it nor any stylesheet it loads, `@import`s followed, loads tokens.css, so the token renders unset.
+ */
+async function checkTokensLoaded(folder: string, file: string, html: string, own: readonly CssDeclaration[], tokens: ReadonlySet<string>, cache: InputCache, at: (rule: DesignCheckRule, element: string, message: string) => void): Promise<void> {
+  const sheets = await pageStylesheets(folder, file, html, cache);
+  if (sheets.has(TOKENS_FILE)) return;
+  const declarations = [...own, ...[...sheets.values()].flatMap((text) => (text === undefined ? [] : scanCss(text).declarations))];
+  const defined = new Set(declarations.filter((declaration) => declaration.name.startsWith('--')).map((declaration) => declaration.name));
+  const unset = new Set<string>();
+  for (const declaration of declarations) {
+    for (const match of declaration.value.matchAll(VAR_CALL)) if (tokens.has(match[1]!) && !defined.has(match[1]!)) unset.add(match[1]!);
+  }
+  if (unset.size === 0) return;
+  const named = [...unset].slice(0, 3).map((name) => `var(${name})`).join(', ');
+  const href = path.posix.relative(path.posix.dirname(file), TOKENS_FILE);
+  at('tokens.not-loaded', '<head>', `The screen uses ${named}${unset.size > 3 ? ` and ${unset.size - 3} more tokens` : ''} but loads no tokens.css, so they are undefined and render as nothing. Add <link rel="stylesheet" href="${href}"> to its <head>, or put @import "../tokens.css"; first in a ${SHARED_DIR}/ stylesheet it links.`);
 }
 
 // Motion a script drives frame by frame or on a timer, and CSS keyframes; WCAG 2.2.2 and 2.3.3 ask that it stop or show its
@@ -643,7 +672,7 @@ export function widthIssues(screen: string, probe: DesignProbeResult, widths: re
 }
 
 /** The token and resource rules over `declarations` of design file `from`; `whereOf` names a declaration in an issue. */
-function checkDeclarations(declarations: readonly CssDeclaration[], whereOf: (declaration: CssDeclaration) => string, from: string, tokens: ReadonlySet<string>, at: (rule: DesignCheckRule, element: string, message: string) => void): void {
+function checkDeclarations(declarations: readonly CssDeclaration[], whereOf: (declaration: CssDeclaration) => string, from: string, tokens: ReadonlySet<string>, spelling: FolderSpelling, at: (rule: DesignCheckRule, element: string, message: string) => void): void {
   for (const declaration of declarations) {
     const property = declaration.name.toLowerCase();
     const where = whereOf(declaration);
@@ -661,15 +690,35 @@ function checkDeclarations(declarations: readonly CssDeclaration[], whereOf: (de
     for (const match of declaration.value.matchAll(VAR_CALL)) {
       if (!tokens.has(match[1]!)) at('tokens.unknown-var', where, `${echo(match[1]!)} is not a token in tokens.css.`);
     }
-    for (const url of cssResourceRefs(declaration.value)) checkResourceRef(url, where, from, at);
+    for (const url of cssResourceRefs(declaration.value)) checkResourceRef(url, where, from, spelling, at);
   }
+}
+
+/** The files of assets/ and shared/ as the design folder spells them, and each by its lower-cased path. */
+interface FolderSpelling {
+  readonly exact: ReadonlySet<string>;
+  readonly folded: ReadonlyMap<string, string>;
+}
+
+async function folderSpelling(folder: string): Promise<FolderSpelling> {
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(folder, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    entries = [];
+  }
+  // the folders as spelled, so `Assets/` is told from `assets/` on a host that opens either
+  const dirs = entries.filter((entry) => entry.isDirectory() && (entry.name.toLowerCase() === ASSETS_DIR || entry.name.toLowerCase() === SHARED_DIR)).map((entry) => entry.name);
+  const files = (await Promise.all(dirs.map(async (dir) => (await listDesignFiles(path.join(folder, dir))).map((file) => `${dir}/${file.path}`)))).flat();
+  return { exact: new Set(files), folded: new Map(files.map((file) => [file.toLowerCase(), file])) };
 }
 
 /**
  * A resource design file `from` loads: never from the network, and only a file of assets/ or shared/ (and tokens.css for a
- * stylesheet), resolved against `from`'s own directory.
+ * stylesheet), resolved against `from`'s own directory and spelled as the folder spells it.
  */
-function checkResourceRef(ref: string, element: string, from: string, at: (rule: DesignCheckRule, element: string, message: string) => void, stylesheet = false): void {
+function checkResourceRef(ref: string, element: string, from: string, spelling: FolderSpelling, at: (rule: DesignCheckRule, element: string, message: string) => void, stylesheet = false): void {
   const value = ref.trim();
   if (value === '' || value.startsWith('#')) return;
   if (/^(?:https?:)?\/\//i.test(value)) {
@@ -681,12 +730,18 @@ function checkResourceRef(ref: string, element: string, from: string, at: (rule:
     return;
   }
   const relPath = pageRefPath(from, value);
-  if (relPath !== undefined && (relPath.startsWith(`${ASSETS_DIR}/`) || relPath.startsWith(`${SHARED_DIR}/`) || (stylesheet && relPath === TOKENS_FILE))) return;
+  if (relPath !== undefined && (relPath.startsWith(`${ASSETS_DIR}/`) || relPath.startsWith(`${SHARED_DIR}/`) || (stylesheet && relPath === TOKENS_FILE))) {
+    const spelled = spelling.folded.get(relPath.toLowerCase());
+    if (spelled !== undefined && !spelling.exact.has(relPath)) {
+      at('assets.exact-case', element, `${echo(value)} names ${echo(spelled)} in another case; spell it as the folder does, since an export reads names exactly.`);
+    }
+    return;
+  }
   at('assets.local-only', element, `${echo(value)} is not a file of assets/ or shared/ (or tokens.css for a stylesheet), relative to ${from}; copy assets with ImportAsset and load them from assets/.`);
 }
 
-function checkReferences(element: CheckElement, tag: string, description: string, from: string, at: (rule: DesignCheckRule, element: string, message: string) => void): void {
-  for (const { ref, stylesheet } of elementRefs(element)) checkResourceRef(ref, description, from, at, stylesheet);
+function checkReferences(element: CheckElement, tag: string, description: string, from: string, spelling: FolderSpelling, at: (rule: DesignCheckRule, element: string, message: string) => void): void {
+  for (const { ref, stylesheet } of elementRefs(element)) checkResourceRef(ref, description, from, spelling, at, stylesheet);
   for (const name of ['href', 'action', 'formaction', 'xlink:href']) {
     // elementRefs checks these as resources
     if ((tag === 'link' && name === 'href') || (SVG_RESOURCE_TAGS.has(tag) && (name === 'href' || name === 'xlink:href'))) continue;

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BridgeHost, BridgeHostName } from '@shared/damocles-bridge';
+import type { ModelInfo } from '@shared/types/settings';
 
 type Label = { hostId: string; name: string; computer: string; color?: unknown; canAllowYolo?: true };
 type HostListener = (host: Label) => void;
@@ -94,5 +95,37 @@ describe('useChatHost', () => {
     bridge({ hostId: 'h1', name: 'prod-1', computer: 'ALEXIOS-PC', canAllowYolo: true });
     const { useChatHost } = await import('../useChatHost');
     expect(useChatHost().value).toEqual({ name: 'prod-1', computer: 'ALEXIOS-PC', canAllowYolo: true });
+  });
+
+  it('keeps the providers main withholds the key of until the host is updated, and drops a malformed list', async () => {
+    const page = bridge({ hostId: 'h1', name: 'prod-1', computer: 'ALEXIOS-PC', keysWithheld: ['stepfun'] } as Label);
+    const { useChatHost } = await import('../useChatHost');
+    const host = useChatHost();
+    expect(host.value).toEqual({ name: 'prod-1', computer: 'ALEXIOS-PC', keysWithheld: ['stepfun'] });
+    for (const keysWithheld of ['stepfun', [7], []]) {
+      page.answer({ hostId: 'h1', name: 'prod-1', computer: 'ALEXIOS-PC', keysWithheld } as Label);
+      expect(host.value).toEqual({ name: 'prod-1', computer: 'ALEXIOS-PC' });
+    }
+  });
+});
+
+describe('withHostUpdates', () => {
+  const model = (value: string, extra: Partial<ModelInfo> = {}): ModelInfo => ({ value, displayName: value, description: '', contextWindow: 1, ...extra });
+
+  // the host would run them with no credential of this computer's, so the send would ask for a key the user has
+  it('marks each model this computer\'s credential would run for a withheld provider as needing the host\'s update, and no other', async () => {
+    const { withHostUpdates } = await import('../useChatHost');
+    const step = model('step-5-preview', { piProvider: 'stepfun' });
+    const hostKey = model('step-6', { piProvider: 'stepfun', credentialSource: 'host' });
+    const hostList = model('stepfun/own', { origin: { kind: 'host', provider: 'stepfun', providerName: 'StepFun' } });
+    const extra = model('stepfun/step-x', { origin: { kind: 'user', provider: 'stepfun', providerName: 'StepFun' } });
+    const other = model('deepseek-v4-pro', { piProvider: 'deepseek' });
+    const away = model('step-7', { piProvider: 'stepfun', unavailable: { reason: 'endpoint-host-offline' } });
+    const host = { name: 'prod-1', computer: 'ALEXIOS-PC', keysWithheld: ['stepfun'] };
+    const marked = withHostUpdates([step, hostKey, hostList, extra, other, away], host);
+    const update = { unavailable: { reason: 'needs-update' }, unavailableDetail: { host: 'prod-1' } };
+    expect(marked).toEqual([{ ...step, ...update }, hostKey, hostList, { ...extra, ...update }, other, away]);
+    expect(withHostUpdates([step], { name: 'prod-1', computer: 'ALEXIOS-PC' })).toEqual([step]);
+    expect(withHostUpdates([step], undefined)).toEqual([step]);
   });
 });

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { batterySaverOn, resetBatterySaverBinding, type KoffiModule } from '../power-saver-win32';
+import { koffi as realKoffi, type KoffiModule } from '../../platform/koffi';
+import { batterySaverOn, resetBatterySaverBinding } from '../power-saver-win32';
 
 // Windows battery saver through koffi's binding of kernel32's GetSystemPowerStatus: SystemStatusFlag, the struct's fourth byte,
 // is 1 while it is on.
@@ -80,5 +81,14 @@ describe('batterySaverOn', () => {
     ok = true;
     expect(batterySaverOn('win32', () => fake.koffi)).toBe(true);
     expect(fake.bound).toHaveLength(1);
+  });
+});
+
+// the binding's signature against the real kernel32, which no fake checks
+describe.runIf(process.platform === 'win32')('batterySaverOn on Windows', () => {
+  it('binds kernel32 through koffi and reads a state', () => {
+    const lines: string[] = [];
+    expect(typeof batterySaverOn('win32', realKoffi, (line) => lines.push(line))).toBe('boolean');
+    expect(lines).toEqual([]);
   });
 });

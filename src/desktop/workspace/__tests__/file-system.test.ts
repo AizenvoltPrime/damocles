@@ -436,6 +436,7 @@ describe('files outside every project', () => {
     for (const [target, reason] of cases) {
       expect(await files.resolveOutside(target), target).toEqual({ kind: 'outside', reason });
       expect(await files.readOutside(target), target).toEqual({ kind: 'outside' });
+      expect(await files.readOutsideRange(target, 0, 1), target).toEqual({ ok: false, reason: 'outside' });
       await expect(files.writeOutside(target, Buffer.from('x')), target).rejects.toMatchObject({ refusal: 'outsideFile' });
     }
     for (const call of calls) expect(call).not.toHaveBeenCalled();
@@ -620,6 +621,61 @@ describe('files outside every project', () => {
 
     it('opens no folder: a path that is no regular file answers before any open', async () => {
       expect(await files.readOutside(folder)).toEqual({ kind: 'notAFile', folder: true });
+      expect(await files.readOutsideRange(folder, 0, 1)).toEqual({ ok: false, reason: 'notAFile', folder: true });
+      expect(handles).toEqual([]);
+    });
+
+    it('reads a range through the handle it checked, which closes once its chunks end or are returned unread', async () => {
+      const read = await files.readOutsideRange(file, 2, 3);
+      expect(handles).toHaveLength(1);
+      expect(await rangeOf(read)).toMatchObject({ text: 'Not' });
+      expect(allClosed()).toBe(true);
+      const probe = await files.readOutsideRange(file, 0, 0);
+      if (!probe.ok) throw new Error(probe.reason);
+      await probe.chunks[Symbol.asyncIterator]().return?.();
+      expect(handles).toHaveLength(2);
+      expect(allClosed()).toBe(true);
+    });
+
+    it('refuses a range of a file another one replaced between its checks and the open, closing the handle', async () => {
+      beforeOpen = () => {
+        fs.writeFileSync(`${file}.new`, 'someone else');
+        fs.renameSync(`${file}.new`, file);
+      };
+      expect(await files.readOutsideRange(file, 0, 4)).toEqual({ ok: false, reason: 'outside' });
+      expect(handles).toHaveLength(1);
+      expect(allClosed()).toBe(true);
+    });
+
+    it('refuses a range of a path swapped to a link around its identity stat, back for the realpath, and to the link again for the open', async () => {
+      const elsewhere = path.join(root, 'elsewhere.md');
+      fs.writeFileSync(elsewhere, 'elsewhere');
+      const toLink = (): void => {
+        fs.rmSync(file);
+        fs.symlinkSync(elsewhere, file, 'file');
+      };
+      const stat = fs.promises.stat.bind(fs.promises);
+      let swapped = false;
+      vi.spyOn(fs.promises, 'stat').mockImplementation((async (target: fs.PathLike, options?: fs.StatOptions) => {
+        if (swapped || String(target) !== file || options?.bigint !== true) return stat(target, options);
+        swapped = true;
+        toLink();
+        const linked = await stat(target, options);
+        fs.rmSync(file);
+        fs.writeFileSync(file, '# Notes\n');
+        return linked;
+      }) as typeof fs.promises.stat);
+      beforeOpen = toLink;
+      expect(await files.readOutsideRange(file, 0, 4)).toEqual({ ok: false, reason: 'outside' });
+      expect(swapped).toBe(true);
+      expect(allClosed()).toBe(true);
+    });
+
+    // opening a FIFO parks a libuv thread until a writer appears
+    it.skipIf(process.platform === 'win32')('reads a range of a FIFO as no file without opening it', async () => {
+      const fifo = path.join(folder, 'pipe');
+      execFileSync('mkfifo', [fifo]);
+      expect(await files.readOutsideRange(fifo, 0, 1)).toEqual({ ok: false, reason: 'notAFile', folder: false });
       expect(handles).toEqual([]);
     });
 
@@ -645,7 +701,59 @@ describe('files outside every project', () => {
     await expect(files.writeOutside(path.join(folder, 'gone', 'new.md'), Buffer.from('x'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(fs.existsSync(path.join(folder, 'gone'))).toBe(false);
   });
+
+  describe('a ranged read', () => {
+    it.each([
+      [0, 0, 0, ''],
+      [2, 3, 2, 'Not'],
+      [6, 100, 6, 's\n'],
+      [100, 4, 8, ''],
+      [-3, 3, 5, 'es\n'],
+      [-100, 4, 0, '# No'],
+      [0, Number.MAX_SAFE_INTEGER, 0, '# Notes\n'],
+    ])('reads %i bytes from %i clamped to the file, naming its realpath and size', async (offset, length, start, text) => {
+      expect(await rangeOf(await files.readOutsideRange(file, offset, length))).toEqual({ size: 8, offset: start, length: text.length, resolvedPath: file, text });
+    });
+
+    it('refuses an offset or length that is no safe integer, or a negative length, before any file system call', async () => {
+      const calls = (['realpath', 'lstat', 'stat', 'open'] as const).map((name) => vi.spyOn(fs.promises, name));
+      for (const [offset, length] of [[0.5, 1], [0, -1], [0, 1.5], [Number.MAX_SAFE_INTEGER + 2, 1], [0, Number.POSITIVE_INFINITY], [Number.NaN, 1]] as const) {
+        expect(await files.readOutsideRange(file, offset, length), `${offset} ${length}`).toEqual({ ok: false, reason: 'failed', code: 'EINVAL' });
+      }
+      for (const call of calls) expect(call).not.toHaveBeenCalled();
+    });
+
+    it('reads a range only while its path is still its realpath, never through a link or a folder that became one', async () => {
+      const hard = path.join(root, 'hard.md');
+      fs.linkSync(file, hard);
+      expect(await rangeOf(await files.readOutsideRange(hard, 0, 3))).toMatchObject({ resolvedPath: hard, text: '# N' });
+      const other = path.join(folder, 'other.md');
+      fs.writeFileSync(other, 'other');
+      const linked = path.join(folder, 'linked.md');
+      fs.symlinkSync(other, linked, 'file');
+      expect(await files.readOutsideRange(linked, 0, 3)).toEqual({ ok: false, reason: 'outside' });
+      const elsewhere = path.join(root, 'elsewhere');
+      fs.mkdirSync(elsewhere);
+      fs.writeFileSync(path.join(elsewhere, 'notes.md'), 'elsewhere');
+      fs.renameSync(folder, path.join(root, 'docs-moved'));
+      fs.symlinkSync(elsewhere, folder, 'junction');
+      expect(await files.readOutsideRange(file, 0, 3)).toEqual({ ok: false, reason: 'outside' });
+    });
+
+    it('answers missing for a file that is gone and for a path below a file', async () => {
+      expect(await files.readOutsideRange(path.join(folder, 'gone.mp4'), 0, 0)).toEqual({ ok: false, reason: 'missing' });
+      expect(await files.readOutsideRange(path.join(file, 'below.mp4'), 0, 0)).toEqual({ ok: false, reason: 'missing' });
+    });
+  });
 });
+
+// a ranged read's answer, its chunks read to the end
+async function rangeOf(read: Awaited<ReturnType<WorkspaceFileSystem['readOutsideRange']>>): Promise<{ size: number; offset: number; length: number; resolvedPath: string; text: string }> {
+  if (!read.ok) throw new Error(`refused: ${read.reason}`);
+  const parts: Buffer[] = [];
+  for await (const chunk of read.chunks) parts.push(Buffer.from(chunk));
+  return { size: read.size, offset: read.offset, length: read.length, resolvedPath: read.resolvedPath, text: Buffer.concat(parts).toString('utf8') };
+}
 
 describe.runIf(process.platform === 'win32')('a drive path whose realpath is a share (win32)', () => {
   it('resolves as share with that realpath and the entry\'s kind, naming the share to no other call, and reads as outside', async () => {
@@ -664,6 +772,7 @@ describe.runIf(process.platform === 'win32')('a drive path whose realpath is a s
     }
     expect(await files.resolveOutside(file)).toEqual({ kind: 'share', path: share, entry: 'file' });
     expect(await files.readOutside(file)).toEqual({ kind: 'outside' });
+    expect(await files.readOutsideRange(file, 0, 0)).toEqual({ ok: false, reason: 'outside' });
     expect(named.filter((target) => /^[\\/]{2}/.test(target))).toEqual([]);
   });
 });
@@ -709,6 +818,7 @@ describe.runIf(process.platform === 'win32')('files outside every project behind
     const named = path.join(link, 'a.md');
     expect(await files.resolveOutside(named)).toEqual({ kind: 'outside', reason: 'share' });
     expect(await files.readOutside(named)).toEqual({ kind: 'outside' });
+    expect(await files.readOutsideRange(named, 0, 0)).toEqual({ ok: false, reason: 'outside' });
     await expect(files.writeOutside(named, Buffer.from('x'))).rejects.toMatchObject({ refusal: 'outsideFile' });
     expect(followed).toEqual([]);
   });
@@ -755,6 +865,20 @@ describe('the session store\'s files', () => {
       await expect(files.writeOutside(file, Buffer.from('mine')), file).rejects.toMatchObject({ refusal: 'sessionFile' });
     }
     expect([fs.readFileSync(teamLog, 'utf8'), fs.readFileSync(notes, 'utf8')]).toEqual(['team\n', 'notes\n']);
+  });
+
+  it('refuses a ranged read of any file of the store or the leases, of this home or another by the guarded folders\' names, before it opens one', async () => {
+    const otherHome = path.join(root, 'other', '.damocles');
+    const foreignChat = put(path.join(otherHome, 'pi', 'agent', 'sessions', '--work--', 'clip.mp4'), 'chat\n');
+    const lease = put(path.join(root, 'home', '.damocles', 'locks', 'sessions', 's1.lock'), 'lease\n');
+    const media = put(path.join(sessions, 'clip.mp4'), 'not media\n');
+    const open = vi.spyOn(fs.promises, 'open');
+    for (const file of [chat, subagent, teamLog, media, foreignChat, lease]) {
+      expect(await files.readOutsideRange(file, 0, 4), file).toEqual({ ok: false, reason: 'sessionFile' });
+    }
+    expect(open).not.toHaveBeenCalled();
+    const elsewhere = put(path.join(root, 'other', 'pi', 'agent', 'sessions', '--work--', 'clip.mp4'), 'clip\n');
+    expect(await rangeOf(await files.readOutsideRange(elsewhere, 0, 4))).toMatchObject({ text: 'clip' });
   });
 
   it('reads and writes a file of a folder named like a store outside any .damocles folder as an ordinary one', async () => {

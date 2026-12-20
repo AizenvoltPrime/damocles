@@ -104,8 +104,12 @@
   "attachments.ci",
   "chats.reopenPages",
   "userModels.templateVars",
+  "userModels.stepfun",
   "chats.drafts",
-  "chats.newChatDefaults"
+  "chats.newChatDefaults",
+  "design.exportPages",
+  "files.readOutsideRange",
+  "files.readRange.stamp"
  ],
  "frozenFeatures": [
   "control.handOver"
@@ -29048,6 +29052,107 @@
       }
      }
     },
+    "design.exportPages": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "designId": {
+           "optional": false,
+           "type": "string"
+          },
+          "exportId": {
+           "optional": false,
+           "type": "string"
+          },
+          "includeStates": {
+           "optional": false,
+           "type": "boolean"
+          },
+          "panelId": {
+           "optional": false,
+           "type": "string"
+          },
+          "screens": {
+           "optional": false,
+           "type": {
+            "array": "string"
+           }
+          },
+          "version": {
+           "optional": false,
+           "type": "number"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          "undefined",
+          {
+           "object": {
+            "fileName": {
+             "optional": false,
+             "type": "string"
+            },
+            "size": {
+             "optional": false,
+             "type": "number"
+            },
+            "transferId": {
+             "optional": false,
+             "type": "string"
+            }
+           }
+          },
+          {
+           "object": {
+            "refused": {
+             "optional": false,
+             "type": {
+              "object": {
+               "args": {
+                "optional": true,
+                "type": {
+                 "array": {
+                  "union": [
+                   "number",
+                   "string",
+                   {
+                    "object": {
+                     "number": {
+                      "optional": false,
+                      "type": "number"
+                     }
+                    }
+                   },
+                   {
+                    "ref": "import(\"src/shared/localized-text\").LocalizedText"
+                   }
+                  ]
+                 }
+                }
+               },
+               "message": {
+                "optional": false,
+                "type": "string"
+               }
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
     "design.exportStart": {
      "optional": false,
      "type": {
@@ -30049,6 +30154,33 @@
           "undefined",
           {
            "object": {
+            "screens": {
+             "optional": true,
+             "type": {
+              "array": {
+               "object": {
+                "id": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "states": {
+                 "optional": false,
+                 "type": {
+                  "array": "string"
+                 }
+                },
+                "stem": {
+                 "optional": false,
+                 "type": "string"
+                },
+                "title": {
+                 "optional": false,
+                 "type": "string"
+                }
+               }
+              }
+             }
+            },
             "title": {
              "optional": false,
              "type": "string"
@@ -30071,6 +30203,40 @@
                   "finishedAt": {
                    "optional": false,
                    "type": "number"
+                  },
+                  "pages": {
+                   "optional": true,
+                   "type": {
+                    "object": {
+                     "mainSize": {
+                      "optional": false,
+                      "type": "number"
+                     },
+                     "screens": {
+                      "optional": false,
+                      "type": {
+                       "array": "string"
+                      }
+                     },
+                     "sizes": {
+                      "optional": false,
+                      "type": {
+                       "array": {
+                        "object": {
+                         "name": {
+                          "optional": false,
+                          "type": "string"
+                         },
+                         "width": {
+                          "optional": false,
+                          "type": "number"
+                         }
+                        }
+                       }
+                      }
+                     }
+                    }
+                   }
                   },
                   "references": {
                    "optional": false,
@@ -66397,6 +66563,12 @@
            "type": {
             "array": {
              "object": {
+              "builtinsNeedUpdate": {
+               "optional": true,
+               "type": {
+                "array": "string"
+               }
+              },
               "connected": {
                "optional": false,
                "type": "boolean"
@@ -67034,6 +67206,12 @@
               }
              }
             }
+           }
+          },
+          "routedBuiltins": {
+           "optional": true,
+           "type": {
+            "array": "string"
            }
           },
           "shown": {
@@ -70488,6 +70666,29 @@
         "type": {
          "array": "string"
         }
+       }
+      }
+     }
+    },
+    "design.exportPages.progress": {
+     "optional": false,
+     "type": {
+      "object": {
+       "built": {
+        "optional": false,
+        "type": "number"
+       },
+       "exportId": {
+        "optional": false,
+        "type": "string"
+       },
+       "page": {
+        "optional": true,
+        "type": "string"
+       },
+       "total": {
+        "optional": false,
+        "type": "number"
        }
       }
      }
@@ -81036,6 +81237,21 @@
             "size": {
              "optional": false,
              "type": "number"
+            },
+            "stamp": {
+             "optional": true,
+             "type": {
+              "object": {
+               "ino": {
+                "optional": false,
+                "type": "string"
+               },
+               "mtimeMs": {
+                "optional": false,
+                "type": "number"
+               }
+              }
+             }
             }
            }
           }
@@ -81282,6 +81498,110 @@
            }
           }
          }
+        }
+       }
+      }
+     }
+    },
+    "files.readOutsideRange": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "length": {
+           "optional": false,
+           "type": "number"
+          },
+          "offset": {
+           "optional": false,
+           "type": "number"
+          },
+          "path": {
+           "optional": false,
+           "type": "string"
+          },
+          "stream": {
+           "optional": false,
+           "type": "number"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          {
+           "object": {
+            "code": {
+             "optional": true,
+             "type": "string"
+            },
+            "folder": {
+             "optional": true,
+             "type": "boolean"
+            },
+            "ok": {
+             "optional": false,
+             "type": "false"
+            },
+            "reason": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"failed\"",
+               "\"missing\"",
+               "\"notAFile\"",
+               "\"outside\"",
+               "\"sessionFile\""
+              ]
+             }
+            }
+           }
+          },
+          {
+           "object": {
+            "length": {
+             "optional": false,
+             "type": "number"
+            },
+            "offset": {
+             "optional": false,
+             "type": "number"
+            },
+            "ok": {
+             "optional": false,
+             "type": "true"
+            },
+            "resolvedPath": {
+             "optional": false,
+             "type": "string"
+            },
+            "size": {
+             "optional": false,
+             "type": "number"
+            },
+            "stamp": {
+             "optional": true,
+             "type": {
+              "object": {
+               "ino": {
+                "optional": false,
+                "type": "string"
+               },
+               "mtimeMs": {
+                "optional": false,
+                "type": "number"
+               }
+              }
+             }
+            }
+           }
+          }
+         ]
         }
        }
       }
@@ -124106,6 +124426,10 @@
                 }
                }
               }
+             },
+             "flatFee": {
+              "optional": true,
+              "type": "true"
              },
              "hostReason": {
               "optional": true,

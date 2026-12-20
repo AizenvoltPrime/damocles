@@ -1,6 +1,7 @@
 // Windows battery saver, which pauses moving wallpapers (docs/invariants.md "Desktop themes"): Electron reports no such state,
 // so main reads GetSystemPowerStatus's SystemStatusFlag through koffi on its theme tick. macOS Low Power Mode and Linux power
 // profiles have no call to read, and the on-battery pause covers them.
+import { koffi, type KoffiModule } from '../platform/koffi';
 
 // SYSTEM_POWER_STATUS: ACLineStatus, BatteryFlag, BatteryLifePercent and SystemStatusFlag bytes, then two DWORDs
 const SYSTEM_POWER_STATUS_BYTES = 12;
@@ -8,17 +9,7 @@ const SYSTEM_STATUS_FLAG_OFFSET = 3;
 // SystemStatusFlag while battery saver is on
 const BATTERY_SAVER_ON = 1;
 
-export interface KoffiModule {
-  load: (library: string) => { func: (convention: string, name: string, result: string, parameters: string[]) => unknown };
-}
-
 type GetSystemPowerStatus = (status: Buffer) => number;
-
-// koffi is required lazily, so no other platform loads it.
-function koffi(): KoffiModule {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('koffi') as KoffiModule;
-}
 
 // null: koffi or kernel32 could not be bound, which is reported once and not tried again in this run
 let bound: GetSystemPowerStatus | null | undefined;

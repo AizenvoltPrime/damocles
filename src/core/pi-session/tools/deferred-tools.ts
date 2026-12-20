@@ -123,11 +123,6 @@ export function loadableToolNames(deferred: readonly string[], reach: UserScopeR
   return deferred.filter((name) => !unavailable.has(name) && (!design || (designBrowserAllows(name) && !FORGE_NAMES.has(name) && !THEME_NAMES.has(name))));
 }
 
-/** A nested agent's loadable snapshot: the theme tools change the app's look for the main chat alone. */
-export function nestedLoadableToolNames(loadable: readonly string[]): string[] {
-  return loadable.filter((name) => !THEME_NAMES.has(name));
-}
-
 /**
  * A nested agent's `tools:`: its eligible names without the built-in deferred tools its loadable snapshot (frozen at spawn)
  * leaves out, which would otherwise start active in an agent with no ToolSearch. MCP names all stay.

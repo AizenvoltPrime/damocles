@@ -127,6 +127,7 @@ describe('the generated .vscodeignore allowlist', () => {
     expect(DESKTOP_ONLY_PACKAGES).toEqual(expect.arrayContaining([
       'electron', 'electron-updater', 'node-pty', 'monaco-editor', '@playwright/test', 'electron-builder', '@electron/fuses',
       '@fontsource-variable/geist', '@fontsource-variable/geist-mono', '@fontsource-variable/inter', '@devcontainers/cli',
+      'pdfjs-dist', '@cantoo/pdf-lib', '@cantoo/fontkit',
     ]));
     const shipped = block.map((line) => line.slice('!node_modules/'.length).replace(/\/\*\*$/, ''));
     expect(desktopOnlyIn(shipped)).toEqual([]);

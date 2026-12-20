@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ WebContentsView: vi.fn(), nativeTheme: { shouldUseDarkColors: true, on: vi.fn(), off: vi.fn() }, protocol: {} }));
 
-import { MAX_COMMIT_FLYOUT_PATH_BYTES, MAX_COMMIT_FLYOUT_REFS, MAX_CONFIRM_OPTION_LINES, MAX_MENU_ITEMS, MAX_MESSAGE_PREVIEW_LINES, MAX_OVERLAY_ITEMS, MAX_OVERLAY_LABEL_LENGTH, MAX_OVERLAY_TEXT_LENGTH, MAX_QUICK_PICK_BYTES, MAX_QUICK_PICK_ITEMS, parseInputRequest, quickPickItemBytes, tidyMenu } from '../../preload/overlay-channels';
+import { MAX_COMMIT_FLYOUT_PATH_BYTES, MAX_COMMIT_FLYOUT_REFS, MAX_CONFIRM_OPTION_LINES, MAX_MENU_ITEMS, OVERLAY_CHANNELS, OVERLAY_REQUEST_PUSHES, MAX_MESSAGE_PREVIEW_LINES, MAX_OVERLAY_ITEMS, MAX_OVERLAY_LABEL_LENGTH, MAX_OVERLAY_TEXT_LENGTH, MAX_QUICK_PICK_BYTES, MAX_QUICK_PICK_ITEMS, parseInputRequest, quickPickItemBytes, tidyMenu } from '../../preload/overlay-channels';
 import { MAX_INPUT_VALUE_LENGTH } from '../../../shared/input-validation';
-import { createInputAsker, createQuickPickAsker, parseBrowseCall, parseCommitFlyoutRequest, parseConnectRequest, parseMessageRequest, parseOverlayAnswer, parseOverlayRequest, parseQuickPickRequest, type InputBrowseHandler, type InputOverlay } from '../overlay';
+import { createInputAsker, createQuickPickAsker, parseBrowseCall, parseCommitFlyoutRequest, parseConnectRequest, parseMessageRequest, parseOverlayAnswer, parseOverlayRequest, parseQuickPickRequest, registerDesignExportChannels, type InputBrowseHandler, type InputOverlay } from '../overlay';
+import { designExportRequest } from '../artifacts/bundle-overlays';
+import type { DesignVersionList } from '../../../shared/types/bundles';
 import { moreActionsMenu, toOverlayMenu } from '../../shell/scm/scm-menus';
 import type { CommitFlyoutRequest, OverlayAnswer, OverlayRequest } from '../../preload/overlay-channels';
 import { MAX_COMMIT_MESSAGE_CHARS, MAX_SCM_COMMIT_FILES, type ScmCommitDetails } from '../../preload/scm-channels';
@@ -767,3 +769,62 @@ describe('the commit card request', () => {
 });
 
 const MENU_REQUEST: OverlayRequest = { kind: 'menu', label: 'Actions', anchor: { x: 0, y: 0, width: 1, height: 1 }, items: [{ kind: 'item', id: 'open', label: 'Open' }] };
+
+describe('the design export dialog', () => {
+  const HOME = 'S1-home:0123456789ab';
+  const list: DesignVersionList = {
+    title: 'Shop',
+    versions: [{ version: 3, finishedAt: 1, size: 10, decisions: 1, screens: 1, referencesSize: 0, references: 0, feedback: 0, pages: { screens: [HOME], sizes: [{ name: '', width: 1280 }], mainSize: 1280 } }],
+    screens: [{ id: HOME, stem: 'S1-home', title: 'Home', states: ['empty'] }],
+  };
+  const request = designExportRequest(list, (text) => text.message, 'request-1', { available: true })!;
+  type Handler = (...args: unknown[]) => unknown;
+
+  function channels(open: Extract<OverlayRequest, { kind: 'designExport' }> | undefined): { readonly call: (channel: string, payload: unknown) => Promise<unknown>; readonly actions: { start: ReturnType<typeof vi.fn>; cancel: ReturnType<typeof vi.fn> } } {
+    const handlers = new Map<string, { isOpen: (raw: unknown) => boolean; handler: Handler }>();
+    const actions = { start: vi.fn(async () => 'started' as const), cancel: vi.fn() };
+    registerDesignExportChannels({ handleWhileOpen: (channel, isOpen, handler) => void handlers.set(channel, { isOpen, handler }), openRequestOf: () => open }, actions);
+    return {
+      actions,
+      call: async (channel, payload) => {
+        const entry = handlers.get(channel)!;
+        return entry.isOpen(payload) ? { ok: true, value: await entry.handler(payload) } : { ok: false, reason: 'closed' };
+      },
+    };
+  }
+
+  it('starts exactly the export the open dialog may run, and cancels only that dialog\'s', async () => {
+    const { call, actions } = channels(request);
+    const start = { requestId: 'request-1', format: 'html', version: 3, screens: [HOME], includeStates: true };
+    expect(await call(OVERLAY_CHANNELS.designExportStart, start)).toEqual({ ok: true, value: 'started' });
+    expect(actions.start).toHaveBeenCalledWith(start);
+    await expect(call(OVERLAY_CHANNELS.designExportStart, { ...start, format: 'pdf' })).rejects.toThrow('Malformed');
+    await expect(call(OVERLAY_CHANNELS.designExportStart, { ...start, requestId: 7 })).rejects.toThrow('Malformed');
+    expect(await call(OVERLAY_CHANNELS.designExportCancel, { requestId: 'request-1' })).toEqual({ ok: true, value: undefined });
+    expect(actions.cancel).toHaveBeenCalledWith('request-1');
+    await expect(call(OVERLAY_CHANNELS.designExportCancel, { requestId: 'request-1', path: '/tmp' })).rejects.toThrow('Malformed');
+    await expect(call(OVERLAY_CHANNELS.designExportCancel, Object.create({ requestId: 'request-1' }))).rejects.toThrow('Malformed');
+    expect(actions.start).toHaveBeenCalledTimes(1);
+    expect(actions.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers closed to a call naming a dialog another has replaced', async () => {
+    const { call, actions } = channels(request);
+    const start = { requestId: 'request-2', format: 'html', version: 3, screens: [HOME], includeStates: true };
+    expect(await call(OVERLAY_CHANNELS.designExportStart, start)).toEqual({ ok: false, reason: 'closed' });
+    expect(await call(OVERLAY_CHANNELS.designExportCancel, { requestId: 'request-2' })).toEqual({ ok: false, reason: 'closed' });
+    expect(actions.start).not.toHaveBeenCalled();
+    expect(actions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('answers closed while no dialog is open, and holds only the newest state for the dialog', async () => {
+    const { call, actions } = channels(undefined);
+    expect(await call(OVERLAY_CHANNELS.designExportCancel, { requestId: 'request-1' })).toEqual({ ok: false, reason: 'closed' });
+    expect(actions.cancel).not.toHaveBeenCalled();
+    expect(OVERLAY_REQUEST_PUSHES.get(OVERLAY_CHANNELS.designExportState)).toEqual({ kinds: ['designExport'], latest: true });
+  });
+
+  it('answers only dismissed, which main reads as Cancel', () => {
+    expect(parseOverlayAnswer({ kind: 'designExport', version: 3, includeReferences: false }, request)).toBeUndefined();
+  });
+});

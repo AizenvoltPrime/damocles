@@ -12,10 +12,15 @@ import {
   checkCredentialHelperScripts,
   checkAskpassTrampoline,
   checkAxeNotice,
+  checkPrintHost,
   checkChangelog,
   checkCoreHost,
   checkNoDaemon,
   checkNoThemeValidator,
+  checkViewerFiles,
+  checkViewerPdfjs,
+  VIEWER_FILES,
+  VIEWER_PDFJS,
   checkBuiltinThemes,
   BUNDLE_FILE_TYPES,
   checkLinuxBundleType,
@@ -47,6 +52,7 @@ import {
 } from '../verify-desktop-package.ts';
 import { LINUX_INSTALL_BINARY, LINUX_LAUNCHER } from '../electron-builder-linux.ts';
 import { parse } from 'yaml';
+import { PDFJS_FILES, PDFJS_LICENSES } from '../../src/desktop/main/file-viewer/pdfjs-files.ts';
 import { buildLockName, packagesLockName, VOICE_RUNTIME_PLATFORMS, voiceLockVariants } from '../../src/core/voice/runtime/runtime-locks.ts';
 import { ASAR_UNPACK } from '../../src/desktop/main/platform/unpacked-assets';
 import { CREDENTIAL_RELAY_SCRIPTS } from '../../esbuild.config.ts';
@@ -57,8 +63,18 @@ type Result = { check: string; ok: boolean; detail: string };
 
 const CHANGELOG = ['# Changelog', '', '## [2.36.0] - 2026-01-02', '- notes', ''].join('\n');
 
-// What esbuild writes for axe-core's header and registerThemeLinkScheme (src/desktop/main/index.ts) into the unminified dist/desktop/main.js.
+// What esbuild writes for the print host's switch, print options and window (src/desktop/main/print) into the unminified
+// dist/desktop/main.js.
+const PRINT_HOST_BUNDLE = [
+  'var PRINT_HOST_SWITCH = "--damocles-print-host";',
+  'var PRINT_OPTIONS = { silent: false, printBackground: true };',
+  '  const window2 = new import_electron.BrowserWindow({ show: false, webPreferences: { partition: PRINT_HOST_PARTITION, plugins: true, sandbox: true } });',
+].join('\n');
+
+// What esbuild writes for axe-core's header, registerThemeLinkScheme (src/desktop/main/index.ts) and the print host into the
+// unminified dist/desktop/main.js.
 const MAIN_BUNDLE = [
+  PRINT_HOST_BUNDLE,
   '  "node_modules/axe-core/axe.js"(exports2, module2) {',
   '    /*! axe v4.14.0',
   '     * Copyright (c) 2015 - 2026 Deque Systems, Inc.',
@@ -255,14 +271,14 @@ describe('checkAppUpdate', () => {
 describe('checkAsarEntries', () => {
   it('fails sources, source maps and build tooling', () => {
     expect(failures(checkAsarEntries(['dist/desktop/main.js', 'node_modules/zod/index.js']))).toEqual([]);
-    for (const entry of ['src/core/x.ts', 'dist/desktop/main.js.map', 'node_modules/esbuild/package.json', 'node_modules/electron/index.js', 'e2e/desktop/a.spec.ts']) {
+    for (const entry of ['src/core/x.ts', 'dist/desktop/main.js.map', 'node_modules/esbuild/package.json', 'node_modules/electron/index.js', 'e2e/desktop/a.spec.ts', 'node_modules/pdfjs-dist/build/pdf.mjs', 'node_modules/unpdf/package.json', 'node_modules/@napi-rs/canvas/index.js', 'node_modules/@napi-rs/canvas-win32-x64-msvc/x.node', 'resources/pdfjs-l10n/el/viewer.ftl']) {
       expect(failures(checkAsarEntries([entry])), entry).toEqual(['asar contents']);
     }
   });
 
-  it('fails a node_modules copy of a library main or the theme code bundles, which package.json keeps in devDependencies', () => {
+  it('fails a node_modules copy of a library a bundle holds, which package.json keeps in devDependencies', () => {
     const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
-    for (const name of ['axe-core', 'css-tree', 'fflate', 'jsonc-parser', '@material/material-color-utilities']) {
+    for (const name of ['axe-core', 'css-tree', 'fflate', 'jsonc-parser', '@material/material-color-utilities', 'pdfjs-dist', 'unpdf', '@cantoo/pdf-lib', '@cantoo/fontkit', 'es-module-lexer']) {
       expect(Object.keys(manifest.dependencies), name).not.toContain(name);
       expect(Object.keys(manifest.devDependencies), name).toContain(name);
       expect(failures(checkAsarEntries([`node_modules/${name}/package.json`])), name).toEqual(['asar contents']);
@@ -315,6 +331,61 @@ describe('checkBuiltinThemes', () => {
     expect(check({ ...packed(), [`${PACKED}damocles-paper/theme.json`]: Buffer.from('{"name":"Other"}') }).detail).toBe('differ from the repo: damocles-paper/theme.json');
     expect(check({ ...packed(), [`${PACKED}damocles-aurora/wallpaper.png`]: source['damocles-aurora/wallpaper.png']!.subarray(0, 5) }).detail).toBe('differ from the repo: damocles-aurora/wallpaper.png');
     expect(check({ ...packed(), [`${PACKED}damocles-old/theme.json`]: Buffer.from('{}') }).detail).toBe('not in the repo: dist/desktop-shell/themes/damocles-old/theme.json');
+  });
+});
+
+describe('checkViewerFiles', () => {
+  const packed = (file: string, unpacked = false) => ({ path: file, entry: { unpacked } });
+  const ALL = VIEWER_FILES;
+
+  it('names both pages\' assets', () => {
+    expect(ALL).toEqual(['dist/desktop-viewer/assets/media.js', 'dist/desktop-viewer/assets/media.css', 'dist/desktop-viewer/assets/pdf.js', 'dist/desktop-viewer/assets/pdf.css', 'dist/desktop/preload-file-viewer.js']);
+  });
+
+  it('passes the viewer page assets and preload inside app.asar, and electron-builder.yml packs the viewer build', () => {
+    expect(failures(checkViewerFiles(ALL.map((file) => packed(file)), []))).toEqual([]);
+    const config = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8')) as { files: string[] };
+    expect(config.files).toContain('dist/desktop-viewer/**');
+  });
+
+  it('fails a missing or unpacked one', () => {
+    expect(checkViewerFiles(ALL.slice(1).map((file) => packed(file)), [])[0]!.detail).toBe('dist/desktop-viewer/assets/media.js is not in app.asar');
+    expect(checkViewerFiles(ALL.map((file) => packed(file, file.endsWith('media.css'))), [])[0]!.detail).toBe('dist/desktop-viewer/assets/media.css is unpacked');
+    expect(checkViewerFiles(ALL.map((file) => packed(file)), ['dist/desktop/preload-file-viewer.js'])[0]!.detail).toBe('dist/desktop/preload-file-viewer.js is unpacked');
+  });
+});
+
+describe('checkViewerPdfjs', () => {
+  const served = [...PDFJS_FILES.keys()].map((name) => `${VIEWER_PDFJS}${name}`);
+  const licenses = [...PDFJS_LICENSES.keys()].map((name) => `${VIEWER_PDFJS}${name}`);
+  const assets = VIEWER_FILES.filter((file) => file.startsWith('dist/desktop-viewer/'));
+  const complete = [...assets, ...served, ...licenses, 'dist/desktop/main.js'];
+
+  it('passes exactly the served files, their licenses and the page assets, all packed', () => {
+    expect(failures(checkViewerPdfjs(complete, []))).toEqual([]);
+    expect(licenses).toEqual(expect.arrayContaining([`${VIEWER_PDFJS}LICENSE`, `${VIEWER_PDFJS}cmaps/LICENSE`, `${VIEWER_PDFJS}standard_fonts/LICENSE_FOXIT`, `${VIEWER_PDFJS}standard_fonts/LICENSE_LIBERATION`]));
+  });
+
+  it('fails a served file that is not packed, and a license that is not', () => {
+    expect(checkViewerPdfjs(complete.filter((file) => file !== `${VIEWER_PDFJS}build/pdf.worker.mjs`), [])[0]!.detail).toBe(`${VIEWER_PDFJS}build/pdf.worker.mjs is not packed`);
+    expect(checkViewerPdfjs(complete.filter((file) => file !== `${VIEWER_PDFJS}cmaps/LICENSE`), [])[0]!.detail).toBe(`${VIEWER_PDFJS}cmaps/LICENSE is not packed`);
+  });
+
+  it('fails a packed file no page loads, and a script sandbox file wherever it is under the viewer build', () => {
+    expect(checkViewerPdfjs([...complete, `${VIEWER_PDFJS}wasm/jbig2_nowasm_fallback.js`], [])[0]!.detail).toBe(`${VIEWER_PDFJS}wasm/jbig2_nowasm_fallback.js is packed but no viewer page loads it`);
+    for (const file of [`${VIEWER_PDFJS}build/pdf.sandbox.mjs`, `${VIEWER_PDFJS}wasm/quickjs-eval.wasm`, 'dist/desktop-viewer/assets/scripting.js']) {
+      expect(checkViewerPdfjs([...complete, file], [])[0]!.detail, file).toContain(`${file} is a script sandbox file`);
+    }
+  });
+
+  it('fails an unpacked viewer file', () => {
+    expect(checkViewerPdfjs(complete, [`${VIEWER_PDFJS}build/pdf.worker.mjs`])[0]!.detail).toBe(`${VIEWER_PDFJS}build/pdf.worker.mjs is unpacked`);
+  });
+
+  it('electron-builder.yml packs the viewer build and not the strings\' source', () => {
+    const config = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8')) as { files: string[] };
+    expect(config.files).toContain('dist/desktop-viewer/**');
+    expect(config.files).toContain('!resources/pdfjs-l10n{,/**}');
   });
 });
 
@@ -454,6 +525,15 @@ describe('damocles:// scheme', () => {
     expect(bare.detail).toBe("dist/desktop/main.js never calls app.setAsDefaultProtocolClient('damocles', process.execPath, ['--'])");
     expect(checkWindowsSchemeRegistration('app.setAsDefaultProtocolClient("damocles", process.execPath, []);').ok).toBe(false);
     expect(checkWindowsSchemeRegistration(MAIN_BUNDLE.replace('"--"', '"--open"')).ok).toBe(false);
+  });
+
+  it('passes a main bundle that holds the print host with plugins on in its window alone, printing through the dialog', () => {
+    expect(checkPrintHost(MAIN_BUNDLE).ok).toBe(true);
+    expect(checkPrintHost(undefined).detail).toBe('dist/desktop/main.js is not in app.asar');
+    expect(checkPrintHost(MAIN_BUNDLE.replace(PRINT_HOST_BUNDLE, '')).detail).toBe('dist/desktop/main.js lacks the print host (--damocles-print-host)');
+    expect(checkPrintHost(MAIN_BUNDLE.replace('plugins: true', 'plugins: false')).detail).toBe('dist/desktop/main.js turns plugins on 0 times; only the print host\'s window may, once');
+    expect(checkPrintHost(`${MAIN_BUNDLE}\nnew BrowserWindow({ webPreferences: { plugins: true } });`).detail).toBe('dist/desktop/main.js turns plugins on 2 times; only the print host\'s window may, once');
+    expect(checkPrintHost(MAIN_BUNDLE.replace('silent: false', 'silent: true')).ok).toBe(false);
   });
 
   it("passes a main bundle that keeps axe-core's header and fails one whose header esbuild rewrote or dropped", () => {
@@ -955,6 +1035,7 @@ describe('verifyPackage', () => {
       'dist/console-helper.js',
       'dist/quick-open-worker.js',
       'dist/watch-worker.js',
+      'dist/pdf-merge-worker.js',
       'dist/askpass-main.js',
       ...ASKPASS_SCRIPTS.map((file) => `dist/askpass/${file}`),
       'dist/cli.js',
@@ -1011,6 +1092,8 @@ describe('verifyPackage', () => {
       'dist/desktop/main.js': MAIN_BUNDLE,
       'dist/core-host.js': '',
       'dist/desktop-shell/themes/damocles-paper/theme.json': '{}',
+      ...Object.fromEntries(VIEWER_FILES.map((file) => [file, ''])),
+      ...Object.fromEntries([...PDFJS_FILES.keys(), ...PDFJS_LICENSES.keys()].map((name) => [`${VIEWER_PDFJS}${name}`, ''])),
       'dist/desktop/CHANGELOG.md': CHANGELOG,
       LICENSE: 'MIT',
       'THIRD-PARTY-NOTICES.md': '# Third-Party Notices',
@@ -1171,9 +1254,9 @@ describe('verifyPackage', () => {
     expect(failures(await verifyPackage({ platform: 'win32', arch: 'x64', app: twice.app, repoRoot: twice.repoRoot, readFuseWire: async () => EXPECTED_WIRE }))).toEqual(['asar contents']);
   });
 
-  it('fails a Windows main bundle that never registers damocles:// and a macOS app whose Info.plist does not claim it', async () => {
+  it('fails a Windows package with no main bundle, so no print host and no damocles:// registration, and a macOS app whose Info.plist does not claim it', async () => {
     const windows = fakeApp('win32', ['dist/desktop/main.js']);
-    expect(failures(await verifyPackage({ platform: 'win32', arch: 'x64', app: windows.app, repoRoot: windows.repoRoot, readFuseWire: async () => EXPECTED_WIRE }))).toEqual(['notice axe-core', 'damocles:// scheme']);
+    expect(failures(await verifyPackage({ platform: 'win32', arch: 'x64', app: windows.app, repoRoot: windows.repoRoot, readFuseWire: async () => EXPECTED_WIRE }))).toEqual(['notice axe-core', 'print host', 'damocles:// scheme']);
     const mac = fakeApp('darwin');
     put(join(mac.app, 'Contents', 'Info.plist'), INFO_PLIST.replace('<string>damocles</string>', '<string>other</string>'));
     const results: Result[] = await verifyPackage({ platform: 'darwin', arch: 'arm64', app: mac.app, repoRoot: mac.repoRoot, readFuseWire: async () => EXPECTED_WIRE, codesign: () => ({ ok: true, output: '' }) });

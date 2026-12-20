@@ -30,7 +30,7 @@ describe('the providers Damocles registers with pi', () => {
       const text = fs.readFileSync(file, 'utf8');
       for (const match of text.matchAll(/[\w.]+\.register(?:Native)?Provider\(([^\n]*)/g)) {
         const call = match[0].replace(/;\s*$/, '');
-        if (/^\s*[\w.'"`]+,\s*ownRegistration\(/.test(match[1]!)) {
+        if (/^\s*(?:[\w.'"`]+,\s*)?ownRegistration\(/.test(match[1]!)) {
           marked++;
           continue;
         }

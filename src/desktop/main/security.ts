@@ -58,10 +58,21 @@ export function registerLocalFontsContents(contents: WebContents): void {
   localFontsContents.add(contents);
 }
 
-// The two exceptions to deny-all: the chat's copy buttons use navigator.clipboard.writeText, which Chromium gates behind
+// A file viewer view's own origin, `damocles-viewer://<token>`; only its main frame there may go fullscreen.
+const viewerContents = new WeakMap<WebContents, string>();
+
+export function registerViewerContents(contents: WebContents, origin: string): void {
+  viewerContents.set(contents, origin);
+}
+
+// The three exceptions to deny-all: the chat's copy buttons use navigator.clipboard.writeText, which Chromium gates behind
 // clipboard-sanitized-write; the theme editor dock and the overlay read installed fonts through queryLocalFonts(), gated
-// behind local-fonts.
+// behind local-fonts; a file viewer view's main frame on its own origin goes fullscreen for its native media controls.
 export function isPermissionAllowed(query: PermissionQuery): boolean {
+  if (query.permission === 'fullscreen') {
+    const origin = query.contents === null ? undefined : viewerContents.get(query.contents);
+    return origin !== undefined && query.isMainFrame && originOf(query.requester) === origin;
+  }
   const granted = query.permission === 'clipboard-sanitized-write' ? panelContents : query.permission === 'local-fonts' ? localFontsContents : undefined;
   return granted !== undefined
     && query.contents !== null
@@ -70,7 +81,7 @@ export function isPermissionAllowed(query: PermissionQuery): boolean {
     && isAppOrigin(query.requester);
 }
 
-// Everything else is denied, media included: voice captures audio in the Python sidecar.
+// Everything else is denied, media included (voice captures audio in the Python sidecar), and fullscreen for any other frame.
 export function restrictPermissions(session: Session): void {
   session.setPermissionRequestHandler((contents, permission, callback, details) => {
     callback(isPermissionAllowed({ contents, permission, requester: details.requestingUrl, isMainFrame: details.isMainFrame }));

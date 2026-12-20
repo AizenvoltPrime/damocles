@@ -11,7 +11,7 @@ import {
   subCallReasoning,
   type StructuredSubCallPurpose,
 } from '../subcall-model';
-import { customProviderDef } from '../provider-defs';
+import { STEPFUN_MODELS } from '../stepfun-provider';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import type { OpenAIAuthStatus } from '../openai-auth';
 import type { ModelInfo } from '../../../shared/types/settings';
@@ -31,7 +31,7 @@ const deepseekPro = catalogModel('deepseek.json', 'openai-completions', 'deepsee
 const nonReasoning = catalogModel('openai.json', 'openai-responses', 'gpt-4.1-mini');
 const sonnet = catalogModel('anthropic.json', 'anthropic-messages', 'claude-sonnet-5-5');
 const deepseekFlash = catalogModel('deepseek.json', 'openai-completions', 'deepseek-flash');
-const stepPreview = customProviderDef('stepfun').key.registerConfig!.models!.find((m) => m.id === 'step-5-preview') as unknown as Model<Api>;
+const stepfunModel = STEPFUN_MODELS.find((m) => m.id === 'step-5-preview')!;
 const copilotHaiku = catalogModel('github-copilot.json', 'anthropic-messages', 'claude-haiku-5.5');
 const copilotLuna = catalogModel('github-copilot.json', 'openai-responses', 'gpt-6-luna');
 
@@ -77,17 +77,14 @@ describe('subCallReasoning with pi-ai clampThinkingLevel', () => {
   });
 
   it('raises off to low on Step 5 Preview and keeps high', () => {
-    expect(subCallReasoning(clampThinkingLevel, stepPreview, 'off')).toBe('low');
-    expect(subCallReasoning(clampThinkingLevel, stepPreview, 'high')).toBe('high');
+    expect(subCallReasoning(clampThinkingLevel, stepfunModel, 'off')).toBe('low');
+    expect(subCallReasoning(clampThinkingLevel, stepfunModel, 'high')).toBe('high');
   });
 });
 
 const PURPOSES = Object.keys(SUBCALL_THINKING) as StructuredSubCallPurpose[];
 const SIGNED_OUT: OpenAIAuthStatus = { apiKey: false, chatgpt: false, codex: false };
 const CHATGPT: OpenAIAuthStatus = { apiKey: false, chatgpt: true, codex: false };
-
-// The registration config names no provider; pi's registry stamps it on.
-const stepfunModel = { ...stepPreview, provider: 'stepfun' } as Model<Api>;
 
 /** A model registry holding the four Automatic candidates and Sonnet 5.5, with sign-in per provider. */
 function registry(authed: readonly string[], plans: Readonly<Record<string, readonly string[]>> = {}) {
@@ -217,7 +214,7 @@ describe('subCallLevel', () => {
   it('runs every purpose at an explicit effort, clamped by pi', () => {
     for (const purpose of PURPOSES) {
       expect(subCallReasoning(clampThinkingLevel, sonnet, subCallLevel(purpose, 'high')), purpose).toBe('high');
-      expect(subCallReasoning(clampThinkingLevel, stepPreview, subCallLevel(purpose, 'ultracode')), purpose).toBe('high');
+      expect(subCallReasoning(clampThinkingLevel, stepfunModel, subCallLevel(purpose, 'ultracode')), purpose).toBe('high');
       expect(subCallReasoning(clampThinkingLevel, deepseekFlash, subCallLevel(purpose, 'medium')), purpose).toBe('high');
     }
   });
@@ -225,7 +222,7 @@ describe('subCallLevel', () => {
   it('uses the per-job table, clamped, on Per job', () => {
     for (const purpose of PURPOSES) {
       expect(subCallLevel(purpose, undefined), purpose).toBe(SUBCALL_THINKING[purpose]);
-      expect(subCallReasoning(clampThinkingLevel, stepPreview, subCallLevel(purpose, undefined)), purpose).toBe('low');
+      expect(subCallReasoning(clampThinkingLevel, stepfunModel, subCallLevel(purpose, undefined)), purpose).toBe('low');
     }
   });
 });

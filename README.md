@@ -20,7 +20,7 @@ Damocles is also a VS Code extension. The extension runs the same agent, chat an
 
 ## Features
 
-- **Desktop app**: projects and chats in a sidebar, plus an editor with HTML preview, terminals, search and source control. See [Desktop app](docs/desktop-app.md).
+- **Desktop app**: projects and chats in a sidebar, plus an editor with HTML preview, video, audio and PDF tabs, terminals, search and source control. See [Desktop app](docs/desktop-app.md).
 - **Themes**: custom themes for the desktop app. A new install starts on System colors, a built-in theme that follows your computer's colors. Themes are shared as one `.damocles-theme` file, imported from VS Code color themes, base16 or base24 schemes and GTK, KDE or Qt color schemes, installed from a link or from the community store's signed list, each through an install card that shows what is inside first. See [Desktop themes](docs/themes.md).
 - **Remote development**: SSH hosts, WSL distros and dev containers from the desktop app. See [Remote development](docs/remote-development.md).
 - **GitHub and GitLab accounts**: sign in to github.com, gitlab.com and your own servers in the desktop app; git, CI status, links, history, cloning and publishing use each project's account. See [Git hosting accounts](docs/git-hosting.md).
@@ -30,7 +30,7 @@ Damocles is also a VS Code extension. The extension runs the same agent, chat an
 - **Your own models**: local and self-hosted endpoints (LM Studio, Ollama, vLLM, LiteLLM and any OpenAI, Anthropic or Google compatible server), llama.cpp routers, pi's other providers and gateway routes, edited in Settings or as `models.json`, also from chats on remote hosts. See [Your own models](docs/custom-models.md).
 - **Agents and teams**: custom agent templates, background subagents, `/steer`, resume after an interruption, and teams of 2-5 specialists. See [Agents and teams](docs/agents.md).
 - **Plan mode**: the agent writes a plan to a per-session file and waits for your approval before it changes anything. See [Plan mode](docs/plan-mode.md).
-- **Design mode**: the agent designs in a linked design chat that writes only its design folder, checks each screen against your components and tokens, and sends you an approved version to plan against. See [Design mode](docs/design-mode.md).
+- **Design mode**: the agent designs in a linked design chat that writes only its design folder, checks each screen against your components and tokens, and sends you an approved version to plan against, which exports as a bundle, HTML, PDF or images. See [Design mode](docs/design-mode.md).
 - **Artifacts**: on the desktop app the agent writes self-contained HTML pages that open in a tab beside the chat with the network off, keep saved state and versions, act only after your click, read GitHub, GitLab and read-only MCP tools once you allow it, and travel as `.damocles-artifact` bundles. See [Artifacts](docs/artifacts.md).
 - **Checkpoints and rewind**: roll back files, fork a conversation into a new panel, or rewind to before a compaction. See [Checkpoints](docs/checkpoints.md).
 - **Compaction and caching**: manual and automatic compaction with per-model budgets, and prompt cache warming. See [Compaction](docs/compaction.md).
@@ -171,7 +171,7 @@ macOS builds are signed ad hoc, and Linux packages are not signed. The procedure
 | [Your own models](docs/custom-models.md) | `models.json`, endpoints, llama.cpp routers, pi's other providers, gateway routes, import and export, and your models in remote chats |
 | [Agents and teams](docs/agents.md) | Subagents, custom agents, steering, resuming and collaborative teams |
 | [Plan mode](docs/plan-mode.md) | Plan files, what runs while planning, approval and binding a plan |
-| [Design mode](docs/design-mode.md) | Design chats, the design folder, checks, decisions, versions and approval, the desktop preview, Open in browser and DesignParity |
+| [Design mode](docs/design-mode.md) | Design chats, the design folder, checks, decisions, versions and approval, the desktop preview, Open in browser, export and import, and DesignParity |
 | [Artifacts](docs/artifacts.md) | Artifact pages: storage and writes, the tab, saved state, the page API, versions, export and import, page actions, live data, remote chats and limits |
 | [Checkpoints](docs/checkpoints.md) | File checkpoints, rewind, forking and rewinding to before a compaction |
 | [Compaction](docs/compaction.md) | Manual and automatic compaction, per-model budgets and prompt cache warming |
@@ -183,7 +183,7 @@ macOS builds are signed ad hoc, and Linux packages are not signed. The procedure
 | [MCP servers](docs/mcp.md) | Config sources, fields, tool exposure, resources, OAuth and elicitation |
 | [Tools](docs/tools.md) | Web tools, image generation, the GitHub and GitLab tools, the theme tools, the artifact tools, deferred tool loading and the Tools panel |
 | [Configuration](docs/configuration.md) | Every `damocles.*` setting and localization |
-| [Desktop app](docs/desktop-app.md) | Installing, updates, projects and chats, editor, terminals, source control and shared data |
+| [Desktop app](docs/desktop-app.md) | Installing, updates, projects and chats, editor, video, audio and PDF tabs, terminals, source control and shared data |
 | [Desktop themes](docs/themes.md) | Where themes live, the `theme.json` format and its limits, wallpapers, characters, custom CSS, sharing, the community store and the theme validator |
 | [Remote development](docs/remote-development.md) | SSH, WSL and dev container targets, what reaches a host and the `damocles` command |
 | [Git hosting accounts](docs/git-hosting.md) | GitHub and GitLab sign-in, the account each project uses, git credentials, CI, links, history, clone, publish, fork and protected branches |

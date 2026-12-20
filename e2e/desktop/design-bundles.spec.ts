@@ -210,10 +210,10 @@ async function exportFromRow(s: Setup, overlay: Page, chatId = s.designChatId): 
   await expect(exportDialog(overlay)).toBeVisible({ timeout: 30_000 });
 }
 
-/** Export… in the open dialog, the Save dialog answering `file`, then the toast. */
+/** Export bundle… in the open dialog, the Save dialog answering `file`, then the toast. */
 async function confirmExport(app: ElectronApplication, overlay: Page, file: string, version: number): Promise<void> {
   await answerSaveDialog(app, file);
-  await exportDialog(overlay).getByRole('button', { name: 'Export…', exact: true }).click();
+  await exportDialog(overlay).getByRole('button', { name: 'Export bundle…', exact: true }).click();
   await expect(exportDialog(overlay)).toBeHidden();
   const popup = await popupPage(app, 60_000);
   await expect(popupToasts(popup).getByText(exportedToast(version), { exact: true }).first()).toBeVisible({ timeout: 60_000 });
@@ -320,7 +320,7 @@ for (const width of WIDTHS) {
       const overlay = await readyOverlay(app);
       const file = path.join(home.root, bundleName(2));
 
-      // The journey: the design chat row's Actions, Export design…, the latest version, references in, the estimate, Export….
+      // The journey: the design chat row's Actions, Export design…, the latest version, references in, the estimate, Export bundle….
       await exportFromRow(s, overlay);
       const dialog = exportDialog(overlay);
       await expect(dialog.getByLabel('Version', { exact: true })).toHaveValue('2');

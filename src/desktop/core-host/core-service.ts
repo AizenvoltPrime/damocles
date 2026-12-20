@@ -652,9 +652,18 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
   const importFor = <K extends HeldImport['kind']>(kind: K, panelId: string) => (held: HeldImport): held is Extract<HeldImport, { readonly kind: K }> =>
     held.kind === kind && held.panelId === panelId;
   endpoint.serve('design.versions', async ({ panelId, designId }) => (await readiedInstance(panelId)).session.design.designVersions(designId));
-  endpoint.serve('design.exportStart', async ({ panelId, designId, version, includeReferences }) => {
-    const made = await (await readiedInstance(panelId)).session.design.exportDesign(designId, version, includeReferences, platform.init.appInfo.version);
+  endpoint.serve('design.exportStart', async ({ panelId, designId, version, includeReferences }, signal) => {
+    const made = await (await readiedInstance(panelId)).session.design.exportDesign(designId, version, includeReferences, platform.init.appInfo.version, signal);
     if (!made || 'refused' in made) return made;
+    signal.throwIfAborted();
+    return { ...bundleTransfers.offer(made.bytes), fileName: made.fileName };
+  });
+  endpoint.serve('design.exportPages', async ({ panelId, designId, version, screens, includeStates, exportId }, signal) => {
+    const progress = (built: number, total: number, page: string): void => endpoint.emit('design.exportPages.progress', { exportId, built, total, page });
+    const made = await (await readiedInstance(panelId)).session.design.exportPages(designId, version, screens, includeStates, progress, signal);
+    if (!made || 'refused' in made) return made;
+    // the zip is dropped unheld when the asker gave up while it was written
+    signal.throwIfAborted();
     return { ...bundleTransfers.offer(made.bytes), fileName: made.fileName };
   });
   subscriptions.push({ dispose: () => bundleTransfers.dispose() });

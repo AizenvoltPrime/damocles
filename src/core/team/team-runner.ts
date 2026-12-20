@@ -604,10 +604,10 @@ export class TeamRunner {
         // drops the mismatch with no error, no warning and no log. Called INSIDE this per-spawn arrow
         // (never hoisted to a construction-time local) for the same reason `buildExtensionFactory` is:
         // it must read live panel state at spawn, or a server the user enabled mid-run is missed.
-        const { toolNames, customTools, mcp, readOnly } = this.config.engine.buildAgentToolset(leadCtx);
+        const { toolNames, customTools, mcp, readOnly, deferrableToolNames, promptSections } = this.config.engine.buildAgentToolset(leadCtx);
         return this.config.engine.createSession({
           cwd: this.config.cwd,
-          systemPrompt: leadPrompt,
+          systemPrompt: [leadPrompt, ...promptSections].join('\n\n'),
           role: 'lead',
           ...(resolution?.model ? { model: resolution.model } : {}),
           ...(resolution?.thinkingLevel ? { thinkingLevel: resolution.thinkingLevel } : {}),
@@ -615,7 +615,7 @@ export class TeamRunner {
           customTools,
           directMcpToolNames: mcp.direct,
           excludeTools: ['edit'],
-          extensionFactory: this.config.engine.buildExtensionFactory(leadCtx, mcp, readOnly),
+          extensionFactory: this.config.engine.buildExtensionFactory(leadCtx, mcp, readOnly, deferrableToolNames),
           store,
           signal,
         });
@@ -1110,10 +1110,10 @@ export class TeamRunner {
       createSession: () => this.createMemberSession(agent, attempt, task, launch, specialistAbort.signal, (store, resolution, signal) => {
         // ONE toolset call per spawn, inside this per-spawn arrow — see the lead spawn site above for
         // why both properties (single read, live-at-spawn) are load-bearing.
-        const { toolNames, customTools, mcp, readOnly } = this.config.engine.buildAgentToolset(specialistCtx);
+        const { toolNames, customTools, mcp, readOnly, deferrableToolNames, promptSections } = this.config.engine.buildAgentToolset(specialistCtx);
         return this.config.engine.createSession({
           cwd: this.config.cwd,
-          systemPrompt: specialistPrompt,
+          systemPrompt: [specialistPrompt, ...promptSections].join('\n\n'),
           role: 'specialist',
           ...(resolution?.model ? { model: resolution.model } : {}),
           ...(resolution?.thinkingLevel ? { thinkingLevel: resolution.thinkingLevel } : {}),
@@ -1121,7 +1121,7 @@ export class TeamRunner {
           customTools,
           directMcpToolNames: mcp.direct,
           excludeTools: ['edit'],
-          extensionFactory: this.config.engine.buildExtensionFactory(specialistCtx, mcp, readOnly),
+          extensionFactory: this.config.engine.buildExtensionFactory(specialistCtx, mcp, readOnly, deferrableToolNames),
           store,
           signal,
         });

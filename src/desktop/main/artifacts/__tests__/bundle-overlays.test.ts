@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({ WebContentsView: vi.fn(), session: {}, nativeTheme: { shouldUseDarkColors: true, on: vi.fn(), off: vi.fn() }, protocol: {} }));
 
-import { artifactExportRequest, bundleImportRequest, chatPickerRequest, designExportChoice, designExportRequest, exportChoice, importChoice } from '../bundle-overlays';
+import { artifactExportRequest, bundleImportRequest, chatPickerRequest, designExportRequest, exportChoice, importChoice, parseDesignExportStart, type DesignExportRequest } from '../bundle-overlays';
 import { parseOverlayAnswer } from '../../overlay';
 import { fillMessage, l, type LocalizedText } from '../../../../shared/localized-text';
-import type { ArtifactBundleSummary, BundleSummary, DesignBundleSummary, DesignVersionList } from '../../../../shared/types/bundles';
+import type { ArtifactBundleSummary, BundleSummary, DesignBundleSummary, DesignVersionList, DesignVersionScreen } from '../../../../shared/types/bundles';
 import type { OverlayRequest } from '../../../preload/overlay-channels';
 
 const CHAT_ID = '0193f2c1-7a4e-7c1d-9b2e-5f0a1c3d8e21';
@@ -138,83 +138,188 @@ describe('the import summary answer', () => {
 });
 
 const OLD = l('Finished before Damocles kept version files');
+const HOME = 'S1-home:0123456789ab';
+const CART = 'S2-cart:0123456789ab';
+const SCREENS: DesignVersionScreen[] = [
+  { id: HOME, stem: 'S1-home', title: 'Home', states: [] },
+  { id: CART, stem: 'S2-cart', title: 'Cart', states: ['empty', 'error'] },
+];
+const PAGES = { screens: [HOME, CART], sizes: [{ name: 'base', width: 390 }, { name: 'lg', width: 1280 }], mainSize: 1280 };
 const designList = (extra: Partial<DesignVersionList> = {}): DesignVersionList => ({
   title: 'Dashboard redesign',
   versions: [
     { version: 1, finishedAt: 1_000, unavailable: OLD },
     { version: 2, finishedAt: 2_000, size: 409_600, decisions: 6, screens: 4, referencesSize: 0, references: 0, feedback: 0 },
-    { version: 3, finishedAt: 3_000, size: 655_360, decisions: 11, screens: 6, referencesSize: 3_643_801, references: 5, feedback: 12 },
+    { version: 3, finishedAt: 3_000, size: 655_360, decisions: 11, screens: 6, referencesSize: 3_643_801, references: 5, feedback: 12, pages: PAGES },
   ],
+  screens: SCREENS,
   ...extra,
 });
-const designExport = (extra: Partial<DesignVersionList> = {}): OverlayRequest => designExportRequest(designList(extra), render)!;
+const REQUEST_ID = 'b0c3a1e2-7d4f-4c1a-9e2b-5f0a1c3d8e21';
+const AVAILABLE = { available: true } as const;
+const designExport = (extra: Partial<DesignVersionList> = {}): DesignExportRequest => designExportRequest(designList(extra), render, REQUEST_ID, AVAILABLE)!;
 
 describe('the design export dialog request', () => {
-  it('carries the title, each version with its size and what its references add, or its rendered reason', () => {
-    expect(designExportRequest(designList(), render)).toEqual({
-      kind: 'designExport', title: 'Dashboard redesign',
+  it('carries the title, each version with its size, references and pages, the screens table, and the page formats', () => {
+    expect(designExportRequest(designList(), render, REQUEST_ID, AVAILABLE)).toEqual({
+      kind: 'designExport', requestId: REQUEST_ID, title: 'Dashboard redesign',
       versions: [
         { version: 1, finishedAt: 1_000, unavailable: 'Finished before Damocles kept version files' },
         { version: 2, finishedAt: 2_000, size: 409_600, decisions: 6, screens: 4, referencesSize: 0, references: 0, feedback: 0 },
-        { version: 3, finishedAt: 3_000, size: 655_360, decisions: 11, screens: 6, referencesSize: 3_643_801, references: 5, feedback: 12 },
+        { version: 3, finishedAt: 3_000, size: 655_360, decisions: 11, screens: 6, referencesSize: 3_643_801, references: 5, feedback: 12, pages: PAGES },
       ],
+      screens: [{ id: HOME, title: 'Home', states: [] }, { id: CART, title: 'Cart', states: ['empty', 'error'] }],
+      pageFormats: { available: true },
     });
+  });
+
+  it('names the host whose server cannot build pages, and offers no screens from a server that sent none', () => {
+    const { screens: _none, ...old } = designList({ versions: [designList().versions[1]!] });
+    expect(designExportRequest(old, render, REQUEST_ID, { available: false, host: 'build-box' })).toMatchObject({ screens: [], pageFormats: { available: false, host: 'build-box' } });
   });
 
   it('is refused past its bounds, out of order, or with no version that can be exported', () => {
     const [old, two, three] = designList().versions;
-    expect(designExportRequest(designList({ title: '' }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ title: 'x'.repeat(201) }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: [] }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: [old!] }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: [three!, two!] }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: [two!, two!] }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: [{ ...two!, version: 0 }] }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: [{ ...two!, size: -1 }] }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: [{ ...two!, decisions: 1.5 }] }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: [{ ...two!, finishedAt: Number.NaN }] }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: Array.from({ length: 4097 }, (_, index) => ({ ...two!, version: index + 1 })) }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: [{ ...two!, referencesSize: -1 }] }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: [{ ...two!, references: Number.POSITIVE_INFINITY }] }), render)).toBeUndefined();
-    expect(designExportRequest(designList({ versions: [{ ...two!, feedback: 0.5 }] }), render)).toBeUndefined();
+    const request = (extra: Partial<DesignVersionList>): unknown => designExportRequest(designList(extra), render, REQUEST_ID, AVAILABLE);
+    expect(request({ title: '' })).toBeUndefined();
+    expect(request({ title: 'x'.repeat(201) })).toBeUndefined();
+    expect(request({ versions: [] })).toBeUndefined();
+    expect(request({ versions: [old!] })).toBeUndefined();
+    expect(request({ versions: [three!, two!] })).toBeUndefined();
+    expect(request({ versions: [two!, two!] })).toBeUndefined();
+    expect(request({ versions: [{ ...two!, version: 0 }] })).toBeUndefined();
+    expect(request({ versions: [{ ...two!, size: -1 }] })).toBeUndefined();
+    expect(request({ versions: [{ ...two!, decisions: 1.5 }] })).toBeUndefined();
+    expect(request({ versions: [{ ...two!, finishedAt: Number.NaN }] })).toBeUndefined();
+    expect(request({ versions: Array.from({ length: 4097 }, (_, index) => ({ ...two!, version: index + 1 })) })).toBeUndefined();
+    expect(request({ versions: [{ ...two!, referencesSize: -1 }] })).toBeUndefined();
+    expect(request({ versions: [{ ...two!, references: Number.POSITIVE_INFINITY }] })).toBeUndefined();
+    expect(request({ versions: [{ ...two!, feedback: 0.5 }] })).toBeUndefined();
   });
 
-  it('cuts a long reason and escapes hidden characters', () => {
-    const request = designExportRequest(designList({ versions: [{ version: 1, finishedAt: 1, unavailable: l('a\u202eb'.repeat(2000)) }, designList().versions[1]!] }), render);
-    const reason = request?.kind === 'designExport' && 'unavailable' in request.versions[0]! ? request.versions[0].unavailable : '';
+  it('is refused for pages that name a screen the table lacks, a main size not among the sizes, or a malformed screen', () => {
+    const [, two] = designList().versions;
+    const withPages = (pages: unknown, screens: unknown = SCREENS): unknown => designExportRequest(designList({ versions: [{ ...two!, pages } as never], screens: screens as never }), render, REQUEST_ID, AVAILABLE);
+    expect(withPages(PAGES)).toBeDefined();
+    expect(withPages({ ...PAGES, screens: [HOME, 'S9-gone:0123456789ab'] })).toBeUndefined();
+    expect(withPages({ ...PAGES, screens: [HOME, HOME] })).toBeUndefined();
+    expect(withPages({ ...PAGES, screens: [] })).toBeUndefined();
+    expect(withPages({ ...PAGES, mainSize: 1024 })).toBeUndefined();
+    expect(withPages({ ...PAGES, sizes: [{ name: 'lg', width: 1280 }, { name: 'base', width: 390 }] })).toBeUndefined();
+    expect(withPages({ ...PAGES, sizes: [{ name: 'base', width: 0 }, { name: 'lg', width: 1280 }] })).toBeUndefined();
+    expect(withPages(PAGES, [SCREENS[0], { ...SCREENS[1], states: ['a b'] }])).toBeUndefined();
+    expect(withPages(PAGES, [SCREENS[0], { ...SCREENS[1], id: 'x'.repeat(513) }])).toBeUndefined();
+    expect(withPages(PAGES, [...SCREENS, SCREENS[0]])).toBeUndefined();
+  });
+
+  it('offers only the sizes the design renderer renders, and a version whose main size it cannot render as a bundle only', () => {
+    const [, two] = designList().versions;
+    const withPages = (pages: unknown): DesignExportRequest | undefined => designExportRequest(designList({ versions: [{ ...two!, pages } as never] }), render, REQUEST_ID, AVAILABLE);
+    const sizes = [{ name: '', width: 200 }, { name: 'base', width: 390 }, { name: 'lg', width: 1280 }, { name: '', width: 2561 }];
+    expect(withPages({ ...PAGES, sizes })?.versions[0]).toMatchObject({ pages: { sizes: [{ name: 'base', width: 390 }, { name: 'lg', width: 1280 }], mainSize: 1280 } });
+    const unrenderable = withPages({ ...PAGES, sizes, mainSize: 2561 });
+    expect(unrenderable?.versions[0]).toEqual({ version: 2, finishedAt: 2_000, size: 409_600, decisions: 6, screens: 4, referencesSize: 0, references: 0, feedback: 0 });
+    expect(withPages({ ...PAGES, sizes: [{ name: '', width: 4000 }], mainSize: 4000 })?.versions[0]).not.toHaveProperty('pages');
+  });
+
+  it('cuts a long reason and escapes hidden characters, in a reason and a screen title', () => {
+    const request = designExportRequest(designList({ versions: [{ version: 1, finishedAt: 1, unavailable: l('a\u202eb'.repeat(2000)) }, designList().versions[2]!], screens: [SCREENS[0]!, { ...SCREENS[1]!, title: 'Ca\u202ert' }] }), render, REQUEST_ID, AVAILABLE);
+    const reason = request && 'unavailable' in request.versions[0]! ? request.versions[0].unavailable : '';
     expect(reason.length).toBe(2000);
     expect(reason).not.toContain('\u202e');
+    expect(request?.screens[1]!.title).not.toContain('\u202e');
   });
 });
 
-describe('the design export dialog answer', () => {
-  it('takes exactly an exportable version the request offered and the references box', () => {
+describe('the design export dialog\'s Go', () => {
+  const bundle = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({ requestId: REQUEST_ID, format: 'bundle', version: 3, includeReferences: false, ...extra });
+  const html = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({ requestId: REQUEST_ID, format: 'html', version: 3, screens: [HOME, CART], includeStates: true, ...extra });
+
+  it('takes exactly a bundle of an exportable version the request offered, with references only where it has some', () => {
     const request = designExport();
-    expect(parseOverlayAnswer({ kind: 'designExport', version: 3, includeReferences: true }, request)).toEqual({ kind: 'designExport', version: 3, includeReferences: true });
-    expect(parseOverlayAnswer({ kind: 'designExport', version: 2, includeReferences: false }, request)).toEqual({ kind: 'designExport', version: 2, includeReferences: false });
+    expect(parseDesignExportStart(bundle({ includeReferences: true }), request)).toEqual(bundle({ includeReferences: true }));
+    expect(parseDesignExportStart(bundle({ version: 2 }), request)).toEqual(bundle({ version: 2 }));
+    expect(parseDesignExportStart(bundle({ version: 2, includeReferences: true }), request)).toBeUndefined();
+    expect(parseDesignExportStart(bundle({ version: 1 }), request)).toBeUndefined();
+    expect(parseDesignExportStart(bundle({ version: 4 }), request)).toBeUndefined();
+    expect(parseDesignExportStart(bundle({ version: '3' }), request)).toBeUndefined();
+    expect(parseDesignExportStart(bundle({ includeReferences: 'yes' }), request)).toBeUndefined();
+    expect(parseDesignExportStart(bundle({ path: '/tmp/x' }), request)).toBeUndefined();
+    expect(parseDesignExportStart(bundle({ screens: [HOME] }), request)).toBeUndefined();
+    const { includeReferences: _missing, ...short } = bundle();
+    expect(parseDesignExportStart(short, request)).toBeUndefined();
   });
 
-  it('refuses a disabled or unoffered version, a missing or extra field, and a non-boolean box', () => {
+  it('takes exactly HTML of ticked screens the version has, each once, and the states box', () => {
     const request = designExport();
-    expect(parseOverlayAnswer({ kind: 'designExport', version: 1, includeReferences: false }, request)).toBeUndefined();
-    expect(parseOverlayAnswer({ kind: 'designExport', version: 4, includeReferences: false }, request)).toBeUndefined();
-    expect(parseOverlayAnswer({ kind: 'designExport', version: '3', includeReferences: false }, request)).toBeUndefined();
-    expect(parseOverlayAnswer({ kind: 'designExport', version: 3 }, request)).toBeUndefined();
-    expect(parseOverlayAnswer({ kind: 'designExport', version: 3, includeReferences: 'yes' }, request)).toBeUndefined();
-    expect(parseOverlayAnswer({ kind: 'designExport', version: 3, includeReferences: false, path: '/tmp/x' }, request)).toBeUndefined();
-    expect(parseOverlayAnswer({ kind: 'artifactExport', format: 'bundle', includeState: false }, request)).toBeUndefined();
+    expect(parseDesignExportStart(html(), request)).toEqual(html());
+    expect(parseDesignExportStart(html({ screens: [CART], includeStates: false }), request)).toEqual(html({ screens: [CART], includeStates: false }));
+    expect(parseDesignExportStart(html({ screens: [] }), request)).toBeUndefined();
+    expect(parseDesignExportStart(html({ screens: [HOME, HOME] }), request)).toBeUndefined();
+    expect(parseDesignExportStart(html({ screens: ['S9-gone:0123456789ab'] }), request)).toBeUndefined();
+    expect(parseDesignExportStart(html({ screens: HOME }), request)).toBeUndefined();
+    expect(parseDesignExportStart(html({ includeStates: 1 }), request)).toBeUndefined();
+    expect(parseDesignExportStart(html({ includeReferences: false }), request)).toBeUndefined();
+    // a version without pages exports as a bundle only
+    expect(parseDesignExportStart(html({ version: 2 }), request)).toBeUndefined();
   });
 
-  it('refuses references for a version that has none to carry', () => {
+  it.each(['png', 'pdf'])('takes exactly %s of ticked screens at sizes the version has, each once and ascending', (format) => {
     const request = designExport();
-    expect(parseOverlayAnswer({ kind: 'designExport', version: 2, includeReferences: true }, request)).toBeUndefined();
-    expect(parseOverlayAnswer({ kind: 'designExport', version: 2, includeReferences: false }, request)).toEqual({ kind: 'designExport', version: 2, includeReferences: false });
-    expect(parseOverlayAnswer({ kind: 'designExport', version: 3, includeReferences: true }, request)).toEqual({ kind: 'designExport', version: 3, includeReferences: true });
+    const png = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({ ...html(), format, sizes: [390, 1280], ...extra });
+    expect(parseDesignExportStart(png(), request)).toEqual(png());
+    expect(parseDesignExportStart(png({ screens: [HOME], sizes: [1280], includeStates: false }), request)).toEqual(png({ screens: [HOME], sizes: [1280], includeStates: false }));
+    expect(parseDesignExportStart(png({ sizes: [] }), request)).toBeUndefined();
+    expect(parseDesignExportStart(png({ sizes: [768] }), request)).toBeUndefined();
+    expect(parseDesignExportStart(png({ sizes: [1280, 390] }), request)).toBeUndefined();
+    expect(parseDesignExportStart(png({ sizes: [390, 390] }), request)).toBeUndefined();
+    expect(parseDesignExportStart(png({ sizes: ['390'] }), request)).toBeUndefined();
+    expect(parseDesignExportStart(png({ sizes: 390 }), request)).toBeUndefined();
+    expect(parseDesignExportStart(png({ screens: [] }), request)).toBeUndefined();
+    expect(parseDesignExportStart(html({ sizes: [390] }), request)).toBeUndefined();
+    const { sizes: _missing, ...short } = png();
+    expect(parseDesignExportStart(short, request)).toBeUndefined();
+    expect(parseDesignExportStart(png({ version: 2 }), request)).toBeUndefined();
   });
 
-  it('reads Cancel as no export', () => {
-    expect(designExportChoice({ kind: 'designExport', version: 3, includeReferences: true })).toEqual({ version: 3, includeReferences: true });
-    expect(designExportChoice({ kind: 'dismissed' })).toBeUndefined();
+  it.each(['png', 'pdf'])('refuses more than 1,024 units of %s, counting states and sizes', (format) => {
+    const ids = Array.from({ length: 64 }, (_, index) => `S${index}-s:0123456789ab`);
+    const screens = ids.map((id) => ({ id, stem: id.split(':')[0]!, title: id, states: Array.from({ length: 7 }, (_, state) => `s${state}`) }));
+    const pages = { ...PAGES, screens: ids };
+    const request = designExportRequest(designList({ versions: [{ ...(designList().versions[2] as object), pages } as never], screens }), render, REQUEST_ID, AVAILABLE)!;
+    const png = (sizes: number[], includeStates: boolean): Record<string, unknown> => ({ requestId: REQUEST_ID, format, version: 3, screens: ids, includeStates, sizes });
+    // 64 screens with 7 states each are 512 pages: 1,024 images at two sizes
+    expect(parseDesignExportStart(png([390, 1280], true), request)).toEqual(png([390, 1280], true));
+    const nine = designExportRequest(designList({ versions: [{ ...(designList().versions[2] as object), pages } as never], screens: [...screens.slice(0, 63), { ...screens[63]!, states: [...screens[63]!.states, 'extra'] }] }), render, REQUEST_ID, AVAILABLE)!;
+    expect(parseDesignExportStart(png([390, 1280], true), nine)).toBeUndefined();
+    expect(parseDesignExportStart(png([390], true), nine)).toBeDefined();
+  });
+
+  it('refuses another dialog\'s requestId, a format this build does not run, and anything that is not an object', () => {
+    const request = designExport();
+    expect(parseDesignExportStart(html({ requestId: 'another' }), request)).toBeUndefined();
+    for (const format of ['zip', 'jpeg']) expect(parseDesignExportStart(html({ format, sizes: [390] }), request)).toBeUndefined();
+    // a PDF is sized, so it names its sizes
+    expect(parseDesignExportStart(html({ format: 'pdf' }), request)).toBeUndefined();
+    expect(parseDesignExportStart([html()], request)).toBeUndefined();
+    expect(parseDesignExportStart(null, request)).toBeUndefined();
+  });
+
+  it('refuses page formats when the chat\'s server cannot build pages', () => {
+    const request = designExportRequest(designList(), render, REQUEST_ID, { available: false, host: 'build-box' })!;
+    expect(parseDesignExportStart(html(), request)).toBeUndefined();
+    expect(parseDesignExportStart(bundle(), request)).toEqual(bundle());
+  });
+
+  it('refuses more than 2,048 pages, counting each ticked screen\'s states when they are included', () => {
+    const ids = Array.from({ length: 64 }, (_, index) => `S${index}-s:0123456789ab`);
+    const screens = ids.map((id) => ({ id, stem: id.split(':')[0]!, title: id, states: Array.from({ length: 31 }, (_, state) => `s${state}`) }));
+    const pages = { ...PAGES, screens: ids };
+    const request = designExportRequest(designList({ versions: [{ ...(designList().versions[2] as object), pages } as never], screens }), render, REQUEST_ID, AVAILABLE)!;
+    // 64 screens with 31 states each are 2,048 pages
+    expect(parseDesignExportStart(html({ screens: ids }), request)).toEqual(html({ screens: ids }));
+    const over = [...screens.slice(0, 63), { ...screens[63]!, states: [...screens[63]!.states, 'extra'] }];
+    expect(designExportRequest(designList({ versions: [{ ...(designList().versions[2] as object), pages } as never], screens: over }), render, REQUEST_ID, AVAILABLE)).toBeUndefined();
   });
 });
 

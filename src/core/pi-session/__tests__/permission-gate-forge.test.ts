@@ -272,8 +272,8 @@ describe('GitHub and GitLab tools: agents and loadability', () => {
     for (const name of ['ForgeJobAction', 'ForgeOpenMergeRequest', 'ForgeComment']) expect(toolCategory(name)).toBe('write');
     for (const name of ['ForgePipelines', 'ForgeJobs', 'ForgeJobLog', 'ForgeMergeRequest', 'ForgeMergeRequests', 'ForgeIssue', 'ForgeIssues']) expect(toolCategory(name)).toBe('read');
     const config = { name: 'reader', description: '', extensions: true } as unknown as AgentConfig;
-    expect(resolveAgentToolset({ ...config, builtinToolNames: ['read', 'ForgePipelines', 'ForgeJobLog'] }, ['read', ...FORGE_PI_TOOL_NAMES]).readOnly).toBe(true);
-    expect(resolveAgentToolset({ ...config, builtinToolNames: ['read', 'ForgeComment'] }, ['read', ...FORGE_PI_TOOL_NAMES]).readOnly).toBe(false);
+    expect(resolveAgentToolset({ ...config, builtinToolNames: ['read', 'ForgePipelines', 'ForgeJobLog'] }, ['read', ...FORGE_PI_TOOL_NAMES], { designChat: false }).readOnly).toBe(true);
+    expect(resolveAgentToolset({ ...config, builtinToolNames: ['read', 'ForgeComment'] }, ['read', ...FORGE_PI_TOOL_NAMES], { designChat: false }).readOnly).toBe(false);
   });
 
   it('the group is loadable only with an account, and never in a design chat or an agent it started', () => {

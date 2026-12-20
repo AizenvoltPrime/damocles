@@ -16,7 +16,7 @@ import { PROVIDER_ID_PATTERN } from '../../../shared/types/messages';
 import { CLIENT_FORGES_FEATURE, GIT_HOST, type ClientForges, type ClientForgeServer } from '../../../shared/git-credential';
 import type { ClientModelsSource, ClientModelVerdicts, EndpointLocation, EndpointRoute } from '../../../shared/user-models';
 import { ENDPOINT_TOKEN_PATTERN, type EndpointAsker } from '../../../shared/endpoint-relay';
-import { CLIENT_MODEL_TEMPLATE_VARS_FEATURE, CLIENT_MODELS_FEATURE, carriesTemplateVar, clientModelsOf, type ClientModels, type RelayedClientModels, brokerEnvOf, carriesAnyTag, GLOBAL_MEMORY_APPLY_TIMEOUT_MS, GLOBAL_MEMORY_READ_TIMEOUT_MS, listedAfter, listedMemoryBytes, MAX_BROKER_EXPIRES_IN_MS, MAX_GLOBAL_MEMORY_LIST_BYTES, MAX_RELAYED_MEMORIES, MAX_STANDING_GLOBALS, planModelIdsOf, relayedDigestOf, sentClientAuth, type BrokerAnswer, type ClientAuth, type ClientGlobalProfile, type ClientMcp, type ClientPending, type ClientPolicy, type ClientUser, type GlobalMemoryListPage, type GlobalMemoryListRequest, type GlobalMemoryResolution, type GlobalMemorySearchFilters, type GlobalMemoryWrite, type HeldAuth, type HeldAuthEntry, type PermissionRuleLists, type RelayedMcpServer, type SearchedGlobalMemory, type UserRulesDir } from '../../../shared/remote-user';
+import { builtinsNeedingUpdate, CLIENT_MODEL_TEMPLATE_VARS_FEATURE, CLIENT_MODELS_FEATURE, carriesTemplateVar, clientModelsOf, type ClientModels, type RelayedClientModels, brokerEnvOf, carriesAnyTag, GLOBAL_MEMORY_APPLY_TIMEOUT_MS, GLOBAL_MEMORY_READ_TIMEOUT_MS, listedAfter, listedMemoryBytes, MAX_BROKER_EXPIRES_IN_MS, MAX_GLOBAL_MEMORY_LIST_BYTES, MAX_RELAYED_MEMORIES, MAX_STANDING_GLOBALS, planModelIdsOf, relayedDigestOf, sentClientAuth, type BrokerAnswer, type ClientAuth, type ClientGlobalProfile, type ClientMcp, type ClientPending, type ClientPolicy, type ClientUser, type GlobalMemoryListPage, type GlobalMemoryListRequest, type GlobalMemoryResolution, type GlobalMemorySearchFilters, type GlobalMemoryWrite, type HeldAuth, type HeldAuthEntry, type PermissionRuleLists, type RelayedMcpServer, type SearchedGlobalMemory, type UserRulesDir } from '../../../shared/remote-user';
 
 // an access token or API key; pi's JWTs are a few KB
 export const MAX_SECRET_CHARS: number = 64 * 1024;
@@ -207,24 +207,66 @@ export function routeFor(location: EndpointLocation, loopback: boolean, hostId: 
 export type EndpointHostOf = (hostId: string) => { readonly name: string; readonly connected: boolean } | undefined;
 
 /**
+ * What a daemon's core takes of this computer's models: templateVars, its welcome lists CLIENT_MODEL_TEMPLATE_VARS_FEATURE;
+ * builtinsNeedUpdate, the built-in providers whose extra models and gateway route it refuses (builtinsNeedingUpdate).
+ */
+export interface DaemonModelSupport {
+  readonly templateVars: boolean;
+  readonly builtinsNeedUpdate: readonly string[];
+}
+
+function daemonModelSupport(features: readonly string[]): DaemonModelSupport {
+  return { templateVars: features.includes(CLIENT_MODEL_TEMPLATE_VARS_FEATURE), builtinsNeedUpdate: builtinsNeedingUpdate(features) };
+}
+
+const CURRENT_DAEMON: DaemonModelSupport = { templateVars: true, builtinsNeedUpdate: [] };
+
+/**
  * One host's clientModels from this computer's source: each definition's route for that host, location and loopback dropped,
  * rebuilt by clientModelsOf. A definition located on a saved host names that host (endpointHost): the receiving host itself on
  * its direct route, connected, and another host on a relay route, as this computer reaches it now; a host this computer no
- * longer saves reads as its id, never connected. templateVars: the daemon lists CLIENT_MODEL_TEMPLATE_VARS_FEATURE; without it,
- * a definition or entry holding a chat template variable is withheld, as that daemon refuses it.
+ * longer saves reads as its id, never connected. What the daemon refuses (support) is withheld: a definition or entry holding a
+ * chat template variable, and of a provider in builtinsNeedUpdate its gateway route and its entry when that holds an extra
+ * model, which that daemon's picker would offer as Add to <host>; an entry of model changes alone still goes.
  */
-export function clientModelsFor(source: ClientModelsSource, hostId: string | undefined, sharedLoopback: boolean, endpointHostOf: EndpointHostOf = () => undefined, templateVars = true): RelayedClientModels {
-  const taken = <T>(parts: readonly T[]): T[] => parts.filter((part) => templateVars || !carriesTemplateVar(part));
-  const definitions = taken(source.definitions).map(({ location, loopback, endpointHost: _endpointHost, ...definition }) => {
+export function clientModelsFor(source: ClientModelsSource, hostId: string | undefined, sharedLoopback: boolean, endpointHostOf: EndpointHostOf = () => undefined, support: DaemonModelSupport = CURRENT_DAEMON): RelayedClientModels {
+  const refusesBuiltin = (provider: string): boolean => support.builtinsNeedUpdate.includes(provider);
+  const taken = <T>(parts: readonly T[], refused: (part: T) => boolean): T[] => parts.filter((part) => (support.templateVars || !carriesTemplateVar(part)) && !refused(part));
+  const definitions = taken(source.definitions, (part) => part.builtinBaseUrl !== undefined && refusesBuiltin(part.id)).map(({ location, loopback, endpointHost: _endpointHost, ...definition }) => {
     const route = routeFor(location, loopback, hostId, sharedLoopback);
     if (location.kind !== 'host' || definition.baseUrl === undefined) return { ...definition, route };
     const host = endpointHostOf(location.hostId);
     const connected = route === 'direct' || host?.connected === true;
     return { ...definition, route, endpointHost: { id: location.hostId, name: host?.name ?? location.hostId, connected } };
   });
-  const relayed = clientModelsOf({ definitions, builtinEntries: taken(source.builtinEntries), shown: source.shown });
+  const relayed = clientModelsOf({ definitions, builtinEntries: taken(source.builtinEntries, (entry) => entry.models.length > 0 && refusesBuiltin(entry.provider)), shown: source.shown });
   if (relayed === undefined) throw new Error("This computer's model definitions are not a clientModels value");
   return relayed;
+}
+
+/**
+ * The built-in providers whose key a host of this support never gets from this computer, since a request with it there would
+ * pass this computer's route: each this computer routes whose route that host's core refuses (`builtinsNeedUpdate`) or that no
+ * host receives. With the definitions not read yet, every provider whose route that host's core would refuse.
+ */
+export function withheldBuiltins(source: ClientModelsSource | undefined, support: DaemonModelSupport): ReadonlySet<string> {
+  if (source === undefined) return new Set(support.builtinsNeedUpdate);
+  const relayed = new Set(source.definitions.filter((definition) => definition.builtinBaseUrl !== undefined).map((definition) => definition.id));
+  const routed = new Set([...(source.routedBuiltins ?? []), ...relayed]);
+  return new Set([...routed].filter((provider) => support.builtinsNeedUpdate.includes(provider) || !relayed.has(provider)));
+}
+
+/** The providers of `withheldBuiltins` that an update of the host's Damocles would give their key again: their route crosses. */
+function untilUpdateOf(source: ClientModelsSource | undefined, support: DaemonModelSupport): string[] {
+  if (source === undefined) return [];
+  return [...withheldBuiltins(source, support)].filter((provider) => source.definitions.some((definition) => definition.id === provider && definition.builtinBaseUrl !== undefined)).sort();
+}
+
+const sameMembers = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => a.size === b.size && [...a].every((member) => b.has(member));
+
+function withoutProviders(auth: ClientAuth, withheld: ReadonlySet<string>): ClientAuth {
+  if (withheld.size === 0) return auth;
+  return { ...auth, providers: Object.fromEntries(Object.entries(auth.providers).filter(([provider]) => !withheld.has(provider))) };
 }
 
 /** The ids a host was sent with route relay, a built-in provider's gateway route included, sorted. */
@@ -339,6 +381,8 @@ export interface UserRelaysDeps {
   readonly relayToken: (asker: EndpointAsker, definitionId: string) => Promise<BrokerAnswer>;
   // this computer's engine is halted, so no read of its sign-ins lands before Restart Engine
   readonly engineHalted: () => boolean;
+  // withheldUntilUpdate(authorityKey) may answer differently
+  readonly withheldChanged?: (authorityKey: string) => void;
   // where a user rules file that starts failing to read is told
   readonly notifications: ConfigNotices;
   readonly log: (line: string) => void;
@@ -347,9 +391,9 @@ export interface UserRelaysDeps {
 type Publish = <K extends keyof PublishedMirrors>(topic: K, value: PublishedMirrors[K]) => void;
 
 // pending: its daemon lists CLIENT_PENDING_FEATURE; mcp: CLIENT_MCP_FEATURE; forges: CLIENT_FORGES_FEATURE and the authority is
-// a saved host; models: CLIENT_MODELS_FEATURE, with the clientModels last published to it; templateVars:
-// CLIENT_MODEL_TEMPLATE_VARS_FEATURE; hostId: the saved host's id; asker: who the attach is to this computer's core, with the relay
-// route ids last reported for it
+// a saved host; models: CLIENT_MODELS_FEATURE, with the clientModels last published to it; modelSupport: what its core takes of
+// them; withheld: the providers its last clientAuth left out (withheldBuiltins), and those of them an update gives back;
+// hostId: the saved host's id; asker: who the attach is to this computer's core, with the relay route ids last reported for it
 interface RelayAttach {
   readonly authorityKey: string;
   readonly sharedLoopback: boolean;
@@ -358,7 +402,9 @@ interface RelayAttach {
   readonly forges: boolean;
   policy: string;
   readonly models: boolean;
-  readonly templateVars: boolean;
+  readonly modelSupport: DaemonModelSupport;
+  withheld: ReadonlySet<string>;
+  untilUpdate: readonly string[];
   readonly hostId: string | undefined;
   sentModels: ClientModels | undefined;
   readonly asker: EndpointAsker;
@@ -408,6 +454,9 @@ export class UserRelays implements Disposable {
   private userReadSettled!: () => void;
   private readonly forgesRead: Promise<void>;
   private forgesReadSettled!: () => void;
+  // the definitions decide which providers an older daemon's clientAuth leaves out (withheldBuiltins)
+  private readonly modelsRead: Promise<void>;
+  private modelsReadSettled!: () => void;
   // per user rules file: the settings of its last successful read, and why its latest read failed (undefined: it read)
   private readonly ruleFiles = new Map<string, { readonly lastGood: SettingsObject | undefined; readonly failure: string | undefined }>();
   private rulesReread: ReturnType<typeof setTimeout> | undefined;
@@ -419,13 +468,14 @@ export class UserRelays implements Disposable {
     this.mcpRead = new Promise((resolve) => (this.mcpReadSettled = resolve));
     this.authRead = new Promise((resolve) => (this.authReadSettled = resolve));
     this.userRead = new Promise((resolve) => (this.userReadSettled = resolve));
+    this.modelsRead = new Promise((resolve) => (this.modelsReadSettled = resolve));
   }
 
   /**
    * The values an attach of authorityKey starts from; its publish hears every later change until disposed. A daemon listing
    * CLIENT_PENDING_FEATURE starts at once, with the sign-ins and user files marked pending until read, and hears the personal
    * MCP servers and managed servers marked pending, then once read. Any other daemon would read those empty values as none, so its attach waits
-   * until the first read of each of the four settled. sharedLoopback: ClientPolicy's. features: the daemon's
+   * until the first read of each of the four, and of this computer's definitions, settled. sharedLoopback: ClientPolicy's. features: the daemon's
    * welcome.features, which decide the topics it hears. asker: who this attach is to this computer's core (EndpointRelay).
    */
   attach(publish: Publish, authorityKey: string, sharedLoopback: boolean, features: readonly string[], asker: EndpointAsker): { readonly mirrors: Promise<ClientMirrorValues>; readonly subscription: Disposable } {
@@ -437,11 +487,12 @@ export class UserRelays implements Disposable {
         this.attached.delete(publish);
         // the host's verdicts were about this connection's mirror; none are known until another attach hears new ones
         if (attach?.hostId !== undefined && ![...this.attached.values()].some((other) => other.hostId === attach.hostId)) this.forgetVerdicts(attach.hostId);
+        if (attach !== undefined && attach.untilUpdate.length > 0) this.deps.withheldChanged?.(authorityKey);
       },
     };
     if (features.includes(CLIENT_PENDING_FEATURE)) return { mirrors: Promise.resolve(this.register(publish, authorityKey, sharedLoopback, features, true, asker)), subscription };
-    const mirrors = Promise.all([this.authRead, this.userRead, this.mcpRead, this.forgesRead])
-      .then(() => (disposed ? this.valuesOf(authorityKey, sharedLoopback, false) : this.register(publish, authorityKey, sharedLoopback, features, false, asker)));
+    const mirrors = Promise.all([this.authRead, this.userRead, this.mcpRead, this.forgesRead, this.modelsRead])
+      .then(() => (disposed ? this.valuesOf(authorityKey, sharedLoopback, false, features) : this.register(publish, authorityKey, sharedLoopback, features, false, asker)));
     return { mirrors, subscription };
   }
 
@@ -452,9 +503,13 @@ export class UserRelays implements Disposable {
     if (this.modelsPending !== undefined && this.modelsPending !== 'reading') this.modelsPendingBecause(reason);
   }
 
-  private valuesOf(authorityKey: string, sharedLoopback: boolean, pending: boolean): ClientMirrorValues {
+  private clientAuthFor(withheld: ReadonlySet<string>): ClientAuth {
+    return withoutProviders(sentClientAuth(this.auth, Date.now()), withheld);
+  }
+
+  private valuesOf(authorityKey: string, sharedLoopback: boolean, pending: boolean, features: readonly string[]): ClientMirrorValues {
     return {
-      clientAuth: pending && this.authPending !== undefined ? { providers: {}, pending: this.authPending } : sentClientAuth(this.auth, Date.now()),
+      clientAuth: pending && this.authPending !== undefined ? { providers: {}, pending: this.authPending } : this.clientAuthFor(withheldBuiltins(this.modelsSource, daemonModelSupport(features))),
       clientUser: pending && this.userPending !== undefined ? { settings: {}, permissionRules: [], pending: this.userPending } : this.user,
       clientPolicy: this.policyOf(authorityKey, sharedLoopback),
     };
@@ -462,15 +517,20 @@ export class UserRelays implements Disposable {
 
   // registered with the values it starts from, so no delta reaches it before them
   private register(publish: Publish, authorityKey: string, sharedLoopback: boolean, features: readonly string[], pending: boolean, asker: EndpointAsker): ClientMirrorValues {
-    const values = this.valuesOf(authorityKey, sharedLoopback, pending);
+    const values = this.valuesOf(authorityKey, sharedLoopback, pending, features);
     const mcp = features.includes(CLIENT_MCP_FEATURE);
     // a takeover there could never be answered, so its git keeps the user's own helpers
     const forges = features.includes(CLIENT_FORGES_FEATURE) && this.deps.savedHost(authorityKey);
     // every build that lists it lists CLIENT_PENDING_FEATURE too, so a pending value always has a parser there
     const models = features.includes(CLIENT_MODELS_FEATURE);
-    const templateVars = features.includes(CLIENT_MODEL_TEMPLATE_VARS_FEATURE);
-    const attach: RelayAttach = { authorityKey, sharedLoopback, pending, mcp, forges, policy: JSON.stringify(values.clientPolicy), models, templateVars, hostId: this.deps.hostIdOf(authorityKey), sentModels: undefined, asker, sentRelayed: undefined };
+    const modelSupport = daemonModelSupport(features);
+    const attach: RelayAttach = {
+      authorityKey, sharedLoopback, pending, mcp, forges, policy: JSON.stringify(values.clientPolicy), models, modelSupport,
+      withheld: withheldBuiltins(this.modelsSource, modelSupport), untilUpdate: untilUpdateOf(this.modelsSource, modelSupport),
+      hostId: this.deps.hostIdOf(authorityKey), sentModels: undefined, asker, sentRelayed: undefined,
+    };
     this.attached.set(publish, attach);
+    if (attach.untilUpdate.length > 0) this.deps.withheldChanged?.(authorityKey);
     // an empty list included: a core keeps a detached client's last list, which a reattach must replace; each is marked
     // pending until its first read lands
     if (mcp) publish('clientMcp', pending && this.mcpPending !== undefined ? { servers: [], pending: this.mcpPending } : { servers: this.mcp });
@@ -483,7 +543,7 @@ export class UserRelays implements Disposable {
   private publishModels(publish: Publish, attach: RelayAttach): void {
     const next: ClientModels = this.modelsPending !== undefined || this.modelsSource === undefined
       ? { definitions: [], builtinEntries: [], shown: {}, pending: this.modelsPending ?? 'reading' }
-      : clientModelsFor(this.modelsSource, attach.hostId, attach.sharedLoopback, this.deps.endpointHost, attach.templateVars).models;
+      : clientModelsFor(this.modelsSource, attach.hostId, attach.sharedLoopback, this.deps.endpointHost, attach.modelSupport).models;
     if (attach.sentModels !== undefined && JSON.stringify(next) === JSON.stringify(attach.sentModels)) return;
     attach.sentModels = next;
     publish('clientModels', next);
@@ -526,9 +586,44 @@ export class UserRelays implements Disposable {
       this.modelsSource = next;
       this.modelsPending = undefined;
       for (const [publish, attach] of this.attached) if (attach.models) this.publishModels(publish, attach);
-    });
+      this.publishWithheld();
+    }).finally(() => this.modelsReadSettled());
     this.modelsRefresh = refresh.catch(() => undefined);
     return refresh;
+  }
+
+  // each attach whose withheld providers changed hears its clientAuth again, unless it holds a pending one the next read replaces
+  private publishWithheld(): void {
+    for (const [publish, attach] of this.attached) {
+      const withheld = withheldBuiltins(this.modelsSource, attach.modelSupport);
+      const untilUpdate = untilUpdateOf(this.modelsSource, attach.modelSupport);
+      if (JSON.stringify(untilUpdate) !== JSON.stringify(attach.untilUpdate)) {
+        attach.untilUpdate = untilUpdate;
+        this.deps.withheldChanged?.(attach.authorityKey);
+      }
+      if (sameMembers(withheld, attach.withheld)) continue;
+      attach.withheld = withheld;
+      if (!(attach.pending && this.authPending !== undefined)) publish('clientAuth', this.clientAuthFor(withheld));
+    }
+  }
+
+  /**
+   * The built-in providers whose key this computer withholds from the authority's latest attach until its Damocles is updated:
+   * this computer routes them and that host's core ignores the route. None while it has no attach.
+   */
+  withheldUntilUpdate(authorityKey: string): readonly string[] {
+    return [...this.attached.values()].filter((attach) => attach.authorityKey === authorityKey).at(-1)?.untilUpdate ?? [];
+  }
+
+  /**
+   * Whether a credential of provider pushed to the authority would pass this computer's route there, judged as credentials()
+   * judges an ask, against the authority's latest attach, or as the oldest daemon's when it has none.
+   */
+  async keyWithheld(authorityKey: string, provider: string): Promise<boolean> {
+    await this.modelsRefresh;
+    if (this.modelsSource === undefined) await this.modelsChanged();
+    const attach = [...this.attached.values()].filter((candidate) => candidate.authorityKey === authorityKey).at(-1);
+    return withheldBuiltins(this.modelsSource, attach?.modelSupport ?? daemonModelSupport([])).has(provider);
   }
 
   private modelsPendingBecause(reason: ClientPending): void {
@@ -744,8 +839,7 @@ export class UserRelays implements Disposable {
     const changed = JSON.stringify(next) !== JSON.stringify(this.auth);
     if (!changed && !wasPending) return;
     this.auth = next;
-    const sent = sentClientAuth(next, Date.now());
-    for (const [publish, attach] of this.attached) if (changed || attach.pending) publish('clientAuth', sent);
+    for (const [publish, attach] of this.attached) if (changed || attach.pending) publish('clientAuth', this.clientAuthFor(attach.withheld));
   }
 
   private async refreshUser(): Promise<void> {
@@ -783,6 +877,10 @@ export class UserRelays implements Disposable {
     await this.modelsRefresh;
     // which ids are this computer's own definitions is unknown until a read lands, so no credential is answered before
     if (this.modelsSource === undefined) await this.modelsChanged();
+    if (withheldBuiltins(this.modelsSource, daemonModelSupport(features)).has(provider)) {
+      this.deps.log(`[remote] user.credentials ${provider} for ${authority}: answered none, a host that would send it past this computer's ${provider} route`);
+      return { type: 'none' };
+    }
     const attach = [...this.attached.values()].find((candidate) => candidate.authorityKey === authority && candidate.models && (attachId === undefined || candidate.asker.attachId === attachId));
     const route = this.relayedRouteTo(attach, provider);
     if (route === 'relay') {

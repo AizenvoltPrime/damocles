@@ -90,4 +90,29 @@ describe('models an installed pi package registers', () => {
       '2 models · 1 virtual',
     ]);
   }, 60_000);
+
+  it('replace Damocles\' StepFun while a package registers stepfun, and give it back once the package is gone', async () => {
+    installFakePlatform();
+    const agentDir = tempDir('damocles-ext-agent-');
+    const runtime = PiRuntime.get(agentDir);
+    await runtime.init();
+    const folder = await runtime.folder(tempDir('damocles-ext-ws-'));
+    const stepfunIds = () => runtime.modelRuntime!.getModels('stepfun').map((model) => model.id);
+    expect(stepfunIds()).toEqual(['step-5-preview']);
+
+    const pkg = path.join(tempDir('damocles-ext-pkg-'), 'pi-stepfun');
+    fs.mkdirSync(pkg);
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'pi-stepfun', type: 'module', pi: { extensions: ['./index.js'] } }));
+    fs.writeFileSync(path.join(pkg, 'index.js'), `export default function (pi) {
+  pi.registerProvider('stepfun', { baseUrl: 'http://127.0.0.1:9/v1', api: 'openai-completions', apiKey: 'none', models: [{ id: 'small', name: 'Small', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 }] });
+}
+`);
+    fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ packages: [pkg] }));
+    await (runtime as unknown as HotReload)._hotReloadExtensions([folder]);
+    expect(stepfunIds()).toEqual(['small']);
+
+    fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ packages: [] }));
+    await (runtime as unknown as HotReload)._hotReloadExtensions([folder]);
+    expect(stepfunIds()).toEqual(['step-5-preview']);
+  }, 60_000);
 });

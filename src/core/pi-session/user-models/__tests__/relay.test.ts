@@ -5,7 +5,7 @@ import { isOfferedImageModel } from '../../tools/image-tool-specs';
 import { createFakeRemoteHost } from '../../../../__mocks__/fake-remote-host';
 import { credentialOwner, gateClientCredentials, onPinReleased, repin, runPin, runPinnedTurn, type ClientPin } from '../../../client-snapshots';
 import { RELAYED_DIGEST_ENV } from '../../credential-broker';
-import type { ClientModels } from '../../../../shared/remote-user';
+import { builtinsNeedingUpdate, type ClientModels } from '../../../../shared/remote-user';
 import { USER_MODEL_BOUNDS, type ClientModelsSourceDefinition, type RelayedDefinition } from '../../../../shared/user-models';
 import type { Disposable } from '../../../../platform/disposable';
 import type { BuiltinAddresses, UserModelsApplied } from '../definitions-store';
@@ -192,6 +192,53 @@ describe('buildClientModelsSource', () => {
     expect(route.baseUrl).toBeUndefined();
     expect(source.builtinEntries).toEqual([expect.objectContaining({ provider: 'openai', models: [{ id: 'gpt-x' }], modelOverrides: { 'gpt-5': { name: 'Five' } } })]);
     expect(source.shown).toEqual({ groq: ['llama-x'] });
+  });
+
+  it('offers StepFun\'s gateway route and its extra models, as every routed built-in provider\'s', () => {
+    const source = buildClientModelsSource(applied({ stepfun: { baseUrl: 'https://gw.example.com/stepfun', models: [{ id: 'step-x', reasoning: true }] } }), { builtinIds: new Set(['stepfun']), builtinApi: () => 'anthropic-messages' });
+    expect(source.definitions).toEqual([expect.objectContaining({ id: 'stepfun', builtinBaseUrl: 'https://gw.example.com/stepfun', api: 'anthropic-messages', models: [] })]);
+    expect(source.builtinEntries).toEqual([expect.objectContaining({ provider: 'stepfun', models: [{ id: 'step-x', reasoning: true }] })]);
+  });
+
+  // a host that never gets the route must never get the provider's key, which main decides from this list
+  it('names every routed built-in provider, a route that cannot cross or a model\'s own address included, and only those', () => {
+    const inputs = { ...SOURCE_INPUTS, builtinIds: new Set([...BUILTINS, 'deepseek', 'stepfun']) };
+    const source = buildClientModelsSource(applied({
+      openai: { baseUrl: 'https://user:pw@gw.example.com/v1' },
+      anthropic: { modelOverrides: { 'claude-x': { baseUrl: 'https://gw.example.com/anthropic' } } },
+      deepseek: { baseUrl: 'https://gw.example.com/deepseek' },
+      stepfun: { models: [{ id: 'step-x' }] },
+    }), inputs);
+    expect(source.routedBuiltins?.slice().sort()).toEqual(['anthropic', 'deepseek', 'openai']);
+    // a route whose address may not cross, or whose API this computer cannot name, is no definition
+    expect(source.definitions).toEqual([]);
+    expect(buildClientModelsSource(applied({ stepfun: { models: [{ id: 'step-x' }] } }), inputs).routedBuiltins).toEqual([]);
+  });
+
+  it('names a built-in provider that has no gateway route when it has an address of its own, since its key would reach the host\'s address', () => {
+    const inputs = { ...SOURCE_INPUTS, builtinIds: new Set([...BUILTINS, 'github-copilot', 'azure-openai-responses']) };
+    const source = buildClientModelsSource(applied({
+      groq: { baseUrl: 'https://gw.example.com/groq' },
+      'github-copilot': { baseUrl: 'https://copilot.example.com' },
+      'azure-openai-responses': { models: [{ id: 'gpt-x', baseUrl: 'https://res.openai.azure.com/openai/v1' }] },
+    }), inputs);
+    expect(source.routedBuiltins?.slice().sort()).toEqual(['azure-openai-responses', 'github-copilot', 'groq']);
+    expect(source.definitions).toEqual([]);
+    expect(buildClientModelsSource(applied({ groq: { models: [{ id: 'llama-x' }] } }), inputs).routedBuiltins).toEqual([]);
+  });
+
+  it('withholds a provider-level route while one of the provider\'s models has an address of its own, which no host receives', () => {
+    const source = buildClientModelsSource(applied({ openai: { baseUrl: 'https://gw.example.com/v1', models: [{ id: 'gpt-x', baseUrl: 'https://own.example.com/v1' }] } }), SOURCE_INPUTS);
+    expect(source.routedBuiltins).toEqual(['openai']);
+    expect(source.definitions).toEqual([]);
+  });
+
+  it('keeps every gateway route within the definitions bound, ahead of the user\'s own definitions', () => {
+    const many = Object.fromEntries(Array.from({ length: USER_MODEL_BOUNDS.providers }, (_, i) => [`lab${i}`, { baseUrl: `https://lab${i}.example.com/v1`, api: 'openai-completions', models: [{ id: 'm' }] }]));
+    const source = buildClientModelsSource(applied({ ...many, openai: { baseUrl: 'https://gw.example.com/v1' } }), SOURCE_INPUTS);
+    expect(source.definitions).toHaveLength(USER_MODEL_BOUNDS.providers);
+    expect(source.definitions[0]).toMatchObject({ id: 'openai', builtinBaseUrl: 'https://gw.example.com/v1' });
+    expect(source.routedBuiltins).toEqual(['openai']);
   });
 
   it('offers no built-in entry with more model changes than a provider may have models', () => {
@@ -776,6 +823,23 @@ describe('pinnedBuiltinRoute', () => {
     expect(route(messages)).toBeUndefined();
   });
 
+  it('sends the pinned client\'s Step 5 Preview and a StepFun extra to its StepFun gateway', async () => {
+    const fake = createFakeRemoteHost();
+    const stepfun = builtinApiBases([{ api: 'anthropic-messages', baseUrl: 'https://api.stepfun.ai/step_plan' }]);
+    const route = pinnedBuiltinRoute({
+      routeOf: (clientId, provider) => (clientId === 'client-a' && provider === 'stepfun' ? { baseUrl: 'https://gw-a.example.com/stepfun', route: 'direct' } : undefined),
+      apiBases: (provider) => (provider === 'stepfun' ? stepfun : undefined),
+      endpoint: () => { throw new Error('a direct route reaches no computer'); },
+      features: () => undefined,
+    });
+    const step5 = { provider: 'stepfun', api: 'anthropic-messages', baseUrl: 'https://api.stepfun.ai/step_plan' };
+    const extra = { ...step5, id: 'step-x' };
+    fake.setActing('client-a');
+    expect(await runPinnedTurn(fake.remote, 'panel-a', async () => [route(step5), route(extra)])).toEqual([{ baseUrl: 'https://gw-a.example.com/stepfun' }, { baseUrl: 'https://gw-a.example.com/stepfun' }]);
+    fake.setActing('client-b');
+    expect(await runPinnedTurn(fake.remote, 'panel-b', async () => route(step5))).toBeUndefined();
+  });
+
   it('sends a route through the client\'s computer over its own user.endpoint calls for every API that takes a fetch, and refuses one that cannot', async () => {
     const fake = createFakeRemoteHost();
     const calls = {
@@ -1004,8 +1068,18 @@ describe('routeHostCredential', () => {
     expect(resolved.calls).toBe(0);
   });
 
+  // the device's gateway is the device's, so only the device's own credential may go there
+  it('refuses a request of a provider the pinned device routes when its auth resolved with the host\'s own credential', async () => {
+    const { runtime, getAuth } = setup({ routed: true });
+    await expect(pinned(() => runtime.getAuth(model('gpt-6-luna')))).rejects.toMatchObject({
+      text: { message: 'Your device routes {0} through a gateway, so it needs its own {0} key or sign-in to run {0} on this host.', args: ['OpenAI'] },
+    });
+    expect(getAuth).toHaveBeenCalledTimes(1);
+    expect((await pinned(() => setup({ routed: true, device: true }).runtime.getAuth(model('gpt-6-luna'))))?.auth).toEqual({ apiKey: 'sk-x' });
+  });
+
   it('leaves a device\'s own route, an address the credential sets, another provider and a provider-level read as pi resolves them', async () => {
-    expect((await pinned(() => setup({ routed: true }).runtime.getAuth(model('gpt-6-luna'))))?.auth.baseUrl).toBeUndefined();
+    expect((await pinned(() => setup({ routed: true, device: true }).runtime.getAuth(model('gpt-6-luna'))))?.auth.baseUrl).toBeUndefined();
     expect((await pinned(() => setup({ baseUrl: 'https://copilot.example' }).runtime.getAuth(model('gpt-6-luna'))))?.auth.baseUrl).toBe('https://copilot.example');
     expect((await pinned(() => setup().runtime.getAuth(model('claude', 'anthropic'))))?.auth.baseUrl).toBeUndefined();
     const { runtime, getAuth } = setup();
@@ -1207,5 +1281,41 @@ describe('remoteChatModelsState', () => {
     expect(state.builtins[1]!.hostReason).toMatchObject({ reason: 'add-to-host' });
     const current = remoteChatModelsState(base, { hostId: 'h1', sharedLoopback: false }, verdicts, [{ id: 'h1', name: 'gpu-box', connected: true }], 'laptop', new Set(), new Set(['openai']));
     expect(current.builtins[0]!.hostReason).toMatchObject({ reason: 'add-to-host' });
+  });
+
+  it('says StepFun\'s extra model or route needs an update on a host whose daemon refuses them, in place of Add to <host>, and keeps Add to <host> for a model change alone', () => {
+    const stepfun = (over: object) => ({ provider: 'stepfun', extras: [], overrides: [], ...over }) as never;
+    const base = (builtin: never) => ({
+      providers: [], builtins: [builtin], chatApis: [], reservedIds: [], piProviders: [], extensionProviders: [], scope: 'thisComputer', locations: { hosts: [] },
+    }) as unknown as Parameters<typeof remoteChatModelsState>[0];
+    const verdicts = { definitions: {}, builtins: { stepfun: 'add-to-host' as const } };
+    const old = [{ id: 'h1', name: 'gpu-box', connected: true, builtinsNeedUpdate: ['stepfun'] }];
+    const current = [{ id: 'h1', name: 'gpu-box', connected: true }];
+    const reasonOf = (builtin: never, hosts: typeof current) => remoteChatModelsState(base(builtin), { hostId: 'h1', sharedLoopback: false }, verdicts, hosts, 'laptop', new Set()).builtins[0]!.hostReason;
+    const withExtra = stepfun({ extras: [{ id: 'step-x' }] });
+    const routed = stepfun({ route: { baseUrl: 'https://gw.example.com', hostPort: 'gw.example.com', handWritten: false } });
+    const changed = stepfun({ overrides: [{ modelId: 'step-5-preview', override: { name: 'S5' } }] });
+    for (const builtin of [withExtra, routed]) {
+      expect(reasonOf(builtin, old)).toEqual({ reason: 'needs-update', host: 'gpu-box', text: { message: 'Needs a newer Damocles on {0}', args: ['gpu-box'] }, action: { message: 'Update' } });
+      expect(reasonOf(builtin, current)).toMatchObject({ reason: 'add-to-host', action: { message: 'Add to {0}', args: ['gpu-box'] } });
+    }
+    expect(reasonOf(changed, old)).toMatchObject({ reason: 'add-to-host' });
+  });
+
+  // such a host receives none of this computer's models, so no row there offers Add to <host>, and a route there withholds the key
+  it('says every built-in provider\'s extra model, route or model change needs an update on a host whose daemon predates user models', () => {
+    const builtin = (provider: string, over: object) => ({ provider, extras: [], overrides: [], ...over }) as never;
+    const base = (...builtins: never[]) => ({
+      providers: [], builtins, chatApis: [], reservedIds: [], piProviders: [], extensionProviders: [], scope: 'thisComputer', locations: { hosts: [] },
+    }) as unknown as Parameters<typeof remoteChatModelsState>[0];
+    const older = [{ id: 'h1', name: 'gpu-box', connected: true, needsUpdate: true as const, builtinsNeedUpdate: builtinsNeedingUpdate([]) }];
+    const state = remoteChatModelsState(base(
+      builtin('deepseek', { route: { baseUrl: 'https://gw.example.com', hostPort: 'gw.example.com', handWritten: false } }),
+      builtin('openai', { overrides: [{ modelId: 'gpt-5', override: { name: 'Five' } }] }),
+      builtin('anthropic', { extras: [{ id: 'claude-x' }] }),
+      builtin('minimax', {}),
+    ), { hostId: 'h1', sharedLoopback: false }, undefined, older, 'laptop', new Set());
+    const update = { reason: 'needs-update', host: 'gpu-box', text: { message: 'Needs a newer Damocles on {0}', args: ['gpu-box'] }, action: { message: 'Update' } };
+    expect(state.builtins.map((row) => row.hostReason)).toEqual([update, update, update, undefined]);
   });
 });

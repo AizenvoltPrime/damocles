@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FEATURES } from '../../../../remote/protocol-version';
-import { CLIENT_MODEL_TEMPLATE_VARS_FEATURE, CLIENT_MODELS_FEATURE, MAX_BROKER_ENV_VALUE_CHARS, MAX_BROKER_ENV_VARS, MAX_BROKER_EXPIRES_IN_MS, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, type BrokerAnswer, type ClientModels, type HeldAuth } from '../../../../shared/remote-user';
+import { CLIENT_MODEL_STEPFUN_FEATURE, CLIENT_MODEL_TEMPLATE_VARS_FEATURE, CLIENT_MODELS_FEATURE, MAX_BROKER_ENV_VALUE_CHARS, MAX_BROKER_ENV_VARS, MAX_BROKER_EXPIRES_IN_MS, MAX_PLAN_MODEL_ID_CHARS, MAX_PLAN_MODEL_IDS, type BrokerAnswer, type ClientModels, type HeldAuth } from '../../../../shared/remote-user';
 import { fileURLToPath } from 'node:url';
 import { readContributedConfiguration } from '../../../../core/config/read-contributed-configuration';
 import { PREFER_API_KEY_SETTINGS } from '../../../../core/pi-session/provider-auth';
@@ -13,6 +13,7 @@ import type { LocalizedText } from '../../../../shared/localized-text';
 import { OFFLINE_GRACE_MS, type HostReconnect } from '../../../../shared/host-connection';
 import { EndpointRelay } from '../endpoint-relay';
 
+const EMPTY_SOURCE: ClientModelsSource = { definitions: [], builtinEntries: [], shown: {} };
 const KNOWN: HeldAuth = { providers: { anthropic: { type: 'oauth', expires: 1, hasKey: false, flatFee: false }, openai: { type: 'api_key', hasKey: true, flatFee: false } } };
 
 describe('brokerAnswerOf', () => {
@@ -194,7 +195,7 @@ describe('UserRelays', () => {
   });
 
   // the four first reads each local core start makes (main/index.ts startCoreServices)
-  const firstReads = (user: UserRelays): Promise<unknown> => Promise.all([user.authChanged(), user.userChanged(), user.mcpChanged(), user.forgesChanged()]);
+  const firstReads = (user: UserRelays): Promise<unknown> => Promise.all([user.authChanged(), user.userChanged(), user.mcpChanged(), user.forgesChanged(), user.modelsChanged()]);
   // a daemon that reads no pending value
   // every mirror but clientModels, whose own tests below cover it
   const CURRENT = FEATURES.filter((feature) => feature !== CLIENT_MODELS_FEATURE);
@@ -269,7 +270,7 @@ describe('UserRelays', () => {
     const SERVER = { name: 'notes', tools: [], resources: false };
     const { relays: user } = await relays({
       clientAuth: () => new Promise<HeldAuth>((resolve) => { loaded = resolve; }),
-      local: { mcpServers: () => new Promise((resolve) => { mcpLoaded = () => resolve([SERVER]); }) } as unknown as LocalUserScope,
+      local: { mcpServers: () => new Promise((resolve) => { mcpLoaded = () => resolve([SERVER]); }), modelsSource: async () => EMPTY_SOURCE } as unknown as LocalUserScope,
     });
     const published: Array<[string, unknown]> = [];
     const mirrors = await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors;
@@ -303,7 +304,7 @@ describe('UserRelays', () => {
     let halted = true;
     let answer: () => Promise<HeldAuth> = () => Promise.reject(new Error('Damocles Core is not running'));
     const { relays: user } = await relays({ clientAuth: () => answer(), engineHalted: () => halted });
-    await Promise.all([user.userChanged(), user.mcpChanged(), user.forgesChanged()]);
+    await Promise.all([user.userChanged(), user.mcpChanged(), user.forgesChanged(), user.modelsChanged()]);
     const published: Array<[string, unknown]> = [];
     const older: Array<[string, unknown]> = [];
     await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors;
@@ -351,7 +352,7 @@ describe('UserRelays', () => {
     const { relays: user } = await relays({ clientAuth: () => Promise.reject(new Error('Damocles Core is not running')) });
     const attach = user.attach(() => undefined, 'ssh+h1', false, OLDER, ASKER);
     await expect(user.authChanged()).rejects.toThrow('not running');
-    await Promise.all([user.userChanged(), user.mcpChanged(), user.forgesChanged()]);
+    await Promise.all([user.userChanged(), user.mcpChanged(), user.forgesChanged(), user.modelsChanged()]);
     expect((await attach.mirrors).clientAuth).toEqual({ providers: {} });
   });
 
@@ -363,7 +364,7 @@ describe('UserRelays', () => {
     let mcpLoaded: (() => void) | undefined;
     let forgesLoaded: (() => void) | undefined;
     const { relays: user } = await relays({
-      local: { mcpServers: () => new Promise((resolve) => { mcpLoaded = () => resolve([SERVER]); }) } as unknown as LocalUserScope,
+      local: { mcpServers: () => new Promise((resolve) => { mcpLoaded = () => resolve([SERVER]); }), modelsSource: async () => EMPTY_SOURCE } as unknown as LocalUserScope,
       forges: () => new Promise((resolve) => { forgesLoaded = () => resolve([FORGE]); }),
     });
     const published: Array<[string, unknown]> = [];
@@ -387,12 +388,12 @@ describe('UserRelays', () => {
 
   it('starts an older daemon\'s attach once the first MCP and forge reads failed, never waiting on them', async () => {
     const { relays: user } = await relays({
-      local: { mcpServers: () => Promise.reject(new Error('Damocles Core is not running')) } as unknown as LocalUserScope,
+      local: { mcpServers: () => Promise.reject(new Error('Damocles Core is not running')), modelsSource: async () => EMPTY_SOURCE } as unknown as LocalUserScope,
       forges: () => Promise.reject(new Error('Damocles Core is not running')),
     });
     const published: Array<[string, unknown]> = [];
     const attach = user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, OLDER, ASKER);
-    await Promise.all([user.authChanged(), user.userChanged()]);
+    await Promise.all([user.authChanged(), user.userChanged(), user.modelsChanged()]);
     await expect(user.mcpChanged()).rejects.toThrow('not running');
     await expect(user.forgesChanged()).rejects.toThrow('not running');
     await attach.mirrors;
@@ -544,8 +545,8 @@ describe('UserRelays', () => {
   it('keeps the personal MCP servers marked not read yet after a failed read, saying why, until a read lands, and only toward a daemon that reads the mark', async () => {
     const SERVER = { name: 'notes', tools: [], resources: false };
     let answer: () => Promise<Array<typeof SERVER>> = () => Promise.reject(new Error('Damocles Core is not running'));
-    const { relays: user } = await relays({ local: { mcpServers: () => answer() } as unknown as LocalUserScope });
-    await Promise.all([user.authChanged(), user.userChanged(), user.forgesChanged()]);
+    const { relays: user } = await relays({ local: { mcpServers: () => answer(), modelsSource: async () => EMPTY_SOURCE } as unknown as LocalUserScope });
+    await Promise.all([user.authChanged(), user.userChanged(), user.forgesChanged(), user.modelsChanged()]);
     const published: Array<[string, unknown]> = [];
     const older: Array<[string, unknown]> = [];
     await user.attach((topic, value) => published.push([topic, value]), 'ssh+h1', false, CURRENT, ASKER).mirrors;
@@ -788,6 +789,145 @@ describe('UserRelays', () => {
       expect(lastModels(older)?.builtinEntries.map((kept) => kept.provider)).toEqual(['openai']);
     });
 
+    // a daemon without userModels.stepfun ignores a StepFun route, so this computer's key would go to StepFun past it
+    it('withholds the StepFun key from a daemon without userModels.stepfun only while this computer routes StepFun', async () => {
+      const auth: HeldAuth = { providers: { ...KNOWN.providers, stepfun: { type: 'api_key', hasKey: true, flatFee: true } } };
+      const gateway: ClientModelsSourceDefinition = { id: 'stepfun', digest: 'e'.repeat(64), name: 'StepFun', api: 'anthropic-messages', builtinBaseUrl: 'https://gw.example.com/stepfun', headerNames: [], models: [], location: { kind: 'direct' }, loopback: false };
+      let source: ClientModelsSource = { ...SOURCE, definitions: [gateway] };
+      const { relays: user, lines } = await relays({
+        clientAuth: async () => auth,
+        resolveCredential: async () => ({ type: 'api_key', key: 'sk-step' }),
+        local: { mcpServers: async () => [], modelsSource: async () => source } as unknown as LocalUserScope,
+      });
+      await user.authChanged();
+      const older = FEATURES.filter((feature) => feature !== CLIENT_MODEL_STEPFUN_FEATURE);
+      const stepfunOf = (published: Array<[string, unknown]>): unknown => (published.filter(([topic]) => topic === 'clientAuth').at(-1)?.[1] as HeldAuth | undefined)?.providers['stepfun'];
+      const current: Array<[string, unknown]> = [];
+      const old: Array<[string, unknown]> = [];
+      const currentMirrors = await user.attach((topic, value) => current.push([topic, value]), 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      const oldMirrors = await user.attach((topic, value) => old.push([topic, value]), 'ssh+h2', false, older, ASKER).mirrors;
+      // before this computer's definitions are read, a route may exist
+      expect(currentMirrors.clientAuth.providers['stepfun']).toBeDefined();
+      expect(oldMirrors.clientAuth.providers['stepfun']).toBeUndefined();
+      await user.modelsChanged();
+      expect(old.filter(([topic]) => topic === 'clientAuth')).toEqual([]);
+      await expect(user.credentials('ssh+h2', 'stepfun', older)).resolves.toEqual({ type: 'none' });
+      expect(lines.at(-1)).toContain('answered none');
+      await expect(user.credentials('ssh+h1', 'stepfun', FEATURES)).resolves.toEqual({ type: 'api_key', key: 'sk-step' });
+      // with the route stopped the older daemon gets the key again, as before StepFun took routes
+      source = { ...SOURCE, definitions: [] };
+      await user.modelsChanged();
+      expect(stepfunOf(old)).toEqual({ type: 'api_key', hasKey: true, flatFee: true });
+      expect(current.filter(([topic]) => topic === 'clientAuth')).toEqual([]);
+      await expect(user.credentials('ssh+h2', 'stepfun', older)).resolves.toEqual({ type: 'api_key', key: 'sk-step' });
+      source = { ...SOURCE, definitions: [gateway] };
+      await user.modelsChanged();
+      expect(stepfunOf(old)).toBeUndefined();
+      expect(Object.keys((old.filter(([topic]) => topic === 'clientAuth').at(-1)?.[1] as HeldAuth).providers)).toEqual(['anthropic', 'openai']);
+    });
+
+    // a daemon without userModels never receives clientModels, so it ignores every route this computer sets
+    it('withholds the key of every routed built-in provider from a daemon without userModels, and only while it is routed', async () => {
+      const auth: HeldAuth = { providers: { ...KNOWN.providers, deepseek: { type: 'api_key', hasKey: true, flatFee: false } } };
+      const gateway: ClientModelsSourceDefinition = { id: 'deepseek', digest: 'e'.repeat(64), name: 'DeepSeek', api: 'openai-completions', builtinBaseUrl: 'https://gw.example.com/deepseek', headerNames: [], models: [], location: { kind: 'direct' }, loopback: false };
+      let source: ClientModelsSource = { ...SOURCE, definitions: [gateway], routedBuiltins: ['deepseek'] };
+      const changed: string[] = [];
+      const { relays: user } = await relays({
+        clientAuth: async () => auth,
+        resolveCredential: async () => ({ type: 'api_key', key: 'sk-deep' }),
+        local: { mcpServers: async () => [], modelsSource: async () => source } as unknown as LocalUserScope,
+        withheldChanged: (authority) => changed.push(authority),
+      });
+      await user.authChanged();
+      await user.modelsChanged();
+      const old: Array<[string, unknown]> = [];
+      const oldMirrors = await user.attach((topic, value) => old.push([topic, value]), 'ssh+h2', false, CURRENT, ASKER).mirrors;
+      const currentMirrors = await user.attach(() => undefined, 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      expect(Object.keys(oldMirrors.clientAuth.providers)).toEqual(['anthropic', 'openai']);
+      expect(currentMirrors.clientAuth.providers['deepseek']).toBeDefined();
+      await expect(user.credentials('ssh+h2', 'deepseek', CURRENT)).resolves.toEqual({ type: 'none' });
+      await expect(user.credentials('ssh+h1', 'deepseek', FEATURES)).resolves.toEqual({ type: 'api_key', key: 'sk-deep' });
+      await expect(user.keyWithheld('ssh+h2', 'deepseek')).resolves.toBe(true);
+      await expect(user.keyWithheld('ssh+h1', 'deepseek')).resolves.toBe(false);
+      // only the route an update would carry to that host names the provider for an update there
+      expect(user.withheldUntilUpdate('ssh+h2')).toEqual(['deepseek']);
+      expect(user.withheldUntilUpdate('ssh+h1')).toEqual([]);
+      expect(changed).toEqual(['ssh+h2']);
+      // a provider this computer does not route keeps its key there
+      await expect(user.credentials('ssh+h2', 'anthropic', CURRENT)).resolves.toEqual({ type: 'api_key', key: 'sk-deep' });
+      source = { ...SOURCE, definitions: [], routedBuiltins: [] };
+      await user.modelsChanged();
+      expect((old.filter(([topic]) => topic === 'clientAuth').at(-1)?.[1] as HeldAuth).providers['deepseek']).toEqual({ type: 'api_key', hasKey: true, flatFee: false });
+      await expect(user.credentials('ssh+h2', 'deepseek', CURRENT)).resolves.toEqual({ type: 'api_key', key: 'sk-deep' });
+      expect(user.withheldUntilUpdate('ssh+h2')).toEqual([]);
+      expect(changed).toEqual(['ssh+h2', 'ssh+h2']);
+    });
+
+    // a route whose address or bound keeps it from crossing would leave every host sending the key past it
+    it('withholds the key of a routed built-in provider whose route no host receives from every host', async () => {
+      const auth: HeldAuth = { providers: { ...KNOWN.providers, deepseek: { type: 'api_key', hasKey: true, flatFee: false } } };
+      const { relays: user } = await relays({
+        clientAuth: async () => auth,
+        resolveCredential: async () => ({ type: 'api_key', key: 'sk-deep' }),
+        local: { mcpServers: async () => [], modelsSource: async () => ({ ...SOURCE, routedBuiltins: ['deepseek'] }) } as unknown as LocalUserScope,
+      });
+      await user.authChanged();
+      const mirrors = await user.attach(() => undefined, 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      await user.modelsChanged();
+      await expect(user.credentials('ssh+h1', 'deepseek', FEATURES)).resolves.toEqual({ type: 'none' });
+      expect(mirrors.clientAuth.providers['deepseek']).toBeDefined();
+      // an update would not carry the route, so it names no update
+      expect(user.withheldUntilUpdate('ssh+h1')).toEqual([]);
+    });
+
+    // its clientAuth is still pending, and the read that lands replaces it with the withholding already applied
+    it('publishes no clientAuth for a changed withholding to an attach whose sign-ins are still pending, and withholds in the value that replaces it', async () => {
+      const gateway: ClientModelsSourceDefinition = { id: 'openai', digest: 'e'.repeat(64), name: 'OpenAI', api: 'openai-responses', builtinBaseUrl: 'https://gw.example.com/v1', headerNames: [], models: [], location: { kind: 'direct' }, loopback: false };
+      let loaded: ((auth: HeldAuth) => void) | undefined;
+      const { relays: user } = await relays({
+        clientAuth: () => new Promise<HeldAuth>((resolve) => { loaded = resolve; }),
+        local: { mcpServers: async () => [], modelsSource: async () => ({ ...SOURCE, definitions: [gateway], routedBuiltins: ['openai'] }) } as unknown as LocalUserScope,
+      });
+      const published: Array<[string, unknown]> = [];
+      const mirrors = await user.attach((topic, value) => published.push([topic, value]), 'ssh+h2', false, CURRENT, ASKER).mirrors;
+      expect(mirrors.clientAuth).toEqual({ providers: {}, pending: 'reading' });
+      const reading = user.authChanged();
+      await user.modelsChanged();
+      expect(published.filter(([topic]) => topic === 'clientAuth')).toEqual([]);
+      await vi.waitFor(() => expect(loaded).toBeDefined());
+      loaded!(KNOWN);
+      await reading;
+      expect(published.filter(([topic]) => topic === 'clientAuth').map(([, value]) => Object.keys((value as HeldAuth).providers))).toEqual([['anthropic']]);
+    });
+
+    // such a daemon's core marks a StepFun extra Add to <host> and then refuses the change, and drops a StepFun route
+    it('withholds StepFun\'s extra models and gateway route from a daemon without userModels.stepfun, and sends it StepFun\'s model changes', async () => {
+      const gateway: ClientModelsSourceDefinition = { id: 'stepfun', digest: 'e'.repeat(64), name: 'StepFun', api: 'anthropic-messages', builtinBaseUrl: 'http://127.0.0.1:4000/stepfun', headerNames: [], models: [], location: { kind: 'direct' }, loopback: true };
+      const extras = { provider: 'stepfun', digest: 'f'.repeat(64), models: [{ id: 'step-x' }], modelOverrides: { 'step-5-preview': { name: 'Step Five' } } };
+      const changes = { provider: 'stepfun', digest: '1'.repeat(64), models: [], modelOverrides: { 'step-5-preview': { name: 'Step Five' } } };
+      let source: ClientModelsSource = { ...SOURCE, definitions: [...SOURCE.definitions, gateway], builtinEntries: [...SOURCE.builtinEntries, extras] };
+      const reported: Array<[string, readonly string[]]> = [];
+      const { relays: user } = await relays({
+        local: { mcpServers: async () => [], modelsSource: async () => source } as unknown as LocalUserScope,
+        relayed: async (asker, ids) => void reported.push([asker.attachId, ids]),
+      });
+      const current: Array<[string, unknown]> = [];
+      const older: Array<[string, unknown]> = [];
+      const OLD_ASKER = { hostId: 'h2', attachId: 'b'.repeat(32) };
+      await user.attach((topic, value) => current.push([topic, value]), 'ssh+h1', false, FEATURES, ASKER).mirrors;
+      await user.attach((topic, value) => older.push([topic, value]), 'ssh+h2', false, FEATURES.filter((feature) => feature !== CLIENT_MODEL_STEPFUN_FEATURE), OLD_ASKER).mirrors;
+      await user.modelsChanged();
+      expect(routes(lastModels(current))).toEqual({ cloud: 'direct', mine: 'relay', 'on-h1': 'direct', stepfun: 'relay' });
+      expect(lastModels(current)?.builtinEntries.map((kept) => kept.provider)).toEqual(['openai', 'stepfun']);
+      expect(routes(lastModels(older))).toEqual({ cloud: 'direct', mine: 'relay', 'on-h1': 'relay' });
+      expect(lastModels(older)?.builtinEntries.map((kept) => kept.provider)).toEqual(['openai']);
+      // this computer's core serves that attach no StepFun route
+      expect(reported.filter(([attachId]) => attachId === OLD_ASKER.attachId).at(-1)?.[1]).toEqual(['mine', 'on-h1']);
+      source = { ...source, builtinEntries: [...SOURCE.builtinEntries, changes] };
+      await user.modelsChanged();
+      expect(lastModels(older)?.builtinEntries).toEqual([...SOURCE.builtinEntries, changes]);
+    });
+
     it('marks a failed read readFailed, or engineStopped while the engine is halted, and keeps a value once read', async () => {
       let halted = false;
       let fail = true;
@@ -954,7 +1094,7 @@ describe('UserRelays', () => {
       const relay = new EndpointRelay({ serve: { open: refused, write: refused, head: refused, read: refused, close: refused }, serveDetach: async () => undefined, located: async () => [], hostsChanged: () => user.endpointHostsChanged(), log: () => undefined });
       endpoints.relay = relay;
       const h1: { reconnect: HostReconnect | undefined; usable: boolean } = { reconnect: undefined, usable: true };
-      relay.attached({ asker: ASKER, executes: true, templateVars: true, ready: () => true, usable: () => h1.usable, reconnect: () => h1.reconnect, execute: { open: refused, write: refused, head: refused, read: refused, close: refused } });
+      relay.attached({ asker: ASKER, executes: true, templateVars: true, builtinsNeedUpdate: [], ready: () => true, usable: () => h1.usable, reconnect: () => h1.reconnect, execute: { open: refused, write: refused, head: refused, read: refused, close: refused } });
       const away = (reconnect: HostReconnect | undefined): void => {
         h1.usable = false;
         h1.reconnect = reconnect;

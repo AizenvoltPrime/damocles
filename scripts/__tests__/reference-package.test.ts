@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { grammarPin, refProblem, seedGrammars } from '../../e2e/remote/support/reference-package.mjs';
+import { extract, grammarPin, refProblem, seedGrammars } from '../../e2e/remote/support/reference-package.mjs';
 
 const ROOT = join(__dirname, '..', '..');
 const SCRIPT = join(ROOT, 'e2e', 'remote', 'support', 'reference-package.mjs');
@@ -38,6 +38,22 @@ describe('the reference tag check', () => {
     const out = tempDir('reference-out-');
     const run = spawnSync(process.execPath, [SCRIPT, '--ref', 'refs/tags/no-such-reference-tag', '--check', '--target', 'linux-x64', '--out', out], { cwd: ROOT, encoding: 'utf8' });
     expect({ status: run.status, stdout: run.stdout, stderr: run.stderr.trim() }).toEqual({ status: 1, stdout: '', stderr: 'refs/tags/no-such-reference-tag names no commit in this clone' });
+  });
+});
+
+describe('the reference tree', () => {
+  // tmpdir() is a drive path on Windows, which the tar on PATH must take whichever tar that is
+  it('is the ref\'s files, written into the out folder at its absolute path', async () => {
+    const repo = tempDir('reference-src-');
+    mkdirSync(join(repo, 'scripts'));
+    // no line end, which core.autocrlf would rewrite on the way out
+    writeFileSync(join(repo, 'scripts', 'build.txt'), 'reference build');
+    git(repo, 'init', '-q');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'reference');
+    const out = tempDir('reference-tree-');
+    await extract('HEAD', out, repo);
+    expect(readFileSync(join(out, 'scripts', 'build.txt'), 'utf8')).toBe('reference build');
   });
 });
 

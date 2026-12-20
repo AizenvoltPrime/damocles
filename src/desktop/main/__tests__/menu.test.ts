@@ -28,8 +28,8 @@ const actions = new Proxy({} as MenuActions, {
   get: (_target, name: string) => (...args: unknown[]) => calls.push([name, ...args.map((arg) => (typeof arg === 'object' ? JSON.stringify(arg) : arg))].join(':')),
 });
 
-const CHAT: MenuState = { chat: true, liveChat: true, artifacts: true, editor: false, browser: true, page: false, focus: 'chat', updateCheck: true, terminalCreate: true, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
-const NONE: MenuState = { chat: false, liveChat: false, artifacts: false, editor: false, browser: false, page: false, focus: undefined, updateCheck: false, terminalCreate: false, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
+const CHAT: MenuState = { chat: true, liveChat: true, artifacts: true, editor: false, browser: true, page: false, focus: 'chat', updateCheck: true, terminalCreate: true, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, pdfPrint: false, pdfSaveCopy: false, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
+const NONE: MenuState = { chat: false, liveChat: false, artifacts: false, editor: false, browser: false, page: false, focus: undefined, updateCheck: false, terminalCreate: false, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, pdfPrint: false, pdfSaveCopy: false, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
 const EDITOR: MenuState = { ...CHAT, editor: true, focus: 'editor', editorKind: 'code', editorDocument: { writable: true, formattable: true } };
 
 function build(platform: NodeJS.Platform, state: MenuState, language: 'en' | 'el' = 'en'): MenuItemConstructorOptions[] {
@@ -245,6 +245,28 @@ describe('application menu', () => {
     const none = build('win32', { ...CHAT, terminal: undefined });
     for (const id of [MENU_IDS.renameTerminal, MENU_IDS.changeTerminalIcon, MENU_IDS.changeTerminalColor, MENU_IDS.focusNextTerminal, MENU_IDS.killAllTerminals]) expect(byId(none, id).enabled, id).toBe(false);
     expect(byId(none, MENU_IDS.selectDefaultTerminalProfile).enabled).toBe(true);
+  });
+
+  it('puts a PDF tab\'s zoom items in View › PDF and Find in PDF in Edit, keeping their keys, and leaves Focus Next Part with the editor items', () => {
+    const PDF: MenuState = { ...EDITOR, editorKind: 'pdf', editorDocument: undefined };
+    for (const [language, pdf, find] of [['en', 'PDF', 'Find in PDF'], ['el', 'PDF', 'Εύρεση στο PDF']] as const) {
+      build('win32', PDF, language);
+      const menu = (id: string): MenuItemConstructorOptions[] => electron.template.find((candidate) => candidate.id === id)!.submenu as MenuItemConstructorOptions[];
+      const submenu = menu('damocles.menu.view').find((item) => item.id === 'damocles.menu.pdf')!;
+      expect(submenu.label, language).toBe(pdf);
+      const zoom = submenu.submenu as MenuItemConstructorOptions[];
+      expect(zoom.map((item) => [item.id, item.accelerator, item.enabled])).toEqual([
+        [MENU_IDS.pdfFitWidth, 'CmdOrCtrl+0', true],
+        [MENU_IDS.pdfZoomIn, 'CmdOrCtrl+=', true],
+        [MENU_IDS.pdfZoomOut, 'CmdOrCtrl+-', true],
+      ]);
+      const editMenu = menu('damocles.menu.edit');
+      expect(editMenu.find((item) => item.id === MENU_IDS.pdfFind), language).toMatchObject({ label: find, accelerator: 'CmdOrCtrl+F', enabled: true });
+      const view = menu('damocles.menu.view').map((item) => item.id ?? item.type);
+      expect(view.indexOf(MENU_IDS.focusNextPart)).toBe(view.indexOf(MENU_IDS.moveEditorRight) + 1);
+      expect(view.filter((id) => id === MENU_IDS.pdfFitWidth)).toEqual([]);
+    }
+    expect(byId(build('win32', EDITOR), MENU_IDS.pdfZoomIn).enabled).toBe(false);
   });
 
   it('lists every git command once in View › Source Control, grouped by separators, enabled where the palette lists it', () => {

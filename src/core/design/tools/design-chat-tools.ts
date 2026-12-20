@@ -8,6 +8,7 @@ import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { Api, Model } from '@earendil-works/pi-ai';
 import type { PiCodingAgentModule } from '../../pi-session/pi-loader';
 import type { FileConfinement } from '../../../platform/file-confinement';
+import { ARTIFACT_NAMED_FORMS } from '../../artifacts/artifact-paths';
 import {
   TOOL_DESIGN_CHECK,
   TOOL_DESIGN_SCREENSHOT,
@@ -85,7 +86,7 @@ export interface DesignChatToolDeps {
   webHostFilter(): Promise<(url: string) => boolean>;
   /** Why a tool may not copy project file `written`, which it found in a file's text, as an ImportAsset of that path is judged; undefined when it may. */
   projectAssetRefusal(written: string): Promise<string | undefined>;
-  /** ImportAsset outside a design chat: copies what `read` gives into the named artifact's assets/ under the artifact write rule (`SessionArtifacts.importAsset`). */
+  /** ImportAsset outside a design chat, the chat's or a nested agent's: copies what `read` gives into the named artifact's assets/ under the artifact write rule, recorded under `sessionId`, the session that ran the call (`SessionArtifacts.importAsset`). */
   importArtifactAsset(request: { readonly artifact: string; readonly sessionId: string; readonly toolCallId: string }, read: () => Promise<AssetBytes>): Promise<Required<ImportAssetDetails>>;
 }
 
@@ -236,7 +237,7 @@ const assetSchema = Type.Object({
   path: Type.Optional(Type.String({ description: 'A font or image of the project (for an artifact also a library), relative to the working folder.' })),
   file: Type.Optional(Type.String({ description: 'A font or image on this chat\'s machine (for an artifact also a library), outside the project, named as Read takes it: an absolute path, ~/ or file://.' })),
   url: Type.Optional(Type.String({ maxLength: 2048, description: 'The https URL of a font or image (for an artifact also a library).' })),
-  artifact: Type.Optional(Type.String({ maxLength: 200, description: 'Outside a design chat: the artifact to copy into, by its name in this chat\'s artifacts folder or its id <chat id>.<name>. The file lands in its assets/.' })),
+  artifact: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: `Outside a design chat: the artifact to copy into, by ${ARTIFACT_NAMED_FORMS}. The file lands in its assets/.` })),
 }, { additionalProperties: false });
 
 const decisionIds = (description: string) => Type.Optional(Type.Array(Type.String({ pattern: '^D[1-9][0-9]{0,5}$' }), { maxItems: MAX_DECISION_REFS, description }));
@@ -298,6 +299,51 @@ export function createDesignCheckTool(pi: PiCodingAgentModule, deps: DesignChatT
   });
 }
 
+/** What ImportAsset reads of its chat, each per call; the session it records a write under is the one pi runs the call in. */
+export type ImportAssetDeps = Pick<DesignChatToolDeps, 'role' | 'enabled' | 'cwd' | 'confinement' | 'render' | 'webToolsEnabled' | 'webHostFilter' | 'importArtifactAsset'>;
+
+/** ImportAsset: into the design of a design chat, into an artifact of any other chat. */
+export function createImportAssetTool(pi: PiCodingAgentModule, deps: ImportAssetDeps): ToolDefinition {
+  return pi.defineTool<typeof assetSchema, unknown>({
+    name: TOOL_IMPORT_ASSET,
+    label: 'ImportAsset',
+    // pi then runs the whole batch one call at a time, so two sources with one name never both take the same assets/ file.
+    executionMode: 'sequential',
+    description: 'Copy a font or image (woff, woff2, ttf, otf, png, jpg, jpeg, webp, avif, gif, svg, ico; at most 5 MiB) into assets/: in a design chat the design\'s, where screens load it from ../assets/; in any other chat the artifact you name with artifact, whose page loads it from assets/. Into an artifact it also copies a library byte for byte: a script, stylesheet or JSON file (js, mjs, css, json), named with its extension; import it from a URL that pins its version. This is how a binary file or a library reaches an artifact, and a binary file a design: the shell and other tools cannot write their folders. Name exactly one source: path, a project file relative to the working folder; file, a path on this chat\'s machine as Read takes it (absolute, ~/ or file://); or url, an https URL. A file runs under the chat\'s Read permission rules and a URL under its WebFetch rules. The bytes of a file or URL must be the type its name says; a name with no extension takes the type of its bytes. A JPEG is saved as .jpg. The result names the saved file and the source, and for an artifact the sha256 of the bytes, so record its licence in design.md or the page.',
+    parameters: assetSchema,
+    execute: async (toolCallId, params, signal, _onUpdate, ctx) => {
+      const role = deps.role() === undefined ? undefined : activeRole(deps, TOOL_IMPORT_ASSET);
+      const sources = [params.path, params.file, params.url].filter((source) => source !== undefined);
+      if (sources.length !== 1) throw new Error('ImportAsset takes exactly one of path, file and url.');
+      if (role !== undefined && params.artifact !== undefined) throw new Error('A design chat imports into its own design, never into an artifact. Leave out artifact.');
+      if (role === undefined && params.artifact === undefined) throw new Error('Outside a design chat ImportAsset copies into an artifact: name it with artifact.');
+      if (params.url !== undefined && !deps.webToolsEnabled()) {
+        throw new LocalizedError(l('ImportAsset downloads a URL only while Web search is on, since this chat could not fetch it otherwise. Turn on Web search in Settings, or import the file from a path.'));
+      }
+      // the gate and the Read rules judged the file `importAssetProjectPath` names, which is the one confined and read here
+      const project = params.path === undefined ? undefined : importAssetProjectPath(params.path, deps.cwd);
+      const target = role === undefined ? 'artifact' : 'design';
+      const read = async (): Promise<AssetBytes> => params.url !== undefined
+        ? urlAsset(params.url, signal ?? new AbortController().signal, await deps.webHostFilter(), target)
+        : params.file !== undefined ? fileAsset(params.file, deps.cwd, target) : projectAsset(new ProjectFiles(deps.cwd, deps.confinement, [project!]), path.relative(deps.cwd, project!).split(path.sep).join('/'), target);
+      try {
+        if (params.path !== undefined && project === undefined) throw new AssetRefusedSentenceError(IMPORT_ASSET_PATH_REFUSAL);
+        if (role === undefined) {
+          const details = await deps.importArtifactAsset({ artifact: params.artifact!, sessionId: ctx.sessionManager.getSessionId(), toolCallId }, read);
+          return { content: text(`Copied ${details.source} to ${details.asset} of the artifact (${details.bytes} bytes, sha256 ${details.sha256}). Its page loads it as ${details.asset}.`), details };
+        }
+        const { asset, bytes, source } = await storeDesignAsset(role.folder, await read());
+        previewFilesChanged(deps, role, [asset]);
+        return { content: text(`Copied ${source} to ${asset} (${bytes} bytes). Screens load it as ../${asset}.`), details: { asset, bytes, source } };
+      } catch (err) {
+        if (err instanceof AssetRefusedSentenceError) throw new Error(`ImportAsset copied nothing: ${err.message}`);
+        if (err instanceof AssetRefusedError) throw new Error(`ImportAsset copied nothing: ${err.message}.`);
+        throw err;
+      }
+    },
+  });
+}
+
 /** The design chat's grounding, decision and check tools; inert outside a design chat and while design mode is off. */
 export function createDesignChatTools(pi: PiCodingAgentModule, deps: DesignChatToolDeps, ruleSet: DesignRuleSet): ToolDefinition[] {
   // a @font-face source comes from a file's text, so no gate saw it: it is judged here, before it is read
@@ -353,44 +399,7 @@ export function createDesignChatTools(pi: PiCodingAgentModule, deps: DesignChatT
         }
       },
     }),
-    pi.defineTool<typeof assetSchema, unknown>({
-      name: TOOL_IMPORT_ASSET,
-      label: 'ImportAsset',
-      // pi then runs the whole batch one call at a time, so two sources with one name never both take the same assets/ file.
-      executionMode: 'sequential',
-      description: 'Copy a font or image (woff, woff2, ttf, otf, png, jpg, jpeg, webp, avif, gif, svg, ico; at most 5 MiB) into assets/: in a design chat the design\'s, where screens load it from ../assets/; in any other chat the artifact you name with artifact, whose page loads it from assets/. Into an artifact it also copies a library byte for byte: a script, stylesheet or JSON file (js, mjs, css, json), named with its extension; import it from a URL that pins its version. This is how a binary file or a library reaches an artifact, and a binary file a design: the shell and other tools cannot write their folders. Name exactly one source: path, a project file relative to the working folder; file, a path on this chat\'s machine as Read takes it (absolute, ~/ or file://); or url, an https URL. A file runs under the chat\'s Read permission rules and a URL under its WebFetch rules. The bytes of a file or URL must be the type its name says; a name with no extension takes the type of its bytes. A JPEG is saved as .jpg. The result names the saved file and the source, and for an artifact the sha256 of the bytes, so record its licence in design.md or the page.',
-      parameters: assetSchema,
-      execute: async (toolCallId, params, signal) => {
-        const role = deps.role() === undefined ? undefined : activeRole(deps, TOOL_IMPORT_ASSET);
-        const sources = [params.path, params.file, params.url].filter((source) => source !== undefined);
-        if (sources.length !== 1) throw new Error('ImportAsset takes exactly one of path, file and url.');
-        if (role !== undefined && params.artifact !== undefined) throw new Error('A design chat imports into its own design, never into an artifact. Leave out artifact.');
-        if (role === undefined && params.artifact === undefined) throw new Error('Outside a design chat ImportAsset copies into an artifact: name it with artifact.');
-        if (params.url !== undefined && !deps.webToolsEnabled()) {
-          throw new LocalizedError(l('ImportAsset downloads a URL only while Web search is on, since this chat could not fetch it otherwise. Turn on Web search in Settings, or import the file from a path.'));
-        }
-        // the gate and the Read rules judged the file `importAssetProjectPath` names, which is the one confined and read here
-        const project = params.path === undefined ? undefined : importAssetProjectPath(params.path, deps.cwd);
-        const target = role === undefined ? 'artifact' : 'design';
-        const read = async (): Promise<AssetBytes> => params.url !== undefined
-          ? urlAsset(params.url, signal ?? new AbortController().signal, await deps.webHostFilter(), target)
-          : params.file !== undefined ? fileAsset(params.file, deps.cwd, target) : projectAsset(new ProjectFiles(deps.cwd, deps.confinement, [project!]), path.relative(deps.cwd, project!).split(path.sep).join('/'), target);
-        try {
-          if (params.path !== undefined && project === undefined) throw new AssetRefusedSentenceError(IMPORT_ASSET_PATH_REFUSAL);
-          if (role === undefined) {
-            const details = await deps.importArtifactAsset({ artifact: params.artifact!, sessionId: deps.sessionId(), toolCallId }, read);
-            return { content: text(`Copied ${details.source} to ${details.asset} of the artifact (${details.bytes} bytes, sha256 ${details.sha256}). Its page loads it as ${details.asset}.`), details };
-          }
-          const { asset, bytes, source } = await storeDesignAsset(role.folder, await read());
-          previewFilesChanged(deps, role, [asset]);
-          return { content: text(`Copied ${source} to ${asset} (${bytes} bytes). Screens load it as ../${asset}.`), details: { asset, bytes, source } };
-        } catch (err) {
-          if (err instanceof AssetRefusedSentenceError) throw new Error(`ImportAsset copied nothing: ${err.message}`);
-          if (err instanceof AssetRefusedError) throw new Error(`ImportAsset copied nothing: ${err.message}.`);
-          throw err;
-        }
-      },
-    }),
+    createImportAssetTool(pi, deps),
     pi.defineTool<typeof decisionSchema, unknown>({
       name: TOOL_RECORD_DECISION,
       label: 'RecordDecision',

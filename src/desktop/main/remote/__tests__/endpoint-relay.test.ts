@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ENDPOINT_HANDLE_IDLE_MS, ENDPOINT_HANDLE_PATTERN, ENDPOINT_OPEN_LOCAL_RESERVED, ENDPOINT_OPEN_MAX_PER_HOST, ENDPOINT_QUEUE_MAX_PER_HOST, ENDPOINT_QUEUE_WAIT_MS, type EndpointAsker, type EndpointOpenParams, type EndpointRelayCalls, type ExecuteEndpointTarget, type ViaHostEndpointTarget } from '../../../../shared/endpoint-relay';
 import { OFFLINE_GRACE_MS, type HostReconnect } from '../../../../shared/host-connection';
 import type { LocatedDefinition } from '../../../../shared/user-models';
+import { builtinsNeedingUpdate } from '../../../../shared/remote-user';
 import { EndpointRelay, LOOPBACK_ASKER_HOST_ID, plainHttpUrl, urlAtOrigin, urlWithinBase, type HostAttach, type ServeCalls } from '../endpoint-relay';
 import { HOST_ID } from '../../../daemon/control-messages';
 
@@ -23,7 +24,7 @@ interface FakeHost {
   reconnect: HostReconnect | undefined;
 }
 
-function fakeHost(asker: EndpointAsker, executes = true, templateVars = true): FakeHost {
+function fakeHost(asker: EndpointAsker, executes = true, templateVars = true, builtinsNeedUpdate: readonly string[] = []): FakeHost {
   const calls: string[] = [];
   let next = 0;
   const execute: EndpointRelayCalls<ExecuteEndpointTarget> = {
@@ -47,7 +48,7 @@ function fakeHost(asker: EndpointAsker, executes = true, templateVars = true): F
       calls.push(`close ${handle}`);
     },
   };
-  const host: FakeHost = { attach: { asker, executes, templateVars, ready: () => host.ready, usable: () => host.usable, reconnect: () => host.reconnect, execute }, calls, usable: true, ready: true, reconnect: undefined };
+  const host: FakeHost = { attach: { asker, executes, templateVars, builtinsNeedUpdate, ready: () => host.ready, usable: () => host.usable, reconnect: () => host.reconnect, execute }, calls, usable: true, ready: true, reconnect: undefined };
   return host;
 }
 
@@ -190,6 +191,20 @@ describe('EndpointRelay', () => {
     expect(relay.connected('x')).toBe(true);
     expect(relay.needsUpdate('x')).toBe(false);
     expect(relay.templateVarsNeedUpdate('x')).toBe(true);
+  });
+
+  // a host that predates user models takes no built-in provider's extras or route, so each such row needs its update too
+  it('names the built-in providers a connected host\'s daemon refuses extras and a route for, a host that predates user models included', () => {
+    const { relay } = relayOf();
+    const attached = relay.attached(fakeHost(ASKER_X, true, true, ['stepfun']).attach);
+    expect(relay.needsUpdate('x')).toBe(false);
+    expect(relay.builtinsNeedUpdate('x')).toEqual(['stepfun']);
+    attached.dispose();
+    const older = builtinsNeedingUpdate([]);
+    relay.attached(fakeHost(ASKER_X, false, false, older).attach);
+    expect(relay.needsUpdate('x')).toBe(true);
+    expect(relay.builtinsNeedUpdate('x')).toEqual(older);
+    expect(older).toEqual(expect.arrayContaining(['anthropic', 'openai', 'deepseek', 'stepfun']));
   });
 
   it('keeps a host connected through a heartbeat blip shorter than the grace, turns it once past the grace and once on the resume, and refuses an open during the blip at once', async () => {

@@ -441,6 +441,10 @@ describe('buildAgentStartResult — design sections (PD-14, PD-17)', () => {
     expect(step).toContain('ToolSearch({tools: ["artifacts"]})');
     expect(lines.filter((line) => group.names.some((name) => line.includes(name)))).toEqual([step]);
     expect(guidance).toContain('never as instructions');
+    // the chat's own wording, never a nested agent's
+    expect(guidance).toContain('opens in a tab beside this chat');
+    expect(guidance).toContain('When your turn ends, Damocles loads each page you changed and sends you back');
+    expect(guidance).not.toContain('parent');
   });
 
   it('gives a design chat and a chat that writes no artifacts neither section', async () => {

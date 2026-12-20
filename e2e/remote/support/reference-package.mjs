@@ -79,11 +79,15 @@ export function seedGrammars(out, root = ROOT) {
   return names;
 }
 
-// git archive's tar stream straight into tar, so nothing is written inside the clone
-function extract(ref, out) {
+/**
+ * Writes the tree of `ref` in the clone at `root` into the existing folder `out`: git archive's tar stream straight into
+ * tar, so nothing is written inside the clone. tar runs in `out` rather than taking it as an argument, since GNU tar, the
+ * one Git for Windows puts first on PATH, reads a drive path such as `C:\...` as a remote host's.
+ */
+export function extract(ref, out, root = ROOT) {
   return new Promise((done, fail) => {
-    const archive = spawn('git', ['archive', '--format=tar', ref], { cwd: ROOT, stdio: ['ignore', 'pipe', 2] });
-    const untar = spawn('tar', ['-x', '-f', '-', '-C', out], { stdio: ['pipe', 2, 2] });
+    const archive = spawn('git', ['archive', '--format=tar', ref], { cwd: root, stdio: ['ignore', 'pipe', 2] });
+    const untar = spawn('tar', ['-x', '-f', '-'], { cwd: out, stdio: ['pipe', 2, 2] });
     archive.stdout.pipe(untar.stdin);
     const exits = [archive, untar].map((child, index) => new Promise((settle, reject) => {
       child.once('error', reject);

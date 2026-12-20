@@ -7,7 +7,7 @@ import { parse } from 'yaml';
 vi.mock('electron', () => ({ app: { getVersion: () => '9.8.7' } }));
 
 import { createDesktopAppInfo } from '../platform/app-info';
-import { askpassPaths, coreHostEntryPath, createDesktopAppPaths, ptyHostPaths, quickOpenWorkerPath, unpackagedResourceRoot, watchWorkerPath } from '../platform/app-paths';
+import { askpassPaths, coreHostEntryPath, createDesktopAppPaths, pdfMergeWorkerPath, ptyHostPaths, quickOpenWorkerPath, unpackagedResourceRoot, watchWorkerPath } from '../platform/app-paths';
 import { ASAR_UNPACK, asarUnpackFor, WATCHER_UNPACK } from '../platform/unpacked-assets';
 import { DESKTOP_BUNDLES } from '../../../../esbuild.config.ts';
 
@@ -64,6 +64,7 @@ describe('desktop AppPaths', () => {
     expect(paths.workerEntry('diff')).toBe(path.join(unpacked, 'dist', 'diff-worker.js'));
     expect(quickOpenWorkerPath(paths)).toBe(path.join(unpacked, 'dist', 'quick-open-worker.js'));
     expect(watchWorkerPath(paths)).toBe(path.join(unpacked, 'dist', 'watch-worker.js'));
+    expect(pdfMergeWorkerPath(paths)).toBe(path.join(unpacked, 'dist', 'pdf-merge-worker.js'));
   });
 
   it('forks Damocles Core from inside app.asar when packaged, so its bare imports resolve app.asar/node_modules', () => {
@@ -123,6 +124,7 @@ describe('ASAR_UNPACK', () => {
       ptyHostPaths(paths).script,
       quickOpenWorkerPath(paths),
       watchWorkerPath(paths),
+      pdfMergeWorkerPath(paths),
       ...Object.values(askpassPaths(paths, '/x')).filter((file) => file !== '/x'),
       path.join(paths.unpackedRoot, 'resources', 'grammars', 'tree-sitter-typescript.wasm'),
       path.join(paths.unpackedRoot, 'python', 'damocles_voice_sidecar', 'damocles_voice_sidecar', 'models', 'MODEL_MANIFEST.json'),

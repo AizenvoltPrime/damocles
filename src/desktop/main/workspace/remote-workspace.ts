@@ -4,10 +4,11 @@ import { authorityKeyOfProject, targetFolderKeyOf } from '../../../shared/projec
 import type { Endpoint } from '../../core-protocol/endpoint';
 import type { StreamChannel } from '../../../remote/mux';
 import { abandonStream, streamBytes, writeBytes } from '../../../remote/tunnel-pipe';
+import { exactBytes } from '../../../core/served-pages/preview-reader';
 import type { Confined, LinkRefusal, LinkRule, Project } from '../../local-services/confine';
 import type { PtyHostExit, PtyHostProcess } from '../../workspace/host-starters';
 import type { ClientToWorkspace, Links, WireFileBytes, WireIdentity, WireTransferEntry, WorkspaceToClient } from '../../workspace/messages';
-import type { TransferEntry } from '../../workspace/transfer-ops';
+import type { FileStamp, TransferEntry } from '../../workspace/transfer-ops';
 import type { FileBytes } from '../../../core/file-bytes';
 import type { EntryIdentity, WatchEvent } from '../../workspace/file-system';
 import type { ProjectWorkspace } from '../../workspace/project-workspace';
@@ -40,7 +41,7 @@ export class TransfersUnsupportedError extends Error {
 // files.readFileRange with its answer's resolvedPath and folder, which a preview's deny list needs
 export const RANGED_READS_FEATURE = 'files.readFileRange.resolvedPath';
 
-/** files.readFileRange on a host whose daemon does not list RANGED_READS_FEATURE; nothing was sent. */
+/** files.readFileRange or files.readOutsideRange on a host whose daemon does not list its feature; nothing was sent. */
 export class RangedReadsUnsupportedError extends Error {
   override readonly name = 'RangedReadsUnsupportedError';
   readonly authorityKey: string;
@@ -50,6 +51,12 @@ export class RangedReadsUnsupportedError extends Error {
     this.authorityKey = authorityKey;
   }
 }
+
+// files.readOutsideRange; never one of OUTSIDE_FILES_FEATURES, so a daemon without it still opens files outside its projects
+export const OUTSIDE_RANGED_READS_FEATURE = 'files.readOutsideRange';
+
+// the stamp on every answer of files.readFileRange and files.readOutsideRange; a daemon without it answers none
+export const RANGE_STAMPS_FEATURE = 'files.readRange.stamp';
 
 // files.resolveOutside, files.readOutside and files.writeOutside
 export const OUTSIDE_FILES_FEATURE = 'files.outside';
@@ -124,6 +131,10 @@ export interface RemoteWorkspaceDeps {
   readonly transfers: boolean;
   // the daemon lists RANGED_READS_FEATURE; without it readFileRange throws RangedReadsUnsupportedError before sending
   readonly rangedReads: boolean;
+  // the daemon lists OUTSIDE_RANGED_READS_FEATURE; without it readOutsideRange throws RangedReadsUnsupportedError before sending
+  readonly outsideRangedReads: boolean;
+  // the daemon lists RANGE_STAMPS_FEATURE; a ranged read's stamp passes on only then, and is then required
+  readonly rangeStamps: boolean;
   // the daemon lists OUTSIDE_FILES_FEATURES; without them every outside method throws OutsideFilesUnsupportedError before sending
   readonly outside: boolean;
   // the daemon lists OUTSIDE_LISTING_FEATURE; without it listOutside throws ListingUnsupportedError before sending
@@ -144,6 +155,13 @@ export interface RemoteWorkspaceDeps {
 function answersRange(offset: number, length: number, read: { readonly size: number; readonly offset: number; readonly length: number }): boolean {
   const start = offset < 0 ? Math.max(0, read.size + offset) : Math.min(offset, read.size);
   return read.offset === start && read.length === Math.min(length, read.size - start);
+}
+
+// A ranged read's stamp as this client takes it: none unless the daemon lists RANGE_STAMPS_FEATURE, and then 'missing' when
+// the answer leaves it out.
+function takenStamp(rangeStamps: boolean, stamp: FileStamp | undefined): { readonly stamp?: FileStamp } | 'missing' {
+  if (!rangeStamps) return {};
+  return stamp ? { stamp } : 'missing';
 }
 
 // a listing's or entry operation's answer, whose refusal names a link on its path
@@ -278,6 +296,28 @@ export function createRemoteWorkspace(deps: RemoteWorkspaceDeps): ProjectWorkspa
         const read = await call('files.readOutside', { path: filePath, ...(limitBytes !== undefined ? { limitBytes } : {}) });
         return read.kind === 'outside' ? read : fromWireBytes(read, limitBytes ?? EDITOR_CONFIRM_DOCUMENT_BYTES);
       },
+      readOutsideRange: async (filePath, offset, length) => {
+        if (closed) throw deps.notConnected();
+        if (!deps.outsideRangedReads) throw new RangedReadsUnsupportedError(authorityKey);
+        const stream = deps.openStream();
+        const read = await call('files.readOutsideRange', { path: filePath, stream: stream.id, offset, length }).catch((err: unknown) => {
+          stream.end();
+          throw err;
+        });
+        if (!read.ok) {
+          stream.end();
+          if (read.reason === 'notAFile') return { ok: false, reason: 'notAFile', folder: read.folder === true };
+          if (read.reason === 'sessionFile') return { ok: false, reason: 'sessionFile' };
+          return { ok: false, reason: read.reason, ...(read.code !== undefined ? { code: read.code } : {}) };
+        }
+        const stamp = takenStamp(deps.rangeStamps, read.stamp);
+        if (!answersRange(offset, length, read) || stamp === 'missing') {
+          abandonStream(stream);
+          deps.log(`[remote] ${authorityKey} answered a read of ${length} bytes from ${offset} with ${read.length} bytes from ${read.offset} of ${read.size}${stamp === 'missing' ? ' and no stamp' : ''}`);
+          return { ok: false, reason: 'failed' };
+        }
+        return { ok: true, size: read.size, offset: read.offset, length: read.length, resolvedPath: read.resolvedPath, ...stamp, chunks: exactBytes(streamBytes(stream), read.length) };
+      },
       writeOutside: async (filePath, bytes) => {
         requireOutside();
         return call('files.writeOutside', { path: filePath, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) });
@@ -357,12 +397,13 @@ export function createRemoteWorkspace(deps: RemoteWorkspaceDeps): ProjectWorkspa
           stream.end();
           return read.reason === 'notAFile' ? { ok: false, reason: 'notAFile', folder: read.folder === true } : { ok: false, reason: read.reason, ...(read.code !== undefined ? { code: read.code } : {}) };
         }
-        if (!answersRange(offset, length, read) || read.resolvedPath === undefined) {
+        const stamp = takenStamp(deps.rangeStamps, read.stamp);
+        if (!answersRange(offset, length, read) || read.resolvedPath === undefined || stamp === 'missing') {
           abandonStream(stream);
-          deps.log(`[remote] ${authorityKey} answered a read of ${length} bytes from ${offset} with ${read.length} bytes from ${read.offset} of ${read.size}${read.resolvedPath === undefined ? ' and no resolved path' : ''}`);
+          deps.log(`[remote] ${authorityKey} answered a read of ${length} bytes from ${offset} with ${read.length} bytes from ${read.offset} of ${read.size}${read.resolvedPath === undefined ? ' and no resolved path' : ''}${stamp === 'missing' ? ' and no stamp' : ''}`);
           return { ok: false, reason: 'failed' };
         }
-        return { ok: true, size: read.size, offset: read.offset, length: read.length, resolvedPath: read.resolvedPath, chunks: streamBytes(stream) };
+        return { ok: true, size: read.size, offset: read.offset, length: read.length, resolvedPath: read.resolvedPath, ...stamp, chunks: exactBytes(streamBytes(stream), read.length) };
       },
       // a signal that aborts sends the request's cancel, which stops the host's copy and removes its part
       copy: async (from, relativePath, to, toDir, name, replace, signal) => {

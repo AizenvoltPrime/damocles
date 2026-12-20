@@ -42,7 +42,7 @@ import type { ToolAbandonReason } from '../../../shared/types/session';
 import { CANCELLED_TOOL_DETAIL_KEY } from '../../../shared/types/session';
 import { withGateDetails } from '../gate-details';
 import { runUsageMeter, sameAgentUsage } from '../session-usage';
-import { emptyAgentUsage, type AgentUsageTotals } from '../../../shared/usage-accounting';
+import { emptyAgentUsage, usageOfEntry, type AgentUsageTotals } from '../../../shared/usage-accounting';
 import type { EffortBadgeLevel } from '../../../shared/effort-badge';
 import type { CostBilling } from '../../../shared/types/settings';
 
@@ -236,9 +236,9 @@ export class SubagentStreamBridge {
           } else if (event.message.stopReason === 'aborted') {
             for (const call of [...skipped, ...calls]) this.emitAbandoned(call, 'stopped');
           }
-          // pi persists the message after notifying listeners, so its stats include it only from the next microtask.
-          queueMicrotask(() => this.emitUsage());
         }
+        // A tool result carries usage too (GenerateImage's cost). pi persists the message after notifying listeners, so its stats include it only from the next microtask.
+        if (usageOfEntry({ type: 'message', message: event.message })) queueMicrotask(() => this.emitUsage());
         break;
       // pi emits it after every error stop (`agent-loop.js:146-157`, `agent.js:380-382` in pi-agent-core 1.10.0).
       case 'turn_end':

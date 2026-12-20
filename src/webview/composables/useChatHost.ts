@@ -2,6 +2,8 @@ import { readonly, shallowRef, type Ref } from 'vue';
 import type { BridgeHost, DamoclesBridge } from '@shared/damocles-bridge';
 import type { HostActionResult } from '@shared/connect-failure';
 import { isHostColor, type HostColor } from '@shared/host-colors';
+import { modelVendor } from '@shared/model-vendor';
+import type { ModelInfo } from '@shared/types/settings';
 
 export interface ChatHost {
   readonly name: string;
@@ -21,6 +23,25 @@ export interface ChatHost {
   readonly canAllowYolo?: true;
   // the desktop window's sidebar card names the host's connection and update, so the page's banners stay hidden
   readonly noticesInSidebar?: true;
+  // the built-in providers whose key this computer gives the host only once its Damocles takes this computer's route of them
+  readonly keysWithheld?: readonly string[];
+}
+
+const providerIds = (value: unknown): readonly string[] | undefined =>
+  (Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string') ? [...value] : undefined);
+
+/**
+ * The models with each this computer's credential would run for a provider main withholds from the chat's host
+ * (`keysWithheld`) marked as needing that host's update, since the host would refuse their send for a credential it lacks.
+ */
+export function withHostUpdates(models: readonly ModelInfo[], host: ChatHost | undefined): ModelInfo[] {
+  const withheld = host?.keysWithheld;
+  if (withheld === undefined) return [...models];
+  return models.map((model) => {
+    const onHost = model.credentialSource === 'host' || model.origin?.kind === 'host';
+    if (model.unavailable !== undefined || onHost || !withheld.includes(model.origin?.provider ?? modelVendor(model))) return model;
+    return { ...model, unavailable: { reason: 'needs-update' }, unavailableDetail: { host: host!.name } };
+  });
 }
 
 const host = shallowRef<ChatHost | undefined>(undefined);
@@ -42,6 +63,7 @@ export function useChatHost(): Readonly<Ref<ChatHost | undefined>> {
       ...(label.canCheckForUpdates === true ? { canCheckForUpdates: true as const } : {}),
       ...(label.canAllowYolo === true ? { canAllowYolo: true as const } : {}),
       ...(label.noticesInSidebar === true ? { noticesInSidebar: true as const } : {}),
+      ...(providerIds(label.keysWithheld) !== undefined ? { keysWithheld: providerIds(label.keysWithheld)! } : {}),
     });
     bridge.onHost((next) => {
       host.value = shown(next);

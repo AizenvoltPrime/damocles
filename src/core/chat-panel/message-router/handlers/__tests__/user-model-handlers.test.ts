@@ -302,6 +302,14 @@ describe("a built-in provider's entry", () => {
     expect(JSON.parse(fs.readFileSync(path.join(h.agentDir, "models.json"), "utf8"))).toEqual(entry);
     expect(await h.platform.secrets.keys()).toEqual([]);
   });
+
+  it("takes a StepFun extra model, writing the model alone under stepfun", async () => {
+    const h = await harness();
+    const model = { id: "step-x", reasoning: true, thinkingLevelMap: { off: null, minimal: null, xhigh: null, max: null } };
+    await h.send({ type: "changeBuiltinModels", requestId: "b", account: "stepfun", change: { kind: "saveExtra", model } });
+    expect(ackOf(h.sent, "changeBuiltinModelsAck")).toMatchObject({ requestId: "b", ok: true });
+    expect(JSON.parse(fs.readFileSync(path.join(h.agentDir, "models.json"), "utf8"))).toEqual({ providers: { stepfun: { models: [model] } } });
+  });
 });
 
 describe("the raw editor", () => {

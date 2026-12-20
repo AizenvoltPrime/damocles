@@ -8,6 +8,8 @@ This page covers subagents, custom agent templates, background agents, steering 
 
 A subagent waiting for a free slot under `damocles.subagents.maxConcurrent` reads Pending, with no timer, until it starts. Stop on a subagent's card or in its overlay ends only that subagent, queued or running: the main agent receives its work so far, marked as stopped by you and resumable, and its turn goes on.
 
+No subagent or team member gets plan mode, the Agent and team tools, StartDesign or the theme tools; the Agent and `create_team` descriptions tell the main chat so.
+
 ### Background tasks
 
 The indicator pill in the status strip under the message box shows how many background subagents are running. It opens a list of their subagent cards, the same cards the chat shows, each with a Stop button while it runs and a Dismiss button once it ends. Click a card to open the subagent. Results appear as labeled assistant messages.
@@ -30,7 +32,7 @@ A `model:` that doesn't resolve, isn't signed in, or falls outside the `enabledM
 
 ### Read-only agents
 
-An agent whose `tools:` list has no write tool (the built-in `Explore` and `Plan`, or your own) follows plan mode's shell rule in every permission mode: a provably read-only command runs, and anything else (a heredoc, `tee`, `cp`, `npm test`) asks you first, or runs under YOLO. "Read-only" bounds *writes*, not research: such an agent still gets the web tools, the integrated browser tools and your MCP tools (none is write-category), and the built-in `Explore`/`Plan` carry the full browser toolset when `damocles.browser.enabled` is on.
+An agent whose `tools:` list has no write tool (the built-in `Explore` and `Plan`, or your own) follows plan mode's shell rule in every permission mode: a provably read-only command runs, and anything else (a heredoc, `tee`, `cp`, `npm test`) asks you first, or runs under YOLO. "Read-only" bounds *writes*, not research: such an agent still gets the web tools, the integrated browser tools and your MCP tools (none is write-category), and the built-in `Explore`/`Plan` carry the full browser toolset when `damocles.browser.enabled` is on. Such an agent never holds ImportAsset or GenerateImage, even when its `tools:` names them, and naming them does not make it a writing agent. A team reviewer follows the same rule, and its ToolSearch lists only tools its own set holds.
 
 ## Steering agents
 

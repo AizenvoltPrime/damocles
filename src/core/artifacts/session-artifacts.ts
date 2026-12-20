@@ -24,7 +24,9 @@ import { identityFolder } from '../worktrees/personal-config';
 import { deleteArtifactFolder } from './artifact-delete';
 import { touchedArtifactIds } from './artifact-entries';
 import { copyArtifactsToFork, ownArtifactNames, type ForkCopies } from './artifact-fork';
-import { artifactListSection, artifactGuidanceSection, MAX_PROMPT_ARTIFACTS, type ArtifactPromptRow } from './artifact-guidance';
+import { agentArtifactGuidanceSection, artifactListSection, artifactGuidanceSection, MAX_PROMPT_ARTIFACTS, type ArtifactGuidanceTools, type ArtifactPromptRow } from './artifact-guidance';
+import { mapPiToolName } from '../pi-session/tool-normalization';
+import { TOOL_ARTIFACT_SCREENSHOT, TOOL_EDIT, TOOL_IMPORT_ASSET, TOOL_OPEN_ARTIFACT, TOOL_TOOL_SEARCH, TOOL_WRITE } from '../../shared/tool-names';
 import { artifactListChanged, listArtifacts, type ArtifactChat } from './artifact-list';
 import { accessGrantsOf, holdsAccess, withAccess } from './artifact-access';
 import { clearApprovedWrites, recordApprovedWrite, takeApprovedWrite, type ApprovedArtifactWrite } from './approved-writes';
@@ -32,7 +34,7 @@ import { AssetRefusedError, AssetRefusedSentenceError, storeAsset, type AssetByt
 import type { ImportAssetDetails } from '../../shared/types/design';
 import { englishText } from '../../shared/localized-text';
 import { createArtifactMeta, pageTitleOf, readArtifactMeta, updateArtifactGrants, updateArtifactMeta } from './artifact-meta';
-import { agentArtifactFileOf, artifactFolderOf, ASSETS_DIR, chatArtifactsFolderOf, INDEX_FILE, isAgentArtifactRelative, isArtifactFolderInPlace, STATE_FILE, THUMBNAIL_FILE } from './artifact-paths';
+import { agentArtifactFileOf, ARTIFACT_NAMED_FORMS, artifactFolderOf, artifactIdOf, ASSETS_DIR, chatArtifactsFolderOf, INDEX_FILE, isAgentArtifactRelative, isArtifactFolderInPlace, STATE_FILE, THUMBNAIL_FILE } from './artifact-paths';
 import { artifactStateClear, artifactStateGet, artifactStateKeys, artifactStateRemove, artifactStateSet, artifactStateSnapshot, peekArtifactStateBytes } from './artifact-state';
 import { MAX_ARTIFACT_TURN_PATHS, MAX_ARTIFACT_TURN_ROWS, type ArtifactTurnData, type ArtifactTurnRow, type ArtifactTurnTool } from './artifact-turns';
 import { artifactVersionHistory, latestArtifactVersion, pruneArtifactVersions, recordArtifactVersion, restoreArtifactVersion, underLock, versionRoomRefusal, type VersionAuthor } from './artifact-versions';
@@ -172,8 +174,8 @@ export class SessionArtifacts {
   private turn: TurnRecord = emptyTurn();
   // the artifacts whose tab this chat opened at their first index.html write
   private readonly opened = new Set<string>();
-  // the artifacts nested agents wrote since the last run end recorded versions
-  private nestedWrites = new Set<string>();
+  // the artifacts nested agents wrote during the bound chat's run, which its end records
+  private nestedWrites = new Map<string, ArtifactScope>();
 
   constructor(deps: SessionArtifactsDeps) {
     this.deps = deps;
@@ -200,7 +202,15 @@ export class SessionArtifacts {
   }
 
   /**
-   * ImportAsset into the artifact `request.artifact` names (its name in the chat's folder, or its id): `read`'s file is
+   * The artifact a tool's `artifact` parameter names (`artifactIdOf`), a bare name in the folder the chat and its nested agents
+   * write; undefined for none. Names only: every caller still checks the chat may open or write it.
+   */
+  artifactNamed(named: string): string | undefined {
+    return artifactIdOf(named, this.writable()?.chatId, this.deps.cwd());
+  }
+
+  /**
+   * ImportAsset into the artifact `request.artifact` names (`artifactNamed`): `read`'s file is
    * written to its assets/ under the artifact's lock, the name it writes judged by the artifact write rule as a Write of it would
    * be, once assets/ is in place, and kept within what a version records, then recorded as that call's write, so its card, check
    * and version follow as for a Write. The artifact must hold its page; nothing is read before the chat is known to write it.
@@ -210,8 +220,8 @@ export class SessionArtifacts {
     const scope = this.scope();
     if ('refused' in scope) throw new AssetRefusedSentenceError(englishText(scope.refused));
     const { artifact } = request;
-    const artifactId = /[./\\]/.test(artifact) ? parsePageFolderId(artifact) && artifact : pageFolderId(scope.chatId, artifact);
-    if (!artifactId) throw new AssetRefusedError(`${JSON.stringify(artifact.slice(0, 200))} names no artifact: give its name in this chat's artifacts folder, or its id <chat id>.<name>`);
+    const artifactId = this.artifactNamed(artifact);
+    if (!artifactId) throw new AssetRefusedError(`${JSON.stringify(artifact.slice(0, 200))} names no artifact: name it by ${ARTIFACT_NAMED_FORMS}`);
     const folder = artifactFolderOf(artifactId);
     const refusal = async (relPath: string): Promise<void> => {
       const target = path.join(folder, ...relPath.split('/'));
@@ -430,6 +440,23 @@ export class SessionArtifacts {
     return { guidance: artifactGuidanceSection(chatArtifactsFolderOf(scope.chatId)), list };
   }
 
+  /**
+   * The artifacts section of a nested agent that can load the artifacts group, naming the chat's folder and only the tools among
+   * `held`, the agent's final names. Undefined when the chat writes no artifacts.
+   */
+  agentPromptSection(held: readonly string[]): string | undefined {
+    const scope = this.writable();
+    const names = new Set(held.map(mapPiToolName));
+    const tools: ArtifactGuidanceTools = {
+      writes: names.has(TOOL_WRITE) || names.has(TOOL_EDIT),
+      importAsset: names.has(TOOL_IMPORT_ASSET),
+      screenshot: names.has(TOOL_ARTIFACT_SCREENSHOT),
+      openArtifact: names.has(TOOL_OPEN_ARTIFACT),
+      toolSearch: names.has(TOOL_TOOL_SEARCH),
+    };
+    return scope && `# Artifacts\n${agentArtifactGuidanceSection(chatArtifactsFolderOf(scope.chatId), tools)}`;
+  }
+
   private async promptList(scope: ArtifactScope, branch: readonly unknown[]): Promise<string | undefined> {
     const ids = [...new Set([...await this.ownArtifactIds(scope.chatId), ...touchedArtifactIds(branch, scope.chatId)])];
     const rows: ArtifactPromptRow[] = [];
@@ -479,32 +506,73 @@ export class SessionArtifacts {
       if (event.type !== 'agent_settled') return;
       const turn = this.turn;
       this.turn = emptyTurn();
-      // the session the run ended in, which the entry goes to or nowhere
-      const sessionId = session.sessionId;
-      void this.runEnded(session, sessionId, turn).catch((err: unknown) => log("[SessionArtifacts] recording the run's artifacts failed: %O", err));
+      const nested = this.takeNestedWrites();
+      // the chat and session the run ended in, read before any await, so a switch during the recording moves neither
+      const ended = { sessionId: session.sessionId, scope: this.writable(), chatTitle: this.deps.chatTitle() ?? '' };
+      void this.runEnded(session, ended, turn, nested).catch((err: unknown) => log("[SessionArtifacts] recording the run's artifacts failed: %O", err));
     });
     return () => {
       unsubscribe();
       offRun();
       clearApprovedWrites(session.sessionId);
       this.turn = emptyTurn();
+      const left = this.takeNestedWrites();
+      if (left.size === 0) return;
+      const chatTitle = this.deps.chatTitle() ?? '';
+      for (const [artifactId, scope] of left) void this.versionAtOnce(artifactId, { chatId: scope.chatId, chatTitle });
     };
   }
 
+  private takeNestedWrites(): Map<string, ArtifactScope> {
+    const nested = this.nestedWrites;
+    this.nestedWrites = new Map();
+    return nested;
+  }
+
   /**
-   * Watches a subagent's or team member's Write and Edit calls: an artifact it starts in the chat's folder gets its meta.json and
-   * its tab as the chat's own would. Its cards and turns are its own transcript's, which records no artifact turn.
+   * Watches a subagent's or team member's artifact writes, ImportAsset's included, as writes of the chat it was started for: an
+   * artifact it starts in that chat's folder gets its meta.json, and its tab while that chat is bound. A write during that chat's
+   * run joins the run's version and check; any other is versioned at once, with no turn entry and no check. Its cards and turns
+   * are its own transcript's, which records no artifact turn.
    */
   trackNested(session: AgentSession): () => void {
-    const unsubscribe = session.subscribe(this.writeListener(session, (_toolCallId, { target, file, existed }) => {
-      this.nestedWrites.add(file.artifactId);
-      this.turn.unchecked.add(file.artifactId);
-      void this.claimed(file, file.relPath.toLowerCase() === INDEX_FILE && !existed).catch((err: unknown) => log("[SessionArtifacts] recording an agent's write of %s failed: %O", target, err));
+    const started = this.writable();
+    const unsubscribe = session.subscribe(this.writeListener(session, (_toolCallId, write) => {
+      const scope = started ?? this.writable();
+      if (scope) this.nestedWritten(scope, write);
     }));
     return () => {
       unsubscribe();
       clearApprovedWrites(session.sessionId);
     };
+  }
+
+  private nestedWritten(scope: ArtifactScope, { target, file, existed }: ApprovedArtifactWrite): void {
+    const { artifactId } = file;
+    const bound = this.deps.chatId() === scope.chatId;
+    // a run is open from its agent_start until its agent_settled
+    const inRun = bound && this.turn.startedAt !== undefined;
+    const claim = (async () => {
+      await this.ensureMeta(file, file.relPath.toLowerCase() === INDEX_FILE && !existed, scope);
+      if (bound) await this.openAtFirstIndex(file);
+    })().catch((err: unknown) => log("[SessionArtifacts] recording an agent's write of %s failed: %O", target, err));
+    if (inRun) {
+      this.nestedWrites.set(artifactId, scope);
+      this.turn.unchecked.add(artifactId);
+      this.turn.pending.push(claim);
+      return;
+    }
+    const author: VersionAuthor = { chatId: scope.chatId, chatTitle: bound ? this.deps.chatTitle() ?? '' : '' };
+    void claim.then(() => this.versionAtOnce(artifactId, author));
+  }
+
+  /** Records a version of `artifactId` outside any run's end, under the artifact's lock as every version is. */
+  private async versionAtOnce(artifactId: string, author: VersionAuthor): Promise<void> {
+    const record = await recordArtifactVersion(artifactId, author, 'agent').catch((err: unknown) => {
+      log('[SessionArtifacts] recording a version of artifact %s failed: %O', artifactId, err);
+      return undefined;
+    });
+    if (record?.recorded) this.deps.platform.artifactPages?.versionsChanged({ artifactId, version: record.version });
   }
 
   /** A listener of `session` that calls `onWritten` for each recorded write of an agent artifact file (Write, Edit, GenerateImage, ImportAsset) that ran without an error. */
@@ -516,16 +584,10 @@ export class SessionArtifacts {
     };
   }
 
-  private async claimed(file: ArtifactFile, created: boolean): Promise<void> {
-    await this.ensureMeta(file, created);
-    await this.openAtFirstIndex(file);
-  }
-
-  /** An own-folder artifact's meta.json, created at its first write, its title read again when its index.html is created. */
-  private async ensureMeta(file: ArtifactFile, created: boolean): Promise<void> {
-    const scope = this.writable();
+  /** The meta.json of an artifact in `scope`'s chat folder, created at its first write, its title read again when its index.html is created. */
+  private async ensureMeta(file: ArtifactFile, created: boolean, scope: ArtifactScope): Promise<void> {
     const parsed = parsePageFolderId(file.artifactId)!;
-    if (!scope || parsed.chatId !== scope.chatId) return;
+    if (parsed.chatId !== scope.chatId) return;
     const folder = artifactFolderOf(file.artifactId);
     const projectFolder = identityFolder(this.deps.cwd());
     const title = (await indexTitle(folder)) ?? parsed.name;
@@ -563,10 +625,11 @@ export class SessionArtifacts {
   }
 
   private async written(turn: TurnRecord, toolCallId: string, { target, file, existed }: ApprovedArtifactWrite): Promise<void> {
-    if (!this.writable()) return;
+    const scope = this.writable();
+    if (!scope) return;
     const { artifactId } = file;
     const created = file.relPath.toLowerCase() === INDEX_FILE && !existed;
-    await this.ensureMeta(file, created);
+    await this.ensureMeta(file, created, scope);
     const { title, imported } = await this.shownOf(artifactId);
     const artifact: ArtifactToolMeta = { artifactId, title, relPath: file.relPath, bytes: (await fs.stat(target)).size, created, ...(imported ? { imported } : {}) };
     this.deps.emit({ type: 'toolMetadata', toolUseId: toolCallId, metadata: { artifact } });
@@ -581,21 +644,19 @@ export class SessionArtifacts {
   }
 
   /**
-   * A run ended: versions for the artifacts its Write and Edit calls touched, those nested agents wrote since the last run end,
-   * and the chat's own with an agent file changed since the run started (a shell's write); then the turn's entry, and each card's
-   * version to the webview.
+   * A run of `ended.scope`'s chat ended: versions for the artifacts its Write and Edit calls touched, those nested agents wrote
+   * during it, and the chat's own with an agent file changed since the run started (a shell's write); then the turn's entry, and
+   * each card's version to the webview.
    */
-  private async runEnded(session: AgentSession, sessionId: string, turn: TurnRecord): Promise<void> {
+  private async runEnded(session: AgentSession, ended: { readonly sessionId: string; readonly scope: ArtifactScope | undefined; readonly chatTitle: string }, turn: TurnRecord, nested: ReadonlyMap<string, ArtifactScope>): Promise<void> {
     await Promise.all(turn.pending);
-    const scope = this.writable();
-    const nested = this.nestedWrites;
-    this.nestedWrites = new Set();
+    const { sessionId, scope } = ended;
     if (!scope) return;
     const changed = turn.startedAt === undefined ? [] : await this.ownChangedSince(scope.chatId, turn.startedAt - MTIME_SLACK_MS);
-    const ids = [...new Set([...turn.rows.keys(), ...nested, ...changed])];
+    const ids = [...new Set([...turn.rows.keys(), ...nested.keys(), ...changed])];
     if (ids.length === 0) return;
     const userEntryId = turn.userEntryId ?? latestUserEntryId(session.sessionManager.getBranch());
-    const author: VersionAuthor = { chatId: scope.chatId, chatTitle: this.deps.chatTitle() ?? '', ...(userEntryId !== undefined ? { userEntryId } : {}) };
+    const author: VersionAuthor = { chatId: scope.chatId, chatTitle: ended.chatTitle, ...(userEntryId !== undefined ? { userEntryId } : {}) };
     const versions = new Map<string, number>();
     for (const artifactId of ids) {
       const record = await recordArtifactVersion(artifactId, author, 'agent').catch((err: unknown) => {

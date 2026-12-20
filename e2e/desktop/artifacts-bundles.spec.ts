@@ -3,10 +3,11 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { strToU8, unzipSync, zipSync } from 'fflate';
-import type { DesktopApp, LaunchOptions } from './support/app';
+import { mainLog, type DesktopApp, type LaunchOptions } from './support/app';
 import { readManifest, versionsOnDisk } from './support/artifact-versions';
 import { artifactTabs, chatWithSession, inArtifactView, paneWidth, send, tabStatus } from './support/artifacts';
 import { recordOpenExternal } from './support/design';
+import { expectModulesRan, MODULE_FILES, moduleScript, openFileWindow } from './support/exported-pages';
 import { quickPick } from './support/editor';
 import { chatById, expect, nextChat, test } from './support/fixtures';
 import { seedStubModel, type HermeticHome } from './support/hermetic';
@@ -15,7 +16,7 @@ import { readyOverlay } from './support/overlay';
 import { setPageSize } from './support/screenshots';
 import { setContentSize } from './support/settings';
 import { popupPage, popupToasts, pressKeys, PRIMARY, shellPage, shellState } from './support/shell';
-import { awaitCheckedTurnEnd, chatInput } from './support/ui';
+import { answerSaveDialog, awaitCheckedTurnEnd, chatInput } from './support/ui';
 
 // Artifact export and import: the tab's Export dialog and Open in browser, and a bundle reaching the import summary from the
 // gallery's Import, a drop on the chat, and a file the OS opened. The system Save and Open dialogs are stubbed in main.
@@ -166,10 +167,6 @@ async function systemFileDrag(app: ElectronApplication, page: Page, file: string
   }
 }
 
-/** Makes main's Save dialog answer `filePath`, as a user picking it would. */
-const stubSave = (app: ElectronApplication, filePath: string): Promise<void> => app.evaluate(({ dialog }, file) => {
-  dialog.showSaveDialog = (() => Promise.resolve({ canceled: false, filePath: file })) as typeof dialog.showSaveDialog;
-}, filePath);
 /** Makes main's Open dialog answer each of `files` in turn, the last one after that. */
 const stubOpen = (app: ElectronApplication, files: readonly string[]): Promise<void> => app.evaluate(({ dialog }, picks) => {
   const queue = [...picks];
@@ -201,7 +198,7 @@ const importedFolders = (setup: Setup): string[] => {
 
 /** Exports the source's dashboard as a bundle from the selected source chat, at the tab's current width. */
 async function exportBundle(setup: Setup, overlay: Page, width: number, file: string, includeState: boolean): Promise<void> {
-  await stubSave(setup.app, file);
+  await answerSaveDialog(setup.app, file);
   await openExport(setup.shell, overlay, width);
   const dialog = exportDialog(overlay);
   await expect(dialog.getByRole('radio', { name: 'Damocles bundle', exact: true })).toBeChecked();
@@ -322,7 +319,7 @@ test('the export dialog offers saved state for a bundle and Standalone HTML but 
     await expect(dialog).toBeHidden();
 
     const exportAs = async (radio: string, button: string, file: string, includeState = false): Promise<Buffer> => {
-      await stubSave(app, file);
+      await answerSaveDialog(app, file);
       await openExport(shell, overlay, 1280);
       await dialog.getByRole('radio', { name: radio, exact: true }).check();
       await expect(state).not.toBeChecked();
@@ -359,6 +356,87 @@ test('the export dialog offers saved state for a bundle and Standalone HTML but 
     expect(seeded.read).toBe('from the app');
     expect(seeded.requests).toHaveLength(1);
     expect(seeded.requests[0]).toMatch(/^file:/);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('a standalone HTML export of a page whose module scripts import its assets runs the module graph opened from disk', async ({ foreground: _foreground, home, launch }) => {
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    const { app } = await launch();
+    const { tab: source, folder } = await chatWithSession(app, home);
+    const shell = await shellPage(app);
+    const artifact = path.join(folder, NAME);
+    const page = ['<!doctype html>', '<html lang="en">', `<head><meta charset="utf-8"><title>${TITLE}</title></head>`, '<body><h1 id="heading">Modules</h1>', moduleScript('./assets/'), '</body></html>', ''].join('\n');
+    await runTurn(source, stub, 'Show the dashboard', [
+      ...Object.entries(MODULE_FILES).map(([name, content]) => call('write', { path: path.join(artifact, 'assets', name), content })),
+      call('write', { path: path.join(artifact, 'index.html'), content: page }),
+      { chunks: ['Made the dashboard.'] },
+    ], 'Made the dashboard.');
+    await expect(tabStatus(shell)).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
+    await expect.poll(() => inArtifactView<string | undefined>(app, 'document.body.dataset.lazy')).toBe('ran');
+    await setContentSize(app, 1900, 1000);
+    await paneWidth(shell, tabStatus(shell), 1280);
+    const overlay = await readyOverlay(app);
+
+    const file = path.join(home.root, `${NAME}.html`);
+    await answerSaveDialog(app, file);
+    await openExport(shell, overlay, 1280);
+    const dialog = exportDialog(overlay);
+    await dialog.getByRole('radio', { name: 'Standalone HTML', exact: true }).check();
+    await dialog.getByRole('button', { name: 'Export HTML…', exact: true }).click();
+    const popup = await popupPage(app, 30_000);
+    await expect(popupToasts(popup).getByText(`Exported ${TITLE} to ${path.basename(file)}.`, { exact: false })).toBeVisible({ timeout: 60_000 });
+
+    const win = await openFileWindow(app, 'e2e-standalone-modules', file);
+    await expectModulesRan(win);
+    expect((await win.requests()).every((url) => url.startsWith('file:'))).toBe(true);
+    await win.close();
+  } finally {
+    await stub.close();
+  }
+});
+
+test('an Image export of a 6,000 px page is one PNG as tall as the page, uncut', async ({ foreground: _foreground, home, launch }) => {
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    const { app } = await launch();
+    const { tab: source, folder } = await chatWithSession(app, home);
+    const shell = await shellPage(app);
+    const artifact = path.join(folder, NAME);
+    // a top band, then a bottom band whose last row the image must hold, past the 4,000 px an earlier capture stopped at
+    const page = [
+      '<!doctype html>', '<html lang="en">', `<head><meta charset="utf-8"><title>${TITLE}</title><style>html, body { margin: 0; } div { display: block; }</style></head>`,
+      '<body><div style="height: 5900px; background: rgb(240, 200, 40)"></div><div style="height: 100px; background: rgb(10, 120, 200)"></div></body></html>', '',
+    ].join('\n');
+    await runTurn(source, stub, 'Show the dashboard', [call('write', { path: path.join(artifact, 'index.html'), content: page }), { chunks: ['Made the dashboard.'] }], 'Made the dashboard.');
+    await expect(tabStatus(shell)).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
+    await setContentSize(app, 1900, 1000);
+    await paneWidth(shell, tabStatus(shell), 1280);
+    const overlay = await readyOverlay(app);
+
+    const file = path.join(home.root, `${NAME}.png`);
+    await answerSaveDialog(app, file);
+    await openExport(shell, overlay, 1280);
+    const dialog = exportDialog(overlay);
+    await dialog.getByRole('radio', { name: 'Image', exact: true }).check();
+    await dialog.getByRole('button', { name: 'Export image…', exact: true }).click();
+    const popup = await popupPage(app, 30_000);
+    await expect(popupToasts(popup).getByText(`Exported ${TITLE} to ${path.basename(file)}.`, { exact: true })).toBeVisible({ timeout: 60_000 });
+    const png = fs.readFileSync(file);
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1280, 6000]);
+    // the first and last rows' colors, read from the decoded image, so the slices were joined in order
+    const rows = await app.evaluate(({ nativeImage }, target) => {
+      const image = nativeImage.createFromPath(target);
+      const { width, height } = image.getSize();
+      const bitmap = image.toBitmap();
+      const at = (row: number): number[] => [bitmap[(row * width + 10) * 4 + 2]!, bitmap[(row * width + 10) * 4 + 1]!, bitmap[(row * width + 10) * 4]!];
+      return [at(0), at(height - 1)];
+    }, file);
+    expect(rows).toEqual([[240, 200, 40], [10, 120, 200]]);
   } finally {
     await stub.close();
   }
@@ -489,14 +567,16 @@ test('a bundle dropped on the chat and one the OS opened reach the same summary;
     await summary(overlay).getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(summary(overlay)).toBeHidden();
 
-    // Arguments that are no absolute path to an existing bundle file start nothing.
+    // Arguments that are no absolute path to an existing bundle file start nothing. Those without a bundle's name never reach the
+    // path rule; main logs each of the others it ignored, so once all three are logged every argument was handled.
     const folderNamedLikeABundle = path.join(home.root, 'folder.damocles-artifact');
     fs.mkdirSync(folderNamedLikeABundle);
     const notBundles = ['--inspect', BUNDLE_FILE, path.join(home.root, 'missing.damocles-artifact'), folderNamedLikeABundle, path.join(home.root, `${NAME}.html`)];
     await app.evaluate(({ app: electronApp }, args) => {
       electronApp.emit('second-instance', { preventDefault: () => undefined }, [process.execPath, ...args], process.cwd());
     }, notBundles);
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const ignored = (): string[] => [...mainLog(home).matchAll(/\[bundles\] ignored an opened path: (\w+)/g)].map((match) => match[1]!).sort();
+    await expect.poll(ignored, { timeout: 30_000 }).toEqual(['missing', 'notFile', 'notPath']);
     await expect(quickPick(overlay)).toHaveCount(0);
     await expect(summary(overlay)).toHaveCount(0);
 

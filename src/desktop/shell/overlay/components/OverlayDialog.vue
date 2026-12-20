@@ -56,8 +56,9 @@ function returnFocusTo(element: HTMLElement | null): void {
 </script>
 
 <script setup lang="ts">
-import { computed, defineComponent, nextTick, onMounted, onScopeDispose, type Component, type ComponentPublicInstance } from 'vue';
+import { computed, defineComponent, nextTick, onMounted, onScopeDispose, ref, type Component, type ComponentPublicInstance } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useResizeObserver } from '@vueuse/core';
 import { Check, Info, OctagonAlert, TriangleAlert } from 'lucide-vue-next';
 import { AlertDialogContent, AlertDialogRoot, injectDialogRootContext } from 'reka-ui';
 import { useOverlayDialog } from '@/composables/useOverlayDialog';
@@ -71,6 +72,9 @@ export interface DialogButton {
   readonly testId?: string;
   // a button waiting on the dialog's input, such as a commit message
   readonly disabled?: boolean;
+  // refuses the click yet keeps focus, so describedBy can point to the reason
+  readonly ariaDisabled?: boolean;
+  readonly describedBy?: string;
 }
 
 // accent: a question with no risk to warn of (a hand-off, a merge); its badge shows the action's own icon. success: a flow
@@ -100,6 +104,10 @@ const props = defineProps<{
   wide?: boolean;
   // dialog: a form or a running flow rather than a question that interrupts
   role?: 'dialog' | 'alertdialog';
+  // an element of the scroll slot that describes the dialog too (a message dialog's address)
+  scrollDescriptionId?: string | undefined;
+  // the title names the dialog alone, its severity word left out (a question about an address)
+  titleOnly?: boolean;
 }>();
 const emit = defineEmits<{ choose: [index: number] }>();
 const { t } = useI18n();
@@ -143,6 +151,20 @@ function onScrim(): void {
   if (!props.scrimInert) emit('choose', props.cancelIndex);
 }
 
+function onButton(button: DialogButton, index: number): void {
+  if (!button.ariaDisabled) emit('choose', index);
+}
+
+// The scroll slot's hairlines show only while its content overflows.
+const scroller = ref<HTMLElement | null>(null);
+const scrollContent = ref<HTMLElement | null>(null);
+const scrolls = ref(false);
+function measureScroll(): void {
+  const box = scroller.value;
+  scrolls.value = box !== null && box.scrollHeight > box.clientHeight + 1;
+}
+useResizeObserver([scroller, scrollContent], measureScroll);
+
 const BADGE: Readonly<Record<DialogSeverity, { readonly icon: Component; readonly classes: string }>> = {
   accent: { icon: Info, classes: 'bg-(--d-accent-soft) text-(--d-accent-text)' },
   info: { icon: Info, classes: 'bg-(--d-info-fill)/15 text-(--d-info)' },
@@ -153,7 +175,7 @@ const BADGE: Readonly<Record<DialogSeverity, { readonly icon: Component; readonl
   design: { icon: Info, classes: 'bg-(--d-design-fill)/15 text-(--d-design)' },
 };
 // accent, success, artifact and design name no severity: the title says it all
-const named = computed(() => props.severity !== 'accent' && props.severity !== 'success' && props.severity !== 'artifact' && props.severity !== 'design');
+const named = computed(() => !props.titleOnly && props.severity !== 'accent' && props.severity !== 'success' && props.severity !== 'artifact' && props.severity !== 'design');
 const FILL: Readonly<Record<DialogSeverity, string>> = {
   accent: 'bg-(--d-accent-fill) text-(--d-on-accent)',
   info: 'bg-(--d-accent-fill) text-(--d-on-accent)',
@@ -191,13 +213,13 @@ const FILL: Readonly<Record<DialogSeverity, string>> = {
         :role="role ?? 'alertdialog'"
         :data-severity="severity"
         :aria-labelledby="named ? `${severityId} ${titleId}` : titleId"
-        :aria-describedby="message || $slots.default ? messageId : undefined"
-        :class="wide ? 'w-[min(31rem,100%)]' : 'w-[min(27.5rem,100%)]'"
+        :aria-describedby="[message || $slots.default ? messageId : undefined, scrollDescriptionId].filter(Boolean).join(' ') || undefined"
+        :class="[wide ? 'w-[min(31rem,100%)]' : 'w-[min(27.5rem,100%)]', $slots.scroll ? 'max-h-full' : '']"
         class="overlay-dialog-panel flex flex-col gap-3.5 rounded-14 border border-(--d-border2) bg-(--d-card) px-4.5 pt-4.5 pb-4 text-(--d-text) shadow-(--d-shadow) focus-visible:outline-hidden"
         @open-auto-focus="onOpenAutoFocus"
         @close-auto-focus.prevent
       >
-        <div class="flex items-start gap-3">
+        <div class="flex shrink-0 items-start gap-3">
           <span
             class="flex size-7.5 shrink-0 items-center justify-center rounded-9"
             :class="BADGE[severity].classes"
@@ -238,9 +260,27 @@ const FILL: Readonly<Record<DialogSeverity, string>> = {
             <slot name="controls" />
           </div>
         </div>
+        <!-- A form taller than the window scrolls here, between the fixed heading and buttons; it lines up with the title
+             column, and its extra unit of padding keeps focus rings unclipped. -->
+        <div
+          v-if="$slots.scroll"
+          ref="scroller"
+          data-testid="overlay-dialog-scroll"
+          :data-scrolls="scrolls ? '' : undefined"
+          class="@container/scroll -mx-1 -mt-2 -mb-1 min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-contain border-(--d-border) py-1 ps-11.5 pe-1"
+          :class="scrolls ? 'border-y' : ''"
+          @scroll.passive="measureScroll"
+        >
+          <div
+            ref="scrollContent"
+            class="flex flex-col gap-3"
+          >
+            <slot name="scroll" />
+          </div>
+        </div>
         <div
           v-if="buttons.length > 0"
-          class="flex flex-wrap justify-end gap-2"
+          class="flex shrink-0 flex-wrap justify-end gap-2"
         >
           <button
             v-for="(button, index) in buttons"
@@ -249,9 +289,11 @@ const FILL: Readonly<Record<DialogSeverity, string>> = {
             :data-testid="button.testId"
             :data-overlay-initial-focus="index === initialFocus ? '' : undefined"
             :disabled="button.disabled"
-            class="d-press flex h-8 items-center gap-1.5 rounded-9 px-3.5 text-12.5 disabled:cursor-default disabled:opacity-50"
-            :class="button.variant === 'fill' ? [FILL[severity], 'font-semibold enabled:hover:brightness-110'] : 'enabled:hover:bg-(--d-hover)'"
-            @click="emit('choose', index)"
+            :aria-disabled="button.ariaDisabled ? 'true' : undefined"
+            :aria-describedby="button.describedBy"
+            class="d-press flex h-8 items-center gap-1.5 rounded-9 px-3.5 text-12.5 disabled:cursor-default disabled:opacity-50 aria-disabled:cursor-default aria-disabled:opacity-50"
+            :class="button.variant === 'fill' ? [FILL[severity], 'font-semibold enabled:not-aria-disabled:hover:brightness-110'] : 'enabled:not-aria-disabled:hover:bg-(--d-hover)'"
+            @click="onButton(button, index)"
           >
             <component
               :is="button.icon"

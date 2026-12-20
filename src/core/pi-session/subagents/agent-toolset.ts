@@ -27,12 +27,10 @@
  *    a name that breaks when the config changes — an explicit-list agent (Explore/Plan) would otherwise
  *    get none
  *  - disallowed_tools subtracts (mapped) from the resolved set
- *  - the three subagent tools are always removed (no recursion — FR-11)
- *  - GenerateImage is always removed (main-session only), and so is every design tool but those a design chat grants its
- *    subagents (`nested.designTools`, at most `SUBAGENT_DESIGN_TOOLS`), which reach every agent type the panel holds them
- *    for, minus disallowed_tools, as ToolSearch does
- *  - the plan-mode tools (EnterPlanMode/ExitPlanMode) are always removed — plan mode is a top-level
- *    panel concern; a subagent must never enter or exit it
+ *  - every `MAIN_CHAT_ONLY_TOOL_KINDS` tool is always removed, and so is every design tool but those a design chat grants
+ *    its subagents (`grant.designTools`, at most `SUBAGENT_DESIGN_TOOLS`), which reach every agent type the panel holds
+ *    them for, minus disallowed_tools, as ToolSearch does; ImportAsset and DesignParity stay outside a design chat (`nestedAgentMayHold`)
+ *  - `readOnlyToolset` decides `readOnly` and removes `NESTED_WRITE_ONLY_TOOLS` from a read-only agent
  *
  * `excludeTools: ['edit']` is applied separately at session creation (PI_EXCLUDED_TOOLS); the customTools
  * (Edit, PowerShell, Task tools, memory/compass/browser) are built and passed separately by the caller.
@@ -47,11 +45,13 @@ import {
   TEAM_CREATE_TOOL,
   TEAM_MANAGEMENT_TOOLS,
   TOOL_GENERATE_IMAGE,
+  TOOL_START_DESIGN,
+  TOOL_DESIGN_PARITY,
   TOOL_DESIGN_CHECK,
   TOOL_DESIGN_SCREENSHOT,
   TOOL_PREVIEW_JOURNEY,
   THEME_TOOLS,
-  ARTIFACT_TOOLS,
+  TOOL_IMPORT_ASSET,
 } from '../../../shared/tool-names';
 import { mapPiToolName, toolCategory } from '../tool-normalization';
 import { DESIGN_PI_TOOL_NAMES, type DesignRuleSet } from '../../design/rule-set';
@@ -76,6 +76,59 @@ export function nestedDesignGrantOf(folder: string, ruleSet: DesignRuleSet): Nes
     designTools: ruleSet.designTools.filter((name) => SUBAGENT_DESIGN_TOOLS.has(name)),
     designerTools: ruleSet.designTools.filter((name) => !SUBAGENT_DESIGN_TOOLS.has(name)),
   };
+}
+
+/** A kind of tool only the main chat holds; `label` is what an agent cannot do without it, never naming a deferred tool. */
+export interface MainChatOnlyToolKind {
+  readonly label: string;
+  readonly names: readonly string[];
+}
+
+/** The tools no nested agent holds: the three strip sites and `nestedAgentsLackLine` all read this list. */
+export const MAIN_CHAT_ONLY_TOOL_KINDS: readonly MainChatOnlyToolKind[] = [
+  // a nested agent never enters or exits plan mode, which belongs to the main chat
+  { label: 'enter plan mode', names: [...PLAN_MODE_TOOLS] },
+  // no recursion (FR-11)
+  { label: 'start agents or teams', names: [...SUBAGENT_TOOLS, TEAM_CREATE_TOOL, ...TEAM_MANAGEMENT_TOOLS] },
+  { label: 'call StartDesign', names: [TOOL_START_DESIGN] },
+  { label: 'use the theme tools', names: [...THEME_TOOLS] },
+];
+
+export const MAIN_CHAT_ONLY_TOOLS: ReadonlySet<string> = new Set(MAIN_CHAT_ONLY_TOOL_KINDS.flatMap((kind) => kind.names));
+
+/** The sentence the Agent and create_team descriptions carry, so the main chat keeps work that needs these tools. */
+export function nestedAgentsLackLine(): string {
+  const labels = MAIN_CHAT_ONLY_TOOL_KINDS.map((kind) => kind.label);
+  const list = labels.length > 1 ? `${labels.slice(0, -1).join(', ')} or ${labels.at(-1)}` : labels.join('');
+  return `Nested agents cannot ${list}: keep work that needs them in this chat.`;
+}
+
+/**
+ * Whether a nested agent of a chat may hold `name`: never a main-chat-only tool; ImportAsset and DesignParity only outside a
+ * design chat (`designChat`, as the gate's `designScope` reads it), where ImportAsset writes an artifact and DesignParity
+ * compares against the parent's design; any other design tool only where the design chat's grant names it.
+ */
+export function nestedAgentMayHold(name: string, designChat: boolean, grant?: NestedDesignGrant): boolean {
+  if (MAIN_CHAT_ONLY_TOOLS.has(name)) return false;
+  if (name === TOOL_IMPORT_ASSET || name === TOOL_DESIGN_PARITY) return !designChat;
+  return !DESIGN_PI_TOOL_NAMES.has(name) || (SUBAGENT_DESIGN_TOOLS.has(name) && (grant?.designTools.includes(name) ?? false));
+}
+
+/** The tools a nested agent holds only while it may write: the rest of its names decide that, and these never do. */
+export const NESTED_WRITE_ONLY_TOOLS: ReadonlySet<string> = new Set([TOOL_IMPORT_ASSET, TOOL_GENERATE_IMAGE]);
+
+/**
+ * A nested agent's names and whether it is read-only, which its gate holds its shell to: decided by its write-category
+ * tools alone, so naming a `NESTED_WRITE_ONLY_TOOLS` tool never lifts it, and a read-only agent loses those tools.
+ */
+export function readOnlyToolset(names: readonly string[]): { names: string[]; readOnly: boolean } {
+  const readOnly = !names.some((n) => !NESTED_WRITE_ONLY_TOOLS.has(n) && toolCategory(mapPiToolName(n)) === 'write');
+  return { names: readOnly ? names.filter((n) => !NESTED_WRITE_ONLY_TOOLS.has(n)) : [...names], readOnly };
+}
+
+/** A nested agent's loadable snapshot: the deferred tools a main-chat-only kind holds are left out. */
+export function nestedLoadableToolNames(loadable: readonly string[]): string[] {
+  return loadable.filter((name) => !MAIN_CHAT_ONLY_TOOLS.has(name));
 }
 
 /** pi-native frontmatter tool name → Damocles active-set name. */
@@ -126,14 +179,21 @@ export interface ResolvedToolset {
   mcpDisallowed: Set<string>;
 }
 
+/** The parent chat's design standing, which decides the design tools and ImportAsset an agent may hold. */
+export interface AgentToolsetParent {
+  /** Whether the parent is a design chat, its role readable or not. */
+  readonly designChat: boolean;
+  /** A design chat's grant; absent elsewhere, where no design tool but ImportAsset and DesignParity survives. */
+  readonly grant?: NestedDesignGrant | undefined;
+}
+
 /**
  * Resolve an agent's active tool-name allowlist.
  *
  * @param config             The agent definition.
  * @param parentFullToolNames The parent panel's `fullActiveToolNames()` — used for the "all" case.
- * @param nested             A design chat's grant; absent elsewhere, where no design tool survives.
  */
-export function resolveAgentToolset(config: AgentConfig, parentFullToolNames: readonly string[], nested?: NestedDesignGrant): ResolvedToolset {
+export function resolveAgentToolset(config: AgentConfig, parentFullToolNames: readonly string[], { designChat, grant }: AgentToolsetParent): ResolvedToolset {
   // `undefined` builtinToolNames means "all available tools" (omitted `tools:` or `tools: *`).
   // An explicit list is intersected with what the panel actually has active, so an opt-in tool it
   // names (e.g. WebSearch) only resolves when that capability is enabled — always-on native/custom
@@ -145,29 +205,13 @@ export function resolveAgentToolset(config: AgentConfig, parentFullToolNames: re
       : config.builtinToolNames.map(mapName).filter((n) => available.has(n));
 
   if (available.has(TOOL_TOOL_SEARCH)) names = [...names, TOOL_TOOL_SEARCH];
-  const granted = (n: string): boolean => SUBAGENT_DESIGN_TOOLS.has(n) && (nested?.designTools.includes(n) ?? false);
-  names = [...names, ...[...SUBAGENT_DESIGN_TOOLS].filter((n) => granted(n) && available.has(n))];
+  names = [...names, ...[...SUBAGENT_DESIGN_TOOLS].filter((n) => nestedAgentMayHold(n, designChat, grant) && available.has(n))];
 
   const denied = new Set((config.disallowedTools ?? []).map(mapName));
   if (denied.size) names = names.filter((n) => !denied.has(n));
 
-  // No recursion: a subagent can never spawn subagents, and can never start a team. Team tools reach a
-  // `tools: *` agent through the parent set whenever the feature is on, and `buildSubagentCustomTools`
-  // builds no definition for them, so without this filter the name travels to pi with nothing behind it
-  // and pi drops it silently, which is the same divergence the MCP filter below exists to prevent.
-  names = names.filter((n) => !SUBAGENT_TOOLS.has(n) && n !== TEAM_CREATE_TOOL && !TEAM_MANAGEMENT_TOOLS.has(n));
-
-  // Image generation is main-session only and no nested build carries its definition. Stripped before
-  // `readOnly` is computed, so naming it cannot lift a read-only agent's shell restriction.
-  names = names.filter((n) => n !== TOOL_GENERATE_IMAGE && (!DESIGN_PI_TOOL_NAMES.has(n) || granted(n)));
-
-  // The theme tools change the app's look for the main chat alone, and the artifact tools render beside it; no nested build carries their definitions.
-  names = names.filter((n) => !THEME_TOOLS.has(n) && !ARTIFACT_TOOLS.has(n));
-
-  // Plan mode is a top-level panel concern owned by the primary session; a subagent must never enter
-  // or exit plan mode, so strip these even when the parent inherits them (e.g. while the panel is in
-  // plan mode) or an agent names them explicitly.
-  names = names.filter((n) => !PLAN_MODE_TOOLS.has(n));
+  // Stripped before `readOnly` is computed, so naming a stripped tool cannot lift a read-only agent's shell restriction.
+  names = names.filter((n) => nestedAgentMayHold(n, designChat, grant));
 
   // MCP names never travel through `names`. A nested session gets its MCP tools from the per-spawn
   // `NestedMcpToolset` snapshot (tools/mcp-tools.ts), which is the SINGLE source for the agent's MCP
@@ -179,10 +223,6 @@ export function resolveAgentToolset(config: AgentConfig, parentFullToolNames: re
   // tools come from the same snapshot, frozen to the resource servers visible at spawn.
   names = names.filter((n) => !isNestedMcpName(n));
 
-  const unique = [...new Set(names)];
-  return {
-    names: unique,
-    readOnly: !unique.some((n) => toolCategory(mapPiToolName(n)) === 'write'),
-    mcpDisallowed: denied,
-  };
+  const { names: held, readOnly } = readOnlyToolset([...new Set(names)]);
+  return { names: held, readOnly, mcpDisallowed: denied };
 }

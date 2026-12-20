@@ -2,7 +2,7 @@ import type { Duplex } from 'node:stream';
 import type { Project } from '../../local-services/confine';
 import type { ProjectConnection, ShellPlatform } from '../../preload/shell-channels';
 import type { ProjectWorkspace } from '../../workspace/project-workspace';
-import { carriesOutsideFiles, carriesTransfers, carriesWalks, createRemoteWorkspace, LINKS_FEATURE, OUTSIDE_LISTING_FEATURE, RANGED_READS_FEATURE, WATCH_READY_FEATURE } from '../workspace/remote-workspace';
+import { carriesOutsideFiles, carriesTransfers, carriesWalks, createRemoteWorkspace, LINKS_FEATURE, OUTSIDE_LISTING_FEATURE, OUTSIDE_RANGED_READS_FEATURE, RANGE_STAMPS_FEATURE, RANGED_READS_FEATURE, WATCH_READY_FEATURE } from '../workspace/remote-workspace';
 import type { NotConnectedError } from '../workspace/workspaces';
 import { connect, type OtherProtocolDaemon, type RemoteConnection } from './connection';
 
@@ -226,6 +226,8 @@ export class Authorities {
       watchReady: connection.features.includes(WATCH_READY_FEATURE),
       transfers: carriesTransfers(connection.features),
       rangedReads: connection.features.includes(RANGED_READS_FEATURE),
+      outsideRangedReads: connection.features.includes(OUTSIDE_RANGED_READS_FEATURE),
+      rangeStamps: connection.features.includes(RANGE_STAMPS_FEATURE),
       outside: carriesOutsideFiles(connection.features),
       listing: connection.features.includes(OUTSIDE_LISTING_FEATURE),
       links: connection.features.includes(LINKS_FEATURE),

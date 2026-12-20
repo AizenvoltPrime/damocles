@@ -128,17 +128,28 @@ export function stylesheetRefs(css: string): { readonly imports: readonly string
   return { imports, resources: declarations.flatMap((declaration) => cssResourceRefs(declaration.value)) };
 }
 
+/** Whether `element` is a `<link>` whose stylesheet applies: its rel lists `stylesheet` and not `alternate`. */
+function appliesStylesheet(element: RefElement): boolean {
+  if (element.tagName.toLowerCase() !== 'link') return false;
+  const rel = (element.getAttribute('rel') ?? '').toLowerCase().split(/[\t\n\f\r ]+/);
+  return rel.includes('stylesheet') && !rel.includes('alternate');
+}
+
 /**
- * What page `html` loads: its elements' resource attributes and their style attributes' resources (`refs`), its `<style>`s'
- * `@import`s (`imports`) and declarations' resources (`refs`), and whether it runs any script.
+ * What page `html` loads: its elements' resource attributes and their style attributes' resources (`refs`), the hrefs of its
+ * `<link>`s whose stylesheet applies (`stylesheets`, also in `refs`), its `<style>`s' `@import`s (`imports`) and declarations'
+ * resources (`refs`), and whether it runs any script.
  */
-export function pageRefs(html: string): { readonly refs: string[]; readonly imports: string[]; readonly scripted: boolean } {
+export function pageRefs(html: string): { readonly refs: string[]; readonly stylesheets: string[]; readonly imports: string[]; readonly scripted: boolean } {
   const { document } = parseHTML(html) as unknown as { document: { querySelectorAll(selector: string): ArrayLike<RefElement & { readonly attributes: ArrayLike<{ readonly name: string }> }> } };
   const refs: string[] = [];
+  const stylesheets: string[] = [];
   const imports: string[] = [];
   let scripted = false;
   for (const element of Array.from(document.querySelectorAll('*'))) {
     refs.push(...elementRefs(element).map((entry) => entry.ref));
+    const href = element.getAttribute('href');
+    if (href !== null && appliesStylesheet(element)) stylesheets.push(href);
     scripted ||= runsScript(element);
     const style = element.getAttribute('style');
     if (style !== null) refs.push(...declarationsOf(style, 1).flatMap((declaration) => cssResourceRefs(declaration.value)));
@@ -148,5 +159,5 @@ export function pageRefs(html: string): { readonly refs: string[]; readonly impo
       refs.push(...sheet.resources);
     }
   }
-  return { refs, imports, scripted };
+  return { refs, stylesheets, imports, scripted };
 }

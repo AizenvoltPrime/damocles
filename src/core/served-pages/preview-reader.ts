@@ -38,7 +38,7 @@ export function loggablePath(relativePath: string): string {
   return JSON.stringify(relativePath.slice(0, 500));
 }
 
-async function release(chunks: AsyncIterable<Uint8Array>): Promise<void> {
+export async function release(chunks: AsyncIterable<Uint8Array>): Promise<void> {
   await chunks[Symbol.asyncIterator]().return?.();
 }
 
@@ -85,7 +85,7 @@ export function exactBytes(source: AsyncIterable<Uint8Array>, count: number): As
 // The bytes a request reads: a GET's range, else the whole file; HEAD reads none, or an HTML file's charset prescan. The host
 // clamps a span to the file, and a suffix's offset counts from the end. Lengths stay safe integers, which the ranged read and
 // its wire request require.
-function spanOf(method: string, range: ByteRangeSpec | undefined, html: boolean): { readonly offset: number; readonly length: number } {
+export function spanOf(method: string, range: ByteRangeSpec | undefined, html: boolean): { readonly offset: number; readonly length: number } {
   if (method === 'HEAD') return { offset: 0, length: html ? CHARSET_PRESCAN_BYTES : 0 };
   if (!range) return { offset: 0, length: Number.MAX_SAFE_INTEGER };
   if ('suffix' in range) return { offset: 0 - range.suffix, length: range.suffix };
@@ -122,6 +122,38 @@ async function peek(source: AsyncIterable<Uint8Array>, need: number): Promise<{ 
     },
   };
   return { head: Buffer.concat(held).subarray(0, need), chunks: { [Symbol.asyncIterator]: () => iterator } };
+}
+
+// A read of a file's span, clamped to the file as the ranged read answers it: offset and length within size.
+export interface SpanRead {
+  readonly size: number;
+  readonly offset: number;
+  readonly length: number;
+  readonly chunks: AsyncIterable<Uint8Array>;
+}
+
+/** 416 for a GET's range that selects no byte of the file read, with the read released (RFC 9110 §14); else undefined. */
+export async function unsatisfiedRange(range: ByteRangeSpec | undefined, read: Pick<SpanRead, 'size' | 'chunks'>, headers: Readonly<Record<string, string>>): Promise<PreviewAnswer | undefined> {
+  if (!range || !('suffix' in range ? range.suffix === 0 : range.first >= read.size)) return undefined;
+  await release(read.chunks);
+  return { status: 416, headers: { ...headers, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${read.size}` } };
+}
+
+/**
+ * A satisfiable read's answer: a GET's range as 206 with exactly its bytes, else the whole file as 200, HEAD's with no body and
+ * the read released. headers carry the file's Content-Type.
+ */
+export async function spanAnswer(method: string, range: ByteRangeSpec | undefined, read: SpanRead, headers: Readonly<Record<string, string>>): Promise<PreviewAnswer> {
+  const { size, offset, length, chunks } = read;
+  const fileHeaders = { ...headers, 'Accept-Ranges': 'bytes' };
+  // a suffix of an empty file selects no byte, which no Content-Range can name, so the whole (empty) file is sent
+  if (range && length > 0) return { status: 206, headers: { ...fileHeaders, 'Content-Range': `bytes ${offset}-${offset + length - 1}/${size}`, 'Content-Length': String(length) }, body: exactBytes(chunks, length) };
+  const wholeHeaders = { ...fileHeaders, 'Content-Length': String(size) };
+  if (method === 'HEAD') {
+    await release(chunks);
+    return { status: 200, headers: wholeHeaders };
+  }
+  return { status: 200, headers: wholeHeaders, body: exactBytes(chunks, size) };
 }
 
 /**
@@ -163,10 +195,8 @@ export async function answerPreview(request: PreviewRequest, reads: PreviewFileR
   }
   const { size, offset, length } = result;
   let chunks = result.chunks;
-  if (range && ('suffix' in range ? range.suffix === 0 : range.first >= size)) {
-    await release(chunks);
-    return empty(416, { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${size}` });
-  }
+  const unsatisfied = await unsatisfiedRange(range, result, headers);
+  if (unsatisfied) return unsatisfied;
   let type = contentType;
   if (html) {
     const need = Math.min(CHARSET_PRESCAN_BYTES, size);
@@ -190,13 +220,5 @@ export async function answerPreview(request: PreviewRequest, reads: PreviewFileR
     }
     if (declaresCharset(head)) type = 'text/html';
   }
-  const fileHeaders = { ...headers, 'Content-Type': type, 'Accept-Ranges': 'bytes' };
-  // a suffix of an empty file selects no byte, which no Content-Range can name, so the whole (empty) file is sent
-  if (range && length > 0) return { status: 206, headers: { ...fileHeaders, 'Content-Range': `bytes ${offset}-${offset + length - 1}/${size}`, 'Content-Length': String(length) }, body: exactBytes(chunks, length) };
-  const wholeHeaders = { ...fileHeaders, 'Content-Length': String(size) };
-  if (request.method === 'HEAD') {
-    await release(chunks);
-    return { status: 200, headers: wholeHeaders };
-  }
-  return { status: 200, headers: wholeHeaders, body: exactBytes(chunks, size) };
+  return spanAnswer(request.method, range, { size, offset, length, chunks }, { ...headers, 'Content-Type': type });
 }

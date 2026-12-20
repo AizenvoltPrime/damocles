@@ -13,6 +13,8 @@ export interface MessageQuestion {
   readonly defaultAction?: number;
   // lines shown verbatim in the mono font; the caller makes control characters visible
   readonly preview?: readonly string[];
+  // one address shown whole as it will open, never cut
+  readonly address?: string;
 }
 
 /** Asks the user; resolves the index of the chosen action, or undefined for Cancel or once signal aborts, which withdraws the question. */
@@ -78,7 +80,7 @@ const UNANSWERED: AnyAnswer = { action: undefined, checked: undefined };
 
 function createAsker(deps: MessageAskerDeps): (question: AnyQuestion, signal?: AbortSignal) => Promise<AnyAnswer> {
   const native = async (question: AnyQuestion, signal: AbortSignal | undefined): Promise<AnyAnswer> => {
-    const detail = [question.detail, ...(question.preview ?? [])].filter((part) => part !== undefined && part !== '').join('\n');
+    const detail = [question.detail, ...(question.preview ?? []), question.address].filter((part) => part !== undefined && part !== '').join('\n');
     const options: MessageBoxOptions = {
       type: NATIVE_TYPE[question.severity],
       title: 'Damocles',

@@ -20,6 +20,7 @@ const H = vi.hoisted(() => {
 vi.mock('../pi-loader', () => ({
   initPiLoader: vi.fn(async () => (H.ctrl.loadable ? H.fakePi : null)),
   getPiCodingAgent: vi.fn(() => (H.ctrl.loadable ? H.fakePi : null)),
+  loadPiAi: () => import('@earendil-works/pi-ai'),
   PI_MIN_NODE_MAJOR: 22,
   nodeSupportsPi: () => true,
 }));
@@ -65,6 +66,7 @@ function makeServices(agentDir: string) {
   const writeState = (state: Record<string, Cred>) => fs.writeFileSync(authFile, JSON.stringify(state));
   const runtimeKeys = new Map<string, string>();
   const modelRuntime = {
+    registerNativeProvider: vi.fn(),
     runtimeKeys,
     stream: vi.fn(),
     streamSimple: vi.fn(),

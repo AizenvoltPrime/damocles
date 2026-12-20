@@ -251,7 +251,7 @@ describe('resolvePiModel — piProvider routing (StepFun/DeepSeek)', () => {
     expect(resolvePiModel(value, lookup(false), none)).toMatchObject({ model: { provider }, authed: false });
   });
 
-  it('returns {} for a piProvider value missing from the registry (StepFun pre-key)', () => {
+  it('returns {} for a piProvider value missing from the registry', () => {
     const reg = registry([]);
     expect(resolvePiModel('step-5-preview', reg, { apiKey: false, chatgpt: false, codex: false })).toEqual({});
   });

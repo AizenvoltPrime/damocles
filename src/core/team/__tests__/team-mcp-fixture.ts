@@ -65,7 +65,7 @@ export function teamMcpSnapshot(): NestedMcpToolset {
 }
 
 /** What a `TeamEngine.buildAgentToolset` fake returns: the real shape, over a real snapshot. */
-export function teamAgentToolset(): { toolNames: string[]; customTools: NestedMcpToolset['tools']; mcp: NestedMcpToolset; readOnly: boolean } {
+export function teamAgentToolset(): { toolNames: string[]; customTools: NestedMcpToolset['tools']; mcp: NestedMcpToolset; readOnly: boolean; deferrableToolNames: string[]; promptSections: string[] } {
   const mcp = teamMcpSnapshot();
-  return { toolNames: [...TEAM_BASE_TOOL_NAMES], customTools: [...mcp.tools], mcp, readOnly: false };
+  return { toolNames: [...TEAM_BASE_TOOL_NAMES], customTools: [...mcp.tools], mcp, readOnly: false, deferrableToolNames: [...mcp.deferrable], promptSections: [] };
 }

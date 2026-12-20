@@ -12,10 +12,10 @@ import type { CheckedWidth } from './design-check';
 import { MAX_SERVED_FILE_BYTES, readFolderFile, type FolderFileRead } from '../page-folders';
 import { readManifest } from './design-files';
 import { DESIGN_DOC_FILE, MAX_DESIGN_DOC_BYTES, MAX_SCREEN_BYTES } from './design-paths';
-import { readInventory } from './inventory';
+import { isInventory, readInventory } from './inventory';
 
 // the preset below the smallest breakpoint (PD-8)
-const BASE_WIDTH = 390;
+export const BASE_WIDTH = 390;
 const FALLBACK_PRIMARY = 1280;
 const MAX_STATES = 32;
 const MAX_BREAKPOINTS = 32;
@@ -31,6 +31,23 @@ async function breakpointValuesOf(folder: string): Promise<Readonly<Record<strin
     log('[DesignPreview] inventory.json of %s cannot be read, so the preview has no breakpoints: %O', folder, err);
     return {};
   }
+}
+
+/** The breakpoint values of inventory.json's `bytes` (of `where`, for the log); none when it has none or is no inventory. */
+export function inventoryBreakpointValues(bytes: Uint8Array, where: string): Readonly<Record<string, number>> {
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(bytes).toString('utf8'));
+  } catch (err) {
+    log('[DesignPreview] inventory.json of %s does not parse, so it has no breakpoints: %O', where, err);
+    return {};
+  }
+  if (!isInventory(value)) {
+    log('[DesignPreview] inventory.json of %s is not an inventory, so it has no breakpoints', where);
+    return {};
+  }
+  const breakpoints = (value as { breakpoints?: { values?: unknown } }).breakpoints?.values;
+  return typeof breakpoints === 'object' && breakpoints !== null ? (breakpoints as Readonly<Record<string, number>>) : {};
 }
 
 /** The breakpoints a design keeps of inventory.json's values, in ascending width: a name of the design alphabet and a width up to 2560. */
@@ -50,14 +67,18 @@ export function viewportPresetNames(breakpoints: readonly DesignBreakpoint[]): s
 /** design.md's `viewports`, each a preset name or a width; undefined when the frontmatter is missing or does not parse. */
 async function viewportsOf(folder: string): Promise<Record<string, unknown> | undefined> {
   const doc = await readFolderFile(folder, DESIGN_DOC_FILE, MAX_DESIGN_DOC_BYTES);
-  if (doc.kind !== 'file') return undefined;
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(doc.bytes.toString('utf8'));
+  return doc.kind === 'file' ? designDocViewports(doc.bytes.toString('utf8'), folder) : undefined;
+}
+
+/** The `viewports` of design.md's `text` (of `where`, for the log); undefined when the frontmatter is missing or does not parse. */
+export function designDocViewports(text: string, where: string): Record<string, unknown> | undefined {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   if (!match) return undefined;
   let data: unknown;
   try {
     data = parseYaml(match[1]!, { maxAliasCount: 0 });
   } catch (err) {
-    log('[DesignPreview] the design.md frontmatter of %s does not parse: %O', folder, err);
+    log('[DesignPreview] the design.md frontmatter of %s does not parse: %O', where, err);
     return undefined;
   }
   const viewports = typeof data === 'object' && data !== null ? (data as Record<string, unknown>)['viewports'] : undefined;
@@ -114,8 +135,8 @@ export function resolveDesignViewports(breakpointValues: Readonly<Record<string,
 }
 
 /** The screen's declared states, id and title. */
-function screenOf(bytes: Buffer): Pick<DesignPreviewInfo, 'screenId' | 'title' | 'states'> {
-  const { document } = parseHTML(bytes.toString('utf8')) as unknown as { document: { documentElement: { getAttribute(name: string): string | null } | null; title?: string } };
+export function screenFactsOf(bytes: Uint8Array): Pick<DesignPreviewInfo, 'screenId' | 'title' | 'states'> {
+  const { document } = parseHTML(Buffer.from(bytes).toString('utf8')) as unknown as { document: { documentElement: { getAttribute(name: string): string | null } | null; title?: string } };
   const root = document.documentElement;
   const states = [...new Set(designStateTokens(root?.getAttribute('data-ds-states')).filter((state) => DESIGN_NAME.test(state)))].slice(0, MAX_STATES);
   const screenId = root?.getAttribute('data-ds-screen')?.trim() ?? '';
@@ -137,7 +158,7 @@ export async function designPreviewAnswer(folder: string, relPath: string): Prom
   return {
     // the real path, as a mention names a file (resolveMention)
     path: path.join(await fs.realpath(folder), ...relPath.split('/')),
-    ...screenOf(file.bytes),
+    ...screenFactsOf(file.bytes),
     breakpoints: widths.breakpoints,
     primary: widths.primary,
     checked: widths.checked.map(({ width }) => width),

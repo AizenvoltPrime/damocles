@@ -81,8 +81,10 @@ function world(overrides: { features?: readonly string[]; endpoints?: () => Prom
   const copied: string[] = [];
   const clones: unknown[] = [];
   const chats: { projectKey: string; attachment: CiAttachmentInput }[] = [];
+  const core = { running: true };
   const deps: ForgeHostDeps = {
-    core: (_label, work) => work(client as unknown as CoreClient),
+    core: (_label, work) => (core.running ? work(client as unknown as CoreClient) : Promise.reject(new Error('Core services are stopped for the quit'))),
+    coreRunning: () => core.running,
     scm: scm as unknown as ForgeHostDeps['scm'],
     features: () => overrides.features,
     projectName: (projectKey) => (projectKey.includes('api') ? 'api' : 'damocles'),
@@ -104,7 +106,7 @@ function world(overrides: { features?: readonly string[]; endpoints?: () => Prom
     notify: { info: vi.fn(), warn: vi.fn(async () => false), error: vi.fn() },
     log: (line) => logs.push(line),
   };
-  return { host: new ForgeHost(deps), deps, client, scm, asker, opened, logs, opens, copied, clones, chats, searches, popovers, ciEvents, forgeChanged, mirror, fire: (event: ScmEvent) => listeners.forEach((listener) => listener(event)) };
+  return { host: new ForgeHost(deps), deps, core, client, scm, asker, opened, logs, opens, copied, clones, chats, searches, popovers, ciEvents, forgeChanged, mirror, fire: (event: ScmEvent) => listeners.forEach((listener) => listener(event)) };
 }
 
 describe('forge host', () => {
@@ -291,6 +293,23 @@ describe('forge host CI', () => {
     w.client.forgeCiWatch.mockClear();
     w.host.attach(w.client as unknown as CoreClient);
     await vi.waitFor(() => expect(w.client.forgeCiWatch).toHaveBeenCalledWith(expect.objectContaining({ id: 'status:local-repo', repo: expect.objectContaining({ projectKey: 'c:/src/damocles', endpoints: ENDPOINTS }) })));
+  });
+
+  // the source control mirror closes every repository of a core as it ends, a quit's included
+  it('drops the watch of a closed repository in core only while core runs: an ending core takes its watches with it', async () => {
+    const open = world();
+    await open.host.ciStatus('local-repo');
+    open.scm.repository = () => undefined;
+    open.fire({ kind: 'repository', repoId: 'local-repo' });
+    expect(open.client.forgeCiUnwatch).toHaveBeenCalledWith('status:local-repo');
+    const ending = world();
+    await ending.host.ciStatus('local-repo');
+    ending.core.running = false;
+    ending.scm.repository = () => undefined;
+    ending.fire({ kind: 'repository', repoId: 'local-repo' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(ending.client.forgeCiUnwatch).not.toHaveBeenCalled();
+    expect(ending.logs).toEqual([]);
   });
 
   it('opens a CI page only on its server\'s web origin, as https', async () => {

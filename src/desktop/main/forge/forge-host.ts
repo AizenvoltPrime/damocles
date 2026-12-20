@@ -48,6 +48,8 @@ const PROTECTION_WAIT_MS = 2_000;
 export interface ForgeHostDeps {
   /** This computer's core, waited for through a restart. */
   readonly core: <T>(label: string, work: (client: CoreClient) => Promise<T>) => Promise<T>;
+  /** This computer's core runs: false from the moment one ends, which takes its CI watches with it. */
+  readonly coreRunning: () => boolean;
   readonly scm: Pick<ScmServiceClient, 'repository' | 'projectKeys' | 'view' | 'remoteEndpoints' | 'remotes' | 'commitOnRemote' | 'resolveTypedCommit' | 'onDidChange' | 'addRemote' | 'removeRemote' | 'renameRemote' | 'push' | 'artifacts' | 'remoteBranches' | 'createBranch' | 'currentStatus'>;
   /** What the authority's daemon listed in its welcome; undefined for 'local' or a host not connected. */
   readonly features: (authorityKey: string) => readonly string[] | undefined;
@@ -808,7 +810,8 @@ export class ForgeHost implements ForgeOverlayActions, Disposable {
     const watch = this.ciWatches.get(repoId);
     if (!watch) return;
     this.ciWatches.delete(repoId);
-    if (watch.sent !== undefined) this.core('forge ci unwatch', (client) => client.forgeCiUnwatch(STATUS_WATCH + repoId)).catch((err: unknown) => this.logCi(repoId, err));
+    // the source control mirror closes every repository of a core as that core ends
+    if (watch.sent !== undefined && this.deps.coreRunning()) this.core('forge ci unwatch', (client) => client.forgeCiUnwatch(STATUS_WATCH + repoId)).catch((err: unknown) => this.logCi(repoId, err));
   }
 
   /**

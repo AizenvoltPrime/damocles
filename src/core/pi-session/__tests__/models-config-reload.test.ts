@@ -317,6 +317,37 @@ describe("a chat's start and pi's models.json", () => {
     expect(step).toHaveBeenCalledTimes(1);
   }, 60_000);
 
+  // a models.json extra under `stepfun` names no API or address, which only Damocles' native base provider supplies
+  it('composes a StepFun extra models.json holds on Damocles\' StepFun, keeping Step 5 Preview', async () => {
+    installFakePlatform();
+    const agentDir = tempDir('damocles-models-agent-');
+    fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers: { stepfun: { models: [{ id: 'step-x', reasoning: true }] } } }));
+    const runtime = PiRuntime.get(agentDir);
+    await runtime.init();
+    expect(runtime.modelRuntime!.getModels('stepfun').map((model) => [model.id, model.api, model.baseUrl])).toEqual([
+      ['step-5-preview', 'anthropic-messages', 'https://api.stepfun.ai/step_plan'],
+      ['step-x', 'anthropic-messages', 'https://api.stepfun.ai/step_plan'],
+    ]);
+  }, 60_000);
+
+  it('marks Step 5 Preview routed through a StepFun gateway models.json gives, and sends its request there', async () => {
+    installFakePlatform();
+    const agentDir = tempDir('damocles-models-agent-');
+    fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers: { stepfun: { baseUrl: 'https://gw.example.com/stepfun' } } }));
+    const runtime = PiRuntime.get(agentDir);
+    await runtime.init();
+    expect(runtime.supportedModels().find((info) => info.value === 'step-5-preview')?.routedThrough).toBe('gw.example.com:443');
+    await runtime.modelRuntime!.setRuntimeApiKey('stepfun', 'sk-step');
+    const urls: string[] = [];
+    const fetch = (async (url: string | URL | Request) => {
+      urls.push(url instanceof Request ? url.url : String(url));
+      return new Response('{}', { status: 500 });
+    }) as typeof globalThis.fetch;
+    const model = runtime.modelRuntime!.getModel('stepfun', 'step-5-preview')!;
+    await runtime.modelRuntime!.streamSimple(model, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] } as never, { fetch, maxRetries: 0 } as never).result();
+    expect(urls).toEqual(['https://gw.example.com/stepfun/v1/messages?beta=true']);
+  }, 60_000);
+
   // pi loads an empty config when models.json fails to parse, which would drop every provider mid-edit.
   it('keeps the providers of the last valid models.json when an edit breaks its syntax', async () => {
     const platform = installFakePlatform();

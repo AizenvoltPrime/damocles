@@ -190,7 +190,7 @@ export interface ModelInfo {
    *  GitHub Copilot serves ids other providers' entries use (`github-copilot/<pi id>`). */
   piModelId?: string;
   /** True when the provider bills a flat subscription (no per-token dollar cost), so dollar-budget
-   *  enforcement does not apply. Set for StepFun, Kimi Code and GitHub Copilot, with every credential; unset (metered) for
+   *  enforcement does not apply. Set for StepFun, Kimi Code and GitHub Copilot, catalog models and built-in extras alike, with every credential; unset (metered) for
    *  DeepSeek, MiniMax, xAI and Meta. A MiniMax model also bills flat while its applied key is a subscription
    *  key (`CustomProviderDef.flatFeeKey`), and a GitHub Copilot model bills dollars while GitHub bills the account by
    *  tokens (`PiRuntime.tokenBilledProviders`). */
@@ -209,7 +209,8 @@ export interface ModelInfo {
   credentialSource?: "host";
   /** Set by core for a model outside the catalog; its `value` is `<provider>/<model id>`. `packageName`: the pi package that registered an `extension` model, for the "From <package>" badge. */
   origin?: { kind: "user" | "host" | "extension" | "piProvider"; provider: string; providerName: string; preset?: EndpointPreset; virtual?: true; packageName?: string };
-  /** Whether any cost field of the model is non-zero; an unpriced model is never dollar-billed. */
+  /** Whether any cost field of a model outside the catalog is non-zero; an unpriced user model is never dollar-billed. A built-in
+   *  extra has none where every credential bills flat, and is `unpriced` only while its credential bills dollars (`markUnpricedSpend`). */
   pricing?: "priced" | "unpriced";
   /** The gateway `host:port` a built-in provider is routed through. */
   routedThrough?: string;

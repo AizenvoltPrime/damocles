@@ -9,7 +9,7 @@ vi.mock('electron', () => ({
   dialog: { showMessageBox: (...args: unknown[]) => H.showMessageBox(...args) },
 }));
 
-import type { OverlayAnswer, OverlayRequest } from '../../preload/overlay-channels';
+import { MAX_MESSAGE_ADDRESS_LENGTH, type OverlayAnswer, type OverlayRequest } from '../../preload/overlay-channels';
 import { createCheckedMessageAsker, createMessageAsker, type CheckedQuestion, type MessageOverlay, type MessageQuestion } from '../message-dialog';
 import { parseMessageRequest, parseOverlayAnswer } from '../overlay';
 
@@ -94,6 +94,30 @@ describe('a question with a preview', () => {
     H.showMessageBox.mockResolvedValue({ response: 1 });
     await expect(asker(undefined)({ ...PASTE, detail: 'Preview:' })).resolves.toBeUndefined();
     expect(H.showMessageBox.mock.calls[0]![0]).toMatchObject({ detail: 'Preview:\necho 1\necho 2', buttons: ['Paste', 'Cancel'] });
+  });
+});
+
+describe('a question with an address', () => {
+  const LINK: MessageQuestion = { severity: 'info', message: 'Open this address from lease-agreement.pdf?', address: `https://example.com/${'a'.repeat(MAX_MESSAGE_ADDRESS_LENGTH - 20)}`, actions: ['Open'], cancelLabel: 'Cancel' };
+
+  it('reaches the overlay with the whole address, with no default action, so the dialog focuses Cancel', async () => {
+    const requests: OverlayRequest[] = [];
+    await asker({ request: async (request) => { requests.push(request); return { kind: 'message', action: 0 }; } })(LINK);
+    expect(requests[0]).toEqual({ kind: 'message', ...LINK });
+    expect(LINK.address).toHaveLength(MAX_MESSAGE_ADDRESS_LENGTH);
+  });
+
+  it('takes an address up to its bound, and refuses an empty or longer one', () => {
+    expect(parseMessageRequest({ kind: 'message', ...LINK })).toMatchObject({ address: LINK.address });
+    expect(parseMessageRequest({ kind: 'message', ...LINK, address: `${LINK.address}a` })).toBeUndefined();
+    expect(parseMessageRequest({ kind: 'message', ...LINK, address: '' })).toBeUndefined();
+    expect(parseMessageRequest({ kind: 'message', ...LINK, address: 3 })).toBeUndefined();
+  });
+
+  it('shows the whole address in the OS box when the overlay cannot ask', async () => {
+    H.showMessageBox.mockResolvedValue({ response: 1 });
+    await asker(undefined)(LINK);
+    expect(H.showMessageBox.mock.calls[0]![0]).toMatchObject({ message: LINK.message, detail: LINK.address, buttons: ['Open', 'Cancel'], defaultId: 1 });
   });
 });
 

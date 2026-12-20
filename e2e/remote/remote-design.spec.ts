@@ -1,19 +1,22 @@
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
-import type { Page } from '@playwright/test';
+import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { unzipSync } from 'fflate';
 import { approveDesign, designChatPage, designTabs, recordOpenExternal, startDesignChat } from '../desktop/support/design';
 import { chatIdOf, selectChatPage } from '../desktop/support/fixtures';
-import { call } from '../desktop/support/openai-stub';
+import type { HermeticHome } from '../desktop/support/hermetic';
+import { call, type OpenAIStub } from '../desktop/support/openai-stub';
 import { menuItem, readyOverlay } from '../desktop/support/overlay';
 import { popupPage, popupToasts, shellPage } from '../desktop/support/shell';
 import { clickRowAction } from '../desktop/support/shell-ui';
 import { sendPrompt } from '../desktop/support/loopback-agent';
-import { awaitTurnEnd, sendAndAwaitEcho } from '../desktop/support/ui';
+import { answerSaveDialog, awaitTurnEnd, sendAndAwaitEcho } from '../desktop/support/ui';
 import type { PortsView } from '../../src/desktop/preload/ports-channels';
 import { shutdownHostDaemon } from './support/daemon-teardown';
+import { CURRENT_PACKAGE, daemonFeatures, daemonVersions, installOlderServer, OLD } from './support/older-server';
 import { addHost, expect, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
+import type { SshdFixture } from './support/sshd';
 import { newRemoteChat, startTargetStub } from './support/target-agent';
 
 // PD-10, PD-11 through an SSH target: the design lives on the target, the preview tab reads it through the remote chat's own
@@ -33,6 +36,9 @@ const SCREEN = [
 
 // 3.5 MiB: under the 4 MiB a design reference may hold.
 const REFERENCE_BYTES = 3_670_016;
+
+// The FEATURES name that covers a design's page exports.
+const EXPORT_PAGES = 'design.exportPages';
 
 // The target's listening TCP sockets (local address:port, hex), as `ss -ltn` lists them; the image has no `ss`.
 const LISTENERS = `cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "0A" { print $2 }' | sort -u`;
@@ -208,7 +214,7 @@ test('a remote design exports to this computer and its bundle imports into anoth
     await expect(exporting).toBeVisible({ timeout: 60_000 });
     await expect(exporting.getByLabel('Version', { exact: true })).toHaveValue('2');
     await exporting.getByRole('checkbox', { name: 'Include reference images and markup feedback', exact: true }).click();
-    await exporting.getByRole('button', { name: 'Export…', exact: true }).click();
+    await exporting.getByRole('button', { name: 'Export bundle…', exact: true }).click();
     const popup = await popupPage(app, 60_000);
     await expect(popupToasts(popup).getByText('Exported Dashboard redesign v2 to dashboard-redesign-v2.damocles-design', { exact: true })).toBeVisible({ timeout: 120_000 });
     expect(fs.statSync(file).size).toBeGreaterThan(8 * 1024 * 1024);
@@ -245,6 +251,119 @@ test('a remote design exports to this computer and its bundle imports into anoth
     // This computer's home holds no design.
     const localDesigns = path.join(home.damoclesDir, 'designs');
     expect(fs.existsSync(localDesigns) ? fs.readdirSync(localDesigns) : []).toEqual([]);
+
+    await shutdownHostDaemon(app, hostId, fixture);
+  } finally {
+    await stub.close();
+  }
+});
+
+/** A remote chat on prod-1 whose static design chat titled "Dashboard redesign" finished v1 with SCREEN; resolves its row's id. */
+async function remoteDesignV1(app: ElectronApplication, stub: OpenAIStub, home: HermeticHome, fixture: Pick<SshdFixture, 'sh'>, hostId: string): Promise<string> {
+  await openRemoteFolder(app, hostId, APP);
+  const key = await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, APP);
+  const parent = await newRemoteChat(app, key);
+  const { design } = await startDesignChat(app, parent, stub, home, {
+    fidelity: 'Static mockup',
+    title: 'Dashboard redesign',
+    script: (designFolder) => [
+      call('write', { path: `${designFolder}/design.md`, content: DESIGN_MD }),
+      call('write', { path: `${designFolder}/screens/S1-contacts.html`, content: SCREEN }),
+      call('FinishDesign', { summary: 'The contacts screen.' }),
+      { chunks: ['Read design v1.'] },
+    ],
+    findFolder: async () => {
+      const relative = (await fixture.sh(`find ${DESIGNS} -mindepth 2 -maxdepth 2 -type d ! -name '.*' -printf '%P\\n'`, 'dev')).trim();
+      expect(relative).toMatch(/^[A-Za-z0-9_-]+\/design$/);
+      return `${DESIGNS}/${relative}`;
+    },
+  });
+  await approveDesign(design);
+  await expect(design.getByTestId('design-header-version')).toHaveText('v1');
+  await awaitTurnEnd(design);
+  await expect(parent.getByText('Read design v1.')).toBeVisible({ timeout: 120_000 });
+  await awaitTurnEnd(parent);
+  return chatIdOf(app, design);
+}
+
+/** The design chat row's Actions, then Export design…; resolves the open dialog. */
+async function openExport(app: ElectronApplication, designChatId: string): Promise<Locator> {
+  const overlay = await readyOverlay(app);
+  await clickRowAction(await shellPage(app), designChatId, 'menu');
+  await overlay.getByRole('menuitem', { name: 'Export design…', exact: true }).click();
+  const dialog = overlay.getByRole('dialog', { name: 'Export Dashboard redesign', exact: true });
+  await expect(dialog).toBeVisible({ timeout: 60_000 });
+  return dialog;
+}
+
+test('a remote design exports as standalone HTML built on the host', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
+  test.setTimeout(900_000);
+  const fixture = await sshd('prod-1');
+  const stub = await startTargetStub(home, fixture);
+  try {
+    const { app } = await launch({ env: remoteEnv(ssh, mirror) });
+    const hostId = await addHost(app, { alias: 'prod-1', name: 'prod-1' });
+    const designChatId = await remoteDesignV1(app, stub, home, fixture, hostId);
+
+    const file = path.join(home.root, 'dashboard-redesign-v1-html.zip');
+    await answerSaveDialog(app, file);
+    const dialog = await openExport(app, designChatId);
+    await dialog.getByRole('radio', { name: 'Standalone HTML', exact: true }).click();
+    await expect(dialog.getByRole('checkbox', { name: 'Contacts', exact: true })).toBeChecked();
+    await expect(dialog.getByText('1 page, saved as an HTML file', { exact: true })).toBeVisible();
+    await dialog.getByRole('checkbox', { name: 'Include every state', exact: true }).click();
+    await expect(dialog.getByText('2 pages and an index, saved as a .zip', { exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Export HTML…', exact: true }).click();
+    const popup = await popupPage(app, 60_000);
+    await expect(popupToasts(popup).getByText('Exported Dashboard redesign v1 to dashboard-redesign-v1-html.zip', { exact: true })).toBeVisible({ timeout: 120_000 });
+
+    const entries = unzipSync(new Uint8Array(fs.readFileSync(file)));
+    expect(Object.keys(entries).sort()).toEqual(['dashboard-redesign-v1/index.html', 'dashboard-redesign-v1/screens/S1-contacts.empty.html', 'dashboard-redesign-v1/screens/S1-contacts.html']);
+    const page = Buffer.from(entries['dashboard-redesign-v1/screens/S1-contacts.html']!).toString('utf8');
+    expect(page).toContain('Contacts on the target');
+    expect(page).toContain("connect-src 'none'");
+    expect(page).toContain('data-damocles-state="default"');
+    expect(Buffer.from(entries['dashboard-redesign-v1/screens/S1-contacts.empty.html']!).toString('utf8')).toContain('data-damocles-state="empty"');
+    // The design lives on the target: this computer's home holds no design.
+    const localDesigns = path.join(home.damoclesDir, 'designs');
+    expect(fs.existsSync(localDesigns) ? fs.readdirSync(localDesigns) : []).toEqual([]);
+
+    await shutdownHostDaemon(app, hostId, fixture);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('a design on a host whose server predates design.exportPages offers only the bundle, which still exports', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
+  test.setTimeout(900_000);
+  const fixture = await sshd('prod-1');
+  // this tree's package as an older build whose daemon does not list the feature
+  await installOlderServer(fixture, CURRENT_PACKAGE, { version: OLD, withoutFeature: EXPORT_PAGES });
+  const stub = await startTargetStub(home, fixture);
+  try {
+    const { app } = await launch({ env: { ...remoteEnv(ssh, mirror), DAMOCLES_E2E_APP_VERSION: OLD } });
+    const hostId = await addHost(app, { alias: 'prod-1', name: 'prod-1' });
+    const designChatId = await remoteDesignV1(app, stub, home, fixture, hostId);
+    expect(await daemonVersions(fixture)).toEqual([OLD]);
+    expect(await daemonFeatures(fixture, OLD)).not.toContain(EXPORT_PAGES);
+
+    const dialog = await openExport(app, designChatId);
+    const notice = 'Update the Damocles server on prod-1 to export HTML, PDF and Image.';
+    await expect(dialog.getByText(notice, { exact: true })).toBeVisible();
+    for (const name of ['Standalone HTML', 'PDF', 'Image']) {
+      const radio = dialog.getByRole('radio', { name, exact: true });
+      await expect(radio).toBeDisabled();
+      await expect(radio).toHaveAccessibleDescription(new RegExp(`${notice.replaceAll('.', '\\.')}$`));
+    }
+    await expect(dialog.getByRole('radio', { name: 'Damocles bundle', exact: true })).toBeChecked();
+
+    const file = path.join(home.root, 'dashboard-redesign-v1.damocles-design');
+    await answerSaveDialog(app, file);
+    await dialog.getByRole('button', { name: 'Export bundle…', exact: true }).click();
+    const popup = await popupPage(app, 60_000);
+    await expect(popupToasts(popup).getByText('Exported Dashboard redesign v1 to dashboard-redesign-v1.damocles-design', { exact: true })).toBeVisible({ timeout: 120_000 });
+    const entries = unzipSync(new Uint8Array(fs.readFileSync(file)));
+    expect(Buffer.from(entries['files/screens/S1-contacts.html']!).toString('utf8')).toContain('Contacts on the target');
 
     await shutdownHostDaemon(app, hostId, fixture);
   } finally {

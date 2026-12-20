@@ -17,7 +17,7 @@ import type { SettingsFileSaveOutcome } from '../../../core/chat-panel/settings-
 import { DEFAULT_SEARCH_EDITOR_CONFIG } from '../search/search-editor-format';
 import type { MessageQuestion } from '../message-dialog';
 import type { Confined, LinkRule, Project } from '../../local-services/confine';
-import { DocumentService, isDocumentDirty, RefusedPathError, type Backups, type DocumentChange, type TextDocument } from '../documents/document-service';
+import { DocumentService, isDocumentDirty, pinnedReadRefusal, RefusedPathError, type Backups, type DocumentChange, type TextDocument, type ViewerDocument } from '../documents/document-service';
 import { RootSpellings } from '../workspace/root-spellings';
 import { englishText, LocalizedError } from '../../../shared/localized-text';
 import { EngineUnavailableError, type SessionFileEngines } from '../documents/session-files';
@@ -1725,6 +1725,12 @@ describe('overwrite sizes the bytes it writes', () => {
     expect(await service.overwrite(document.id)).toMatchObject({ ok: false, reason: 'failed' });
     expect(fs.readFileSync(file, 'utf8')).toBe('theirs');
 
+    // exactly the limit once written with CRLF
+    report(document, '\n'.repeat(limit / 2));
+    expect(await service.overwrite(document.id)).toEqual({ ok: true });
+    expect(fs.statSync(file).size).toBe(limit);
+
+    fs.writeFileSync(file, 'theirs');
     report(document, 'mine\n');
     expect(await service.overwrite(document.id)).toEqual({ ok: true });
     expect(fs.readFileSync(file, 'utf8')).toBe('mine\r\n');
@@ -2928,5 +2934,630 @@ describe('documents of a host that is not connected', () => {
     expect(fs.readFileSync(path.join(projectDir, 'src', 'b.ts'), 'utf8')).toBe('unsaved');
     host.documents.dispose();
     host.end();
+  });
+});
+
+describe('viewer documents', () => {
+  const MIB = 1024 * 1024;
+
+  async function bytesOf(chunks: AsyncIterable<Uint8Array>): Promise<Buffer> {
+    const parts: Uint8Array[] = [];
+    for await (const chunk of chunks) parts.push(chunk);
+    return Buffer.concat(parts);
+  }
+
+  const localFiles = (): Workspaces['local']['files'] => (service as unknown as { deps: { workspaces: Workspaces } }).deps.workspaces.local.files;
+
+  // resolves with the next change of the document
+  const nextChange = (documentId: string): Promise<void> => new Promise((resolve) => {
+    const listening = service.onDidChange((change) => {
+      if (change.documentId !== documentId) return;
+      listening.dispose();
+      resolve();
+    });
+  });
+
+  async function openViewer(relativePath: string): Promise<ViewerDocument> {
+    const result = await service.openProjectFile(project.key, relativePath);
+    if (!result.ok || result.document.kind !== 'media') throw new Error(`not a media document: ${JSON.stringify(result)}`);
+    return result.document;
+  }
+
+  // a time no file of the test was written at
+  const LATER = new Date('2031-05-06T07:08:09Z');
+
+  // every viewer probe of documents from now on; settled resolves once each probe so far has been handled
+  const probes = (documents: DocumentService) => vi.spyOn(documents as unknown as { probe: (location: unknown) => Promise<unknown> }, 'probe');
+  async function settled(probing: ReturnType<typeof probes>): Promise<void> {
+    await Promise.allSettled(probing.mock.results.map((result) => result.value));
+  }
+
+  // chunks whose return reports itself
+  function tracked(chunks: AsyncIterable<Uint8Array>, returned: () => void): AsyncIterable<Uint8Array> {
+    return {
+      [Symbol.asyncIterator]: () => {
+        const iterator = chunks[Symbol.asyncIterator]();
+        return {
+          next: () => iterator.next(),
+          return: async () => {
+            returned();
+            await iterator.return?.();
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    };
+  }
+
+  it('opens a PDF as a pdf viewer document by its name, with a zero-length probe and no whole-file read', async () => {
+    const file = write('docs/Lease.PDF', '');
+    fs.truncateSync(file, 70 * MIB);
+    const read = vi.spyOn(localFiles(), 'read');
+    const ranged = vi.spyOn(localFiles(), 'readFileRange');
+    const result = await service.openProjectFile(project.key, 'docs/Lease.PDF');
+    if (!result.ok) throw new Error('not opened');
+    expect(result.document).toMatchObject({ kind: 'pdf', name: 'Lease.PDF', disk: 'current', pinned: { resolvedPath: 'docs/Lease.PDF', size: 70 * MIB } });
+    expect(read).not.toHaveBeenCalled();
+    expect(ranged.mock.calls).toEqual([[project, 'docs/Lease.PDF', 0, 0, { trusted: false }]]);
+    expect(service.content(result.document.id)).toEqual({ kind: 'notDisplayed', documentId: result.document.id, reason: 'binary', bytes: 70 * MIB });
+  });
+
+  it('opens a 70 MiB video as media by its name, with a zero-length probe and no whole-file read, and offers no Open Anyway', async () => {
+    const file = write('media/big.mp4', '');
+    fs.truncateSync(file, 70 * MIB);
+    const read = vi.spyOn(localFiles(), 'read');
+    const ranged = vi.spyOn(localFiles(), 'readFileRange');
+    const document = await openViewer('media/big.mp4');
+    expect(document).toMatchObject({ kind: 'media', name: 'big.mp4', disk: 'current', pinned: { resolvedPath: 'media/big.mp4', size: 70 * MIB }, location: { path: file, projectKey: project.key, relativePath: 'media/big.mp4' } });
+    expect(read).not.toHaveBeenCalled();
+    expect(ranged.mock.calls).toEqual([[project, 'media/big.mp4', 0, 0, { trusted: false }]]);
+    expect(service.content(document.id)).toEqual({ kind: 'notDisplayed', documentId: document.id, reason: 'binary', bytes: 70 * MIB });
+    await service.openAnyway(document.id);
+    expect(service.get(document.id)).toBe(document);
+    expect(read).not.toHaveBeenCalled();
+    expect((await service.openProjectFile(project.key, 'media/big.mp4'))).toEqual({ ok: true, document });
+  });
+
+  it('opens every media name as media whatever its bytes, and other names as before', async () => {
+    write('a.WAV', 'not really audio');
+    write('b.txt', 'text');
+    expect((await openViewer('a.WAV')).kind).toBe('media');
+    expect((await service.openProjectFile(project.key, 'b.txt'))).toMatchObject({ ok: true, document: { kind: 'text' } });
+  });
+
+  it('reads ranges only through readRange, each read confined again and checked against the pinned file', async () => {
+    write('clip.webm', '0123456789');
+    const document = await openViewer('clip.webm');
+    const ranged = vi.spyOn(localFiles(), 'readFileRange');
+    const read = await service.readRange(document.id, 3, 4);
+    if (!read.ok) throw new Error(read.reason);
+    expect({ size: read.size, offset: read.offset, length: read.length }).toEqual({ size: 10, offset: 3, length: 4 });
+    expect((await bytesOf(read.chunks)).toString()).toBe('3456');
+    const tail = await service.readRange(document.id, 8, 100);
+    if (!tail.ok) throw new Error(tail.reason);
+    expect((await bytesOf(tail.chunks)).toString()).toBe('89');
+    expect(ranged.mock.calls).toEqual([[project, 'clip.webm', 3, 4, { trusted: false }], [project, 'clip.webm', 8, 100, { trusted: false }]]);
+    expect(await service.readRange('no such document', 0, 1)).toEqual({ ok: false, reason: 'unknown' });
+  });
+
+  it('refuses a read once the file is not the one it pinned, marks it changed, and reads again only after a re-pin', async () => {
+    const file = write('clip.mp4', '0123456789');
+    const document = await openViewer('clip.mp4');
+    fs.writeFileSync(file, '0123456789AB');
+    const changed = nextChange(document.id);
+    expect(await service.readRange(document.id, 0, 4)).toEqual({ ok: false, reason: 'changed' });
+    await changed;
+    expect(document.disk).toBe('changed');
+    // a changed document refuses before any read, even once the bytes match again
+    fs.writeFileSync(file, '0123456789');
+    expect(await service.readRange(document.id, 0, 4)).toEqual({ ok: false, reason: 'changed' });
+    fs.writeFileSync(file, 'abcdefghijkl');
+    expect(await service.repin(document.id)).toBe(true);
+    expect(document).toMatchObject({ disk: 'current', pinned: { size: 12 } });
+    const read = await service.readRange(document.id, 0, 3);
+    if (!read.ok) throw new Error(read.reason);
+    expect((await bytesOf(read.chunks)).toString()).toBe('abc');
+  });
+
+  it('refuses a read of a file that is gone, and marks it deleted', async () => {
+    const file = write('song.mp3', 'abc');
+    const document = await openViewer('song.mp3');
+    fs.rmSync(file);
+    expect(await service.readRange(document.id, 0, 1)).toEqual({ ok: false, reason: 'deleted' });
+    expect(document.disk).toBe('deleted');
+    expect(await service.repin(document.id)).toBe(false);
+    expect(document.disk).toBe('deleted');
+  });
+
+  it('marks the document changed on a watcher event only once the file is not its pinned one, and deleted once it is gone', async () => {
+    const file = write('media/a.ogg', 'abc');
+    const document = await openViewer('media/a.ogg');
+    const watcher = platform.fileWatchers.watcher(path.dirname(file), '*');
+    const probing = probes(service);
+    // another file of the folder is no change of this one, nor is an event of the file that leaves it as pinned (an access or
+    // attribute change)
+    watcher.fireChange(path.join(path.dirname(file), 'b.ogg'));
+    watcher.fireChange(file);
+    await settled(probing);
+    expect(probing).toHaveBeenCalledTimes(1);
+    expect(document.disk).toBe('current');
+    // a same-size rewrite moves the mtime
+    let changed = nextChange(document.id);
+    fs.writeFileSync(file, 'abd');
+    fs.utimesSync(file, LATER, LATER);
+    watcher.fireChange(file);
+    await changed;
+    expect(document.disk).toBe('changed');
+    changed = nextChange(document.id);
+    fs.rmSync(file);
+    watcher.fireDelete(file);
+    await changed;
+    expect(document.disk).toBe('deleted');
+    changed = nextChange(document.id);
+    fs.writeFileSync(file, 'new');
+    watcher.fireCreate(file);
+    await changed;
+    expect(document.disk).toBe('changed');
+  });
+
+  it('follows a Files rename, watching the new name', async () => {
+    write('old.flac', 'abc');
+    const document = await openViewer('old.flac');
+    await service.rename(project.key, 'old.flac', async () => {
+      fs.renameSync(path.join(projectDir, 'old.flac'), path.join(projectDir, 'new.flac'));
+      return { ok: true, relativePath: 'new.flac' };
+    });
+    expect(document).toMatchObject({ name: 'new.flac', disk: 'current', location: { relativePath: 'new.flac' } });
+    const read = await service.readRange(document.id, 0, 3);
+    if (!read.ok) throw new Error(read.reason);
+    expect((await bytesOf(read.chunks)).toString()).toBe('abc');
+    const changed = nextChange(document.id);
+    fs.writeFileSync(path.join(projectDir, 'new.flac'), 'xyz');
+    platform.fileWatchers.watcher(projectDir, '*').fireChange(path.join(projectDir, 'new.flac'));
+    await changed;
+    expect(document.disk).toBe('changed');
+  });
+
+  it('releases its watcher with the document', async () => {
+    const file = write('a.m4a', 'abc');
+    const document = await openViewer('a.m4a');
+    const watcher = platform.fileWatchers.watcher(path.dirname(file), '*');
+    service.release(document.id, false);
+    expect(service.get(document.id)).toBeUndefined();
+    expect(watcher.disposed).toBe(true);
+  });
+
+  it('marks the document changed on any watcher event of its file while its reads carry no stamp', async () => {
+    const file = write('clip.mp4', 'abc');
+    const files = localFiles();
+    const readFileRange = files.readFileRange.bind(files);
+    vi.spyOn(files, 'readFileRange').mockImplementation(async (...args) => {
+      const read = await readFileRange(...args);
+      return read.ok ? { ok: true, size: read.size, offset: read.offset, length: read.length, resolvedPath: read.resolvedPath, chunks: read.chunks } : read;
+    });
+    const document = await openViewer('clip.mp4');
+    expect(document.pinned).toEqual({ resolvedPath: 'clip.mp4', size: 3 });
+    const changed = nextChange(document.id);
+    platform.fileWatchers.watcher(projectDir, '*').fireChange(file);
+    await changed;
+    expect(document.disk).toBe('changed');
+  });
+
+  it('keeps watching a viewer document whose root key changed', async () => {
+    const file = write('media/a.ogg', 'abc');
+    const document = await openViewer('media/a.ogg');
+    const fromKey = project.key;
+    project = { ...project, key: `${fromKey}-moved` };
+    service.relocateRoot(fromKey, project.key);
+    expect(document.location.projectKey).toBe(project.key);
+    const probing = probes(service);
+    fs.writeFileSync(file, 'abcd');
+    platform.fileWatchers.watcher(path.dirname(file), '*').fireChange(file);
+    await settled(probing);
+    expect(document.disk).toBe('changed');
+  });
+
+  it('releases the chunks of a read it refuses because the file is not the pinned one or was pinned again meanwhile', async () => {
+    const file = write('clip.mp4', '0123456789');
+    const document = await openViewer('clip.mp4');
+    const files = localFiles();
+    const readFileRange = files.readFileRange.bind(files);
+    const released: number[] = [];
+    let gate: Promise<void> | undefined;
+    vi.spyOn(files, 'readFileRange').mockImplementation(async (...args) => {
+      const read = await readFileRange(...args);
+      if (args[2] === 5) await gate;
+      return read.ok ? { ...read, chunks: tracked(read.chunks, () => released.push(args[2])) } : read;
+    });
+    let open = (): void => undefined;
+    gate = new Promise((resolve) => {
+      open = resolve;
+    });
+    const reading = service.readRange(document.id, 5, 2);
+    expect(await service.repin(document.id)).toBe(true);
+    open();
+    expect(await reading).toEqual({ ok: false, reason: 'changed' });
+    expect(document.disk).toBe('current');
+    expect(released.filter((offset) => offset === 5)).toHaveLength(1);
+    gate = undefined;
+    fs.writeFileSync(file, '0123456789AB');
+    expect(await service.readRange(document.id, 5, 2)).toEqual({ ok: false, reason: 'changed' });
+    expect(document.disk).toBe('changed');
+    expect(released.filter((offset) => offset === 5)).toHaveLength(2);
+  });
+
+  it('opens a file whose probe the workspace refuses as not displayed, without a whole-file read', async () => {
+    write('real.mp4', 'abc');
+    fs.mkdirSync(path.join(projectDir, 'clip.mp4'));
+    const read = vi.spyOn(localFiles(), 'read');
+    expect(await service.openProjectFile(project.key, 'clip.mp4')).toMatchObject({ ok: true, document: { kind: 'notDisplayed', reason: 'unreadable' } });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  describe('outside every project', () => {
+    function outsideFile(name: string, content: string | Buffer): string {
+      const file = path.join(outside, name);
+      fs.writeFileSync(file, content);
+      return file;
+    }
+
+    async function openOutsideViewer(file: string, authority = 'local'): Promise<ViewerDocument> {
+      const document = await service.openNamedPath(authority, file);
+      if (document.kind !== 'media') throw new Error(`not a media document: ${document.kind}`);
+      return document;
+    }
+
+    it('opens a 70 MiB video by its name before any read or size limit, probing with a zero-length outside range, and offers no Open Anyway', async () => {
+      const file = outsideFile('big.mp4', '');
+      fs.truncateSync(file, 70 * MIB);
+      const whole = vi.spyOn(localFiles(), 'readOutside');
+      const read = vi.spyOn(localFiles(), 'read');
+      const ranged = vi.spyOn(localFiles(), 'readOutsideRange');
+      const document = await openOutsideViewer(file);
+      expect(document).toMatchObject({ kind: 'media', name: 'big.mp4', disk: 'current', pinned: { resolvedPath: file, size: 70 * MIB }, location: { path: file, outside: 'path' } });
+      expect(ranged.mock.calls).toEqual([[file, 0, 0]]);
+      expect(service.content(document.id)).toEqual({ kind: 'notDisplayed', documentId: document.id, reason: 'binary', bytes: 70 * MIB });
+      await service.openAnyway(document.id);
+      expect(service.get(document.id)).toBe(document);
+      expect(await service.openNamedPath('local', file)).toBe(document);
+      expect(await service.openResolvedPath('local', file)).toBe(document);
+      expect(whole).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it('opens a missing media file as not found, and the file itself once it exists', async () => {
+      const file = path.join(outside, 'new.mp4');
+      expect(await service.openNamedPath('local', file)).toMatchObject({ kind: 'notDisplayed', reason: 'notFound' });
+      fs.writeFileSync(file, 'abc');
+      expect(await service.openNamedPath('local', file)).toMatchObject({ kind: 'media', pinned: { resolvedPath: file, size: 3 } });
+    });
+
+    it('opens every other name as before, through readOutside', async () => {
+      const notes = outsideFile('notes.txt', 'notes\n');
+      const ranged = vi.spyOn(localFiles(), 'readOutsideRange');
+      expect(await service.openNamedPath('local', notes)).toMatchObject({ kind: 'text', text: 'notes\n', location: { path: notes, outside: 'path' } });
+      expect(ranged).not.toHaveBeenCalled();
+    });
+
+    it('reads ranges only through readOutsideRange, each read checked against the pinned file, and follows a change, a re-pin and a delete', async () => {
+      const file = outsideFile('clip.webm', '0123456789');
+      const document = await openOutsideViewer(file);
+      const ranged = vi.spyOn(localFiles(), 'readOutsideRange');
+      const read = await service.readRange(document.id, 3, 4);
+      if (!read.ok) throw new Error(read.reason);
+      expect({ size: read.size, offset: read.offset, length: read.length }).toEqual({ size: 10, offset: 3, length: 4 });
+      expect((await bytesOf(read.chunks)).toString()).toBe('3456');
+      expect(ranged.mock.calls).toEqual([[file, 3, 4]]);
+      fs.writeFileSync(file, '0123456789AB');
+      expect(await service.readRange(document.id, 0, 4)).toEqual({ ok: false, reason: 'changed' });
+      expect(document.disk).toBe('changed');
+      expect(await service.repin(document.id)).toBe(true);
+      expect(document).toMatchObject({ disk: 'current', pinned: { resolvedPath: file, size: 12 } });
+      const again = await service.readRange(document.id, 10, 5);
+      if (!again.ok) throw new Error(again.reason);
+      expect((await bytesOf(again.chunks)).toString()).toBe('AB');
+      const changed = nextChange(document.id);
+      fs.rmSync(file);
+      platform.fileWatchers.watcher(outside, '*').fireDelete(file);
+      await changed;
+      expect(document.disk).toBe('deleted');
+      expect(await service.readRange(document.id, 0, 1)).toEqual({ ok: false, reason: 'deleted' });
+    });
+
+    it('refuses a read once its path leads elsewhere, marking it changed', async () => {
+      const file = outsideFile('song.mp3', 'abc');
+      const document = await openOutsideViewer(file);
+      const other = outsideFile('other.mp3', 'abc');
+      fs.rmSync(file);
+      fs.symlinkSync(other, file, 'file');
+      expect(await service.readRange(document.id, 0, 3)).toEqual({ ok: false, reason: 'changed' });
+      expect(document.disk).toBe('changed');
+      expect(await service.repin(document.id)).toBe(false);
+    });
+
+    it('opens a host\'s session file named as media as not displayed, never opening it', async () => {
+      const sessions = path.join(hostHome, 'pi', 'agent', 'sessions', '--work--');
+      fs.mkdirSync(sessions, { recursive: true });
+      const file = path.join(sessions, 'clip.mp4');
+      fs.writeFileSync(file, 'chat\n');
+      const open = vi.spyOn(fs.promises, 'open');
+      expect(await service.openNamedPath('loopback', file)).toMatchObject({ kind: 'notDisplayed', reason: 'unreadable', location: { path: file, host: 'loopback', outside: 'path' } });
+      expect(open.mock.calls.filter(([target]) => String(target) === file)).toEqual([]);
+    });
+
+    describe('on a host', () => {
+      const t = (message: string, ...args: Array<string | number>): string => message.replace(/\{(\d+)\}/g, (_match, index: string) => String(args[Number(index)]));
+      // ranges: the host's server lists files.readOutsideRange; the in-memory channel carries no stream, so its reads go
+      // through this computer's files
+      function host(ranges: boolean) {
+        let connected: ReturnType<typeof testRemote> | undefined;
+        const ranged: unknown[][] = [];
+        const local = testWorkspaces({ watchers: platform.fileWatchers }).local.files;
+        const state = { ranges };
+        const documents = new DocumentService({
+          spellings: unretainedSpellings(),
+          sessionFiles: noSessionFiles,
+          render: englishText,
+          hostLabel: (authority) => ({ hostId: authority, name: 'prod-1' }), uploadsConflicted: () => undefined, warn: () => undefined, reopen: () => undefined,
+          projects: () => [], authorityOs: () => process.platform, ask: async () => 0, t, log: (line) => logged.push(line), pickSavePath: async () => undefined,
+          backups: { changed: () => undefined, writeNow: async () => true, remove: () => undefined },
+          settings: { locate: () => undefined, save: async (): Promise<SettingsFileSaveOutcome> => { throw new Error('no settings file in this test'); } },
+          workspaces: testWorkspaces({ watchers: platform.fileWatchers, remote: (authorityKey) => {
+            if (!connected) throw new NotConnectedError(`${authorityKey} is not connected.`);
+            const workspace = connected.workspace();
+            return state.ranges ? { ...workspace, files: { ...workspace.files, readOutsideRange: (...args: Parameters<typeof local.readOutsideRange>) => {
+              ranged.push(args);
+              return local.readOutsideRange(...args);
+            } } } : workspace;
+          } }),
+        });
+        return {
+          documents,
+          ranged,
+          state,
+          connect: () => {
+            connected = testRemote({ watchers: platform.fileWatchers });
+            documents.connectionsChanged();
+          },
+          disconnect: () => {
+            connected?.disconnect('the host went away');
+            connected = undefined;
+            documents.connectionsChanged();
+          },
+          end: () => {
+            documents.dispose();
+            connected?.disconnect('the test ended');
+          },
+        };
+      }
+
+      it('reads the host\'s ranges through its workspace, and answers offline while the host is away', async () => {
+        const file = outsideFile('clip.mp4', '0123456789');
+        const remote = host(true);
+        remote.connect();
+        const document = await remote.documents.openNamedPath('loopback', file);
+        if (document.kind !== 'media') throw new Error('not media');
+        expect(document).toMatchObject({ location: { path: file, host: 'loopback', outside: 'path' }, pinned: { resolvedPath: file, size: 10 } });
+        const read = await remote.documents.readRange(document.id, 2, 3);
+        if (!read.ok) throw new Error(read.reason);
+        expect((await bytesOf(read.chunks)).toString()).toBe('234');
+        expect(remote.ranged).toEqual([[file, 0, 0], [file, 2, 3]]);
+        remote.disconnect();
+        expect(await remote.documents.readRange(document.id, 2, 3)).toEqual({ ok: false, reason: 'offline' });
+        expect(document.disk).toBe('current');
+        remote.end();
+      });
+
+      it('opens as media waiting for a server update while the host reads no outside ranges, never reading the file whole, and pins once a server that does connects', async () => {
+        const file = outsideFile('clip.mp4', '0123456789');
+        const remote = host(false);
+        remote.connect();
+        const document = await remote.documents.openNamedPath('loopback', file);
+        if (document.kind !== 'media') throw new Error(`not media: ${document.kind}`);
+        expect(document).toMatchObject({ updateServer: true, pinned: undefined, location: { path: file, host: 'loopback', outside: 'path' } });
+        expect(await remote.documents.readRange(document.id, 0, 1)).toEqual({ ok: false, reason: 'oldServer' });
+        expect(remote.documents.content(document.id)).toMatchObject({ kind: 'notDisplayed', reason: 'binary' });
+        const pinned = new Promise<void>((resolve) => {
+          const listening = remote.documents.onDidChange((change) => {
+            if (change.documentId !== document.id || document.updateServer) return;
+            listening.dispose();
+            resolve();
+          });
+        });
+        remote.disconnect();
+        remote.state.ranges = true;
+        remote.connect();
+        await pinned;
+        expect(document).toMatchObject({ pinned: { resolvedPath: file, size: 10 }, disk: 'current' });
+        expect(document.updateServer).toBeUndefined();
+        remote.end();
+      });
+
+      async function openMedia(documents: DocumentService, file: string): Promise<ViewerDocument> {
+        const document = await documents.openNamedPath('loopback', file);
+        if (document.kind !== 'media') throw new Error(`not media: ${document.kind}`);
+        return document;
+      }
+
+      it('marks a file gone by the time a server that reads ranges connects deleted, no longer waiting for a server update', async () => {
+        const file = outsideFile('clip.mp4', '0123456789');
+        const remote = host(false);
+        remote.connect();
+        const document = await openMedia(remote.documents, file);
+        expect(document.updateServer).toBe(true);
+        remote.disconnect();
+        fs.rmSync(file);
+        remote.state.ranges = true;
+        const probing = probes(remote.documents);
+        remote.connect();
+        await settled(probing);
+        expect(document).toMatchObject({ disk: 'deleted', pinned: undefined });
+        expect(document.updateServer).toBeUndefined();
+        remote.end();
+      });
+
+      it('fails the reads of a file a server that reads ranges refuses once it connects, no longer waiting for a server update, until a reload pins it', async () => {
+        const file = outsideFile('clip.mp4', '0123456789');
+        const remote = host(false);
+        remote.connect();
+        const document = await openMedia(remote.documents, file);
+        remote.disconnect();
+        fs.rmSync(file);
+        fs.mkdirSync(file);
+        remote.state.ranges = true;
+        const probing = probes(remote.documents);
+        const changed = new Promise<void>((resolve) => {
+          const listening = remote.documents.onDidChange((change) => {
+            if (change.documentId !== document.id) return;
+            listening.dispose();
+            resolve();
+          });
+        });
+        remote.connect();
+        await settled(probing);
+        await changed;
+        expect(document).toMatchObject({ disk: 'current', pinned: undefined });
+        expect(document.updateServer).toBeUndefined();
+        expect(await remote.documents.readRange(document.id, 0, 1)).toEqual({ ok: false, reason: 'unreadable' });
+        fs.rmdirSync(file);
+        fs.writeFileSync(file, '0123456789');
+        expect(await remote.documents.repin(document.id)).toBe(true);
+        const read = await remote.documents.readRange(document.id, 2, 3);
+        if (!read.ok) throw new Error(read.reason);
+        expect((await bytesOf(read.chunks)).toString()).toBe('234');
+        remote.end();
+      });
+
+      it('shows a change made while the host was away once it reconnects, and offers a reload of a deleted file that came back', async () => {
+        const file = outsideFile('clip.mp4', '0123456789');
+        const away = path.join(outside, 'away.mp4');
+        const remote = host(true);
+        remote.connect();
+        const document = await openMedia(remote.documents, file);
+        fs.renameSync(file, away);
+        expect(await remote.documents.readRange(document.id, 0, 1)).toEqual({ ok: false, reason: 'deleted' });
+        remote.disconnect();
+        // the same file, its path, size, mtime and inode as pinned
+        fs.renameSync(away, file);
+        let probing = probes(remote.documents);
+        remote.connect();
+        await settled(probing);
+        expect(document.disk).toBe('changed');
+        expect(await remote.documents.repin(document.id)).toBe(true);
+        remote.disconnect();
+        fs.writeFileSync(file, '0123456789AB');
+        probing = probes(remote.documents);
+        remote.connect();
+        await settled(probing);
+        expect(document.disk).toBe('changed');
+        remote.end();
+      });
+    });
+  });
+
+  describe('of a remote project', () => {
+    const t = (message: string, ...args: Array<string | number>): string => message.replace(/\{(\d+)\}/g, (_match, index: string) => String(args[Number(index)]));
+    function remoteHost(rangedReads: boolean) {
+      let connected: ReturnType<typeof testRemote> | undefined;
+      const remoteProject: Project = { key: projectKeyOf({ kind: 'loopback' }, folderKey(projectDir)), fsPath: projectDir, name: 'proj' };
+      const replaced: Array<{ from: string; to: string }> = [];
+      const ranged: unknown[][] = [];
+      const local = testWorkspaces({ watchers: platform.fileWatchers }).local.files;
+      const documents = new DocumentService({
+        spellings: unretainedSpellings(),
+        sessionFiles: noSessionFiles,
+        render: englishText,
+        hostLabel: (authority) => ({ hostId: authority, name: 'prod-1' }), uploadsConflicted: () => undefined, warn: () => undefined, reopen: () => undefined,
+        projects: () => [remoteProject], authorityOs: () => process.platform, ask: async () => 0, t, log: (line) => logged.push(line), pickSavePath: async () => undefined,
+        backups: { changed: () => undefined, writeNow: async () => true, remove: () => undefined },
+        settings: { locate: () => undefined, save: async (): Promise<SettingsFileSaveOutcome> => { throw new Error('no settings file in this test'); } },
+        workspaces: testWorkspaces({ watchers: platform.fileWatchers, remote: (authorityKey) => {
+          if (!connected) throw new NotConnectedError(`${authorityKey} is not connected.`);
+          const workspace = connected.workspace();
+          // the in-memory channel carries no transfer stream, so a host that reads ranges reads them through this computer's files
+          return rangedReads ? { ...workspace, files: { ...workspace.files, readFileRange: (...args: Parameters<typeof local.readFileRange>) => {
+            ranged.push(args);
+            return local.readFileRange(...args);
+          } } } : workspace;
+        } }),
+      });
+      documents.onDidReplace((replacement) => replaced.push(replacement));
+      return {
+        project: remoteProject,
+        documents,
+        replaced,
+        ranged,
+        connect: () => {
+          connected = testRemote({ watchers: platform.fileWatchers });
+          documents.connectionsChanged();
+        },
+        disconnect: () => {
+          connected?.disconnect('the host went away');
+          connected = undefined;
+          documents.connectionsChanged();
+        },
+        end: () => {
+          documents.dispose();
+          connected?.disconnect('the test ended');
+        },
+      };
+    }
+
+    it('reads the host\'s ranges through its workspace, and answers offline while the host is away', async () => {
+      write('clip.mp4', '0123456789');
+      const host = remoteHost(true);
+      host.connect();
+      const opened = await host.documents.openProjectFile(host.project.key, 'clip.mp4');
+      if (!opened.ok || opened.document.kind !== 'media') throw new Error('not media');
+      const document = opened.document;
+      const read = await host.documents.readRange(document.id, 2, 3);
+      if (!read.ok) throw new Error(read.reason);
+      expect((await bytesOf(read.chunks)).toString()).toBe('234');
+      expect(host.ranged.map((call) => call.slice(1))).toEqual([['clip.mp4', 0, 0, { trusted: false }], ['clip.mp4', 2, 3, { trusted: false }]]);
+      host.disconnect();
+      expect(await host.documents.readRange(document.id, 2, 3)).toEqual({ ok: false, reason: 'offline' });
+      expect(document.disk).toBe('current');
+      host.end();
+    });
+
+    it('opens as media waiting for a server update while the host reads no ranges, and pins once a server that does connects', async () => {
+      write('clip.mp4', '0123456789');
+      const host = remoteHost(false);
+      host.connect();
+      const opened = await host.documents.openProjectFile(host.project.key, 'clip.mp4');
+      if (!opened.ok || opened.document.kind !== 'media') throw new Error('not media');
+      expect(opened.document).toMatchObject({ updateServer: true, pinned: undefined });
+      expect(await host.documents.readRange(opened.document.id, 0, 1)).toEqual({ ok: false, reason: 'oldServer' });
+      host.end();
+    });
+
+    it('turns a restored tab\'s offline placeholder into the media document once the host connects', async () => {
+      write('clip.mp4', '0123456789');
+      const host = remoteHost(true);
+      const placeholder = host.documents.openOffline({ projectKey: host.project.key, relativePath: 'clip.mp4' });
+      const replacedNow = new Promise<void>((resolve) => host.documents.onDidReplace(() => resolve()));
+      host.connect();
+      await replacedNow;
+      expect(host.replaced[0]!.from).toBe(placeholder.id);
+      expect(host.documents.get(host.replaced[0]!.to)).toMatchObject({ kind: 'media', pinned: { size: 10 } });
+      host.end();
+    });
+  });
+});
+
+describe('pinnedReadRefusal', () => {
+  it('passes only the pinned resolved path and size', () => {
+    expect(pinnedReadRefusal({ resolvedPath: 'a/b.mp4', size: 10 }, { resolvedPath: 'a/b.mp4', size: 10 })).toBeUndefined();
+    expect(pinnedReadRefusal({ resolvedPath: 'a/b.mp4', size: 10 }, { resolvedPath: 'a/b.mp4', size: 11 })).toBe('changed');
+    expect(pinnedReadRefusal({ resolvedPath: 'a/b.mp4', size: 10 }, { resolvedPath: 'a/c.mp4', size: 10 })).toBe('changed');
+  });
+
+  it('passes only the pinned mtime and inode once both carry them', () => {
+    const pinned = { resolvedPath: 'a/b.mp4', size: 10, stamp: { mtimeMs: 1.5, ino: '7' } };
+    expect(pinnedReadRefusal(pinned, { resolvedPath: 'a/b.mp4', size: 10, stamp: { mtimeMs: 1.5, ino: '7' } })).toBeUndefined();
+    expect(pinnedReadRefusal(pinned, { resolvedPath: 'a/b.mp4', size: 10, stamp: { mtimeMs: 2, ino: '7' } })).toBe('changed');
+    expect(pinnedReadRefusal(pinned, { resolvedPath: 'a/b.mp4', size: 10, stamp: { mtimeMs: 1.5, ino: '8' } })).toBe('changed');
+    expect(pinnedReadRefusal(pinned, { resolvedPath: 'a/b.mp4', size: 10 })).toBeUndefined();
+    expect(pinnedReadRefusal({ resolvedPath: 'a/b.mp4', size: 10 }, pinned)).toBeUndefined();
   });
 });

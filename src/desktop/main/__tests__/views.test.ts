@@ -237,6 +237,24 @@ describe('PanelViews pages', () => {
     expect(csp(tabs.htmlFor(page.panelId))).toBe("default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-NONCE';");
   });
 
+  // retention parks an empty chat right after core showed its page, and the unload closes its view under the load
+  it('logs a page load that failed, but not one its panel\'s close cancelled', async () => {
+    const tabs = views();
+    const aborted = (): Error => Object.assign(new Error("ERR_FAILED (-2) loading 'app://damocles/panel/x/index.html'"), { errno: -2, code: 'ERR_FAILED' });
+    const failed = open(tabs);
+    contentsOf(failed).loadURL.mockRejectedValueOnce(aborted());
+    failed.showPage({ kind: 'chat' });
+    await vi.waitFor(() => expect(lines).toEqual([`[views] panel ${failed.panelId} failed to load: ERR_FAILED (-2) loading 'app://damocles/panel/x/index.html'`]));
+    const parked = open(tabs);
+    let cancel!: () => void;
+    contentsOf(parked).loadURL.mockImplementationOnce(() => new Promise((_resolve, reject) => (cancel = () => reject(aborted()))));
+    parked.showPage({ kind: 'chat' });
+    parked.close();
+    cancel();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(lines).toHaveLength(1);
+  });
+
   it('paints a chat view in the chat pane\'s color before its page does, see-through over a chat wallpaper, and a browser page in the window\'s, as the page does', () => {
     const tabs = views();
     const chat = open(tabs);

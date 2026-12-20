@@ -36,6 +36,7 @@ import {
   type ContainerListResult,
   type ConnectStepEvent,
   type DamoclesOverlayApi,
+  type DesignExportState,
   type OverlayInstallCurrent,
   type HostCardInfo,
   type HostParseResult,
@@ -314,6 +315,14 @@ const api: DamoclesOverlayApi = {
   artifactHistory: (tabId) => ipcRenderer.invoke(OVERLAY_CHANNELS.artifactHistory, { tabId }) as Promise<PopupAnswer<ArtifactHistoryView | undefined>>,
   artifactRestore: (tabId, version) => ipcRenderer.invoke(OVERLAY_CHANNELS.artifactRestore, { tabId, version }) as Promise<PopupAnswer<ArtifactRestoreResult>>,
   artifactPrune: (tabId, olderThan) => ipcRenderer.invoke(OVERLAY_CHANNELS.artifactPrune, { tabId, olderThan }) as Promise<PopupAnswer<ArtifactPruneResult>>,
+  designExportStart: (start) => ipcRenderer.invoke(OVERLAY_CHANNELS.designExportStart, start.format === 'bundle'
+    ? { requestId: start.requestId, format: start.format, version: start.version, includeReferences: start.includeReferences }
+    : {
+        requestId: start.requestId, format: start.format, version: start.version, screens: [...start.screens], includeStates: start.includeStates,
+        ...(start.format === 'html' ? {} : { sizes: [...start.sizes] }),
+      }) as Promise<PopupAnswer<'started' | 'cancelled'>>,
+  designExportCancel: (requestId) => ipcRenderer.invoke(OVERLAY_CHANNELS.designExportCancel, { requestId }) as Promise<PopupAnswer<void>>,
+  onDesignExportState: (listener) => subscribe<DesignExportState>(OVERLAY_CHANNELS.designExportState, listener),
   forgeCloneAccounts: () => ipcRenderer.invoke(FORGE_CHANNELS.cloneAccounts, {}) as Promise<PopupAnswer<CloneAccountsView>>,
   forgeCloneSearch: (accountId, query, requestId) => ipcRenderer.invoke(FORGE_CHANNELS.cloneSearch, { accountId, query, requestId }) as Promise<PopupAnswer<CloneSearchAnswer>>,
   forgeClonePaste: (text) => ipcRenderer.invoke(FORGE_CHANNELS.clonePaste, { text }) as Promise<PopupAnswer<ClonePasteAnswer>>,

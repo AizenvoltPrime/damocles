@@ -7,7 +7,6 @@ import { DEFAULT_MODELS, DEFAULT_CONTEXT_WINDOW, migrateLegacyModelValue, thinki
 import { TOOL_ENTER_PLAN_MODE } from '../../shared/tool-names';
 import { ACCOUNT_PROVIDER_NAMES } from '../../shared/settings-sections';
 import { catalogEntryOfPiModel, modelLabel, MODEL_VENDOR_NAMES, type ModelVendor } from '../../shared/model-vendor';
-import { isLoopbackEndpoint } from '../../shared/user-models';
 import { l } from '../l10n';
 import { providerLimitsModelsByPlan, WITHHELD_PI_PROVIDERS } from './provider-defs';
 import { TEAM_MAIN_PI_TOOL_NAMES } from './tools/team-tools';
@@ -262,9 +261,9 @@ function resolveUnrouted(value: string, registry: ModelLookup, openai: OpenAIAut
 
   if (info?.piProvider) {
     const model = registry.getModel(info.piProvider, info.piModelId ?? info.value);
-    if (!model) return {};                                            // StepFun pre-key: not registered yet
+    if (!model) return {};
     if (!modelInPlan(model.provider, model.id, registry)) return { model, authed: false, notInPlan: true };
-    return { model, authed: registry.hasConfiguredAuth(model.provider) }; // DeepSeek pre-key: authed=false
+    return { model, authed: registry.hasConfiguredAuth(model.provider) }; // a key provider with no key saved, StepFun or DeepSeek: authed=false
   }
 
   const split = info ? undefined : splitUserModelValue(value);
@@ -281,32 +280,6 @@ function resolveUnrouted(value: string, registry: ModelLookup, openai: OpenAIAut
   const model = registry.getModel(ANTHROPIC_PROVIDER, value);
   if (!model) return {};
   return { model, authed: registry.hasConfiguredAuth(model.provider) };
-}
-
-export { isLoopbackEndpoint };
-
-/**
- * A remote chat's model list: a model whose provider's endpoint is a loopback address the client configured is marked
- * unavailable, not hidden, unless the target shares the client's loopback (sharedLoopback, ClientPolicy). An endpoint the
- * target's own config sets is on the target's loopback, which its core reaches.
- */
-export function markLoopbackEndpoints(
-  models: readonly ModelInfo[],
-  registry: ModelLookup,
-  openai: OpenAIAuthStatus,
-  preferApiKey: boolean,
-  sharedLoopback: boolean,
-  clientEndpoints: ReadonlySet<string>,
-): ModelInfo[] {
-  if (sharedLoopback) return [...models];
-  return models.map((info) => {
-    // a model outside the catalog carries its location's reason instead
-    if (info.origin !== undefined) return info;
-    const endpoint = resolvePiModel(info.value, registry, openai, preferApiKey).model?.baseUrl;
-    return endpoint !== undefined && clientEndpoints.has(endpoint) && isLoopbackEndpoint(endpoint)
-      ? { ...info, unavailable: { reason: 'loopback-endpoint', endpoint } }
-      : info;
-  });
 }
 
 /**
@@ -504,7 +477,7 @@ export function notInPlanClause(model: Model<Api>): string {
  * MiniMax, xAI, Kimi Code, Meta, GitHub Copilot) report their provider id as `apiKeySource`, not a first-party label, so they're
  * classified from the catalog: metered unless `flatFee` (StepFun, Kimi Code, GitHub Copilot). The provider comes first and is not read
  * here: `account-billing.ts` `dollarBilled` answers true for one in `tokenBilledProviders` (a GitHub Copilot account GitHub
- * bills by tokens), and false for a provider that bills flat with every credential, whose extra models carry no `flatFee`,
+ * bills by tokens), and false for a provider that bills flat with every credential, whatever the info carries,
  * and for one in `flatFeeKeyProviders` (a MiniMax Token Plan key). First-party models
  * fall back to the credential label.
  */

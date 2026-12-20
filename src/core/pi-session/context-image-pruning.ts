@@ -72,6 +72,11 @@ export function resolveImageBudget(model: ImageLimitSource | undefined, costKeep
   return { keep, batch: Math.max(1, Math.floor(keep / 2)), ...(maxRequestBytes ? { maxRequestBytes } : {}) };
 }
 
+/** How many images of one tool result `model`'s context keeps; 0 for a model that reads none. */
+export function resultImageBudget(model: (ImageLimitSource & { readonly input: readonly string[] }) | undefined): number {
+  return model?.input.includes('image') ? resolveImageBudget(model).keep : 0;
+}
+
 /** One image block that a context edit could replace, in oldest-first order. */
 interface ImageSite {
   entryIndex: number;

@@ -2,12 +2,13 @@
 // "Artifacts"): every call is hostile until its sender, shape, bounds and rate pass, and then goes only to the tab's host
 // chat's own core.
 import { randomUUID } from 'node:crypto';
-import type { IpcMain, WebContents, WebFrameMain } from 'electron';
+import type { IpcMain, WebContents } from 'electron';
 import { ARTIFACT_PAGE_CHANNEL, MAX_ARTIFACT_TOOL_CALLS_IN_FLIGHT, type ArtifactActionRequest, type ArtifactPageError, type ArtifactPageResult, type ArtifactStateRequest } from '../../../shared/artifact-page-api';
 import type { ArtifactStateSnapshot } from '../../../shared/artifact-check';
 import type { LocalizedText } from '../../../shared/localized-text';
 import type { ArtifactModelAnswer, ArtifactModelRequest, ArtifactOpenFileAnswer, ArtifactSendAnswer, ArtifactToolAnswer } from '../../../shared/types/artifacts';
 import { ARTIFACT_CHECK_STATE_CHANNEL, isStateRequest, newPageRate, pageCallRefusal, parseArtifactPageRequest, type PageRate } from '../../preload/artifact-page-channels';
+import { senderRefusal, type PageCallEvent } from '../page-views/sender-refusal';
 import { originOf } from '../security';
 import type { ArtifactViewTarget } from './artifact-session';
 
@@ -91,10 +92,7 @@ export interface ArtifactBridgeDeps {
   readonly now?: () => number;
 }
 
-export interface ArtifactBridgeEvent {
-  readonly sender: WebContents;
-  readonly senderFrame: Pick<WebFrameMain, 'detached' | 'processId' | 'routingId' | 'url' | 'origin'> | null;
-}
+export type ArtifactBridgeEvent = PageCallEvent;
 
 interface ViewRate {
   readonly page: PageRate;
@@ -104,20 +102,8 @@ interface ViewRate {
 const refused = (error: Extract<ArtifactPageResult, { ok: false }>['error']): ArtifactPageResult => ({ ok: false, error });
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/**
- * Why `event` is not a page call main accepts: the sender must be a live or closing artifact view, the frame its current main
- * frame (a stale document's frame is detached or reads null; a WebFrameMain wrapper's identity is not stable, its process and
- * routing ids are), and both the committed URL's origin and Chromium's security origin the view's own. Undefined when it passes.
- */
-export function senderRefusal(event: ArtifactBridgeEvent, view: Pick<ArtifactPageView, 'origin'> | undefined): string | undefined {
-  if (!view) return 'not a live artifact view';
-  const frame = event.senderFrame;
-  if (frame === null || frame.detached) return 'a frame that is gone';
-  const main = event.sender.mainFrame;
-  if (frame.processId !== main.processId || frame.routingId !== main.routingId) return 'not its main frame';
-  if (originOf(frame.url) !== view.origin || frame.origin !== view.origin) return 'another origin';
-  return undefined;
-}
+// the sender must be a live or closing artifact view, or the design renderer's check page of an artifact (senderRefusal)
+const NOT_AN_ARTIFACT_VIEW = 'not a live artifact view';
 
 // state gets in flight at once while a snapshot is read
 const SNAPSHOT_READS = 32;
@@ -162,7 +148,7 @@ export function installCheckStateSnapshot(deps: CheckStateDeps): void {
     const bridgeEvent = event as ArtifactBridgeEvent;
     const origin = bridgeEvent.sender.isDestroyed() ? undefined : originOf(bridgeEvent.sender.getURL());
     const snapshot = origin === undefined ? undefined : deps.snapshotOf(origin);
-    const refusal = senderRefusal(bridgeEvent, snapshot && origin !== undefined ? { origin } : undefined);
+    const refusal = senderRefusal(bridgeEvent, snapshot && origin !== undefined ? { origin } : undefined, NOT_AN_ARTIFACT_VIEW);
     if (refusal !== undefined || !snapshot) {
       deps.log(`[design-renderer] refused a check page's saved state call from webContents ${bridgeEvent.sender.id}: ${refusal}`);
       // answered, never thrown: a reload or navigation detaches a document whose call is still on its way, and Electron logs a throwing handler
@@ -284,7 +270,7 @@ export function installArtifactBridge(deps: ArtifactBridgeDeps): ArtifactBridge 
     const live = destroyed ? undefined : deps.viewOf(bridgeEvent.sender);
     const closing = destroyed || live ? undefined : deps.closingViewOf(bridgeEvent.sender);
     const view = live ?? closing;
-    const refusal = senderRefusal(bridgeEvent, view);
+    const refusal = senderRefusal(bridgeEvent, view, NOT_AN_ARTIFACT_VIEW);
     if (refusal !== undefined || !view) {
       // never the frame's URL: its host is the view's token
       deps.log(`[artifacts] refused a page call from webContents ${bridgeEvent.sender.id}${view ? ` of artifact ${view.target.artifactId}` : ''}: ${refusal}`);

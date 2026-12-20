@@ -37,5 +37,5 @@
     }
   },
   "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist", "src/webview", "src/desktop/preload", "src/desktop/shell", "src/__mocks__", "src/**/__tests__"]
+  "exclude": ["node_modules", "dist", "src/webview", "src/desktop/preload", "src/desktop/shell", "src/desktop/viewer", "src/__mocks__", "src/**/__tests__"]
 }

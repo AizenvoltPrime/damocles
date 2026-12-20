@@ -160,9 +160,25 @@ export function majorityEol(text: string, platform: NodeJS.Platform = process.pl
   return crlf > lf ? '\r\n' : '\n';
 }
 
-/** Every line ending of text as eol. */
+// Whether every line ending of text (CRLF, a lone CR or a lone LF) is already eol.
+function hasOnlyEol(text: string, eol: '\n' | '\r\n'): boolean {
+  if (eol === '\n') return !text.includes('\r');
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code === 10) return false;
+    if (code === 13) {
+      if (text.charCodeAt(index + 1) !== 10) return false;
+      index++;
+    }
+  }
+  return true;
+}
+
+/** Every line ending of text (CRLF, a lone CR or a lone LF) as eol. Linear over whole near-limit buffers; no per-match regex replace. */
 export function withEol(text: string, eol: '\n' | '\r\n'): string {
-  return text.replace(/\r\n|\r|\n/g, eol);
+  if (hasOnlyEol(text, eol)) return text;
+  const lf = text.includes('\r') ? text.split('\r\n').join('\n').split('\r').join('\n') : text;
+  return eol === '\n' ? lf : lf.split('\n').join('\r\n');
 }
 
 /** Reads a file for display: a missing file is empty text. */

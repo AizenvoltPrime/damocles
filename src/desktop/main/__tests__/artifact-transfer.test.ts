@@ -3,7 +3,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLE_CHUNK_BYTES, MAX_BUNDLE_BYTES } from '../../../shared/types/bundles';
-import { ArtifactTransfer, tempPathBeside, type BundleFile, type ExportWire, type ImportWire } from '../artifacts/artifact-transfer';
+import { tempPathBeside } from '../platform/temp-path';
+import { ArtifactTransfer, type BundleFile, type ExportWire, type ImportWire } from '../artifacts/artifact-transfer';
 
 const TRANSFER = '0123456789abcdef0123456789abcdef';
 let dir: string;
@@ -245,6 +246,55 @@ describe('saveExport', () => {
     }
     expect(await fs.readFile(target, 'utf8')).toBe('new');
     expect(await files()).toEqual(['page.pdf']);
+  });
+
+  it('stops pulling once its signal aborts, ending the export, removing the temp file and leaving the target as it was', async () => {
+    const target = path.join(dir, 'shop-v3-html.zip');
+    await fs.writeFile(target, 'kept');
+    const controller = new AbortController();
+    const wire = exportOf(new Uint8Array(BUNDLE_CHUNK_BYTES * 3));
+    const chunk = wire.chunk;
+    const save = transfer.saveExport({ transferId: TRANSFER, size: BUNDLE_CHUNK_BYTES * 3 }, MAX_BUNDLE_BYTES, { ...wire, chunk: async (id, index) => {
+      if (index === 1) controller.abort();
+      return chunk(id, index);
+    } }, target, controller.signal);
+    await expect(save).rejects.toThrow(/aborted/);
+    expect(wire.asked).toEqual([0, 1]);
+    expect(wire.ended).toEqual([TRANSFER]);
+    expect(await fs.readFile(target, 'utf8')).toBe('kept');
+    expect(await files()).toEqual(['shop-v3-html.zip']);
+  });
+
+  it('pulls no chunk and writes nothing for a signal already aborted', async () => {
+    const wire = exportOf(new Uint8Array(4));
+    const target = path.join(dir, 'page.html');
+    await expect(transfer.saveExport({ transferId: TRANSFER, size: 4 }, 32, wire, target, AbortSignal.abort())).rejects.toThrow(/aborted/);
+    expect(wire.asked).toEqual([]);
+    expect(wire.ended).toEqual([TRANSFER]);
+    await expect(transfer.saveBytes(target, new Uint8Array([1]), AbortSignal.abort())).rejects.toThrow(/aborted/);
+    expect(await files()).toEqual([]);
+  });
+
+  it('writes a stream of chunks the same way, and removes the temp file when the stream fails or its signal aborts', async () => {
+    const target = path.join(dir, 'images.zip');
+    await transfer.saveStream(target, (async function* () {
+      yield new Uint8Array([1, 2]);
+      yield new Uint8Array([3]);
+    })());
+    expect([...(await fs.readFile(target))]).toEqual([1, 2, 3]);
+    const failing = transfer.saveStream(path.join(dir, 'failed.zip'), (async function* () {
+      yield new Uint8Array([1]);
+      throw new Error('the zip failed');
+    })());
+    await expect(failing).rejects.toThrow('the zip failed');
+    const controller = new AbortController();
+    const aborted = transfer.saveStream(path.join(dir, 'aborted.zip'), (async function* () {
+      yield new Uint8Array([1]);
+      controller.abort();
+      yield new Uint8Array([2]);
+    })(), controller.signal);
+    await expect(aborted).rejects.toThrow(/aborted/);
+    expect(await files()).toEqual(['images.zip']);
   });
 
   it('reads an export into memory and writes rendered bytes the same temp-and-rename way', async () => {

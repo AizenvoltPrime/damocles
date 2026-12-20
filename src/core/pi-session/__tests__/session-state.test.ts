@@ -90,6 +90,7 @@ const H = vi.hoisted(() => {
         isProjectTrusted: vi.fn(() => true),
       },
       modelRuntime: {
+        registerNativeProvider: vi.fn(),
         stream: vi.fn(),
         streamSimple: vi.fn(),
         streamDeferred: vi.fn(),
@@ -172,6 +173,7 @@ vi.mock('../pi-loader', async () => {
     initPiLoader: vi.fn(async () => H.fakePi),
     getPiCodingAgent: vi.fn(() => H.fakePi),
     loadedPiAi: () => piAi,
+    loadPiAi: async () => piAi,
     PI_MIN_NODE_MAJOR: 22,
     nodeSupportsPi: () => true,
   };

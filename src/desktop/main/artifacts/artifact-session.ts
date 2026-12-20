@@ -8,11 +8,11 @@ import { servedContentType, servedHeaders } from '../../../core/page-folders/ser
 // the leaf module: tsconfig.desktop-preload.json compiles this file (preload/__tests__/artifact-page.test.ts imports
 // artifact-bridge.ts) and cannot compile the facade, which reaches page-focus, main's command registry and core
 import { pageRequestPath } from '../page-views/request-path';
+import { tempPathBeside } from '../platform/temp-path';
 import { ARTIFACT_SCHEME } from '../protocol';
 import { loggableUrl, originOf } from '../security';
 import type { ArtifactPageView } from './artifact-bridge';
 import { FONT_PATH_PREFIX } from './artifact-theme';
-import { tempPathBeside } from './artifact-transfer';
 
 // No `persist:` prefix, so nothing a page stores outlives the run.
 export const ARTIFACT_PARTITION = 'artifact-preview';

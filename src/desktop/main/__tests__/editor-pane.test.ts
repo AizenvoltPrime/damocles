@@ -14,6 +14,7 @@ import type { Confined, LinkRule, Project } from '../../local-services/confine';
 import { DocumentService, type TextDocument } from '../documents/document-service';
 import { arrangedIds, EditorPane, MAX_TAB_ORDER_KEYS, movedOrder, revealPathOf, savedTabKey, selectionText, settingLine, withoutHosts, type BrowserTabSource, type EditorPaneDeps, type OwnedTab, type PersistedEditor, type TabOpen, type TerminalTabSource } from '../editor-pane';
 import type { MessageQuestion } from '../message-dialog';
+import type { QuitPdfRow } from '../../preload/overlay-channels';
 import { projectKeyOf } from '../../../shared/project-location';
 import { englishText, LocalizedError } from '../../../shared/localized-text';
 import { l } from '../../../core/l10n';
@@ -70,12 +71,24 @@ let paneLog: string[];
 let designScreenPaths: string[];
 // what the pane last told HtmlPreviews: its preview tabs and its active tab
 let previewSync: { readonly tabs: ReadonlyArray<{ readonly tabId: string; readonly file: FileRef }>; readonly active: string | null } | undefined;
+// what the pane last told FileViewers: its viewer tabs and its active tab
+let viewerSync: { readonly tabs: ReadonlyArray<{ readonly tabId: string; readonly documentId: string; readonly format: 'media' | 'pdf' }>; readonly active: string | null } | undefined;
 // the owners of saved diffs, changes, timelines, merges, job logs and reviews, as main's reopen dispatches to them
 let reopenOwned: EditorPaneDeps['reopen'];
 // why Add to Chat is off for a repository's CI, by repository id
 let chatRefusals: Map<string, string>;
 // job log tabs that hold a log
 let heldLogs: Set<string>;
+// PDF tabs whose view holds filled fields no copy saved, as FileViewers reports them
+let filledTabs: Set<string>;
+// each Save a copy the pane ran, and how the next ones end ('saved' when none is left)
+let copiesRun: string[];
+let copyOutcomes: Array<'saved' | 'cancelled' | 'failed'>;
+// how many of the next saved copies hold none of the fields, which stay filled
+let copiesMissingFields: number;
+// the filled PDFs' close and quit question, as asked, and its answers ('cancel' when none is left)
+let pdfQuestions: QuitPdfRow[][];
+let pdfAnswers: Array<'cancel' | 'discard' | 'save'>;
 
 beforeEach(() => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'dm-pane-')));
@@ -105,9 +118,16 @@ beforeEach(() => {
   paneLog = [];
   designScreenPaths = [];
   previewSync = undefined;
+  viewerSync = undefined;
   reopenOwned = () => 'wait';
   chatRefusals = new Map();
   heldLogs = new Set();
+  filledTabs = new Set();
+  copiesRun = [];
+  copyOutcomes = [];
+  copiesMissingFields = 0;
+  pdfQuestions = [];
+  pdfAnswers = [];
   const ask = async (question: MessageQuestion): Promise<number | undefined> => {
     asked.push(question);
     await whileAsking?.();
@@ -160,6 +180,10 @@ beforeEach(() => {
     documents,
     settings: platform.settings,
     ask,
+    askFilledPdfs: async (pdfs) => {
+      pdfQuestions.push([...pdfs]);
+      return pdfAnswers.shift() ?? 'cancel';
+    },
     t,
     render: englishText,
     log: (line) => paneLog.push(line),
@@ -205,6 +229,32 @@ beforeEach(() => {
       focusPage: (tabId) => {
         if (tabId !== previewSync?.active) return false;
         events.push(`focusPage:${tabId}`);
+        return true;
+      },
+    },
+    // as FileViewers, which knows only the tabs the pane's last publish named
+    fileViewers: {
+      state: (tabId) => {
+        const tab = viewerSync?.tabs.find((candidate) => candidate.tabId === tabId);
+        if (!tab) throw new Error('Unknown viewer tab');
+        const status = documents.get(tab.documentId)?.kind === 'offline' ? 'offline' : 'loading';
+        return tab.format === 'pdf' ? { kind: 'pdf', status, disk: 'current', page: 0, pages: 0, zoom: 'fit-width', percent: 0, rotation: 0, loadedPercent: 0, find: null, filled: filledTabs.has(tabId) } : { kind: 'media', status, disk: 'current' };
+      },
+      viewerTabsChanged: (tabs, active) => {
+        viewerSync = { tabs: [...tabs], active };
+        for (const tabId of filledTabs) if (!tabs.some((tab) => tab.tabId === tabId)) filledTabs.delete(tabId);
+      },
+      filled: (tabId) => filledTabs.has(tabId),
+      saveCopy: async (tabId) => {
+        copiesRun.push(tabId);
+        const outcome = copyOutcomes.shift() ?? 'saved';
+        if (outcome === 'saved' && copiesMissingFields > 0) copiesMissingFields--;
+        else if (outcome === 'saved') filledTabs.delete(tabId);
+        return outcome;
+      },
+      focusPage: (tabId) => {
+        if (tabId !== viewerSync?.active) return false;
+        events.push(`focusViewer:${tabId}`);
         return true;
       },
     },
@@ -3667,5 +3717,261 @@ describe('tabs their owners reopen at a relaunch', () => {
     await pane.tabAction('close', pane.state().tabs.find((tab) => tab.title === 'b.ts')!.id);
     await tick();
     expect(persisted!.order).toEqual(keys.filter((key) => key !== savedTabKey(fileTab('b.ts'))));
+  });
+});
+
+describe('media tabs', () => {
+  const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  const mediaTab = (): ShellEditorTab => pane.state().tabs.find((tab) => tab.kind === 'media')!;
+
+  it('opens a project video in a media tab that names its file, which FileViewers hears of with its document', async () => {
+    write('clips/demo.mp4', 'not decoded here');
+    const opened = await pane.openFromUser(project.key, 'clips/demo.mp4');
+    if (!opened.ok) throw new Error(opened.reason);
+    const tab = mediaTab();
+    expect(tab).toMatchObject({ id: opened.tabId, kind: 'media', title: 'demo.mp4', projectKey: project.key, relativePath: 'clips/demo.mp4', revealable: true, dirty: false, readOnly: true, conflict: false, viewer: { kind: 'media', status: 'loading', disk: 'current' } });
+    expect(tab.deleted).toBeUndefined();
+    expect(documents.get(tab.documentId!)?.kind).toBe('media');
+    expect(viewerSync).toEqual({ tabs: [{ tabId: opened.tabId, documentId: tab.documentId, format: 'media' }], active: opened.tabId });
+    // a second open shows the same tab
+    expect(await pane.openFromUser(project.key, 'clips/demo.mp4')).toEqual(opened);
+    expect(pane.focusPage(opened.tabId)).toBe(true);
+    expect(events).toContain(`focusViewer:${opened.tabId}`);
+  });
+
+  it('marks the tab changed or deleted on disk as its document is', async () => {
+    const file = write('song.mp3', 'one');
+    await pane.openFromUser(project.key, 'song.mp3');
+    const documentId = mediaTab().documentId!;
+    fs.writeFileSync(file, 'longer');
+    await documents.readRange(documentId, 0, 1);
+    expect(mediaTab()).toMatchObject({ conflict: true });
+    expect(mediaTab().deleted).toBeUndefined();
+    fs.writeFileSync(file, 'one');
+    await documents.repin(documentId);
+    fs.rmSync(file);
+    await documents.readRange(documentId, 0, 1);
+    expect(mediaTab()).toMatchObject({ conflict: false, deleted: true });
+  });
+
+  it('saves a media tab by its project file alone and restores it as a media tab', async () => {
+    write('clips/demo.webm', 'x');
+    await pane.openFromUser(project.key, 'clips/demo.webm');
+    await tick();
+    const file = { projectKey: project.key, relativePath: 'clips/demo.webm' };
+    expect(persisted?.tabs).toEqual([{ kind: 'media', file }]);
+    const restored = new EditorPane(paneDeps);
+    await restored.restore({ tabs: [{ kind: 'media', file }], active: 0, recent: [] }, []);
+    expect(restored.state().tabs.map((tab) => [tab.kind, tab.relativePath])).toEqual([['media', 'clips/demo.webm']]);
+    restored.dispose();
+  });
+
+  it('opens a video outside every project in a media tab, saves it by its path and restores it as a media tab', async () => {
+    const file = path.join(root, 'elsewhere', 'clip.mp4');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'x');
+    expect(await pane.openPathFromUser('local', file, {})).toBe(true);
+    expect(mediaTab()).toMatchObject({ kind: 'media', title: 'clip.mp4' });
+    expect(documents.get(mediaTab().documentId!)).toMatchObject({ kind: 'media', location: { path: file, outside: 'path' } });
+    await tick();
+    expect(persisted?.tabs).toEqual([{ kind: 'media', path: file }]);
+    const restored = new EditorPane(paneDeps);
+    await restored.restore({ tabs: [{ kind: 'media', path: file }], active: 0, recent: [] }, []);
+    expect(restored.state().tabs.map((tab) => [tab.kind, tab.title])).toEqual([['media', 'clip.mp4']]);
+    restored.dispose();
+  });
+
+  it('restores a remote media tab as its offline placeholder, which becomes the media document once the host connects', async () => {
+    write('clips/demo.mp4', 'x');
+    const remote: Project = { key: projectKeyOf({ kind: 'loopback' }, folderKey(projectDir)), fsPath: projectDir, name: 'proj' };
+    roots = [remote];
+    loopbackUp = false;
+    await pane.restore({ tabs: [{ kind: 'media', file: { projectKey: remote.key, relativePath: 'clips/demo.mp4' } }], active: 0, recent: [] }, []);
+    const placeholder = mediaTab();
+    expect(documents.content(placeholder.documentId!)).toMatchObject({ kind: 'offline' });
+    expect(placeholder.viewer).toMatchObject({ status: 'offline' });
+    loopbackUp = true;
+    documents.connectionsChanged();
+    await vi.waitFor(() => expect(documents.get(mediaTab().documentId!)?.kind).toBe('media'));
+    expect(mediaTab().id).toBe(placeholder.id);
+    expect(viewerSync?.tabs).toEqual([{ tabId: placeholder.id, documentId: mediaTab().documentId, format: 'media' }]);
+  });
+});
+
+describe('PDF tabs', () => {
+  const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  const pdfTab = (): ShellEditorTab => pane.state().tabs.find((tab) => tab.kind === 'pdf')!;
+
+  it('opens a project PDF in a PDF tab, which FileViewers hears of as a PDF', async () => {
+    write('docs/lease-agreement.pdf', '%PDF-1.7 not parsed here');
+    const opened = await pane.openFromUser(project.key, 'docs/lease-agreement.pdf');
+    if (!opened.ok) throw new Error(opened.reason);
+    const tab = pdfTab();
+    expect(tab).toMatchObject({ id: opened.tabId, kind: 'pdf', title: 'lease-agreement.pdf', readOnly: true, dirty: false, viewer: { kind: 'pdf', status: 'loading', page: 0, zoom: 'fit-width' } });
+    expect(documents.get(tab.documentId!)?.kind).toBe('pdf');
+    expect(viewerSync).toEqual({ tabs: [{ tabId: opened.tabId, documentId: tab.documentId, format: 'pdf' }], active: opened.tabId });
+  });
+
+  it('saves a PDF tab by its file alone, never a page, zoom or password, and restores it as a PDF tab', async () => {
+    write('docs/lease-agreement.pdf', '%PDF-1.7');
+    await pane.openFromUser(project.key, 'docs/lease-agreement.pdf');
+    await tick();
+    const file = { projectKey: project.key, relativePath: 'docs/lease-agreement.pdf' };
+    expect(persisted?.tabs).toEqual([{ kind: 'pdf', file }]);
+    const restored = new EditorPane(paneDeps);
+    await restored.restore({ tabs: [{ kind: 'pdf', file }], active: 0, recent: [] }, []);
+    const tab = restored.state().tabs[0]!;
+    expect([tab.kind, tab.relativePath]).toEqual(['pdf', 'docs/lease-agreement.pdf']);
+    expect(tab.viewer).toMatchObject({ kind: 'pdf', page: 0, zoom: 'fit-width' });
+    restored.dispose();
+  });
+
+  it('restores a PDF tab a release before PDF tabs saved as a binary notice as a PDF tab', async () => {
+    write('docs/old.pdf', '%PDF-1.4');
+    await pane.restore({ tabs: [{ kind: 'notDisplayed', file: { projectKey: project.key, relativePath: 'docs/old.pdf' } }], active: 0, recent: [] }, []);
+    expect(pdfTab()).toMatchObject({ kind: 'pdf', title: 'old.pdf' });
+  });
+
+  describe('with filled fields', () => {
+    const CLOSE_QUESTION = {
+      severity: 'warning',
+      message: 'Do you want to save a copy of lease-agreement.pdf with the filled fields?',
+      detail: 'The original file never changes. The filled fields are lost if you don\'t save a copy.',
+      actions: ['Save a Copy…', 'Don\'t Save'],
+      cancelLabel: 'Cancel',
+      defaultAction: 0,
+    };
+
+    // a PDF tab whose view reported an edit
+    const filledPdf = async (name = 'lease-agreement.pdf'): Promise<string> => {
+      write(`docs/${name}`, '%PDF-1.7');
+      const opened = await pane.openFromUser(project.key, `docs/${name}`);
+      if (!opened.ok) throw new Error(opened.reason);
+      filledTabs.add(opened.tabId);
+      pane.viewersChanged();
+      return opened.tabId;
+    };
+
+    it('marks the tab dirty from FileViewers, not from the document', async () => {
+      const tabId = await filledPdf();
+      expect(pdfTab()).toMatchObject({ id: tabId, dirty: true, viewer: { filled: true } });
+      filledTabs.clear();
+      pane.viewersChanged();
+      expect(pdfTab().dirty).toBe(false);
+    });
+
+    it('asks Save a Copy…, Don\'t Save or Cancel on close; Escape keeps the tab and Don\'t Save closes it', async () => {
+      const tabId = await filledPdf();
+      answers = [undefined];
+      await pane.tabAction('close', tabId);
+      expect(asked).toEqual([CLOSE_QUESTION]);
+      expect(pdfTab()?.id).toBe(tabId);
+      answers = [1];
+      await pane.tabAction('close', tabId);
+      expect(pane.state().tabs).toEqual([]);
+      expect(copiesRun).toEqual([]);
+    });
+
+    it('closes after Save a Copy… only once the copy is saved', async () => {
+      const tabId = await filledPdf();
+      copyOutcomes = ['cancelled'];
+      answers = [0];
+      await pane.tabAction('close', tabId);
+      expect(copiesRun).toEqual([tabId]);
+      expect(pdfTab()?.id).toBe(tabId);
+      answers = [0];
+      await pane.tabAction('close', tabId);
+      expect(copiesRun).toEqual([tabId, tabId]);
+      expect(pane.state().tabs).toEqual([]);
+    });
+
+    it('asks again on close and quit when a saved copy holds none of the fields', async () => {
+      const tabId = await filledPdf();
+      copiesMissingFields = 1;
+      answers = [0, undefined];
+      await pane.tabAction('close', tabId);
+      expect(copiesRun).toEqual([tabId]);
+      expect(asked).toHaveLength(2);
+      expect(pdfTab()?.id).toBe(tabId);
+      copiesMissingFields = 1;
+      pdfAnswers = ['save'];
+      expect(await pane.release()).toBe(true);
+      expect(copiesRun).toEqual([tabId, tabId, tabId]);
+      expect(filledTabs.size).toBe(0);
+    });
+
+    it('asks nothing on close once no field is unsaved', async () => {
+      const tabId = await filledPdf();
+      filledTabs.clear();
+      await pane.tabAction('close', tabId);
+      expect(asked).toEqual([]);
+      expect(pane.state().tabs).toEqual([]);
+    });
+
+    it('asks the filled PDFs\' question on quit even with "Reopen where I left off" on, and Cancel keeps the app open', async () => {
+      restoreLayout = true;
+      const tabId = await filledPdf();
+      pdfAnswers = ['cancel'];
+      expect(await pane.release()).toBe(false);
+      expect(pane.isReleased).toBe(false);
+      expect(pdfQuestions).toEqual([[{ name: 'lease-agreement.pdf', where: { kind: 'folder', path: path.join(projectDir, 'docs') } }]]);
+      expect(asked).toEqual([]);
+      pdfAnswers = ['discard'];
+      expect(await pane.release()).toBe(true);
+      expect(copiesRun).toEqual([]);
+      expect(pdfTab()?.id).toBe(tabId);
+    });
+
+    it('names a filled PDF and its folder in the quit question with their hidden characters shown', async () => {
+      write('do\u200Bcs/a\u202Efdp.pdf', '%PDF-1.7');
+      const opened = await pane.openFromUser(project.key, 'do\u200Bcs/a\u202Efdp.pdf');
+      if (!opened.ok) throw new Error(opened.reason);
+      filledTabs.add(opened.tabId);
+      pane.viewersChanged();
+      pdfAnswers = ['cancel'];
+      expect(await pane.release()).toBe(false);
+      expect(pdfQuestions).toEqual([[{ name: 'a\\u{202E}fdp.pdf', where: { kind: 'folder', path: path.join(projectDir, 'do\\u{200B}cs') } }]]);
+    });
+
+    it('Save Copies… saves each filled PDF in turn, and a cancelled one cancels the quit', async () => {
+      const first = await filledPdf('a.pdf');
+      const second = await filledPdf('b.pdf');
+      pdfAnswers = ['save'];
+      copyOutcomes = ['saved', 'cancelled'];
+      expect(await pane.release()).toBe(false);
+      expect(copiesRun).toEqual([first, second]);
+      pdfAnswers = ['save'];
+      expect(await pane.release()).toBe(true);
+      expect(pdfQuestions.at(-1)!.map((row) => row.name)).toEqual(['b.pdf']);
+      expect(copiesRun).toEqual([first, second, second]);
+    });
+
+    it('asks the filled PDFs\' question before the text question with restore off, then the text question unchanged', async () => {
+      restoreLayout = false;
+      await filledPdf();
+      write('a.ts', 'disk');
+      const opened = await pane.openFromUser(project.key, 'a.ts');
+      if (!opened.ok) throw new Error('not opened');
+      const document = textOf(opened.tabId);
+      pane.edit(document.id, { version: document.version, seq: 1, text: 'mine', overReload: false });
+      pdfAnswers = ['discard'];
+      answers = [undefined];
+      expect(await pane.release()).toBe(false);
+      expect(pdfQuestions).toHaveLength(1);
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toMatchObject({ message: 'Do you want to save the changes you made to a.ts?', actions: ['Save', 'Don\'t Save'] });
+    });
+
+    it('Remove Project asks about a filled PDF of the project, and Cancel keeps it', async () => {
+      const tabId = await filledPdf();
+      answers = [undefined];
+      expect(await pane.confirmCloseRoot(project.key)).toBeUndefined();
+      expect(asked).toEqual([CLOSE_QUESTION]);
+      answers = [1];
+      const answered = await pane.confirmCloseRoot(project.key);
+      expect(answered).toBeDefined();
+      expect(pane.closeRoot(project.key, answered!)).toBe(true);
+      expect(pane.state().tabs.some((tab) => tab.id === tabId)).toBe(false);
+    });
   });
 });

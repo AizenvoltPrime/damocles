@@ -247,7 +247,7 @@ describe('the subagent activation port — additive, and bounded by the agent\'s
     const explore = resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, [
       'read', 'bash', 'grep', 'find', 'ls', 'Edit', 'write', TOOL_TOOL_SEARCH,
       ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES,
-    ]);
+    ], { designChat: false });
     expect(explore.readOnly).toBe(true);
     const deferrable = deferredToolNames(explore.names, []);
     // The session's REAL baseline: the agent's eligible set minus its deferrable set. Using the true
@@ -272,7 +272,7 @@ describe('the subagent activation port — additive, and bounded by the agent\'s
       'read', 'bash', 'grep', 'find', 'ls', 'Edit', 'write', TOOL_TOOL_SEARCH,
       ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES,
     ];
-    const all = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, parent);
+    const all = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, parent, { designChat: false });
     const deferrable = deferredToolNames(all.names, []);
     const baseline = all.names.filter((n) => !deferrable.includes(n));
     expect(baseline).toContain('Edit'); // the write tool IS active — this is the case that matters

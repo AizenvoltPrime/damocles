@@ -11,6 +11,7 @@ import { parseServerManifest } from '../src/desktop/main/remote/server-manifest-
 import { SERVER_REQUIREMENT } from '../src/desktop/main/remote/server-requirement.ts';
 import { asarFiles, readAsarBytes, readAsarFile, readAsarHeader, type AsarFileEntry } from './asar-archive.ts';
 import { THEME_LINK_SCHEME } from '../src/shared/themes/theme-links.ts';
+import { FORBIDDEN_VIEWER_FILE, PDFJS_FILES, PDFJS_LICENSES } from '../src/desktop/main/file-viewer/pdfjs-files.ts';
 import { LINUX_INSTALL_BINARY, LINUX_LAUNCHER } from './electron-builder-linux.ts';
 import { buildLockName, packagesLockName, VOICE_LOCK_DIR, VOICE_RUNTIME_PLATFORMS, voiceLockVariants } from '../src/core/voice/runtime/runtime-locks.ts';
 import { serverManifest, type ManifestPackage, type ServerManifest } from './build-server.ts';
@@ -67,7 +68,7 @@ const PUBLISH = { provider: 'github', owner: 'AizenvoltPrime', repo: 'damocles' 
 // Must equal win.signtoolOptions.publisherName in electron-builder.yml: the common name of the SignPath Foundation release certificate.
 export const WINDOWS_PUBLISHER = 'SignPath Foundation';
 // Every bundled script ASAR_UNPACK lists: the worker threads (the process launcher's among them), the shell sentinel, the
-// formatter and pty hosts, the Quick Open and watch workers, and the askpass helper git and ssh start.
+// formatter and pty hosts, the Quick Open, watch and PDF merge workers, and the askpass helper git and ssh start.
 export const WORKERS = ASAR_UNPACK.filter((glob) => /^dist\/[^/*]+\.js$/.test(glob)).map((glob) => glob.slice('dist/'.length));
 // The license notices electron-builder.yml ships inside app.asar (files) and beside it (extraResources).
 const PACKED_NOTICES = ['LICENSE', 'THIRD-PARTY-NOTICES.md'];
@@ -107,6 +108,15 @@ const FORBIDDEN_ASAR_PREFIXES = [
   'node_modules/@material/material-color-utilities/',
   // the built-in themes ship from the shell build (BUILTIN_THEMES_PACKED); a copy here is read by nothing
   'resources/themes/',
+  // pdf.js's strings ship from the viewer build (VIEWER_PDFJS); a copy here is read by nothing
+  'resources/pdfjs-l10n/',
+  // bundled into the viewer pages, the PDF merge worker and core, so devDependencies; pdf.js's optional Node canvas is never
+  // used by any of them
+  'node_modules/pdfjs-dist/',
+  'node_modules/unpdf/',
+  'node_modules/@cantoo/',
+  'node_modules/es-module-lexer/',
+  'node_modules/@napi-rs/canvas',
 ];
 const PYTHON_JUNK = /(^|\/)(\.venv|__pycache__|\.pytest_cache|tests|[^/]+\.egg-info)(\/|$)|\.pyc$/;
 
@@ -333,6 +343,49 @@ export function checkNoThemeValidator(entries: PackedEntry[], unpackedFiles: str
   return [found.length === 0 ? pass('theme validator', `${THEME_VALIDATOR_BUNDLE} and ${THEME_VALIDATOR_FOLDER} do not ship`) : fail('theme validator', `must not ship: ${found.slice(0, 10).join(', ')}`)];
 }
 
+// The file viewers' page assets (vite.viewer.config.ts), which viewer-page.ts serves by these names, and the viewer preload.
+export const VIEWER_FILES = [
+  'dist/desktop-viewer/assets/media.js',
+  'dist/desktop-viewer/assets/media.css',
+  'dist/desktop-viewer/assets/pdf.js',
+  'dist/desktop-viewer/assets/pdf.css',
+  'dist/desktop/preload-file-viewer.js',
+];
+// pdf.js's files a PDF view loads (pdfjs-files.ts), and their licenses beside them
+export const VIEWER_PDFJS = 'dist/desktop-viewer/pdfjs/';
+
+/** The file viewers' page assets and preload are inside app.asar, where main reads them through resource-fs, and not unpacked. */
+export function checkViewerFiles(entries: PackedEntry[], unpackedFiles: string[]): CheckResult[] {
+  const problems = VIEWER_FILES.flatMap((file) => {
+    const entry = entries.find(({ path }) => path === file);
+    return [
+      ...(entry === undefined ? [`${file} is not in app.asar`] : []),
+      ...(entry?.entry.unpacked || unpackedFiles.includes(file) ? [`${file} is unpacked`] : []),
+    ];
+  });
+  return [problems.length === 0 ? pass('file viewers', `${VIEWER_FILES.join(', ')} are inside app.asar`) : fail('file viewers', problems.join('; '))];
+}
+
+/**
+ * dist/desktop-viewer holds exactly the page assets and, under VIEWER_PDFJS, exactly the files viewer-page.ts serves plus their
+ * licenses, all inside app.asar; no name of pdf.js's script sandbox ships under dist/desktop-viewer/. `shipped` is every
+ * app.asar entry.
+ */
+export function checkViewerPdfjs(shipped: readonly string[], unpackedFiles: readonly string[]): CheckResult[] {
+  const check = 'pdf.js files';
+  const expected = new Set([...PDFJS_FILES.keys(), ...PDFJS_LICENSES.keys()].map((name) => `${VIEWER_PDFJS}${name}`));
+  const viewer = shipped.filter((file) => file.startsWith('dist/desktop-viewer/'));
+  const packed = new Set(viewer.filter((file) => file.startsWith(VIEWER_PDFJS)));
+  const assets = new Set(VIEWER_FILES.filter((file) => file.startsWith('dist/desktop-viewer/')));
+  const problems = [
+    ...[...expected].filter((file) => !packed.has(file)).slice(0, 10).map((file) => `${file} is not packed`),
+    ...viewer.filter((file) => !expected.has(file) && !assets.has(file)).slice(0, 10).map((file) => `${file} is packed but no viewer page loads it`),
+    ...shipped.filter((file) => file.startsWith('dist/desktop-viewer/') && FORBIDDEN_VIEWER_FILE.test(file)).map((file) => `${file} is a script sandbox file`),
+    ...unpackedFiles.filter((file) => file.startsWith('dist/desktop-viewer/')).slice(0, 10).map((file) => `${file} is unpacked`),
+  ];
+  return [problems.length === 0 ? pass(check, `${expected.size} files under ${VIEWER_PDFJS}, licenses included, inside app.asar`) : fail(check, problems.join('; '))];
+}
+
 // vite.shell.config.ts copies each resources/themes/<id>/ whole to the shell build, where core and main read the built-in examples.
 export const BUILTIN_THEMES_PACKED = 'dist/desktop-shell/themes/';
 
@@ -508,6 +561,21 @@ export function checkAxeNotice(mainBundle: string | undefined): CheckResult {
   return AXE_NOTICE.test(mainBundle)
     ? pass(check, "dist/desktop/main.js keeps axe-core's MPL-2.0 header")
     : fail(check, "dist/desktop/main.js lacks axe-core's MPL-2.0 header (/*! axe v...)");
+}
+
+/**
+ * The print host runs from dist/desktop/main.js, started with its switch; its window is the only one with plugins on, so
+ * Chromium's PDF viewer renders nothing else, and it prints through the system dialog, never silently.
+ */
+export function checkPrintHost(mainBundle: string | undefined): CheckResult {
+  const check = 'print host';
+  if (mainBundle === undefined) return fail(check, 'dist/desktop/main.js is not in app.asar');
+  if (!mainBundle.includes('"--damocles-print-host"')) return fail(check, 'dist/desktop/main.js lacks the print host (--damocles-print-host)');
+  const plugins = mainBundle.match(/\bplugins\s*:\s*true\b/g)?.length ?? 0;
+  if (plugins !== 1) return fail(check, `dist/desktop/main.js turns plugins on ${plugins} times; only the print host's window may, once`);
+  return /\{\s*silent\s*:\s*false\s*,\s*printBackground\s*:\s*true\s*\}/.test(mainBundle) && !/\bsilent\s*:\s*true\b/.test(mainBundle)
+    ? pass(check, 'dist/desktop/main.js holds the print host, whose window alone turns plugins on, printing through the dialog')
+    : fail(check, 'dist/desktop/main.js does not print through the dialog: { silent: false, printBackground: true } is missing, or a print is silent');
 }
 
 /**
@@ -956,6 +1024,7 @@ export async function verifyPackage({ platform, arch, app, repoRoot, serverPacka
   const mainEntry = entries.find(({ path, entry }) => path === 'dist/desktop/main.js' && !entry.unpacked);
   const mainBundle = mainEntry === undefined ? undefined : readAsarFile(asarPath, dataOffset, mainEntry.entry);
   results.push(checkAxeNotice(mainBundle));
+  results.push(checkPrintHost(mainBundle));
   const changelogEntry = entries.find(({ path, entry }) => path === PACKED_CHANGELOG && !entry.unpacked);
   const packedChangelog = changelogEntry === undefined ? undefined : readAsarFile(asarPath, dataOffset, changelogEntry.entry);
   results.push(...checkChangelog(packedChangelog, readFileSync(join(repoRoot, 'CHANGELOG.md'), 'utf8'), repoVersion, process.env.GITHUB_REF_TYPE === 'tag'));
@@ -983,6 +1052,8 @@ export async function verifyPackage({ platform, arch, app, repoRoot, serverPacka
   results.push(...checkCoreHost(entries, unpackedFiles));
   results.push(...checkNoDaemon(entries, unpackedFiles));
   results.push(...checkNoThemeValidator(entries, unpackedFiles));
+  results.push(...checkViewerFiles(entries, unpackedFiles));
+  results.push(...checkViewerPdfjs(entries.map(({ path }) => path), unpackedFiles));
   const themes = join(repoRoot, 'resources', 'themes');
   results.push(...checkBuiltinThemes(
     [...new Set([...entries.map(({ path }) => path), ...unpackedFiles])],

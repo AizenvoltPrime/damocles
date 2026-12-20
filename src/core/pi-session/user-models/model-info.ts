@@ -81,7 +81,8 @@ export interface LocationReachInputs {
 
 /**
  * A saved host as a Location names it; needsUpdate: this computer is attached to it, but its daemon predates userModels;
- * templateVarsNeedUpdate: its daemon takes userModels but predates chat template variables.
+ * templateVarsNeedUpdate: its daemon takes userModels but predates chat template variables; builtinsNeedUpdate: the built-in
+ * provider ids whose extras and route its daemon refuses.
  */
 export interface ModelHost {
   id: string;
@@ -89,6 +90,7 @@ export interface ModelHost {
   connected: boolean;
   needsUpdate?: true;
   templateVarsNeedUpdate?: true;
+  builtinsNeedUpdate?: readonly string[];
 }
 
 /**

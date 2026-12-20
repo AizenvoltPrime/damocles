@@ -165,6 +165,25 @@ describe('HTML preview views', () => {
     expect(view.setBorderRadius).toHaveBeenCalledWith(8);
   });
 
+  it("logs a page load that failed, but not one its view's close cancelled", async () => {
+    const logs: string[] = [];
+    Object.assign(h.deps, { log: (line: string) => logs.push(line) });
+    const aborted = (): Error => Object.assign(new Error('ERR_ABORTED (-3) loading the preview'), { errno: -3, code: 'ERR_ABORTED' });
+    const loads = (): string[] => logs.filter((line) => line.startsWith('[html-preview] loading a preview'));
+    h.previews.tabsChanged([{ tabId: 't1', file: site('a.html') }], 't1');
+    vi.mocked(views(h)[0]!.webContents.loadURL).mockRejectedValueOnce(aborted());
+    await flush();
+    expect(loads()).toEqual(['[html-preview] loading a preview failed (ERR_ABORTED)']);
+    h.previews.tabsChanged([{ tabId: 't2', file: site('b.html') }], 't2');
+    let cancel!: () => void;
+    vi.mocked(views(h)[0]!.webContents.loadURL).mockImplementationOnce(() => new Promise((_resolve, reject) => (cancel = () => reject(aborted()))));
+    await flush();
+    h.previews.tabsChanged([], null);
+    cancel();
+    await flush();
+    expect(loads()).toHaveLength(1);
+  });
+
   it('shows a view only while its tab is active, ready and covered by the reported card', async () => {
     const tabs = [{ tabId: 't1', file: site('a.html') }, { tabId: 't2', file: site('b.html') }];
     h.previews.tabsChanged(tabs, 't1');

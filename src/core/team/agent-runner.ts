@@ -14,7 +14,7 @@ import { runLifecycleOf } from '../pi-session/run-lifecycle';
 import type { PromptDisposition } from '../pi-session/prompt-entry';
 import { promptRefusable, RunRefused } from '../pi-session/run-refusal';
 import { runUsageMeter, sameAgentUsage } from '../pi-session/session-usage';
-import { emptyAgentUsage } from '../../shared/usage-accounting';
+import { emptyAgentUsage, usageOfEntry } from '../../shared/usage-accounting';
 import { partialResultText } from '../pi-session/known-secret-masking';
 import { mapPiToolName, normalizeToolInput } from '../pi-session/tool-normalization';
 import { extractImages } from '../pi-session/branch-text';
@@ -685,9 +685,9 @@ export class AgentRunner {
           // pi reports a failed call only here; whether it was an abort's wind-down is known at its turn_end.
           if (event.message.stopReason === 'error') cb.call.undecidedError = event.message;
           else this.endCall(event.message, config, cb, false);
-          // pi persists the message after notifying listeners, so its stats include it only from the next microtask.
-          queueMicrotask(cb.onUsage);
         }
+        // A tool result carries usage too (GenerateImage's cost). pi persists the message after notifying listeners, so its stats include it only from the next microtask.
+        if (usageOfEntry({ type: 'message', message: event.message })) queueMicrotask(cb.onUsage);
         break;
       // pi emits it after every error stop (`agent-loop.js:146-157`, `agent.js:380-382` in pi-agent-core 1.10.0), once it
       // committed the record `registerWindDownErrorRecord` returns at that boundary (`agent-session.js:586`, `:707-712` in pi-coding-agent 1.10.0).

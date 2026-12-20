@@ -48,7 +48,7 @@ import { describeAuthError, describeCatalogError, isCredentialSyncError } from '
 import { piModelNetworkEnabled, savedCatalogCheckedAt } from './pi-model-catalog';
 import { isAbortError } from './web-access/util';
 import { CREDENTIAL_REFUSED, isPiCredentialError, runStructuredCompletion, UNREACHABLE, type CredentialRefused, type PiCompleteFn, type StructuredCompletionRequest, type StructuredCompletionResult } from './structured-completion';
-import { appendSubCallUsage, type SubCallAttribution, type SubCallPurpose } from '../usage-stats/subcall-ledger';
+import { recordSubCallSpend, type SubCallAttribution, type SubCallPurpose } from '../usage-stats/subcall-ledger';
 import { httpStatusOf, isInputRefusal } from './http-status';
 import {
   CLASSIFIER_PROVIDERS,
@@ -110,6 +110,7 @@ import { UsageMonitor, type UsageThresholdCrossing } from './usage-thresholds';
 import { apiKeyAnswerOf, BrokeredCredentialStore, oauthAnswerOf, resolvedWithDeviceCredential } from './credential-broker';
 import { installClientAvailability } from './client-availability';
 import { ownRegistration, packageSendsProvider, trackPackageRegistrations, type PackageRegistration } from './package-registrations';
+import { STEPFUN_MODELS, STEPFUN_PROVIDER_ID, stepfunProvider, type StepFunProviderParts } from './stepfun-provider';
 import { allowanceProvider, builtinAnthropicTransport, clientClaudeAuthStatus, loadAllowanceTransport, subscriptionPluginDir } from './allowance-transport';
 import { authFilePath, logAuthReadFailure, readAuthFile } from './auth-file';
 import { piModelsStorePathIn } from './session-store/session-file-path';
@@ -576,6 +577,8 @@ export class PiRuntime {
   private _builtinAddresses: ((provider: string) => ReadonlySet<string>) | null = null;
   /** pi's catalog models of a built-in provider; null before init loads pi-ai. */
   private _builtinModelList: ((provider: string) => Model<Api>[]) | null = null;
+  /** What Damocles' StepFun provider is built from; null before init loads pi-ai. */
+  private _stepfunParts: StepFunProviderParts | null = null;
   /** pi's own address of each API of a built-in provider's chat and image models, by provider; filled as asked. */
   private readonly _builtinApiBases = new Map<string, BuiltinApiBases | undefined>();
   private _builtinImageModelList: ((provider: string) => readonly RoutedModel[]) | null = null;
@@ -1315,7 +1318,8 @@ export class PiRuntime {
   packageSendsProvider(provider: string): boolean {
     const registrations = this._packageRegistrations?.(provider) ?? [];
     if (registrations.length === 0) return false;
-    const builtinApis = this._builtinProviderIds.has(provider) ? new Set<string>(this._builtinModels(provider).map((model) => model.api)) : undefined;
+    // a package's `stepfun` replaces Damocles' own provider, so no base of pi's stays under it
+    const builtinApis = this._builtinProviderIds.has(provider) && provider !== STEPFUN_PROVIDER_ID ? new Set<string>(this._builtinModels(provider).map((model) => model.api)) : undefined;
     return packageSendsProvider(registrations, builtinApis);
   }
 
@@ -1351,7 +1355,7 @@ export class PiRuntime {
 
   /** This computer's core: the saved hosts a Location may name, by host-store id, with whether this computer is attached to each. */
   setModelHosts(hosts: readonly ModelHost[]): void {
-    const next = hosts.map(({ id, name, connected, needsUpdate, templateVarsNeedUpdate }) => ({ id, name, connected, ...(needsUpdate ? { needsUpdate } : {}), ...(templateVarsNeedUpdate ? { templateVarsNeedUpdate } : {}) }));
+    const next = hosts.map(({ id, name, connected, needsUpdate, templateVarsNeedUpdate, builtinsNeedUpdate }) => ({ id, name, connected, ...(needsUpdate ? { needsUpdate } : {}), ...(templateVarsNeedUpdate ? { templateVarsNeedUpdate } : {}), ...(builtinsNeedUpdate !== undefined && builtinsNeedUpdate.length > 0 ? { builtinsNeedUpdate } : {}) }));
     // main reads the models source again at each notice, so an unchanged list tells no one
     if (JSON.stringify(next) === JSON.stringify(this._modelHosts)) return;
     this._modelHosts = next;
@@ -2140,6 +2144,12 @@ export class PiRuntime {
       (builtinIds().has(providerId) && !this.packageSendsProvider(providerId)) || relay.serves(clientId, providerId));
   }
 
+  /** Damocles' StepFun as pi's base provider of `stepfun`; pi drops it on any `registerProvider` or `unregisterProvider` of that id. */
+  private _installStepFun(modelRuntime: ModelRuntime): void {
+    if (!this._stepfunParts) throw new Error('pi-ai is not loaded');
+    modelRuntime.registerNativeProvider(ownRegistration(stepfunProvider(this._stepfunParts)));
+  }
+
   private async _doInit(): Promise<void> {
     const pi = await initPiLoader();
     this._throwIfDisposed();
@@ -2160,9 +2170,13 @@ export class PiRuntime {
     const compat = await import('@earendil-works/pi-ai/compat');
     this._chatApis = compat.getApiProviders().map((provider) => provider.api);
     this._apiStream = (api) => compat.getApiProvider(api)?.streamSimple;
-    this._builtinModel = (provider, modelId) => compat.getModel(provider as never, modelId as never) as Model<Api> | undefined;
-    this._builtinModelList = (provider) => compat.getModels(provider as never) as Model<Api>[];
-    this._builtinAddresses = (provider) => new Set((compat.getModels(provider as never) as Model<Api>[]).map((model) => model.baseUrl));
+    const builtinModels = (provider: string): Model<Api>[] => (provider === STEPFUN_PROVIDER_ID ? [...STEPFUN_MODELS] : compat.getModels(provider as never) as Model<Api>[]);
+    this._builtinModel = (provider, modelId) => (provider === STEPFUN_PROVIDER_ID ? STEPFUN_MODELS.find((model) => model.id === modelId) : compat.getModel(provider as never, modelId as never) as Model<Api> | undefined);
+    this._builtinModelList = builtinModels;
+    this._builtinAddresses = (provider) => new Set(builtinModels(provider).map((model) => model.baseUrl));
+    const [piAi, { anthropicMessagesApi }] = await Promise.all([loadPiAi(), import('@earendil-works/pi-ai/api/anthropic-messages.lazy')]);
+    if (!piAi) throw new Error('PiRuntime.init: pi-ai failed to load');
+    this._stepfunParts = { createProvider: piAi.createProvider, anthropicMessagesApi: () => anthropicMessagesApi() };
     this._builtinImageModelList = (provider) => (compat.getImageProviders() as string[]).includes(provider) ? compat.getImageModels(provider as never) : [];
     this._builtinApiBases.clear();
     this._builtinProviderIds = new Set<string>([...compat.getProviders(), ...ACCOUNT_PROVIDER_IDS]);
@@ -2178,9 +2192,11 @@ export class PiRuntime {
       modelsStorePath: this._modelsStorePath(),
       linkPolicy: this._linkPolicy,
     }));
+    // before any registration, so every one a package makes is recorded
+    if (remote) this._packageRegistrations = trackPackageRegistrations(modelRuntime, (provider) => this._packageRegistrationChanged(provider));
+    // with no await since the runtime's creation, so nothing reads pi's providers without it
+    outsidePins(() => this._installStepFun(modelRuntime));
     if (remote) {
-      // before any registration, so every one a package makes is recorded
-      this._packageRegistrations = trackPackageRegistrations(modelRuntime, (provider) => this._packageRegistrationChanged(provider));
       // pi also starts this pass itself, from every provider (un)registration and session bind, in its caller's context
       const refresh = modelRuntime.refresh.bind(modelRuntime);
       modelRuntime.refresh = (options) => outsidePins(() => refresh(options));
@@ -2698,6 +2714,8 @@ export class PiRuntime {
       ]),
     ]);
     for (const name of names) modelRuntime.unregisterProvider(name);
+    // pi's unregisterProvider also drops a native base, and a package registering `stepfun` below replaces this again
+    if (names.has(STEPFUN_PROVIDER_ID)) this._installStepFun(modelRuntime);
     // pi's unregisterProvider leaves a provider's virtual models registered
     for (const { provider, id } of previous.flatMap((registrations) => registrations.virtualModels)) modelRuntime.unregisterVirtualModel(provider, id);
     const registered = new Map<string, string>();
@@ -3948,7 +3966,7 @@ export class PiRuntime {
           log('[PiRuntime] sub-call %s on %s/%s at %s ended with %s in %dms', req.purpose, m.provider, m.id, reasoning ?? 'off', message.stopReason, elapsedMs);
         }
         // Billed whatever the stop reason; a throw carries no usage to record.
-        appendSubCallUsage(message, req.purpose, this._billedTo(message.provider, req.attribution));
+        recordSubCallSpend(message, req.purpose, this._billedTo(message.provider, req.attribution));
         return message;
       };
       // pi resolves the credential exactly as completeSimple did; only its error code is read, never its text.
@@ -4100,7 +4118,7 @@ export class PiRuntime {
       const signal = req.abortSignal ? AbortSignal.any([req.abortSignal, deadline]) : deadline;
       const result = await modelRuntime.classify(picked.model, { state: req.state, questions: req.questions }, { signal, timeoutMs: req.timeoutMs });
       if (result.usage) {
-        appendSubCallUsage({ provider: result.provider, model: result.model, stopReason: result.stopReason, usage: result.usage }, req.purpose, this._billedTo(result.provider));
+        recordSubCallSpend({ provider: result.provider, model: result.model, stopReason: result.stopReason, usage: result.usage }, req.purpose, this._billedTo(result.provider));
       }
       if (result.stopReason !== 'stop') {
         const rejection = isInputRefusal(result.errorMessage) ? null : credentialRejectionOf(httpStatusOf(result.errorMessage));

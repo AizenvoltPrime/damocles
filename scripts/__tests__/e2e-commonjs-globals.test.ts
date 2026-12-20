@@ -69,11 +69,11 @@ describe("the sources Playwright's ES module loader runs", () => {
   it('finds each CommonJS global a source reads unbound, and no member or binding of the same name', async () => {
     // scm-service.ts calls a `this.require` member; binds-dirname.ts declares its own __dirname
     expect(await commonJsGlobalReads([
-      'src/desktop/main/cli-path-win32.ts',
+      'src/desktop/main/platform/koffi.ts',
       'src/core/scm/scm-service.ts',
       `${FIXTURES}/reads-dirname.ts`,
       `${FIXTURES}/reads-filename.ts`,
       `${FIXTURES}/binds-dirname.ts`,
-    ])).toEqual(['src/desktop/main/cli-path-win32.ts: require', `${FIXTURES}/reads-dirname.ts: __dirname`, `${FIXTURES}/reads-filename.ts: __filename`]);
+    ])).toEqual(['src/desktop/main/platform/koffi.ts: require', `${FIXTURES}/reads-dirname.ts: __dirname`, `${FIXTURES}/reads-filename.ts: __filename`]);
   }, 60_000);
 });

@@ -23,7 +23,7 @@ interface InputRead {
 }
 
 /** One call's reads, so an input many pages load is read and hashed once. */
-interface InputCache {
+export interface InputCache {
   readonly reads: Map<string, Promise<InputRead>>;
   scripted?: Promise<readonly string[]>;
 }
@@ -58,35 +58,71 @@ function scriptReachable(folder: string, cache: InputCache): Promise<readonly st
  * declarations load.
  */
 export async function screenRenderInputs(folder: string, page: string, cache: InputCache = { reads: new Map() }): Promise<ReadonlyMap<string, string>> {
-  const inputs = new Map<string, string>();
   const pageRead = await readFolderFile(folder, page, MAX_SERVED_FILE_BYTES);
-  inputs.set(page, pageRead.kind === 'file' ? sha256(pageRead.bytes) : pageRead.kind);
-  // a stylesheet's @imports are followed; any other file is an input only
-  const queue: { readonly file: string; readonly sheet: boolean; readonly depth: number }[] = [{ file: TOKENS_FILE, sheet: true, depth: 0 }];
-  const enqueue = (from: string, refs: readonly string[], sheet: boolean | undefined, depth: number): void => {
-    for (const ref of refs) {
-      const file = pageRefPath(from, ref);
-      if (file !== undefined) queue.push({ file, sheet: sheet ?? CSS_FILE.test(file), depth });
-    }
-  };
+  const reads = new Map<string, InputRead>([[page, { hash: pageRead.kind === 'file' ? sha256(pageRead.bytes) : pageRead.kind }]]);
+  const queue: QueuedInput[] = [{ file: TOKENS_FILE, sheet: true, depth: 0 }];
   if (pageRead.kind === 'file') {
-    const loaded = pageRefs(pageRead.bytes.toString('utf8'));
-    enqueue(page, loaded.refs, undefined, 0);
-    enqueue(page, loaded.imports, true, 0);
+    const loaded = enqueuePage(queue, page, pageRead.bytes.toString('utf8'));
     if (loaded.scripted) for (const file of await scriptReachable(folder, cache)) queue.push({ file, sheet: false, depth: 0 });
   }
+  await walkInputs(folder, queue, reads, cache, false);
+  return new Map([...reads].map(([file, read]) => [file, read.hash]));
+}
+
+/**
+ * The stylesheets that apply on page `page`, whose text is `html`, by design-folder-relative path, with their text where it was
+ * read: what its stylesheet `<link>`s and its `<style>`s' `@import`s load, and their `@import`s, followed as `screenRenderInputs`
+ * follows them.
+ */
+export async function pageStylesheets(folder: string, page: string, html: string, cache: InputCache = { reads: new Map() }): Promise<ReadonlyMap<string, string | undefined>> {
+  const queue: QueuedInput[] = [];
+  const loaded = pageRefs(html);
+  enqueueRefs(queue, page, [...loaded.stylesheets, ...loaded.imports], true, 0);
+  const reads = new Map<string, InputRead>();
+  await walkInputs(folder, queue, reads, cache, true);
+  return new Map([...reads].map(([file, read]) => [file, read.text]));
+}
+
+/** A file to read; a stylesheet's @imports are followed, and any other file is an input only. */
+interface QueuedInput {
+  readonly file: string;
+  readonly sheet: boolean;
+  readonly depth: number;
+}
+
+/** Queues each of `refs` of design file `from` that names a file of the folder; `sheet` undefined: a stylesheet by its extension. */
+function enqueueRefs(queue: QueuedInput[], from: string, refs: readonly string[], sheet: boolean | undefined, depth: number): void {
+  for (const ref of refs) {
+    const file = pageRefPath(from, ref);
+    if (file !== undefined) queue.push({ file, sheet: sheet ?? CSS_FILE.test(file), depth });
+  }
+}
+
+/** Queues what page `page`, whose text is `html`, loads itself; answers its refs. */
+function enqueuePage(queue: QueuedInput[], page: string, html: string): ReturnType<typeof pageRefs> {
+  const loaded = pageRefs(html);
+  enqueueRefs(queue, page, loaded.refs, undefined, 0);
+  enqueueRefs(queue, page, loaded.imports, true, 0);
+  return loaded;
+}
+
+/**
+ * Reads each file of `queue` not in `reads` once, into `reads`, queueing what each stylesheet among them loads: its `@import`s
+ * (MAX_IMPORT_DEPTH deep, MAX_STYLESHEETS a walk) and, unless `sheetsOnly`, the files its declarations load. With
+ * `sheetsOnly` a file queued as no stylesheet is not read.
+ */
+async function walkInputs(folder: string, queue: QueuedInput[], reads: Map<string, InputRead>, cache: InputCache, sheetsOnly: boolean): Promise<void> {
   let sheets = 0;
   for (let at = 0; at < queue.length; at++) {
     const { file, sheet, depth } = queue[at]!;
-    if (inputs.has(file)) continue;
+    if (reads.has(file) || (sheetsOnly && !sheet)) continue;
     const read = await inputRead(folder, file, cache);
-    inputs.set(file, read.hash);
+    reads.set(file, read);
     if (!sheet || read.text === undefined || ++sheets > MAX_STYLESHEETS) continue;
     const refs = stylesheetRefs(read.text);
-    enqueue(file, refs.resources, false, depth);
-    if (depth < MAX_IMPORT_DEPTH) enqueue(file, refs.imports, true, depth + 1);
+    if (!sheetsOnly) enqueueRefs(queue, file, refs.resources, false, depth);
+    if (depth < MAX_IMPORT_DEPTH) enqueueRefs(queue, file, refs.imports, true, depth + 1);
   }
-  return inputs;
 }
 
 /** Each screen's render inputs (`screenRenderInputs`) hashed into one value, by screen file, each starting RENDER_HASH_SCHEME. */

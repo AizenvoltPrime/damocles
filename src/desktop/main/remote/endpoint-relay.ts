@@ -16,6 +16,8 @@ export interface HostAttach {
   readonly executes: boolean;
   // the host's daemon lists userModels.templateVars
   readonly templateVars: boolean;
+  // the built-in provider ids whose extras and route the host's daemon refuses (builtinsNeedingUpdate)
+  readonly builtinsNeedUpdate: readonly string[];
   // the attach's core is ready and has not ended
   readonly ready: () => boolean;
   // the attach is ready and its connection is neither suspect nor lost
@@ -196,6 +198,11 @@ export class EndpointRelay implements Disposable {
   templateVarsNeedUpdate(hostId: string): boolean {
     const attach = this.present(hostId);
     return attach !== undefined && attach.executes && !attach.templateVars;
+  }
+
+  /** The built-in provider ids whose extras and route the host's daemon refuses, while it is connected as connected() reads it. */
+  builtinsNeedUpdate(hostId: string): readonly string[] {
+    return this.present(hostId)?.builtinsNeedUpdate ?? [];
   }
 
   /** The reconnect loop moved: each host's connected state turns at its grace's end, one timer per host, then hostsChanged. */

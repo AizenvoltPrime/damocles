@@ -23,6 +23,7 @@ import type { PermissionMode } from '../../shared/types/settings';
 import type { TerminalColor, TerminalGlyph, TerminalPickShells, TerminalProfileReport, TerminalProjectOption } from './terminal-channels';
 import { INPUT_VALIDATIONS, MAX_INPUT_VALUE_LENGTH, inputProblem, type InputPlatform, type InputValidation } from '../../shared/input-validation';
 import { visibleText } from '../../shared/visible-text';
+import { MAX_VIEWER_LINK_CHARS } from '../../shared/file-viewer-api';
 import { MAX_HELD_MEMORY_QUEUES, type HeldMemoryQueue } from '../../shared/remote-user';
 import type { ContainerEngine } from '../daemon/container-values';
 import type { ChooseAccountRows, CiAction, CiChanged, CiStatusView, CiTarget, CloneAccountsView, ClonePasteAnswer, CloneSearchAnswer, CloneSource, CloneStartAnswer, ForgeChanged, ForgeChooseAccountDialog } from './forge-channels';
@@ -170,6 +171,11 @@ export const OVERLAY_CHANNELS = {
   artifactRestore: 'damocles:overlay:artifact:restore',
   // { tabId, olderThan } → ArtifactPruneResult
   artifactPrune: 'damocles:overlay:artifact:prune',
+  // The open designExport request; each answers closed unless one of the call's requestId is open
+  // DesignExportStart → 'started' | 'cancelled' ('cancelled': the Save dialog was dismissed, the dialog stays in its form)
+  designExportStart: 'damocles:overlay:design-export:start',
+  // { requestId } → void: ends the running export, whichever step it is in
+  designExportCancel: 'damocles:overlay:design-export:cancel',
   // {} → { message } | null from the Background model (D24) for the open mergeMessage dialog's worktree; answers closed unless
   // one is open, and null when no message came (main told the user why)
   worktreeGenerateMessage: 'damocles:overlay:worktree:generate-message',
@@ -344,6 +350,8 @@ export const OVERLAY_CHANNELS = {
   forgeForkState: 'damocles:overlay:forge:fork-state',
   // main -> renderer, ProtectedPushState: the open forgeProtectedBranch request's state after Push to a New Branch
   forgeProtectedState: 'damocles:overlay:forge:protected-state',
+  // main -> renderer, DesignExportState: the open designExport request's running export after each step
+  designExportState: 'damocles:overlay:design-export:state',
   // main -> renderer, CommitFlyoutRequest: the open card's whole content, another commit's when a new card took its place
   commitFlyoutUpdate: 'damocles:overlay:commit-flyout:update',
   // main -> renderer, CommitFlyoutMove: the open card's anchor after a scroll or a resize, its content unchanged
@@ -396,6 +404,7 @@ export const OVERLAY_REQUEST_PUSHES: ReadonlyMap<string, OverlayRequestPush> = n
   [OVERLAY_CHANNELS.forgePublishState, { kinds: ['forgePublish'], latest: true }],
   [OVERLAY_CHANNELS.forgeForkState, { kinds: ['forgeFork'], latest: true }],
   [OVERLAY_CHANNELS.forgeProtectedState, { kinds: ['forgeProtectedBranch'], latest: true }],
+  [OVERLAY_CHANNELS.designExportState, { kinds: ['designExport'], latest: true }],
   [OVERLAY_CHANNELS.commitFlyoutUpdate, { kinds: ['commitFlyout'], latest: true }],
   [OVERLAY_CHANNELS.commitFlyoutMove, { kinds: ['commitFlyout'], latest: true }],
   [OVERLAY_CHANNELS.commitFlyoutFocus, { kinds: ['commitFlyout'], latest: true }],
@@ -601,6 +610,12 @@ export interface CloseRemoteRow {
 export const MAX_CLOSE_KEY_PROVIDERS = 32;
 
 export type CloseRemoteChoice = 'keep' | 'stop' | 'cancel';
+
+// A PDF with filled fields no copy saved, in the quit question: its file name, and the folder on this computer or the host it is on.
+export interface QuitPdfRow {
+  readonly name: string;
+  readonly where: { readonly kind: 'folder'; readonly path: string } | { readonly kind: 'host'; readonly host: string };
+}
 
 // A close row's host part, which follows a rename, a recolor and the host's notices while the dialog shows.
 export type CloseRowHost = Pick<CloseRemoteRow, 'hostLabel' | 'hostColor' | 'lingerWarning'>;
@@ -1060,6 +1075,8 @@ export const MAX_OVERLAY_TEXT_LENGTH = 2000;
 export const MAX_MESSAGE_ACTIONS = 4;
 // Lines of a message dialog's preview, each at most MAX_OVERLAY_LABEL_LENGTH characters.
 export const MAX_MESSAGE_PREVIEW_LINES = 8;
+// A message dialog's address: the longest link a viewer asks to open.
+export const MAX_MESSAGE_ADDRESS_LENGTH: number = MAX_VIEWER_LINK_CHARS;
 // CSS px; a coordinate or size outside [0, MAX_OVERLAY_COORDINATE] is malformed.
 export const MAX_OVERLAY_COORDINATE = 100_000;
 // Boxes in one toast area report: three toasts, the pill and toasts still leaving.
@@ -1336,6 +1353,8 @@ export type OverlayRequest =
       readonly defaultAction?: number;
       // lines shown verbatim in the mono font under the detail, e.g. the start of a paste with its control characters as symbols
       readonly preview?: readonly string[];
+      // one address shown whole as it will open, mono, left to right, wrapped anywhere and never cut (a PDF's link)
+      readonly address?: string;
       // a box above the buttons ("Don't ask again"); the answer carries its state
       readonly checkbox?: MessageCheckbox;
     }
@@ -1402,6 +1421,9 @@ export type OverlayRequest =
   // A close or quit while remote chats run (only main asks it): Keep running, Stop agents or Cancel; it stacks as a message
   // does, and its rows follow on closeRemoteRows
   | { readonly kind: 'closeRemote'; readonly rows: readonly CloseRemoteRow[] }
+  // A close or quit while PDFs hold filled fields no copy saved (only main asks it): Cancel, Don't Save or Save Copies…, the
+  // default; 1 to MAX_OVERLAY_ITEMS rows; it stacks as a message does
+  | { readonly kind: 'quitPdfs'; readonly pdfs: readonly QuitPdfRow[] }
   // A target asks for this computer's git credential (only main asks it); it stacks as a message does
   | ({ readonly kind: 'gitCredentialConsent' } & GitCredentialConsent)
   // What a devcontainer configuration runs and mounts, before its first up and whenever it changed (only main asks it); it
@@ -1434,8 +1456,18 @@ export type OverlayRequest =
   // A bundle file's import summary for the chat titled chatTitle (only main asks it); file: the file's absolute path, shown only
   | { readonly kind: 'bundleImport'; readonly file: string; readonly chatTitle: string; readonly summary: BundleImportView }
   // A design's export dialog (only main asks it, main/artifacts/bundle-overlays.ts): versions ascending, latest last, at least
-  // one exportable
-  | { readonly kind: 'designExport'; readonly title: string; readonly versions: readonly DesignExportVersion[] }
+  // one exportable. Go goes through OVERLAY_CHANNELS.designExportStart with requestId and follows designExportState; main
+  // closes the request once the file is saved.
+  | {
+      readonly kind: 'designExport';
+      readonly requestId: string;
+      readonly title: string;
+      readonly versions: readonly DesignExportVersion[];
+      // the screens the versions' pages name, each once; empty when the server sent none
+      readonly screens: readonly DesignExportScreen[];
+      // available: false when the chat's server cannot build pages; host: its rendered label
+      readonly pageFormats: { readonly available: true } | { readonly available: false; readonly host: string };
+    }
   // Clone from Your Repositories: one section per account through FORGE_CHANNELS.clone*, and a pasted address's row; the
   // overlay passes row keys and pasted text back and never sees a clone address. It answers only dismissed; recursive is the
   // Clone (Recursive) that opened it, which main keeps.
@@ -1783,8 +1815,6 @@ export type OverlayAnswer =
   | { readonly kind: 'artifactExport'; readonly format: ArtifactExportDialogFormat; readonly includeState: boolean }
   // import only for an artifact or design summary, chooseAnother only for a newer or bad bundle; Cancel, Escape and the scrim answer dismissed
   | { readonly kind: 'bundleImport'; readonly choice: 'import' | 'chooseAnother' }
-  // version: one the request offered as exportable; Cancel, Escape and the scrim answer dismissed
-  | { readonly kind: 'designExport'; readonly version: number; readonly includeReferences: boolean }
   | { readonly kind: 'menu'; readonly itemId: string }
   // checked: the option's box, present exactly when the request has an option
   | { readonly kind: 'confirm'; readonly confirmed: boolean; readonly checked?: boolean }
@@ -1830,6 +1860,8 @@ export type OverlayAnswer =
   | { readonly kind: 'connect'; readonly path: string }
   // dontAskAgain only with keep or stop; Escape and the scrim answer cancel
   | { readonly kind: 'closeRemote'; readonly choice: CloseRemoteChoice; readonly dontAskAgain: boolean }
+  // dismissed (Escape, the scrim) is cancel
+  | { readonly kind: 'quitPdfs'; readonly choice: 'cancel' | 'discard' | 'save' }
   | { readonly kind: 'gitCredentialConsent'; readonly choice: GitCredentialConsentChoice }
   // Escape, the scrim and Cancel refuse as accept: false does
   | { readonly kind: 'devcontainerTrust'; readonly accept: boolean }
@@ -1895,8 +1927,38 @@ export type DesignExportVersion =
       readonly referencesSize: number;
       readonly references: number;
       readonly feedback: number;
+      // absent: the version exports as a bundle only
+      readonly pages?: DesignExportPages;
     }
   | { readonly version: number; readonly finishedAt: number; readonly unavailable: string };
+
+// A version's pages: screen ids in design order, each a key into the request's screens; mainSize: the width of the main size,
+// one of sizes
+export interface DesignExportPages {
+  readonly screens: readonly string[];
+  readonly sizes: readonly { readonly name: string; readonly width: number }[];
+  readonly mainSize: number;
+}
+
+export interface DesignExportScreen {
+  readonly id: string;
+  readonly title: string;
+  readonly states: readonly string[];
+}
+
+// Go in the design export dialog; version: one the request offered as exportable; sizes: widths of its sizes, ascending
+export type DesignExportStart =
+  | { readonly requestId: string; readonly format: 'bundle'; readonly version: number; readonly includeReferences: boolean }
+  | { readonly requestId: string; readonly format: 'html'; readonly version: number; readonly screens: readonly string[]; readonly includeStates: boolean }
+  | { readonly requestId: string; readonly format: 'png' | 'pdf'; readonly version: number; readonly screens: readonly string[]; readonly includeStates: boolean; readonly sizes: readonly number[] };
+
+// A running design export. page: the title of the screen in hand, or while rendering the page and size in hand; file: the
+// chosen save path; reason: rendered, naming the limit for a size limit
+export type DesignExportState =
+  | { readonly requestId: string; readonly phase: 'building'; readonly built?: number; readonly total?: number; readonly page?: string; readonly file: string }
+  | { readonly requestId: string; readonly phase: 'rendering'; readonly rendered: number; readonly total: number; readonly page?: string; readonly file: string }
+  | { readonly requestId: string; readonly phase: 'saving'; readonly file: string }
+  | { readonly requestId: string; readonly phase: 'failed'; readonly reason: string };
 
 // An artifact tab's id as main's ArtifactTabs makes it: `artifact-` and a randomUUID.
 const ARTIFACT_TAB_ID = /^artifact-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -2659,6 +2721,11 @@ export interface DamoclesOverlayApi {
   artifactHistory(tabId: string): Promise<PopupAnswer<ArtifactHistoryView | undefined>>;
   artifactRestore(tabId: string, version: number): Promise<PopupAnswer<ArtifactRestoreResult>>;
   artifactPrune(tabId: string, olderThan: number): Promise<PopupAnswer<ArtifactPruneResult>>;
+  // the design export dialog; each answers closed unless its request of requestId is open
+  designExportStart(start: DesignExportStart): Promise<PopupAnswer<'started' | 'cancelled'>>;
+  designExportCancel(requestId: string): Promise<PopupAnswer<void>>;
+  // returns the unsubscribe
+  onDesignExportState(listener: (state: DesignExportState) => void): () => void;
   // the clone picker (FORGE_CHANNELS.clone*); each answers closed unless it is open
   forgeCloneAccounts(): Promise<PopupAnswer<CloneAccountsView>>;
   // requestId: the overlay's own counter, echoed back so it drops an answer to an older query

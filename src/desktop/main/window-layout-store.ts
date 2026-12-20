@@ -742,27 +742,38 @@ export function parsePersistedTab(raw: unknown): PersistedTab | undefined {
     const ref = parseFileRef(field(raw, 'file'));
     return ref && backup.backupId === undefined ? { kind, file: ref } : undefined;
   }
+  if (kind === 'media' || kind === 'pdf') {
+    const at = backup.backupId === undefined ? parseTabFile(raw, false) : undefined;
+    return at && { kind, ...at };
+  }
   if (kind === 'artifactGallery') {
     const projectKey = field(raw, 'projectKey');
     return typeof projectKey === 'string' && projectKey.length > 0 && projectKey.length <= MAX_ID_LENGTH && backup.backupId === undefined ? { kind, projectKey } : undefined;
   }
   if (kind !== 'code' && kind !== 'markdownPreview' && kind !== 'image' && kind !== 'notDisplayed') return undefined;
+  const at = parseTabFile(raw, backup.backupId !== undefined);
+  if (!at) return undefined;
+  return 'authority' in at ? { kind, ...at } : { kind, ...at, ...withBackup };
+}
+
+// A saved tab's file: a project's, a host's path in its own OS's rules (reopened once that host connects; a backup names no
+// such tab), or this computer's absolute path.
+function parseTabFile(raw: Record<string, unknown>, backedUp: boolean): { readonly file: FileRef } | { readonly authority: string; readonly path: string } | { readonly path: string } | undefined {
   const file = field(raw, 'file');
   if (file !== undefined) {
     const ref = parseFileRef(file);
-    return ref ? { kind, file: ref, ...withBackup } : undefined;
+    return ref ? { file: ref } : undefined;
   }
   const filePath = field(raw, 'path');
   const authority = field(raw, 'authority');
   if (authority !== undefined) {
-    // a host's path, in its own OS's rules, reopened once that host connects; its backup names no tab
     const valid = typeof authority === 'string' && authority.length > 0 && authority.length <= MAX_ID_LENGTH && authority !== 'local';
-    return valid && typeof filePath === 'string' && filePath.length <= MAX_PATH_LENGTH && isAbsoluteFolderKey(filePath) && !filePath.includes('\0') && backup.backupId === undefined
-      ? { kind, authority, path: filePath }
+    return valid && typeof filePath === 'string' && filePath.length <= MAX_PATH_LENGTH && isAbsoluteFolderKey(filePath) && !filePath.includes('\0') && !backedUp
+      ? { authority, path: filePath }
       : undefined;
   }
   if (typeof filePath !== 'string' || filePath.length > MAX_PATH_LENGTH || !path.isAbsolute(filePath) || filePath.includes('\0')) return undefined;
-  return { kind, path: filePath, ...withBackup };
+  return { path: filePath };
 }
 
 /** The saved editor: each malformed tab or recent file is dropped and logged, the rest kept. */

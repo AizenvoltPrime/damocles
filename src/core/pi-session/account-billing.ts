@@ -76,7 +76,7 @@ export function dollarBilled(deps: AccountBillingDeps): boolean {
   const piProvider = deps.modelInfo?.piProvider;
   // the account's billing outranks the catalog's `flatFee`
   if (piProvider && deps.tokenBilledProviders.has(piProvider)) return true;
-  // a built-in extra model carries no `flatFee` of its own
+  // the provider and the applied key kind decide, whatever billing fields the info carries
   if (piProvider && (providerBillsFlat(piProvider) || deps.flatFeeKeyProviders.has(piProvider))) return false;
   return isDollarBilled(deps.modelInfo, apiKeySource(deps));
 }
@@ -112,6 +112,18 @@ export function modelDollarBilled(value: string, deps: ModelBillingDeps): boolea
     resolvedProvider: resolvedProviderOf(value, deps.registry, deps.openai, deps.preferApiKey),
     flatFeeKeyProviders: deps.flatFeeKeyProviders,
     tokenBilledProviders: deps.tokenBilledProviders,
+  });
+}
+
+/**
+ * `models` with a built-in extra's `unpriced` mark kept only while its credential bills dollars, since the mark says Damocles has
+ * no estimate of a charge. A model with an `origin` keeps its mark, since its billing reads that mark (`isDollarBilled`).
+ */
+export function markUnpricedSpend(models: readonly ModelInfo[], deps: ModelBillingDeps): ModelInfo[] {
+  return models.map((info) => {
+    if (info.pricing !== 'unpriced' || info.origin !== undefined || modelDollarBilled(info.value, { ...deps, modelInfo: () => info })) return info;
+    const { pricing: _pricing, ...rest } = info;
+    return rest;
   });
 }
 

@@ -7,17 +7,18 @@ import { ARTIFACT_CHECK_CLIENT_ABSENT, MAX_SCREENSHOT_WIDTHS, type ArtifactRende
 import { MAX_RENDER_WIDTH, MIN_RENDER_WIDTH } from '../../../shared/design-render';
 import { englishText, l } from '../../../shared/localized-text';
 import type { ArtifactInfo } from '../../../shared/types/artifacts';
-import { artifactFolderOf } from '../artifact-paths';
+import { artifactFolderOf, artifactIdOf } from '../artifact-paths';
 import { createArtifactScreenshotTool, type ArtifactScreenshotDeps } from '../tools/artifact-screenshot';
 import { createOpenArtifactTool } from '../tools/open-artifact';
 
 const pi = { defineTool: (definition: unknown) => definition } as unknown as PiCodingAgentModule;
 type Tool = {
   parameters: { properties: { widths: { maxItems: number; items: { minimum: number; maximum: number } } } };
-  execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<{ content: { type: string; text?: string; data?: string; mimeType?: string }[]; details: unknown }>;
+  execute: (id: string, params: unknown, signal?: AbortSignal, onUpdate?: unknown, ctx?: unknown) => Promise<{ content: { type: string; text?: string; data?: string; mimeType?: string }[]; details: unknown }>;
 };
 
-const ARTIFACT = '0190a0b1-0000-7000-8000-000000000601.board';
+const CHAT = '0190a0b1-0000-7000-8000-000000000601';
+const ARTIFACT = `${CHAT}.board`;
 const INDEX = path.join(artifactFolderOf(ARTIFACT), 'index.html');
 
 function setup(options: { model?: Partial<Model<Api>>; info?: ArtifactInfo | undefined; render?: ArtifactPagesHost['render'] } = {}) {
@@ -32,6 +33,7 @@ function setup(options: { model?: Partial<Model<Api>>; info?: ArtifactInfo | und
   } as unknown as ArtifactPagesHost;
   const deps: ArtifactScreenshotDeps = {
     artifacts: {
+      artifactNamed: (named) => artifactIdOf(named, CHAT, '/project'),
       info: async (artifactId) => (artifactId === ARTIFACT ? ('info' in options ? options.info : { title: 'Board', path: INDEX }) : undefined),
       openTab: async (artifactId) => {
         opened.push(artifactId);
@@ -42,12 +44,14 @@ function setup(options: { model?: Partial<Model<Api>>; info?: ArtifactInfo | und
         return [['rows', '["a"]']];
       },
     },
-    cwd: () => '/project',
     host: () => host,
     panelId: () => 'panel-1',
-    model: () => ({ input: ['text', 'image'], inputLimits: { images: { maxPerRequest: 3 } }, ...options.model }) as Model<Api>,
   };
-  return { renders, opened, snapshots, screenshot: createArtifactScreenshotTool(pi, deps) as unknown as Tool, open: createOpenArtifactTool(pi, deps) as unknown as Tool };
+  const model = { input: ['text', 'image'], inputLimits: { images: { maxPerRequest: 3 } }, ...options.model } as Model<Api>;
+  const tool = createArtifactScreenshotTool(pi, deps) as unknown as Tool;
+  // pi hands each call the context of the session that runs it, whose model the images are sized for
+  const screenshot: Tool = { ...tool, execute: (id, params, signal) => tool.execute(id, params, signal, undefined, { model }) };
+  return { renders, opened, snapshots, tool, screenshot, open: createOpenArtifactTool(pi, deps) as unknown as Tool };
 }
 
 describe('ArtifactScreenshot', () => {
@@ -72,11 +76,12 @@ describe('ArtifactScreenshot', () => {
     expect(renders.map((render) => render.state)).toEqual([[['rows', '["a"]']], [['rows', '["a"]']]]);
   });
 
-  it('names the artifact by its id or its folder too, and renders 1280 px when no width is named', async () => {
+  it('names the artifact by its name, its id or its folder too, and renders 1280 px when no width is named', async () => {
     const { renders, screenshot } = setup();
     await screenshot.execute('c1', { artifact: ARTIFACT });
     await screenshot.execute('c2', { artifact: path.dirname(INDEX) });
-    expect(renders.map((render) => render.request.width)).toEqual([1280, 1280]);
+    await screenshot.execute('c3', { artifact: 'board' });
+    expect(renders.map((render) => [render.artifactId, render.request.width])).toEqual(Array(3).fill([ARTIFACT, 1280]));
   });
 
   it('returns no more images than the model keeps from one result, and none to a model that reads none', async () => {
@@ -85,6 +90,15 @@ describe('ArtifactScreenshot', () => {
     const blind = setup({ model: { input: ['text'] } as Partial<Model<Api>> });
     await expect(blind.screenshot.execute('c1', { artifact: INDEX })).rejects.toThrow('reads no images');
     expect([...renders, ...blind.renders]).toEqual([]);
+  });
+
+  it("sizes a call for the model of the session that runs it, read from pi's tool context", async () => {
+    const { renders, tool } = setup();
+    const of = (maxPerRequest: number) => ({ model: { input: ['text', 'image'], inputLimits: { images: { maxPerRequest } } } });
+    await expect(tool.execute('c1', { artifact: INDEX, widths: [390, 1280] }, undefined, undefined, of(1))).rejects.toThrow('over the 1 one call returns');
+    expect((await tool.execute('c2', { artifact: INDEX, widths: [390, 1280] }, undefined, undefined, of(2))).details).toMatchObject({ widths: [{ width: 390 }, { width: 1280 }] });
+    await expect(tool.execute('c3', { artifact: INDEX }, undefined, undefined, { model: undefined })).rejects.toThrow('reads no images');
+    expect(renders.map((render) => render.request.width)).toEqual([390, 1280]);
   });
 
   it('renders nothing of an artifact the chat may not open', async () => {
@@ -112,8 +126,7 @@ describe('OpenArtifact', () => {
 
   it('passes on the tab\'s own refusal', async () => {
     const tool = createOpenArtifactTool(pi, {
-      artifacts: { info: async () => ({ title: 'Board', path: INDEX }), openTab: async () => l('This chat cannot open that artifact.') },
-      cwd: () => '/project',
+      artifacts: { artifactNamed: () => ARTIFACT, info: async () => ({ title: 'Board', path: INDEX }), openTab: async () => l('This chat cannot open that artifact.') },
     }) as unknown as Tool;
     await expect(tool.execute('o3', { artifact: INDEX })).rejects.toThrow(englishText(l('This chat cannot open that artifact.')));
   });

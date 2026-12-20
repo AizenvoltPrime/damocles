@@ -62,6 +62,18 @@ describe('a close\'s questions', () => {
     }
   });
 
+  it('ends at the terminals\' Cancel, asking nothing later, leaving the agents and the drafts untouched, and asks the terminals again next time', async () => {
+    const { release, events, kept } = harness({ terminals: [false, true] });
+    expect(await release.release()).toBe(false);
+    expect(events).toEqual(['remote asked', 'terminals asked']);
+    expect(kept).toEqual([]);
+    expect(release.terminalsAgreed).toBe(false);
+    events.length = 0;
+    expect(await release.release()).toBe(true);
+    expect(events).toEqual(['remote asked', 'terminals asked', 'settings asked', 'editors asked', 'remote acted']);
+    expect(release.terminalsAgreed).toBe(true);
+  });
+
   it("asks remote agents, terminals, the Settings page's unsaved edits, then editors, and acts on the remote answer only once all passed", async () => {
     const { release, events } = harness();
     expect(await release.release()).toBe(true);

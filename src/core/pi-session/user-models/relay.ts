@@ -7,7 +7,7 @@ import type { ModelRuntime, ProviderConfig } from '@earendil-works/pi-coding-age
 import type { Disposable } from '../../../platform/disposable';
 import type { RemoteHost } from '../../../platform/remote-host';
 import { endpointRefusal, type EndpointRelayCalls, type UserEndpointTarget } from '../../../shared/endpoint-relay';
-import type { LocalizedText } from '../../../shared/localized-text';
+import { LocalizedError, type LocalizedText } from '../../../shared/localized-text';
 import { catalogEntryOfPiModel } from '../../../shared/model-vendor';
 import { MAX_BROKER_ENV_VALUE_CHARS, MAX_RELAYED_JSON_DEPTH, MAX_RELAYED_TEXT_CHARS, RELAYED_MODEL_FIELDS, isRelayedTemplateVar, isTemplateVarSlot, placeOfItem, placeUnder, type BrokerAnswer, type ClientModels, type RelayedPlace } from '../../../shared/remote-user';
 import { PROVIDER_ID_PATTERN } from '../../../shared/types/messages';
@@ -234,10 +234,33 @@ export interface ClientModelsSourceInputs {
  * user name, password or query, or a value pi would resolve as a command or an environment variable.
  */
 export function buildClientModelsSource(applied: UserModelsApplied | undefined, inputs: ClientModelsSourceInputs): ClientModelsSource {
-  const source: ClientModelsSource = { definitions: [], builtinEntries: [], shown: {} };
+  const source: ClientModelsSource = { definitions: [], builtinEntries: [], shown: {}, routedBuiltins: [] };
   if (!applied) return source;
   const refusals = new Map<string, string>();
   const refused = (what: string, id: string, why: string): void => void refusals.set(`${what} ${JSON.stringify(id.slice(0, 64))}`, why);
+  // the routes first: there are fewer of them than the definitions bound, so none is ever pushed out of it
+  for (const { provider, providerName, supports } of BUILTIN_ACCOUNTS) {
+    const entry = own(applied.config.providers, provider);
+    if (!isRecord(entry)) continue;
+    const baseUrl = entry['baseUrl'];
+    const modelAddress = hasModelAddress(entry);
+    if (supports.route && typeof baseUrl === 'string') {
+      const api = inputs.builtinApi(provider);
+      const route = modelAddress ? 'a model of the provider has an address of its own' : api === undefined ? 'no API of the provider is known' : relayedRoute(provider, providerName, api, baseUrl);
+      if (typeof route === 'string') refused('the gateway route of', provider, route);
+      else source.definitions.push(route);
+    }
+    if (supports.extras || supports.overrides) {
+      const builtin = relayedBuiltinEntry(provider, entry);
+      if (typeof builtin === 'string') refused('the extra models of', provider, builtin);
+      else if (builtin !== undefined) source.builtinEntries.push(builtin);
+    }
+  }
+  // with a gateway route or without one: a host would send this computer's key for the provider to the host's own address
+  for (const provider of new Set([...BUILTIN_ACCOUNTS.map((account) => account.provider), ...inputs.builtinIds])) {
+    const entry = own(applied.config.providers, provider);
+    if (isRecord(entry) && (typeof entry['baseUrl'] === 'string' || hasModelAddress(entry))) source.routedBuiltins!.push(provider);
+  }
   for (const [id, provider] of Object.entries(applied.config.providers)) {
     if (!isRecord(provider) || inputs.builtinIds.has(id)) continue;
     // with no sidecar read, no definition's Location is known, and one located elsewhere must not cross as Direct
@@ -246,29 +269,19 @@ export function buildClientModelsSource(applied: UserModelsApplied | undefined, 
     else if (source.definitions.length < USER_MODEL_BOUNDS.providers) source.definitions.push(built);
     else refused('provider', id, 'more than 64 definitions');
   }
-  for (const { provider, providerName, supports } of BUILTIN_ACCOUNTS) {
-    const entry = own(applied.config.providers, provider);
-    if (!isRecord(entry)) continue;
-    const baseUrl = entry['baseUrl'];
-    const api = inputs.builtinApi(provider);
-    if (supports.route && typeof baseUrl === 'string' && api !== undefined) {
-      const route = relayedRoute(provider, providerName, api, baseUrl);
-      if (typeof route === 'string') refused('the gateway route of', provider, route);
-      else if (source.definitions.length < USER_MODEL_BOUNDS.providers) source.definitions.push(route);
-      else refused('the gateway route of', provider, 'more than 64 definitions');
-    }
-    if (supports.extras || supports.overrides) {
-      const builtin = relayedBuiltinEntry(provider, entry);
-      if (typeof builtin === 'string') refused('the extra models of', provider, builtin);
-      else if (builtin !== undefined) source.builtinEntries.push(builtin);
-    }
-  }
   for (const [provider, ids] of Object.entries(applied.sidecar?.shown ?? {})) {
     const kept = ids.filter((id) => relayedValueRefusal(id) === undefined);
     if (PROVIDER_ID_PATTERN.test(provider) && inputs.builtinIds.has(provider) && !WITHHELD_PI_PROVIDERS.has(provider) && kept.length > 0) source.shown[provider] = kept.slice(0, USER_MODEL_BOUNDS.modelsPerProvider);
   }
   logRefusals(refusals, inputs.logged);
   return source;
+}
+
+/** Whether an extra model or a model change of a built-in provider's entry has an address of its own, which routes that model alone. */
+function hasModelAddress(entry: Record<string, unknown>): boolean {
+  const models = Array.isArray(entry['models']) ? entry['models'] : [];
+  const overrides = isRecord(entry['modelOverrides']) ? Object.values(entry['modelOverrides']) : [];
+  return [...models, ...overrides].some((model) => isRecord(model) && model['baseUrl'] !== undefined);
 }
 
 /** Logs each refusal `logged` lacks or gives another reason, then leaves `refusals` in `logged`. */
@@ -905,11 +918,18 @@ export interface HostCredentialRouteDeps {
   resolvedWithDeviceCredential: <T>(resolve: () => Promise<T>) => Promise<{ value: T; device: boolean }>;
 }
 
+/** The refusal of a request of a provider the pinned device routes, whose auth resolved with the host's own credential. */
+function deviceRouteRefusal(provider: string): LocalizedError {
+  const name = BUILTIN_ACCOUNTS.find((account) => account.provider === provider)?.providerName ?? provider;
+  return new LocalizedError(l('Your device routes {0} through a gateway, so it needs its own {0} key or sign-in to run {0} on this host.', name), { cause: 'credential' });
+}
+
 /**
  * A remote engine's own route of a built-in provider, for the host's own credential only: a request whose auth pi resolved
  * without a device's credential, and whose pinned device routes the provider nowhere, goes to the address the host's models.json
  * gives the model (`auth.baseUrl`, which pi's request takes over the model's), as `localBuiltinRoute` sends it on this computer.
- * A key passed in, whose source cannot be told, keeps pi's address.
+ * Where the pinned device routes the provider, the device's gateway (`pinnedBuiltinRoute`) takes only the device's credential,
+ * and a request that resolved with the host's is refused. A key passed in, whose source cannot be told, keeps pi's address.
  */
 export function routeHostCredential(runtime: ModelRuntime, deps: HostCredentialRouteDeps): void {
   const getAuth = runtime.getAuth.bind(runtime);
@@ -918,12 +938,12 @@ export function routeHostCredential(runtime: ModelRuntime, deps: HostCredentialR
     const clientId = runPin()?.clientId;
     const entry = own(deps.builtinAddresses() ?? {}, providerOrModel.provider);
     const routed = clientId !== undefined && deps.routeOf(clientId, providerOrModel.provider) !== undefined;
-    if (entry === undefined || routed) return getAuth(providerOrModel, overrides);
-    const address = own(entry.models, providerOrModel.id) ?? (entry.baseUrl === undefined ? undefined : routedRequestAddress(entry.baseUrl, deps.apiBases(providerOrModel.provider), providerOrModel.api));
-    if (address === undefined) return getAuth(providerOrModel, overrides);
+    const address = routed || entry === undefined ? undefined : own(entry.models, providerOrModel.id) ?? (entry.baseUrl === undefined ? undefined : routedRequestAddress(entry.baseUrl, deps.apiBases(providerOrModel.provider), providerOrModel.api));
+    if (!routed && address === undefined) return getAuth(providerOrModel, overrides);
     const { value, device } = await deps.resolvedWithDeviceCredential(() => getAuth(providerOrModel, overrides));
-    if (value === undefined || device || value.auth.baseUrl !== undefined) return value;
-    return { ...value, auth: { ...value.auth, baseUrl: address } };
+    if (value === undefined || device) return value;
+    if (routed) throw deviceRouteRefusal(providerOrModel.provider);
+    return value.auth.baseUrl !== undefined ? value : { ...value, auth: { ...value.auth, baseUrl: address } };
   }) as ModelRuntime['getAuth'];
 }
 
@@ -1036,8 +1056,9 @@ export interface RemoteChatView {
  * This computer's list as the User tab of a remote chat shows it: the chat's host and the reach line of each Location
  * choice, each provider row's reason from that host's verdicts (`needs-update` on each relayed row of a host too old to take
  * them, and on each of `templateVarIds` where its daemon predates chat template variables), and on each built-in row at most one
- * `hostReason`: Update (`needs-update`, its provider in `templateVarIds`, under that same daemon) or Add to <host> for an entry
- * the host lacks.
+ * `hostReason`: Update (`needs-update`, its provider in `templateVarIds` under that same daemon, or in the host's
+ * `builtinsNeedUpdate` with an extra model or a route, or a model change where the daemon predates user models) or Add to
+ * <host> for an entry the host lacks.
  * Verdicts not known (the host away) add no reason. The hosts' names and whether each needs an update come from the saved
  * hosts (`user.models.hosts`), so a rename needs no re-attach.
  */
@@ -1081,7 +1102,10 @@ export function remoteChatModelsState(
       return { ...row, reason: { reason: verdict.reason, detail, text: verdictText(verdict, row.id, named, computer) } };
     }),
     builtins: state.builtins.map((builtin) => {
-      if (chatHost?.templateVarsNeedUpdate === true && templateVarIds.has(builtin.provider)) {
+      // a daemon that takes user models takes a model change of such a provider, but neither an extra model nor a route
+      const changesRefused = chatHost?.needsUpdate === true && builtin.overrides.length > 0;
+      const refused = chatHost?.builtinsNeedUpdate?.includes(builtin.provider) === true && (builtin.extras.length > 0 || builtin.route !== undefined || changesRefused);
+      if (refused || (chatHost?.templateVarsNeedUpdate === true && templateVarIds.has(builtin.provider))) {
         return { ...builtin, hostReason: { reason: 'needs-update' as const, host, text: verdictText({ reason: 'needs-update' }, builtin.provider, host, computer), action: l('Update') } };
       }
       return verdicts?.builtins[builtin.provider] === 'add-to-host'

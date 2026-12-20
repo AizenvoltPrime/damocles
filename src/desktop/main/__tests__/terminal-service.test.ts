@@ -1415,6 +1415,8 @@ function fakeConnection(live: readonly LiveTerminal[] = []): FakeConnection {
     watchReady: false,
     transfers: false,
     rangedReads: false,
+    outsideRangedReads: false,
+    rangeStamps: false,
     outside: false,
     listing: false,
     links: true,

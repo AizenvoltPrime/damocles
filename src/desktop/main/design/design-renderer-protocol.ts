@@ -1,5 +1,6 @@
 // The channel between main and the design renderer process (docs/invariants.md "Design mode" D85): Node IPC with advanced
 // serialization. Main parses every message the renderer sends as hostile; a message outside this contract ends the process.
+import { MAX_EXPORT_PAGE_PDF_BYTES, MAX_EXPORT_PNG_BYTES } from '../../../shared/types/bundles';
 
 /** The command-line switch that starts the app's executable as the design renderer. */
 export const DESIGN_RENDERER_SWITCH = '--damocles-design-renderer';
@@ -7,7 +8,7 @@ export const DESIGN_RENDERER_SWITCH = '--damocles-design-renderer';
 export const DESIGN_RENDERER_DATA_SWITCH = '--damocles-design-renderer-data=';
 export const DESIGN_RENDERER_DATA_PREFIX = 'damocles-design-renderer-';
 
-export type PageOp = 'load' | 'resize' | 'insertCss' | 'evaluate' | 'sweep' | 'screenshot' | 'pdf' | 'cdp' | 'axe' | 'close';
+export type PageOp = 'load' | 'resize' | 'insertCss' | 'evaluate' | 'sweep' | 'screenshot' | 'fullShot' | 'pdf' | 'cdp' | 'axe' | 'close';
 
 /** design: a design screen on the design-preview partition; artifact: an artifact page on the artifact-preview partition with its preload in check mode. */
 export type PageKind = 'design' | 'artifact';
@@ -24,13 +25,39 @@ export type MainToRenderer =
 export type RendererToMain =
   | { readonly t: 'ready' }
   | { readonly t: 'done'; readonly id: number; readonly ok: true; readonly value: unknown }
-  | { readonly t: 'done'; readonly id: number; readonly ok: false; readonly error: string }
+  | { readonly t: 'done'; readonly id: number; readonly ok: false; readonly error: string; readonly refusal?: RenderRefusal }
   | { readonly t: 'read'; readonly id: number; readonly method: string; readonly url: string }
   | { readonly t: 'console'; readonly page: number; readonly text: string }
   | { readonly t: 'gone'; readonly page: number; readonly reason: string };
 
 export const MAX_SCREENSHOT_BYTES: number = 32 * 1024 * 1024;
-export const MAX_PDF_BYTES: number = 64 * 1024 * 1024;
+/** A full-height capture, one PNG of the whole window, as an export holds at most. */
+export const MAX_FULL_SHOT_BYTES: number = MAX_EXPORT_PNG_BYTES;
+export const MAX_PDF_BYTES: number = MAX_EXPORT_PAGE_PDF_BYTES;
+
+/** An answer the renderer refuses itself, since main ends a renderer that sends one: a full-height PNG or a PDF past its bound. */
+export type RenderRefusal = 'fullShotTooLarge' | 'pdfTooLarge';
+const REFUSAL_TEXTS: Readonly<Record<RenderRefusal, string>> = {
+  fullShotTooLarge: `The capture is larger than ${MAX_FULL_SHOT_BYTES / 1024 / 1024} MiB`,
+  pdfTooLarge: `The PDF is larger than ${MAX_PDF_BYTES / 1024 / 1024} MiB`,
+};
+const isRefusal = (value: unknown): value is RenderRefusal => typeof value === 'string' && Object.hasOwn(REFUSAL_TEXTS, value);
+
+/** A RenderRefusal, thrown in the renderer and rebuilt in main from the done reply's `refusal`, so an export names its limit. */
+export class RenderRefused extends Error {
+  readonly refusal: RenderRefusal;
+
+  constructor(refusal: RenderRefusal) {
+    super(REFUSAL_TEXTS[refusal]);
+    this.name = 'RenderRefused';
+    this.refusal = refusal;
+  }
+}
+/** A PDF page's size in CSS px, printed on one page of that size; absent, the page's print styles size it. */
+export interface PdfPageSize {
+  readonly width: number;
+  readonly height: number;
+}
 export const MAX_TEXT_CHARS = 4096;
 export const MAX_URL_CHARS = 8192;
 export const MAX_METHOD_CHARS = 16;
@@ -48,7 +75,9 @@ export function parseRendererMessage(raw: unknown): RendererToMain | undefined {
     case 'done':
       if (!isId(message['id'])) return undefined;
       if (message['ok'] === true) return { t: 'done', id: message['id'], ok: true, value: message['value'] };
-      return message['ok'] === false && isText(message['error'], MAX_TEXT_CHARS) ? { t: 'done', id: message['id'], ok: false, error: message['error'] } : undefined;
+      if (message['ok'] !== false || !isText(message['error'], MAX_TEXT_CHARS)) return undefined;
+      if (message['refusal'] === undefined) return { t: 'done', id: message['id'], ok: false, error: message['error'] };
+      return isRefusal(message['refusal']) ? { t: 'done', id: message['id'], ok: false, error: message['error'], refusal: message['refusal'] } : undefined;
     case 'read':
       return isId(message['id']) && isText(message['method'], MAX_METHOD_CHARS) && isText(message['url'], MAX_URL_CHARS) ? { t: 'read', id: message['id'], method: message['method'], url: message['url'] } : undefined;
     case 'console':

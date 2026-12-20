@@ -1,9 +1,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
-import { writeUserSettings } from '../desktop/support/hermetic';
+import { writeUserSettings, type HermeticHome } from '../desktop/support/hermetic';
 import { filesUnder } from '../desktop/support/loopback';
 import { sendPrompt } from '../desktop/support/loopback-agent';
+import type { OpenAIStub } from '../desktop/support/openai-stub';
 import { shellPage } from '../desktop/support/shell';
 import { listChats } from '../desktop/support/shell-ui';
 import { activeTerminal, openTerminal, readFromTerminal, runInTerminal, terminalText, waitForOutputLine } from '../desktop/support/terminal';
@@ -13,6 +14,7 @@ import { daemonVersions, installOlderServer, terminalHostVersions, versionFolder
 import { LINUX_TARGET, serverVersionOf } from './support/release-mirror';
 import { addHost, control, expect, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import { allowSleep, chatShowing, closeRemoteDialog, exited, requestQuit, sleeping, SLEEP } from './support/remote-runs';
+import type { SshdFixture } from './support/sshd';
 import { newRemoteChat, startTargetStub } from './support/target-agent';
 
 // The reference server package: the oldest protocol peer, built from the tag remote-protocol-ref by
@@ -32,6 +34,24 @@ async function connect(app: ElectronApplication): Promise<{ hostId: string; key:
   const key = await openRemoteFolder(app, hostId, APP);
   await remoteProjectKey(app, { authorityKey: `ssh+${hostId}` }, APP);
   return { hostId, key };
+}
+
+// The reference daemon predates userModels, so it gets no key of this computer's for a provider this computer routes: its
+// turns run on its own environment's key, which its login shell's ~/.profile gives the daemon at start.
+async function stubWithHostKey(home: HermeticHome, fixture: SshdFixture): Promise<OpenAIStub> {
+  await fixture.sh(`test ! -e ~/.bash_profile && printf 'export OPENAI_API_KEY=%s\\n' 'sk-reference-host' >> ~/.profile`, 'dev');
+  return startTargetStub(home, fixture, 'dev', 'none');
+}
+
+/** A new chat on the reference host, set to the stub model its environment's models.json lists. */
+async function newReferenceChat(app: ElectronApplication, projectKey: string): Promise<Page> {
+  const tab = await newRemoteChat(app, projectKey);
+  await tab.getByTestId('composer-model').click();
+  const menu = tab.getByTestId('composer-model-menu');
+  // OpenAI's group lists it before GitHub Copilot's, which the reference also offers
+  await menu.locator('[data-testid="composer-model-option"]').filter({ hasText: 'GPT-6 Luna' }).first().click();
+  await expect(menu).toBeHidden();
+  return tab;
 }
 
 async function hostIdOf(app: ElectronApplication): Promise<string> {
@@ -58,7 +78,7 @@ test('this tree\'s app attaches to the reference server package\'s busy daemon, 
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
   const reference = await installOlderServer(fixture, referencePackage());
-  const stub = await startTargetStub(home, fixture);
+  const stub = await stubWithHostKey(home, fixture);
   try {
     const env = remoteEnv(ssh, mirror);
     // The reference's own app version starts its daemon: one finished chat and one still running when it quits.
@@ -66,14 +86,14 @@ test('this tree\'s app attaches to the reference server package\'s busy daemon, 
     const { key } = await connect(old.app);
     expect(await daemonVersions(fixture)).toEqual([reference]);
     stub.replies.push({ chunks: ['Reference finished reply.'] });
-    const done = await newRemoteChat(old.app, key);
+    const done = await newReferenceChat(old.app, key);
     await sendPrompt(done, 'Finish on the reference');
     await expect(done.getByText('Reference finished reply.', { exact: true })).toBeVisible({ timeout: 60_000 });
     await awaitTurnEnd(done);
     // a tool call in flight, which the shutdown cuts short
     await allowSleep(fixture);
     stub.replies.push({ chunks: ['Reference running.'], toolCalls: [{ name: 'bash', arguments: { command: SLEEP } }] });
-    const running = await newRemoteChat(old.app, key);
+    const running = await newReferenceChat(old.app, key);
     await sendPrompt(running, 'Keep running on the reference');
     await expect.poll(() => sleeping(fixture), { timeout: 60_000 }).toBe(true);
     await requestQuit(old.app);
@@ -153,14 +173,14 @@ test('with a run on the reference daemon, this tree\'s app streams it, and once 
   test.setTimeout(600_000);
   const fixture = await sshd('prod-1');
   const reference = await installOlderServer(fixture, referencePackage());
-  const stub = await startTargetStub(home, fixture);
+  const stub = await stubWithHostKey(home, fixture);
   try {
     const env = remoteEnv(ssh, mirror);
     const old = await launch({ env: { ...env, DAMOCLES_E2E_APP_VERSION: reference } });
     const { key } = await connect(old.app);
     let release!: () => void;
     stub.replies.push({ chunks: ['Reference part one.', ' Reference part two.'], holdAfterFirst: new Promise<void>((resolve) => (release = resolve)) });
-    const tab = await newRemoteChat(old.app, key);
+    const tab = await newReferenceChat(old.app, key);
     await sendPrompt(tab, 'Stream across the update');
     await expect(tab.getByText('Reference part one.', { exact: false })).toBeVisible({ timeout: 60_000 });
     await requestQuit(old.app);

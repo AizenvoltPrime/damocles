@@ -99,8 +99,9 @@ describe('the reserved font path', () => {
 });
 
 describe('the sheet in a live artifact view', () => {
-  it('inserts one author sheet per document and replaces it on a theme change, the new one in before the old one goes', async () => {
-    let css = 'sheet-1';
+  async function liveView() {
+    const sheet = { css: 'sheet-1' };
+    const logs: string[] = [];
     const window = fakeWindow(1600);
     let active: string | null = null;
     const deps: ArtifactTabsDeps = {
@@ -122,7 +123,7 @@ describe('the sheet in a live artifact view', () => {
       info: async () => ({ title: 'Release dashboard', path: '/home/u/.damocles/artifacts/c/release-dashboard/index.html' }),
       watch: async () => undefined,
       thumbnailPut: async () => undefined,
-      themeCss: async () => css,
+      themeCss: async () => sheet.css,
       setTabs: () => undefined,
       retainingStates: () => false,
       hostName: () => undefined,
@@ -131,7 +132,7 @@ describe('the sheet in a live artifact view', () => {
       updateServer: async () => undefined,
       focusAway: () => undefined,
       focusPart: () => undefined,
-      log: () => undefined,
+      log: (line) => void logs.push(line),
       sessionReady: async () => undefined,
       preloadPath: 'preload-artifact.js',
       stateSupported: () => false,
@@ -167,14 +168,60 @@ describe('the sheet in a live artifact view', () => {
     tabs.open(chat, '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.release-dashboard');
     await flush();
     await flush();
-    const contents = (window.children[0] as FakeView).webContents;
+    return { tabs, chat, sheet, logs, contents: (window.children[0] as FakeView).webContents };
+  }
+
+  it('inserts one author sheet per document and replaces it on a theme change, the new one in before the old one goes', async () => {
+    const { tabs, sheet, contents } = await liveView();
     expect(contents.insertCSS).toHaveBeenCalledWith('sheet-1', { cssOrigin: 'author' });
-    css = 'sheet-2';
+    sheet.css = 'sheet-2';
     tabs.themeChanged();
     await flush();
     expect(contents.insertCSS).toHaveBeenLastCalledWith('sheet-2', { cssOrigin: 'author' });
     const firstKey = await vi.mocked(contents.insertCSS).mock.results[0]!.value;
     expect(contents.removeInsertedCSS).toHaveBeenCalledExactlyOnceWith(firstKey);
     expect(vi.mocked(contents.insertCSS).mock.invocationCallOrder[1]!).toBeLessThan(vi.mocked(contents.removeInsertedCSS).mock.invocationCallOrder[0]!);
+  });
+
+  // a focus change is a theme change, for the chats' moving wallpapers, that leaves this sheet's text as it was
+  it('keeps the inserted sheet when the look changes but its text does not, and inserts it again in a new document', async () => {
+    const { tabs, sheet, contents } = await liveView();
+    expect(contents.insertCSS).toHaveBeenCalledOnce();
+    tabs.themeChanged();
+    tabs.themeChanged();
+    await flush();
+    expect(contents.insertCSS).toHaveBeenCalledOnce();
+    expect(contents.removeInsertedCSS).not.toHaveBeenCalled();
+    contents.reload();
+    await flush();
+    expect(contents.insertCSS).toHaveBeenCalledTimes(2);
+    sheet.css = 'sheet-2';
+    tabs.themeChanged();
+    await flush();
+    expect(contents.insertCSS).toHaveBeenLastCalledWith('sheet-2', { cssOrigin: 'author' });
+    expect(contents.removeInsertedCSS).toHaveBeenCalledExactlyOnceWith(await vi.mocked(contents.insertCSS).mock.results[1]!.value);
+  });
+
+  it('logs a sheet the live page failed to take, but not one its view\'s close cancelled', async () => {
+    const { tabs, chat, sheet, logs, contents } = await liveView();
+    let look = 1;
+    const pending = (): (() => void) => {
+      let fail!: () => void;
+      vi.mocked(contents.insertCSS).mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = () => reject(new Error('Render frame was disposed before the request completed')))));
+      sheet.css = `sheet-${++look}`;
+      tabs.themeChanged();
+      return () => fail();
+    };
+    let fail = pending();
+    await flush();
+    fail();
+    await flush();
+    expect(logs.filter((line) => line.includes('theming'))).toEqual(['[artifacts] theming the page of artifact 0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.release-dashboard failed: Render frame was disposed before the request completed']);
+    fail = pending();
+    await flush();
+    tabs.chatClosed(chat);
+    fail();
+    await flush();
+    expect(logs.filter((line) => line.includes('theming'))).toHaveLength(1);
   });
 });

@@ -72,6 +72,19 @@ describe('CoreClient', () => {
     expect(client.chat('host-1')?.sessionBinding).toBe('resume');
   });
 
+  it("tells when a chat's entry first names why its session bound, its first entry included, and not again", () => {
+    const { client, core } = connect();
+    const bound = vi.fn();
+    client.onChatBound(bound);
+    core.publish('chats', { panelId: 'host-1', entry: chat });
+    expect(bound).not.toHaveBeenCalled();
+    core.publish('chats', { panelId: 'host-1', entry: { ...chat, sessionBinding: 'resume' } });
+    core.publish('chats', { panelId: 'host-1', entry: { ...chat, sessionBinding: 'clear' } });
+    expect(bound.mock.calls).toEqual([['view-1']]);
+    core.publish('chats', { panelId: 'host-2', entry: { ...chat, panelId: 'host-2', viewId: 'view-2', sessionBinding: 'start' } });
+    expect(bound.mock.calls).toEqual([['view-1'], ['view-2']]);
+  });
+
   it("tells when a chat's entry names another session than the entry before it, and not for its first entry or its removal", () => {
     const { client, core } = connect();
     const changed = vi.fn();

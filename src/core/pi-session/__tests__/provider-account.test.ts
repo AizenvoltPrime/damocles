@@ -4,11 +4,12 @@ import * as http from 'http';
 import type { AddressInfo } from 'net';
 import * as os from 'os';
 import * as path from 'path';
-import { InMemoryModelsStore, type Api, type Model } from '@earendil-works/pi-ai';
+import { createProvider, InMemoryModelsStore, type Api, type Model } from '@earendil-works/pi-ai';
+import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { ModelRuntime, SessionManager, SettingsManager, createAgentSession } from '@earendil-works/pi-coding-agent';
 import { accountFailureOf, failureCard, failureText, setEndpointHostLookup, setPiProviderLookup } from '../provider-account';
 import { nestedCallError, nestedCallFailure, nestedRunError } from '../nested-call-failures';
-import { customProviderDef } from '../provider-defs';
+import { stepfunProvider } from '../stepfun-provider';
 import { loadFormatNoApiKeyFoundMessage } from '../../../__mocks__/pi-auth-guidance';
 import { inGreek } from '../../../__mocks__/greek-locale';
 import { englishText, type LocalizedText } from '../../../shared/localized-text';
@@ -198,11 +199,12 @@ describe('accountFailureOf, a missing credential in pi\'s own words', () => {
     expect(failureCard('deepseek', model.id, message!)).toEqual({ type: 'authFailure', message, account: 'deepseek', reason: 'missing' });
   });
 
-  it('reads a call on StepFun, which Damocles unregisters when its key is cleared, as no saved credential', async () => {
+  it('reads a call on StepFun whose key was removed since the run began as no saved credential', async () => {
     const models = await runtime();
-    models.registerProvider('stepfun', { ...customProviderDef('stepfun').key.registerConfig!, apiKey: 'sk-test' });
+    models.registerNativeProvider(stepfunProvider({ createProvider, anthropicMessagesApi: () => anthropicMessagesApi() }));
+    await models.setRuntimeApiKey('stepfun', 'sk-test');
     const model = models.getModels().find((m) => m.provider === 'stepfun')!;
-    models.unregisterProvider('stepfun');
+    await models.removeRuntimeApiKey('stepfun');
 
     expect(accountFailureOf('stepfun', (await callError(models, model))!)).toEqual({ account: 'stepfun', reason: 'missing' });
   });

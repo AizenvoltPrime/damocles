@@ -206,8 +206,8 @@ test('an OS shutdown during a remote turn keeps the run without a dialog', { tag
     const { hostId, key } = await connect(first.app);
     const held = await heldChat(first.app, key, stub, 'Through the shutdown', ['Before shutdown.', ' After shutdown.']);
     await first.app.evaluate(() => {
-      const hooks = (globalThis as unknown as { __damoclesE2e: { remote: { simulateShutdown(kind: 'os' | 'quitAndInstall'): void } } }).__damoclesE2e.remote;
-      setImmediate(() => hooks.simulateShutdown('os'));
+      const hooks = (globalThis as unknown as { __damoclesE2e: { remote: { simulateShutdown(): void } } }).__damoclesE2e.remote;
+      setImmediate(() => hooks.simulateShutdown());
     });
     await exited(first);
     held(1);

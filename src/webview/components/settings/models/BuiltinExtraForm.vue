@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { ChevronRight, LoaderCircle } from 'lucide-vue-next';
 import type { LocalizedText } from '@shared/localized-text';
 import type { SettingsAccountId } from '@shared/settings-sections';
-import type { UserModelFieldError, UserModelRowModel } from '@shared/user-models';
+import { newBuiltinExtra, type UserModelFieldError, type UserModelRowModel } from '@shared/user-models';
 import type { SegmentedOption } from '@/components/SegmentedToggle.vue';
 import ProviderLogo from '@/components/icons/ProviderLogo.vue';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -27,6 +27,8 @@ const props = defineProps<{
   extra?: UserModelRowModel | undefined;
   /** The id of the extra model being edited, which a save names even after the model left core's list; a new one when undefined. */
   previousId?: string | undefined;
+  /** Every credential of the provider bills flat, so a price counts nothing: none is offered, and a saved one is kept as it is. */
+  flatFee: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -38,7 +40,7 @@ const { t } = useI18n();
 const imageLabelId = useId();
 const priceHintId = useId();
 
-const model = ref(props.extra ? formModelOfRow(props.extra) : formModel({ id: '' }));
+const model = ref(props.extra ? formModelOfRow(props.extra) : formModel(newBuiltinExtra(props.account)));
 const title = computed(() => (props.previousId !== undefined
   ? t('settingsModal.models.endpoint.editTitle', { name: props.extra?.name ?? props.previousId })
   : t('settingsModal.models.builtin.addModel')));
@@ -234,7 +236,17 @@ async function save(): Promise<boolean> {
         >{{ t('settingsModal.models.endpoint.imageInput') }}</span>
       </div>
 
-      <fieldset class="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
+      <p
+        v-if="flatFee"
+        class="sm-hint"
+        data-testid="builtin-extra-flat-fee"
+      >
+        {{ t('settingsModal.models.builtin.flatFeeNoPrice', { provider: providerName }) }}
+      </p>
+      <fieldset
+        v-else
+        class="m-0 flex min-w-0 flex-col gap-2 border-0 p-0"
+      >
         <legend class="sm-field-label mb-2 p-0">
           {{ t('settingsModal.models.endpoint.price') }}
         </legend>

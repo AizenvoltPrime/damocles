@@ -7,14 +7,13 @@ import type { PiCodingAgentModule } from '../../pi-session/pi-loader';
 import type { RunLifecycle } from '../../pi-session/run-lifecycle';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
 import { createVsCodeFileConfinement } from '../../../vscode/platform/file-confinement';
-import { createDesignChatTools, type DesignChatToolDeps } from '../../design/tools/design-chat-tools';
-import { designRuleSetById } from '../../design/rule-set';
+import { createImportAssetTool, type ImportAssetDeps } from '../../design/tools/design-chat-tools';
 import { IMPORT_ASSET_PATH_REFUSAL } from '../../design/citations';
 import { folderKey } from '../../workspace-folders/folder-key';
 import { DAMOCLES_ARTIFACTS_DIR } from '../../paths';
 import { sha256Of } from '../../page-folders/content-store';
 import { createArtifactMeta } from '../artifact-meta';
-import { artifactFolderOf } from '../artifact-paths';
+import { ARTIFACT_NAMED_FORMS, artifactFolderOf } from '../artifact-paths';
 import { readManifest } from '../artifact-versions';
 import { ARTIFACT_TURN_ENTRY } from '../artifact-turns';
 import { SessionArtifacts } from '../session-artifacts';
@@ -29,7 +28,7 @@ const PROJECT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ar
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest of a png')]);
 const pi = { defineTool: (definition: unknown) => definition } as unknown as PiCodingAgentModule;
 
-type Tool = { name: string; execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<{ content: { type: string; text: string }[]; details: unknown }> };
+type Tool = { name: string; execute: (id: string, params: unknown, signal?: AbortSignal, onUpdate?: unknown, ctx?: unknown) => Promise<{ content: { type: string; text: string }[]; details: unknown }> };
 type Listener = (event: unknown) => void;
 
 function fakeSession(): AgentSession & { emit(event: unknown): void; readonly appended: { customType: string; data: unknown }[]; readonly branch: unknown[] } {
@@ -68,7 +67,7 @@ function fakeRun(session: ReturnType<typeof fakeSession>): RunLifecycle {
   } as unknown as RunLifecycle;
 }
 
-/** A main chat's ImportAsset, wired to its artifacts as pi-session wires it, and the session pi reports its calls on. */
+/** A main chat's ImportAsset, wired to its artifacts as pi-session wires it, and the session pi runs and reports its calls on. */
 function mainChat(isDesignChat = false) {
   const posted: ExtensionToWebviewMessage[] = [];
   const versions: { artifactId: string; version: number }[] = [];
@@ -91,28 +90,26 @@ function mainChat(isDesignChat = false) {
     },
   });
   artifacts.track(session, fakeRun(session));
-  const deps = {
+  const deps: ImportAssetDeps = {
     role: () => undefined,
     enabled: () => true,
     cwd: PROJECT,
     confinement: createVsCodeFileConfinement(),
-    branch: () => [],
-    sessionId: () => session.sessionId,
+    render: () => undefined,
     webToolsEnabled: () => true,
     webHostFilter: async () => () => false,
-    projectAssetRefusal: () => Promise.resolve(undefined),
     importArtifactAsset: (request, read) => artifacts.importAsset(request, read),
-  } as Partial<DesignChatToolDeps> as DesignChatToolDeps;
-  const tool = (createDesignChatTools(pi, deps, designRuleSetById('full')) as unknown as Tool[]).find((candidate) => candidate.name === 'ImportAsset')!;
+  };
+  const tool = createImportAssetTool(pi, deps) as unknown as Tool;
   /** Runs the call as pi does: the tool, then its end event. */
   const run = async (id: string, params: Record<string, unknown>) => {
     try {
-      return await tool.execute(id, params, new AbortController().signal);
+      return await tool.execute(id, params, new AbortController().signal, undefined, { sessionManager: { getSessionId: () => session.sessionId } });
     } finally {
       session.emit({ type: 'tool_execution_end', toolCallId: id, toolName: 'ImportAsset', result: {}, isError: false });
     }
   };
-  return { artifacts, session, posted, versions, run };
+  return { artifacts, session, posted, versions, run, tool };
 }
 
 /** Chat `chatId`'s artifact `name` with its page, its meta.json naming `projectKey`. */
@@ -239,7 +236,7 @@ describe('ImportAsset into an artifact', () => {
       [{ path: 'logo.png', artifact: `${OTHER}.theirs` }, `${path.join(artifactFolderOf(`${OTHER}.theirs`), 'assets', 'index.html')} belongs to an artifact of another project, which this chat may not change.`],
     ];
     const clauses: [Record<string, unknown>, string][] = [
-      [{ path: 'logo.png', artifact: 'a/b' }, '"a/b" names no artifact: give its name in this chat\'s artifacts folder, or its id <chat id>.<name>'],
+      [{ path: 'logo.png', artifact: 'a/b' }, `"a/b" names no artifact: name it by ${ARTIFACT_NAMED_FORMS}`],
       [{ path: 'logo.png', artifact: 'later' }, `${CHAT}.later has no index.html yet: write its page first, then import into it`],
       [{ path: 'missing.png', artifact: 'dashboard' }, 'missing.png does not exist'],
       [{ path: 'chart.js', artifact: 'dashboard' }, 'chart.js is named .js but is not UTF-8 text without NUL bytes, so it was not copied'],
@@ -253,6 +250,24 @@ describe('ImportAsset into an artifact', () => {
     for (const [k, [params]] of refusals.entries()) messages.push(await chat.run(`refused-${k}`, params).then(() => 'copied', (err: Error) => err.message));
     messages.push(await mainChat(true).run('refused-design', { path: 'logo.png', artifact: 'dashboard' }).then(() => 'copied', (err: Error) => err.message));
     expect(messages).toEqual([...refusals.map(([, reason]) => `ImportAsset copied nothing: ${reason}`), 'ImportAsset copied nothing: A design chat writes only its own design, so it writes no artifacts.']);
+  });
+
+  // another chat's artifact of the project, which no sweep of the chat's own folder finds
+  it("files a nested agent's import under its own session, so the parent run's check and version take it", async () => {
+    const folder = await page(OTHER, 'shared');
+    fs.writeFileSync(path.join(PROJECT, 'logo.png'), PNG);
+    const chat = mainChat();
+    const nested = Object.assign(fakeSession(), { sessionId: 'session-nested' });
+    chat.artifacts.trackNested(nested);
+    prompt(chat.session, 'user-1');
+    chat.session.emit({ type: 'agent_start' });
+    const ctx = { sessionManager: { getSessionId: () => nested.sessionId } };
+    await chat.tool.execute('nested-import-1', { file: path.join(PROJECT, 'logo.png'), artifact: `${OTHER}.shared` }, new AbortController().signal, undefined, ctx);
+    nested.emit({ type: 'tool_execution_end', toolCallId: 'nested-import-1', toolName: 'ImportAsset', result: {}, isError: false });
+    expect((await chat.artifacts.checkCandidates())?.pages.map((candidate) => candidate.artifactId)).toEqual([`${OTHER}.shared`]);
+    chat.session.emit({ type: 'agent_settled', aborted: false });
+    await vi.waitFor(() => expect(chat.versions).toEqual([{ artifactId: `${OTHER}.shared`, version: 1 }]));
+    expect((await readManifest(folder, 1))?.files.map((file) => file.path)).toEqual(['assets/logo.png', 'index.html']);
   });
 
   it('asks for an artifact outside a design chat', async () => {

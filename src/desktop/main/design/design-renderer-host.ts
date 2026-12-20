@@ -2,7 +2,8 @@
 // hostile, and killed when it stops answering, when a page it holds will not close, when the main window closes and at quit.
 import type { Disposable } from '../../../platform/disposable';
 import { restartDecision, RESTART_LIMIT } from '../../local-services/restart-policy';
-import { MAX_PDF_BYTES, MAX_SCREENSHOT_BYTES, parseRendererMessage, type MainToRenderer, type PageKind, type PageOp, type RendererToMain } from './design-renderer-protocol';
+import { pngSize } from '../../../shared/design-render';
+import { MAX_FULL_SHOT_BYTES, MAX_PDF_BYTES, MAX_SCREENSHOT_BYTES, parseRendererMessage, RenderRefused, type MainToRenderer, type PageKind, type PageOp, type RendererToMain } from './design-renderer-protocol';
 import type { RunnerPage, RunnerPageEvents } from './design-runner';
 
 /** The started process, as main drives it. */
@@ -23,6 +24,7 @@ export interface DesignRendererHostDeps {
   readonly answerMs?: number;
   readonly startMs?: number;
   readonly idleMs?: number;
+  readonly fullShotGraceMs?: number;
   // performance.now, for the restart policy
   readonly now?: () => number;
 }
@@ -34,6 +36,9 @@ const ANSWER_MS = 5000;
 const START_MS = 20_000;
 // a renderer that held no page this long is stopped; the next run starts a new one
 const IDLE_MS = 5 * 60 * 1000;
+// added to ANSWER_MS while a full-height capture runs, whose decode, join and encode hold the renderer's thread for seconds
+// (docs/invariants.md D85 "Measurements")
+const FULL_SHOT_GRACE_MS = 30_000;
 
 interface Pending {
   readonly resolve: (value: unknown) => void;
@@ -52,6 +57,8 @@ interface Running {
   readonly subscriptions: Disposable[];
   ping: ReturnType<typeof setInterval> | undefined;
   idle: ReturnType<typeof setTimeout> | undefined;
+  // full-height captures in flight, which extend the ping's bound
+  fullShots: number;
   ended: boolean;
 }
 
@@ -68,6 +75,16 @@ const pdf = (value: unknown): Uint8Array => {
   if (!(value instanceof Uint8Array) || value.byteLength > MAX_PDF_BYTES || !PDF_MAGIC.every((byte, index) => value[index] === byte)) throw new Error('The design renderer answered a PDF that is not bounded PDF bytes');
   return value;
 };
+const fullPng = (value: unknown, [width, height]: readonly unknown[]): Uint8Array => {
+  let size: { width: number; height: number } | undefined;
+  try {
+    size = value instanceof Uint8Array && value.byteLength <= MAX_FULL_SHOT_BYTES ? pngSize(value) : undefined;
+  } catch {
+    size = undefined;
+  }
+  if (!size || size.width !== width || size.height !== height) throw new Error('The design renderer answered a full-height capture that is not a bounded PNG of the size asked');
+  return value as Uint8Array;
+};
 // The list is sweepPage's, at most one entry for each width main sent; the runner parses the entries, the page's, as
 // hostile (parseSweep).
 const sweep = (value: unknown, [widths]: readonly unknown[]): unknown => {
@@ -82,6 +99,7 @@ const ANSWERS: Readonly<Record<PageOp, (value: unknown, args: readonly unknown[]
   evaluate: (value) => value,
   sweep,
   screenshot: png,
+  fullShot: fullPng,
   pdf,
   // the journey parses every CDP answer as hostile (design-journey.ts)
   cdp: (value) => value,
@@ -113,6 +131,8 @@ export class DesignRendererHost {
   openPage(origin: string, width: number, events: RunnerPageEvents, kind: PageKind, state: readonly (readonly [string, string])[] | undefined): RunnerPage {
     const page = ++this.nextPage;
     let running: Running | undefined;
+    // this page's full-height captures in flight, which extend its close deadline as they extend the ping's
+    let fullShots = 0;
     const opened = (async () => {
       running = this.ensure();
       await running.ready;
@@ -124,7 +144,14 @@ export class DesignRendererHost {
     const call = async <T>(op: PageOp, args: readonly unknown[]): Promise<T> => {
       const holder = await opened;
       if (holder.ended) throw new Error('The design renderer ended');
-      return this.request(holder, { t: 'page', id: 0, page, op, args }, (value) => ANSWERS[op](value, args)) as Promise<T>;
+      const answer = this.request(holder, { t: 'page', id: 0, page, op, args }, (value) => ANSWERS[op](value, args)) as Promise<T>;
+      if (op !== 'fullShot') return answer;
+      holder.fullShots++;
+      fullShots++;
+      return answer.finally(() => {
+        holder.fullShots--;
+        fullShots--;
+      });
     };
     return {
       load: (url) => call('load', [url]),
@@ -133,14 +160,17 @@ export class DesignRendererHost {
       evaluate: (code) => call('evaluate', [code]),
       sweep: (widths, height) => call('sweep', [widths, height]),
       screenshot: (w, h, scale, options) => call('screenshot', options === undefined ? [w, h, scale] : [w, h, scale, options]),
-      pdf: () => call('pdf', []),
+      fullShot: (w, h) => call('fullShot', [w, h]),
+      pdf: (size) => call('pdf', size === undefined ? [] : [{ width: size.width, height: size.height }]),
       cdp: (method, params) => call('cdp', [method, params]),
       axe: () => call('axe', []),
-      // a page that will not close within ANSWER_MS takes the process with it (a hung print dialog, a busy renderer)
+      // a page that will not close within ANSWER_MS, plus the grace while its full-height capture runs, takes the process with
+      // it (a hung print dialog, a busy renderer)
       close: () => {
         opened.then((holder) => {
           if (holder.ended || !holder.pages.delete(page)) return;
-          const deadline = setTimeout(() => this.kill(holder, `page ${page} did not close`), this.deps.answerMs ?? ANSWER_MS);
+          const bound = (this.deps.answerMs ?? ANSWER_MS) + (fullShots > 0 ? this.deps.fullShotGraceMs ?? FULL_SHOT_GRACE_MS : 0);
+          const deadline = setTimeout(() => this.kill(holder, `page ${page} did not close`), bound);
           this.request(holder, { t: 'page', id: 0, page, op: 'close', args: [] }, none).then(
             () => clearTimeout(deadline),
             (err: unknown) => {
@@ -173,7 +203,7 @@ export class DesignRendererHost {
       readyResolve = resolve;
       readyReject = reject;
     });
-    const running: Running = { child: undefined, ready, notReady: (err) => readyReject(err), pending: new Map(), pages: new Map(), subscriptions: [], ping: undefined, idle: undefined, ended: false };
+    const running: Running = { child: undefined, ready, notReady: (err) => readyReject(err), pending: new Map(), pages: new Map(), subscriptions: [], ping: undefined, idle: undefined, fullShots: 0, ended: false };
     this.running = running;
     ready.catch(() => undefined);
     const startDeadline = setTimeout(() => {
@@ -230,7 +260,7 @@ export class DesignRendererHost {
         }
         running.pending.delete(message.id);
         if (!message.ok) {
-          pending.reject(new Error(message.error));
+          pending.reject(message.refusal === undefined ? new Error(message.error) : new RenderRefused(message.refusal));
           return;
         }
         try {
@@ -289,7 +319,8 @@ export class DesignRendererHost {
     if (running.ping !== undefined) return;
     let outstanding: number | undefined;
     running.ping = setInterval(() => {
-      if (outstanding !== undefined && Date.now() - outstanding > (this.deps.answerMs ?? ANSWER_MS)) {
+      const bound = (this.deps.answerMs ?? ANSWER_MS) + (running.fullShots > 0 ? this.deps.fullShotGraceMs ?? FULL_SHOT_GRACE_MS : 0);
+      if (outstanding !== undefined && Date.now() - outstanding > bound) {
         this.kill(running, 'it stopped answering');
         return;
       }

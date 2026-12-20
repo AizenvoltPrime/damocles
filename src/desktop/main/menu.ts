@@ -1,6 +1,7 @@
 import { Menu, type BrowserWindow, type MenuItemConstructorOptions } from 'electron';
 import type { OpenFolder } from '../../platform/workspace-folders';
 import type { ChatCommand } from '../../shared/types/messages';
+import type { PdfCommand } from '../../shared/file-viewer-api';
 import type { EditorCommand, EditorTabKind, NewChatInWorktreeRequest, SearchEditorCommand, SearchViewCommand, ShellState, WorktreeFinishAction, WorktreeFinishState } from '../preload/shell-channels';
 import type { TerminalAction, TerminalStatus } from '../preload/terminal-channels';
 import {
@@ -104,6 +105,10 @@ export interface MenuState {
   readonly scm: ScmMenuState;
   // the active editor tab's kind; undefined without one
   readonly editorKind: EditorTabKind | undefined;
+  // the active tab is a PDF tab that takes Print: its PDF allows printing and no copy of it is being saved
+  readonly pdfPrint: boolean;
+  // the active tab is a PDF tab that takes Save a copy, as its toolbar's button: shown, no copy or print running, original not lost
+  readonly pdfSaveCopy: boolean;
   // the text document the active editor tab edits (EditorPane.activeDocument); undefined for a tab that edits none, such as a
   // preview, a page or a terminal
   readonly editorDocument: ActiveEditorDocument | undefined;
@@ -294,6 +299,14 @@ export interface MenuActions {
   cloneFromAccount(): void;
   // an editor-scoped command the shell runs on the active tab (a Monaco keybinding's palette entry)
   editorCommand(command: EditorCommand): void;
+  // a zoom of the active PDF tab's view
+  pdfCommand(command: Extract<PdfCommand, { kind: 'zoom' }>): void;
+  // the active PDF tab's find bar, with keyboard focus in its field
+  pdfFind(): void;
+  // Save a copy of the active PDF tab (its Save As)
+  savePdfCopy(): void;
+  // Print the active PDF tab, or bring its open print dialog forward
+  printPdf(): void;
   // Git: Toggle Inline Blame: flips damocles.desktop.git.blame.editorDecoration.enabled in user settings
   toggleInlineBlame(): void;
   // Chat: Review Changes: the selected chat's review tab, Whole chat
@@ -378,6 +391,7 @@ export function installApplicationMenu(
       { type: 'separator' },
       item(MENU_IDS.save),
       item(MENU_IDS.saveAs),
+      item(MENU_IDS.pdfPrint),
       { type: 'separator' },
       item(MENU_IDS.addProject),
       item(MENU_IDS.locateProject),
@@ -474,6 +488,7 @@ export function installApplicationMenu(
         submenu: GIT_MENU_GROUPS.map((group) => group.filter((id) => !isHidden(byId.get(id)!, state))).filter((group) => group.length > 0)
           .flatMap((group, index) => [...(index === 0 ? [] : [{ type: 'separator' as const }]), ...group.map(item)]),
       },
+      { id: 'damocles.menu.pdf', label: l10n.t('PDF'), submenu: [item(MENU_IDS.pdfFitWidth), item(MENU_IDS.pdfZoomIn), item(MENU_IDS.pdfZoomOut)] },
       { type: 'separator' },
       // Electron registers one item per accelerator, so the chat items own Ctrl+Tab and route it by focus, as VS Code's when clauses do.
       item(MENU_IDS.nextChat),
@@ -543,6 +558,7 @@ export function installApplicationMenu(
       { role: 'selectAll', label: t('Select All') },
       { type: 'separator' },
       item(MENU_IDS.formatDocument),
+      item(MENU_IDS.pdfFind),
       { type: 'separator' },
       // Monaco keybindings run these in the editor; their chords are palette hints only, so the items carry no accelerator
       ...EDITOR_GIT_MENU_GROUPS[0]!.map(item),

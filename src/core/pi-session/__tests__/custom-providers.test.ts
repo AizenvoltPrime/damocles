@@ -29,33 +29,9 @@ import { createFakeRemoteHost } from '../../../__mocks__/fake-remote-host';
 import { runPinnedTurn } from '../../client-snapshots';
 import { DEFAULT_MODELS } from '../../../shared/types/constants';
 
-/**
- * Guards the StepFun wire behavior (Slice 2): step_plan takes reasoning effort as adaptive
- * `output_config.effort` and rejects the token-budget `thinking.budget_tokens` shape, so the registered
- * model MUST carry `compat: { forceAdaptiveThinking: true }`. This test fails if that flag is dropped.
- */
-describe('CUSTOM_PROVIDER_DEFS — StepFun adaptive-thinking compat', () => {
-  it('registers step-5-preview with compat.forceAdaptiveThinking', () => {
-    const stepfun = customProviderDef('stepfun');
-    expect(stepfun.key.registerConfig?.models?.[0]).toHaveProperty('compat', { forceAdaptiveThinking: true });
-  });
-
-  // StepFun has no way to disable thinking, so `off` must clamp up to low rather than reach the wire.
-  it('registers Step 5 Preview with low, medium and high only, as its own cheap model', () => {
-    const stepfun = customProviderDef('stepfun');
-    expect(stepfun.cheapModel).toBe('step-5-preview');
-    expect(stepfun.key.registerConfig?.models).toEqual([
-      expect.objectContaining({
-        id: 'step-5-preview',
-        name: 'StepFun Step 5 Preview',
-        reasoning: true,
-        input: ['text', 'image'],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 1_000_000,
-        maxTokens: 64_000,
-        thinkingLevelMap: { off: null, minimal: null, xhigh: null, max: null },
-      }),
-    ]);
+describe('CUSTOM_PROVIDER_DEFS: cheap models', () => {
+  it('names Step 5 Preview as the StepFun cheap model', () => {
+    expect(customProviderDef('stepfun').cheapModel).toBe('step-5-preview');
   });
 
   it('names DeepSeek V4.1 Flash as the DeepSeek cheap model', () => {
@@ -210,12 +186,16 @@ describe('CUSTOM_PROVIDER_DEFS: the OpenRouter and StepFun keys', () => {
     expect(runtime.setRuntimeApiKey).toHaveBeenCalledWith('openrouter', 'sk-or', {});
   });
 
-  it('registers StepFun from its key, which StepFun chats run on', async () => {
+  // pi drops Damocles' own StepFun provider on any registerProvider or unregisterProvider of its id
+  it('applies the StepFun key as pi\'s runtime key and removes it with the secret, registering and unregistering nothing', async () => {
     const { runtime, asModelRuntime } = makeRuntime();
     const result = await sync({ modelRuntime: asModelRuntime, getSecret: secrets({ 'damocles.explore.apiKey.stepfun': 'sf' }) });
     expect(result.wired).toEqual(['stepfun']);
-    expect(runtime.registerProvider).toHaveBeenCalledWith('stepfun', expect.objectContaining({ apiKey: 'sf', baseUrl: 'https://api.stepfun.ai/step_plan' }));
     expect(runtime.setRuntimeApiKey).toHaveBeenCalledWith('stepfun', 'sf', {});
+    expect((await sync({ modelRuntime: asModelRuntime, getSecret: secrets({}) })).changed).toEqual(['stepfun']);
+    expect(runtime.removeRuntimeApiKey).toHaveBeenCalledWith('stepfun', {});
+    expect(runtime.registerProvider).not.toHaveBeenCalled();
+    expect(runtime.unregisterProvider).not.toHaveBeenCalled();
   });
 });
 
@@ -393,7 +373,7 @@ describe('syncCustomProviders', () => {
     expect(fs.existsSync(marker)).toBe(true);
   });
 
-  it('registers + authenticates providers whose secret is present, forwarding the caller signal', async () => {
+  it('applies the keys of providers whose secret is present, forwarding the caller signal', async () => {
     const { runtime, asModelRuntime } = makeRuntime();
     const controller = new AbortController();
     const result = await sync({
@@ -403,9 +383,7 @@ describe('syncCustomProviders', () => {
     });
 
     expect(result).toMatchObject({ wired: ['stepfun', 'deepseek'], aborted: false, notWired: [], changed: ['stepfun', 'deepseek'] });
-    expect(runtime.registerProvider).toHaveBeenCalledTimes(1); // only StepFun is mode:'register'
-    expect(runtime.registerProvider.mock.calls[0]![0]).toBe('stepfun');
-    expect(runtime.registerProvider.mock.calls[0]![1]).toMatchObject({ apiKey: 'sf-key' });
+    expect(runtime.registerProvider).not.toHaveBeenCalled();
     // Signal IDENTITY, not `expect.anything()`: `{}` matches `expect.anything()`, so deleting the
     // options argument entirely — the whole cancellation mechanism — would keep this green.
     expect(runtime.setRuntimeApiKey).toHaveBeenCalledWith('stepfun', 'sf-key', { signal: controller.signal });
@@ -449,8 +427,7 @@ describe('syncCustomProviders', () => {
     });
 
     expect(result).toMatchObject({ wired: [], aborted: false, notWired: [], changed: ['stepfun', 'deepseek'] });
-    expect(runtime.unregisterProvider).toHaveBeenCalledWith('stepfun'); // fresh-registered → dropped entirely
-    expect(runtime.unregisterProvider).not.toHaveBeenCalledWith('deepseek'); // built-in → only its runtime key goes
+    expect(runtime.unregisterProvider).not.toHaveBeenCalled();
     // The removal is cancellable too: same signal-identity assertion.
     expect(runtime.removeRuntimeApiKey).toHaveBeenCalledWith('stepfun', { signal: controller.signal });
     expect(runtime.removeRuntimeApiKey).toHaveBeenCalledWith('deepseek', { signal: controller.signal });
@@ -496,7 +473,7 @@ describe('syncCustomProviders', () => {
     expect(runtimeKeys.get('xai')).toBe('xai-key');
   });
 
-  it('keeps a signed-in StepFun registered while it holds a saved key the sign-in outranks', async () => {
+  it('removes only the runtime key of a signed-in StepFun once Prefer API key is off, and leaves Damocles\' StepFun installed', async () => {
     const agentDir = agentDirWith({ stepfun: { type: 'oauth', access: 'a', refresh: 'r', expires: 1 } });
     const { runtime, asModelRuntime } = makeRuntime();
     await sync({ modelRuntime: asModelRuntime, getSecret: secrets({ [STEPFUN_SECRET]: 'sf' }), preferApiKey: () => true, agentDir });
@@ -860,21 +837,6 @@ describe('syncCustomProviders — credential redaction (A1)', () => {
     // Still diagnosable: name, message and the cause survive the redaction.
     expect(output).toContain('CredentialSynchronizationError: failed to synchronize credential state');
     expect(output).toContain('cause: Error: lock compromised');
-  });
-
-  it('never writes a key carried by a failure out of the apply path to the output channel', async () => {
-    const { runtime, asModelRuntime } = makeRuntime();
-    // `registerProvider` receives `{ ...registerConfig, apiKey: key }`, so anything it throws can carry it.
-    runtime.registerProvider.mockImplementationOnce(() => {
-      throw credentialSyncError('ProviderCompositionError');
-    });
-
-    const result = await sync({ modelRuntime: asModelRuntime, getSecret: secrets({ [STEPFUN_SECRET]: SENTINEL }) });
-
-    expect(result.notWired).toEqual(['stepfun']);
-    const output = logLines.join('\n');
-    expect(output).toContain('failed to wire stepfun');
-    expect(output).not.toContain(SENTINEL);
   });
 
   it('never writes a key carried by a secret-read failure to the output channel', async () => {

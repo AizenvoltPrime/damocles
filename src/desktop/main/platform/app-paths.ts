@@ -41,6 +41,11 @@ export function quickOpenWorkerPath(paths: AppPaths): string {
   return path.join(paths.unpackedRoot, 'dist', 'quick-open-worker.js');
 }
 
+// dist/pdf-merge-worker.js, which a worker thread loads as a real file.
+export function pdfMergeWorkerPath(paths: AppPaths): string {
+  return path.join(paths.unpackedRoot, 'dist', 'pdf-merge-worker.js');
+}
+
 // dist/watch-worker.js, which a worker thread loads as a real file.
 export function watchWorkerPath(paths: AppPaths): string {
   return path.join(paths.unpackedRoot, 'dist', 'watch-worker.js');

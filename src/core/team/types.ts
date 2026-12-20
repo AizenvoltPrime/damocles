@@ -99,12 +99,17 @@ export interface TeamEngine {
     mcp: NestedMcpToolset;
     /** True when `toolNames` holds no write-category tool; the gate then holds the shell read-only. */
     readOnly: boolean;
+    /** What its ToolSearch may load: the loadable deferred tools among `toolNames` and `mcp.names`, nothing they leave out. */
+    deferrableToolNames: string[];
+    /** The sections its system prompt ends with, from what its ToolSearch may load: the artifacts guidance while that group is loadable. */
+    promptSections: string[];
   };
   /** The gate-routing extension factory for a team agent (inherit-parent-mode central gate). Takes the
    *  spawn's frozen `mcp` snapshot so the gate's read-only classifier and the nested ToolSearch
-   *  inventory come from the same read as the agent's `tools:`, and the same spawn's `readOnly`. Takes
-   *  the spawn's context, from which the gate binds the same cancel-note delivery as the agent's tools. */
-  buildExtensionFactory: (agent: AgentMcpContext, mcp: NestedMcpToolset, readOnly: boolean) => import('@earendil-works/pi-coding-agent').ExtensionFactory;
+   *  inventory come from the same read as the agent's `tools:`, and the same spawn's `readOnly` and
+   *  `deferrableToolNames`. Takes the spawn's context, from which the gate binds the same cancel-note
+   *  delivery as the agent's tools. */
+  buildExtensionFactory: (agent: AgentMcpContext, mcp: NestedMcpToolset, readOnly: boolean, deferrableToolNames: readonly string[]) => import('@earendil-works/pi-coding-agent').ExtensionFactory;
   /** Roll a team agent session's cost delta (USD) into the panel budget meter. */
   onAgentCost: (deltaUsd: number) => void;
   /** Dispose a team agent's browser tab scope at its run-settle point. `closeTabs` closes its tabs only

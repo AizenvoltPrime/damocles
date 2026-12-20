@@ -15,7 +15,8 @@ vi.mock('electron', () => ({
   protocol: { handle: vi.fn() },
 }));
 
-import { createDesignSession, DESIGN_PARTITION, serveDesignRequest, type DesignSessionDeps } from '../design/design-session';
+import { standaloneDesignCsp } from '../../../core/page-folders/serve-policy';
+import { createDesignSession, DESIGN_PARTITION, EXPORT_PAGE_FILE, serveDesignRequest, serveExportPage, type DesignSessionDeps } from '../design/design-session';
 
 class FakeSession extends EventEmitter {
   handler: ((request: Request) => Promise<Response>) | undefined;
@@ -125,5 +126,32 @@ describe('the design-preview session', () => {
     expect((await get(`damocles-design://${TOKEN}/screens/S1.html`)).status).toBe(500);
     expect(logged.join('\n')).toContain('contacts-1a2b3c4d');
     expect(logged.join('\n')).not.toContain(TOKEN);
+  });
+});
+
+describe('an export page served from memory', () => {
+  const PAGE = new TextEncoder().encode('<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"></head></html>');
+  const serve = (url: string, method = 'GET'): Response => serveExportPage(new Request(url, { method }), PAGE);
+
+  it('answers only its own path with its bytes, under the standalone design policy with the sandbox', async () => {
+    const response = serve(`damocles-design://${TOKEN}/${EXPORT_PAGE_FILE}`);
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(PAGE);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    const csp = response.headers.get('content-security-policy')!;
+    // the widest policy a standalone design page may hold; the page's own meta policy narrows it further
+    expect(csp).toBe(`${standaloneDesignCsp({ scripts: 'interactive' })}; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin`);
+    expect(csp).toContain("connect-src 'none'");
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('refuses another method and any other path, the sandbox on the refusal too', () => {
+    expect(serve(`damocles-design://${TOKEN}/${EXPORT_PAGE_FILE}`, 'POST').status).toBe(405);
+    for (const path of ['screens/S1.html', 'tokens.css', `${EXPORT_PAGE_FILE}/x`, `x/${EXPORT_PAGE_FILE}`, '']) {
+      const refused = serve(`damocles-design://${TOKEN}/${path}`);
+      expect(refused.status, path).toBe(404);
+      expect(refused.headers.get('content-security-policy'), path).toMatch(/sandbox allow-scripts allow-same-origin$/);
+    }
   });
 });

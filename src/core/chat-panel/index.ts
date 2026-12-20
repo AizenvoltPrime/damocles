@@ -782,7 +782,7 @@ export class ChatPanelProvider {
   }
 
   /** The saved hosts a Location may name: host-store id, display name, whether this computer reaches it now, and whether it needs an update. */
-  setModelHosts(hosts: readonly { id: string; name: string; connected: boolean; needsUpdate?: true; templateVarsNeedUpdate?: true }[]): void {
+  setModelHosts(hosts: readonly { id: string; name: string; connected: boolean; needsUpdate?: true; templateVarsNeedUpdate?: true; builtinsNeedUpdate?: readonly string[] }[]): void {
     PiRuntime.get().setModelHosts(hosts);
   }
 

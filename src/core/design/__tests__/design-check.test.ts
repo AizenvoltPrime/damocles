@@ -46,7 +46,7 @@ function input(folder: string, overrides: Partial<DesignCheckInput> = {}): Desig
 }
 
 // the static rules; the width rules run on probes (design-check-widths.test.ts)
-const FAILING_RULES = Object.keys(DESIGN_CHECK_SEVERITY).filter((rule) => !['design.frontmatter', 'screen.size', 'layout.overflow', 'ds.hidden-required', 'journey.required', 'motion.reduced-motion', 'decisions.conflict', 'decisions.unchecked', 'ds.decision-replaced'].includes(rule)) as DesignCheckRule[];
+const FAILING_RULES = Object.keys(DESIGN_CHECK_SEVERITY).filter((rule) => !['design.frontmatter', 'screen.size', 'layout.overflow', 'ds.hidden-required', 'journey.required', 'motion.reduced-motion', 'decisions.conflict', 'decisions.unchecked', 'ds.decision-replaced', 'assets.exact-case'].includes(rule)) as DesignCheckRule[];
 
 describe('DesignCheck, the decisions (D99)', () => {
   const answered = record('D3', 'Surfaces', 'No white', { conflicts: [{ id: 'D2', kind: 'contradicts', reason: 'white cards vs no white' }] });
@@ -100,6 +100,13 @@ describe('DesignCheck, static', () => {
   it('allows scripts in an interactive design', async () => {
     const { summary } = await runDesignCheck(input(designWith('fail-fidelity.static-no-scripts.html'), { fidelity: 'interactive' }));
     expect(summary.errors).toEqual([]);
+  });
+
+  it('refuses scripts and inline handlers in a design with no Fidelity decision, which is served and exported static', async () => {
+    const { summary } = await runDesignCheck(input(designWith('fail-fidelity.static-no-scripts.html'), { fidelity: null }));
+    expect(summary.errors.map((issue) => issue.rule)).toContain('fidelity.static-no-scripts');
+    const handler = await rulesOf(screenWith('<div onclick="go()">x</div>'), { fidelity: null });
+    expect(handler).toEqual(['fidelity.static-no-scripts']);
   });
 
   it('validates design.md frontmatter against the inventory breakpoints', async () => {
@@ -167,8 +174,8 @@ describe('DesignCheck, static', () => {
     }
   });
 
-  it('fixes every rule\'s severity in its definition; only ds.hidden-required, motion.reduced-motion, decisions.unchecked and ds.decision-replaced warn', () => {
-    expect(Object.entries(DESIGN_CHECK_SEVERITY).filter(([, severity]) => severity === 'warning').map(([rule]) => rule)).toEqual(['ds.hidden-required', 'motion.reduced-motion', 'decisions.unchecked', 'ds.decision-replaced']);
+  it('fixes every rule\'s severity in its definition; only assets.exact-case, ds.hidden-required, motion.reduced-motion, decisions.unchecked and ds.decision-replaced warn', () => {
+    expect(Object.entries(DESIGN_CHECK_SEVERITY).filter(([, severity]) => severity === 'warning').map(([rule]) => rule)).toEqual(['assets.exact-case', 'ds.hidden-required', 'motion.reduced-motion', 'decisions.unchecked', 'ds.decision-replaced']);
   });
 
   it('refuses a javascript: link at every fidelity, naming a button', async () => {
@@ -221,6 +228,61 @@ describe('DesignCheck, the token rules', () => {
   });
 });
 
+describe('DesignCheck, tokens.css loaded on the page', () => {
+  /** A design folder whose one screen has `head` in its <head> and `body`, with `files` written below the folder. */
+  const pageWith = (head: string, body: string, files: Record<string, string> = {}): string => {
+    const folder = designWith('pass.html');
+    fs.writeFileSync(path.join(folder, 'screens', 'S1-contacts.html'), `<!doctype html><html data-ds-screen="S1" data-ds-states="default"><head>${head}</head><body>${body}</body></html>`);
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+      fs.writeFileSync(path.join(folder, name), text);
+    }
+    return folder;
+  };
+  const SITE = '.page { background: var(--color-surface); color: var(--color-muted-foreground); }';
+
+  it('passes a screen that links tokens.css itself', async () => {
+    expect(await rulesOf(pageWith('<link rel="stylesheet" href="../tokens.css"><link rel="stylesheet" href="../shared/site.css">', '<p class="page">x</p>', { 'shared/site.css': SITE }))).toEqual([]);
+  });
+
+  it('passes a screen whose shared stylesheet imports tokens.css, directly or two levels down', async () => {
+    const link = '<link rel="stylesheet" href="../shared/site.css">';
+    expect(await rulesOf(pageWith(link, '<p class="page">x</p>', { 'shared/site.css': `@import "../tokens.css";\n${SITE}` }))).toEqual([]);
+    expect(await rulesOf(pageWith(link, '<p class="page">x</p>', { 'shared/site.css': `@import "base.css";\n${SITE}`, 'shared/base.css': '@import url(../tokens.css);' }))).toEqual([]);
+    expect(await rulesOf(pageWith('<style>@import "../shared/site.css";</style>', '<p style="padding: var(--spacing)">x</p>', { 'shared/site.css': '@import "base.css";', 'shared/base.css': '@import "../tokens.css";' }))).toEqual([]);
+  });
+
+  it('fails a screen that uses a token while nothing it loads loads tokens.css, telling the designer what to add (acceptance)', async () => {
+    const { summary } = await runDesignCheck(input(pageWith('<link rel="stylesheet" href="../shared/site.css">', '<p class="page">x</p>', { 'shared/site.css': SITE })));
+    expect(summary.errors).toEqual([expect.objectContaining({ rule: 'tokens.not-loaded', severity: 'error', screen: 'S1', element: '<head>' })]);
+    expect(summary.errors[0]!.message).toContain('var(--color-surface), var(--color-muted-foreground)');
+    expect(summary.errors[0]!.message).toContain('<link rel="stylesheet" href="../tokens.css">');
+    expect(summary.errors[0]!.message).toContain('@import "../tokens.css";');
+    expect(await rulesOf(pageWith('', '<p style="padding: var(--spacing)">x</p>'))).toEqual(['tokens.not-loaded']);
+    expect(await rulesOf(pageWith('<link rel="stylesheet" href="../shared/site.css">', '<p>x</p>', { 'shared/site.css': `@import "base.css";\n${SITE}`, 'shared/base.css': '.b { margin: 0; }' }))).toEqual(['tokens.not-loaded']);
+  });
+
+  it('counts only a link whose stylesheet applies as loading tokens.css', async () => {
+    const site = '<link rel="stylesheet" href="../shared/site.css">';
+    const files = { 'shared/site.css': SITE };
+    expect(await rulesOf(pageWith(`<link rel="preload" as="style" href="../tokens.css">${site}`, '<p class="page">x</p>', files))).toEqual(['tokens.not-loaded']);
+    expect(await rulesOf(pageWith(`<link rel="alternate stylesheet" title="t" href="../tokens.css">${site}`, '<p class="page">x</p>', files))).toEqual(['tokens.not-loaded']);
+    expect(await rulesOf(pageWith(`<link rel="Stylesheet" href="../tokens.css">${site}`, '<p class="page">x</p>', files))).toEqual([]);
+  });
+
+  it('passes a screen that uses no token, or defines each custom property it uses itself', async () => {
+    expect(await rulesOf(pageWith('', '<p>x</p>'))).toEqual([]);
+    expect(await rulesOf(pageWith('<style>.a { --color-surface: transparent; background: var(--color-surface); }</style>', '<p class="a">x</p>'))).toEqual([]);
+    expect(await rulesOf(pageWith('<style>.a { --color-surface: var(--color-border); background: var(--color-surface); }</style>', '<p class="a">x</p>'))).toEqual(['tokens.not-loaded']);
+  });
+
+  it('leaves a design with no tokens.css yet to tokens.unknown-var, which names every var() then', async () => {
+    const folder = pageWith('<link rel="stylesheet" href="../shared/site.css">', '<p class="page">x</p>', { 'shared/site.css': SITE });
+    const { summary } = await runDesignCheck(input(folder, { tokenNames: [] }));
+    expect(summary.errors.map((issue) => `${issue.rule} ${issue.screen}`)).toEqual(['tokens.unknown-var shared/site.css', 'tokens.unknown-var shared/site.css']);
+  });
+});
+
 describe('DesignCheck, state blocks', () => {
   const statesScreen = (body: string): string => {
     const folder = designWith('pass.html');
@@ -257,6 +319,23 @@ describe('DesignCheck, network and links', () => {
   it('reports a url() in a declaration once', async () => {
     const folder = screenWith('<p>x</p>', '<style>.a { background: url(https://cdn.example/b.png); }</style>');
     expect(await rulesOf(folder)).toEqual(['net.no-external']);
+  });
+
+  // a host that ignores case shows such a load in the preview, and the export reads a version's files only as spelled
+  it('warns on a load that names a file of the design in another case, and on none spelled exactly', async () => {
+    const folder = screenWith('<img src="../assets/Logo.svg" alt="Logo"><img src="../assets/icons/star.svg" alt="Star"><p style="background: url(../shared/Bg.png)">x</p>');
+    for (const [name, text] of [['assets/logo.svg', '<svg/>'], ['assets/Icons/star.svg', '<svg/>'], ['shared/bg.png', 'png']] as const) {
+      fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+      fs.writeFileSync(path.join(folder, name), text);
+    }
+    const { summary } = await runDesignCheck(input(folder));
+    expect(summary.errors).toEqual([]);
+    expect(summary.warnings.map((issue) => [issue.rule, issue.message])).toEqual([
+      ['assets.exact-case', '../assets/Logo.svg names assets/logo.svg in another case; spell it as the folder does, since an export reads names exactly.'],
+      ['assets.exact-case', '../assets/icons/star.svg names assets/Icons/star.svg in another case; spell it as the folder does, since an export reads names exactly.'],
+      ['assets.exact-case', '../shared/Bg.png names shared/bg.png in another case; spell it as the folder does, since an export reads names exactly.'],
+    ]);
+    expect(await rulesOf(screenWith('<img src="../assets/logo.svg" alt="Logo">'))).toEqual([]);
   });
 });
 

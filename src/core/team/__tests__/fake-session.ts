@@ -86,6 +86,8 @@ export interface FakeToolCall {
   isError?: boolean;
   /** The result's `terminate`, which a user's deny without feedback sets. */
   terminate?: boolean;
+  /** The result's `usage`, as GenerateImage reports its billed cost. */
+  usage?: FakeMessageUsage;
 }
 
 type CallAnswer =
@@ -384,7 +386,7 @@ export class FakeSession {
   };
 
   /**
-   * The session file's cumulative cost and tokens, summed from each assistant `message_end` as pi's
+   * The session file's cumulative cost and tokens, summed from each assistant and tool result `message_end` as pi's
    * persisted entries are. A test seeds them for a reopened file, or raises them for spend pi writes
    * with no message, such as a compaction or a cache warm.
    */
@@ -507,9 +509,10 @@ export class FakeSession {
       this.branch.push({ type: 'message', id: `m${this.branch.length}`, message });
       this.mirror?.appendMessage(message);
     }
-    if (message.role !== 'assistant') return;
+    if (message.role !== 'assistant' && message.role !== 'toolResult') return;
     for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) this.tokens[key] += message.usage?.[key] ?? 0;
     this.cost += message.usage?.cost?.total ?? 0;
+    if (message.role !== 'assistant') return;
     this.lastAssistant = message;
     if (message.stopReason !== 'error' && this.retryAttempt > 0) {
       this.dispatch({ type: 'auto_retry_end', success: true, attempt: this.retryAttempt });
@@ -826,7 +829,7 @@ export class FakeSession {
     // pi-agent-core's parallel execution: every call starts, every call ends, then each result message (`agent-loop.js:414-461` in pi-agent-core 1.10.0).
     const calls = answer.toolCalls ?? [];
     for (const c of calls) await this.emitRunEvent({ type: 'tool_execution_start', toolCallId: c.id, toolName: c.name, args: c.arguments ?? {} });
-    const results = calls.map((c) => ({ role: 'toolResult', toolCallId: c.id, toolName: c.name, content: [], isError: c.isError === true }));
+    const results = calls.map((c) => ({ role: 'toolResult', toolCallId: c.id, toolName: c.name, content: [], isError: c.isError === true, ...(c.usage ? { usage: c.usage } : {}) }));
     for (const r of results) await this.emitRunEvent({ type: 'tool_execution_end', toolCallId: r.toolCallId, toolName: r.toolName, result: { content: [], details: {} }, isError: r.isError });
     for (const r of results) {
       await this.emitRunEvent({ type: 'message_start', message: r });

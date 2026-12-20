@@ -281,7 +281,7 @@ describe('the gate cancel handle delivers like the tools of its context', () => 
     // The approval never answers, so the gate holds the call when the Stop lands.
     internals.options.permissionHandler['canUseTool'] = () => new Promise(() => {});
     const mcp = { names: [], deferrable: [], descriptions: new Map(), directGroups: new Set(), isReadOnly: () => false, identity: () => undefined };
-    const factory = h.session.buildTeamEngine().buildExtensionFactory(teamContext('Mira', h.deliverUserNote, h.busSend) as never, mcp as never, false);
+    const factory = h.session.buildTeamEngine().buildExtensionFactory(teamContext('Mira', h.deliverUserNote, h.busSend) as never, mcp as never, false, []);
     const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
     factory({ on: (event: string, handler: (e: unknown, c: unknown) => unknown) => { handlers[event] = handler; }, registerTool: () => undefined } as never);
 

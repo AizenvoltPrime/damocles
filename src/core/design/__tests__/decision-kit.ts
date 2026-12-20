@@ -1,6 +1,7 @@
 import type { StructuredCompletionRequest, StructuredCompletionResult } from '../../pi-session/structured-completion';
 import { DAMOCLES_DESIGN_DECISION } from '../../pi-session/session-store/constants';
 import type { DecisionConflictJudge } from '../decision-conflicts';
+import type { SubCallAttribution } from '../../usage-stats/subcall-ledger';
 import type { DecisionLedger } from '../decisions';
 import type { DesignDecisionConflict, DesignDecisionSourceKind } from '../../../shared/types/design';
 import type { DesignDecisionRecord } from '../design-entries';
@@ -44,7 +45,11 @@ export function memoryLedger(folder: string, entries: Record<string, unknown>[] 
 }
 
 /** A judge whose sub-call answers with `answer` for each request, which it records. */
-export function judgeOf(answer: (request: StructuredCompletionRequest) => StructuredCompletionResult<unknown> | Promise<StructuredCompletionResult<unknown>>, hasModel = true): DecisionConflictJudge & { readonly requests: StructuredCompletionRequest[] } {
+export function judgeOf(
+  answer: (request: StructuredCompletionRequest) => StructuredCompletionResult<unknown> | Promise<StructuredCompletionResult<unknown>>,
+  hasModel = true,
+  attribution: SubCallAttribution = { cwd: '/ws', sessionId: 'design-1', chargeBudget: () => undefined },
+): DecisionConflictJudge & { readonly requests: StructuredCompletionRequest[] } {
   const requests: StructuredCompletionRequest[] = [];
   return {
     requests,
@@ -53,7 +58,7 @@ export function judgeOf(answer: (request: StructuredCompletionRequest) => Struct
       requests.push(request);
       return (await answer(request)) as StructuredCompletionResult<T>;
     },
-    attribution: { cwd: '/ws', sessionId: 'design-1' },
+    attribution,
   };
 }
 

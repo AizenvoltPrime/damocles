@@ -540,6 +540,10 @@ const api: DamoclesShellApi = {
   reportHtmlPreviewBounds: (area) => {
     ipcRenderer.send(SHELL_CHANNELS.htmlPreviewBounds, area ? { tabId: area.tabId, x: area.x, y: area.y, width: area.width, height: area.height, radius: area.radius } : null);
   },
+  viewerAction: (request) => ipcRenderer.invoke(SHELL_CHANNELS.viewerAction, { tabId: request.tabId, action: request.action }) as Promise<void>,
+  reportViewerBounds: (area) => {
+    ipcRenderer.send(SHELL_CHANNELS.viewerBounds, area ? { tabId: area.tabId, x: area.x, y: area.y, width: area.width, height: area.height, radius: area.radius } : null);
+  },
   onDesignReplay: (listener) => subscribe<DesignReplayProgress>(SHELL_CHANNELS.designReplay, listener),
   designFreeze: (tabId) => ipcRenderer.invoke(SHELL_CHANNELS.designFreeze, tabId) as Promise<DesignFreeze>,
   designMarkupEnter: (tabId) => ipcRenderer.invoke(SHELL_CHANNELS.designMarkupEnter, tabId) as Promise<void>,

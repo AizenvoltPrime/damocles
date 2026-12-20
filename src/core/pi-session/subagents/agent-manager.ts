@@ -30,16 +30,17 @@ import type { ArtifactGateScope } from '../../artifacts/artifact-write-rule';
 import type { ChatMachine } from '../proven-shell';
 import type { ShellCancelRegistry } from '../tools/shell-cancel-registry';
 import type { DispatchDeps } from '../hooks';
-import { deferredToolNames, loadableToolNames, nestedAgentToolNames, nestedLoadableToolNames } from '../tools/deferred-tools';
+import { deferredToolNames, loadableToolNames, nestedAgentToolNames } from '../tools/deferred-tools';
 import { userScopeReach } from '../../user-scope';
 import type { NestedMcpToolset } from '../tools/mcp-tools';
 import { COMPASS_PI_TOOL_NAMES } from '../tools/compass-tools';
+import { ARTIFACT_GROUP_TOOL_NAMES } from '../../artifacts/tools/artifact-tool-specs';
 import { COMPASS_AGENT_PROMPT } from '../../compass/system-prompt';
 import { AgentRegistry } from './agent-types';
 import { buildAgentPrompt, buildPlanMechanismBlock, type PromptExtras } from './prompts';
 import { detectEnv } from './env';
 import { preloadSkills } from './skill-loader';
-import { resolveAgentToolset, type NestedDesignGrant } from './agent-toolset';
+import { nestedLoadableToolNames, resolveAgentToolset, type NestedDesignGrant } from './agent-toolset';
 import { DESIGN_PI_TOOL_NAMES } from '../../design/rule-set';
 import { nestedDesignSection } from '../../design/guidance';
 import {
@@ -145,6 +146,10 @@ export interface SubagentEngine {
   designScope?: () => DesignScope | undefined;
   /** The parent chat's artifact scope, which its agents write under: the parent's own folder and project. */
   artifactScope?: () => ArtifactGateScope;
+  /** The artifacts section for an agent that can load the group, naming only the tools among `held` (`SessionArtifacts.agentPromptSection`); undefined while the chat writes no artifacts. */
+  artifactsSection?: (held: readonly string[]) => string | undefined;
+  /** An append-mode agent's view of the parent chat's linked designs (`nestedDesignLinkSection`); undefined when it links none. */
+  designLinkSection?: () => string | undefined;
   /** The machine the parent chat's tools run on, which its agents' tools run on too. */
   machine?: ChatMachine;
   /** The chat's served roots and granted folders: its agents' browser opens use and add to the chat's grants. */
@@ -804,7 +809,8 @@ export class AgentManager {
     // round. Nothing between them reads the prompt, so the order is free to be this way.
     const parentNames = this.engine.parentFullToolNames();
     const grant = this.engine.nestedDesign?.();
-    const toolset = resolveAgentToolset(config, parentNames, grant);
+    const designChat = this.engine.designScope?.() !== undefined;
+    const toolset = resolveAgentToolset(config, parentNames, { designChat, grant });
     const designTools = toolset.names.filter((n) => DESIGN_PI_TOOL_NAMES.has(n));
     const extras: PromptExtras = {};
     if (grant) {
@@ -813,6 +819,8 @@ export class AgentManager {
         asks: toolset.names.includes(TOOL_ASK_USER_QUESTION),
       });
     }
+    const designLinkBlock = this.engine.designLinkSection?.();
+    if (designLinkBlock) extras.designLinkBlock = designLinkBlock;
     if (Array.isArray(config.skills)) {
       const loaded = await preloadSkills(config.skills, this.engine.cwd, {
         includeProjectScope: this.engine.trust.isTrusted(this.engine.cwd),
@@ -831,15 +839,13 @@ export class AgentManager {
     if (config.name.toLowerCase() === PLAN_AGENT_NAME.toLowerCase()) {
       extras.planMechanismBlock = buildPlanMechanismBlock(parentNames.includes(TEAM_CREATE_TOOL));
     }
-    const systemPrompt = buildAgentPrompt(config, this.engine.cwd, env, this.engine.getParentSystemPrompt(), extras);
     // Bind this subagent's browser tools to its OWN tab scope (keyed by record.id) so concurrent
     // subagents never clobber one another or the primary/main tab.
     //
     // ONE call for customTools AND the MCP snapshot. They used to be derived independently, which let
     // an `mcp__*` name reach `tools:` with no matching definition — pi registers a name only from a
     // definition and drops the mismatch with no error, no warning and no log. A single
-    // call is what makes the two structurally incapable of disagreeing. Runs AFTER the prompt: nothing
-    // in the prompt depends on MCP, while `extras.compassBlock` above is gated on `toolset`.
+    // call is what makes the two structurally incapable of disagreeing.
     const { customTools, mcp } = this.engine.buildAgentToolset({
       agentId: record.id,
       agentName: config.name,
@@ -859,8 +865,14 @@ export class AgentManager {
     // `deferrable ⊆ tools:` true by construction rather than by two call sites agreeing; `tools:` then
     // leaves out the built-in deferred tools the agent can never load.
     const allToolNames = [...toolset.names, ...mcp.names];
-    const deferrableToolNames = nestedLoadableToolNames(loadableToolNames(deferredToolNames(allToolNames, mcp.deferrable), userScopeReach(), this.engine.designScope?.() !== undefined));
+    const deferrableToolNames = nestedLoadableToolNames(loadableToolNames(deferredToolNames(allToolNames, mcp.deferrable), userScopeReach(), designChat));
     const eligibleToolNames = nestedAgentToolNames(allToolNames, deferrableToolNames);
+    // Gated on what its ToolSearch can load, as `compassBlock` is on what it holds.
+    if (deferrableToolNames.some((n) => ARTIFACT_GROUP_TOOL_NAMES.includes(n))) {
+      const artifactsBlock = this.engine.artifactsSection?.(eligibleToolNames);
+      if (artifactsBlock) extras.artifactsBlock = artifactsBlock;
+    }
+    const systemPrompt = buildAgentPrompt(config, this.engine.cwd, env, this.engine.getParentSystemPrompt(), extras);
     const hooksDispatch = this.engine.getHooksDispatch?.();
     const extensionFactory = createSubagentExtensionFactory({
       permissionHandler: this.engine.permissionHandler,

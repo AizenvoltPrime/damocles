@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const windows = vi.hoisted(() => [] as { options: Record<string, unknown>; contents: Record<string, unknown> & { handlers: Map<string, (...args: unknown[]) => void> }; destroyed: boolean; setContentSize: (width: number, height: number) => void }[]);
 const registered = vi.hoisted(() => [] as { contents: unknown; origin: string; loadedAlready: boolean }[]);
+const nativeImages = vi.hoisted(() => ({ createFromBuffer: vi.fn(), createFromBitmap: vi.fn() }));
 vi.mock('electron', () => ({
+  nativeImage: nativeImages,
   BrowserWindow: class {
     readonly webContents: Record<string, unknown> & { handlers: Map<string, (...args: unknown[]) => void> };
     private destroyed = false;
@@ -45,7 +47,8 @@ vi.mock('../security', () => ({
 vi.mock('../protocol', () => ({ DESIGN_SCHEME: 'damocles-design', ARTIFACT_SCHEME: 'damocles-artifact' }));
 
 import { ARTIFACT_CHECK_PAGE_MS } from '../../../shared/artifact-check';
-import { DEFAULT_RENDER_MEDIA, imageSize, MAX_CONSOLE_ERRORS, MAX_OVERFLOWING, MAX_PROBE_ELEMENTS, MAX_PROBE_WIDTHS, pngSize } from '../../../shared/design-render';
+import { DEFAULT_RENDER_MEDIA, imageSize, MAX_CONSOLE_ERRORS, MAX_EXPORT_HEIGHT, MAX_OVERFLOWING, MAX_PROBE_ELEMENTS, MAX_PROBE_WIDTHS, pngSize } from '../../../shared/design-render';
+import { EXPORT_PAGE_FILE } from '../design/design-session';
 import { MAX_JOURNEY_OUTLINE_CHARS } from '../../../shared/design-journey';
 import { CORE_TO_MAIN } from '../../core-protocol/messages';
 import { INVALID } from '../../core-protocol/schema';
@@ -73,6 +76,9 @@ interface FakePage extends RunnerPage {
   readonly sizes: [number, number][];
   readonly shots: [number, number, number][];
   readonly shotOptions: (ShotOptions | undefined)[];
+  readonly fullShots: [number, number][];
+  readonly pdfs: ({ width: number; height: number } | undefined)[];
+  readonly loads: string[];
   readonly media: Record<string, unknown>[];
   readonly kind: string;
   readonly state: unknown;
@@ -148,9 +154,15 @@ function harness(options: HarnessOptions = {}) {
         media: [],
         closed: 0,
         sweeps: 0,
+        fullShots: [],
+        pdfs: [],
+        loads: [],
         release: () => release(),
         releaseMedia: () => releaseMedia(),
-        load: () => held,
+        load: (url) => {
+          page.loads.push(url);
+          return held;
+        },
         resize: async (w, h) => {
           size = [w, h];
           page.sizes.push(size);
@@ -182,7 +194,14 @@ function harness(options: HarnessOptions = {}) {
           if (scale === 0.25 && options.moving) return png(Math.round(w * scale), Math.round(h * scale) + page.shots.length);
           return png(Math.round(w * scale), Math.round(h * scale));
         },
-        pdf: async () => new TextEncoder().encode('%PDF-1.4 page'),
+        fullShot: async (w, h) => {
+          page.fullShots.push([w, h]);
+          return png(w, h);
+        },
+        pdf: async (size) => {
+          page.pdfs.push(size);
+          return new TextEncoder().encode('%PDF-1.4 page');
+        },
         axe: () => options.axe?.() ?? Promise.resolve([]),
         cdp: (method, params) => {
           if (method === 'Emulation.setEmulatedMedia') {
@@ -803,6 +822,7 @@ describe('the runner\'s answers at every producer bound', () => {
           },
           sweep: async (widths) => widths.map((width) => [1e12, width, width, SWEEP_WIDTH_FRAMES]),
           screenshot: async (w, h, scale, shot) => (shot?.format === 'jpeg' ? jpeg(Math.round(w * scale), Math.round(h * scale)) : png(Math.round(w * scale), Math.round(h * scale))),
+          fullShot: async (w, h) => png(w, h),
           pdf: async () => new Uint8Array(),
           axe: async () => [],
           cdp: (method, params) => (method === 'Emulation.setEmulatedMedia' ? Promise.resolve({}) : journeyPage.send(method, params)),
@@ -871,12 +891,17 @@ describe('the artifact target', () => {
     await shot;
   });
 
-  it('captures a PNG at scale 1 up to 4000 CSS px high and names the height left out', async () => {
-    const tall = harness({ contentHeight: 6500 });
+  it('captures a PNG at scale 1 as tall as the content in one full-height shot, a 6,000 px page uncut, and names the height past 16,384 px left out', async () => {
+    const tall = harness({ contentHeight: 6000 });
     const image = await tall.runner.artifactPng(artifact, request, new AbortController().signal);
-    expect(image).toMatchObject({ cssWidth: 1280, cssHeight: 4000, contentHeight: 6500, leftOut: 2500 });
-    expect(tall.pages[0]!.shots).toEqual([[1280, 4000, 1]]);
-    expect(pngSize(image.png)).toEqual({ width: 1280, height: 4000 });
+    expect(image).toMatchObject({ cssWidth: 1280, cssHeight: 6000, contentHeight: 6000, leftOut: 0 });
+    expect(tall.pages[0]!.sizes.at(-1)).toEqual([1280, 6000]);
+    expect(tall.pages[0]!.fullShots).toEqual([[1280, 6000]]);
+    expect(tall.pages[0]!.shots).toEqual([]);
+    expect(pngSize(image.png)).toEqual({ width: 1280, height: 6000 });
+    const taller = harness({ contentHeight: 20_000 });
+    expect(await taller.runner.artifactPng(artifact, request, new AbortController().signal)).toMatchObject({ cssHeight: MAX_EXPORT_HEIGHT, contentHeight: 20_000, leftOut: 20_000 - MAX_EXPORT_HEIGHT });
+    expect(taller.pages[0]!.sizes.at(-1)).toEqual([1280, MAX_EXPORT_HEIGHT]);
     const short = harness({ contentHeight: 700 });
     expect(await short.runner.artifactPng(artifact, request, new AbortController().signal)).toMatchObject({ cssHeight: 700, contentHeight: 700, leftOut: 0 });
   });
@@ -925,6 +950,7 @@ describe('the artifact target', () => {
           evaluate: async () => true,
           sweep: async () => [],
           screenshot: async (w, h, scale) => png(Math.round(w * scale), Math.round(h * scale)),
+          fullShot: async (w, h) => png(w, h),
           pdf: async () => new Uint8Array(),
           cdp: async () => ({}),
           axe: async () => {
@@ -1026,6 +1052,24 @@ describe('the artifact target', () => {
     page.close();
   });
 
+  it("prints a sized page on exactly one page of the size, in inches at 96 CSS px each, with no margins, the page's own page size or tags", async () => {
+    windows.length = 0;
+    const page = openOffscreenPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined }, 'design');
+    const printToPDF = vi.fn(async () => Buffer.from('%PDF-1.7'));
+    windows[0]!.contents['printToPDF'] = printToPDF;
+    await page.pdf({ width: 390, height: 16_384 });
+    expect(printToPDF).toHaveBeenCalledWith({
+      printBackground: true,
+      preferCSSPageSize: false,
+      pageSize: { width: 390 / 96, height: 16_384 / 96 },
+      margins: { top: 0, bottom: 0, left: 0, right: 0 },
+      pageRanges: '1',
+      generateTaggedPDF: false,
+      generateDocumentOutline: false,
+    });
+    page.close();
+  });
+
   it("scans in one script of a world of its own, axe-core's source then the scan, keeping serious and critical WCAG A and AA rules", async () => {
     windows.length = 0;
     const page = openOffscreenPage('damocles-artifact://abc', 1280, { consoleError: () => undefined, gone: () => undefined }, 'artifact');
@@ -1052,6 +1096,129 @@ describe('the artifact target', () => {
       { id: 'button-name', impact: 'critical', help: 'Buttons must have discernible text', selectors: ['#b0', '#b1', '#b2', '#b3', '#b4'] },
       { id: 'x'.repeat(65), impact: 'serious', help: 'h'.repeat(400), selectors: ['my-widget button'] },
     ]);
+    page.close();
+  });
+});
+
+describe('the export page target', () => {
+  const html = new TextEncoder().encode('<!doctype html><html data-damocles-state="empty"><body>Cart</body></html>');
+  const exportPage = { authority: 'ssh+h1', html };
+
+  it('loads core-built bytes served from memory on the design scheme in a design page with the screen media, named only to its handler while it runs', async () => {
+    const { runner, pages, sheets } = harness({ hold: true, contentHeight: 2400 });
+    const rendered = runner.exportPng(exportPage, 768, new AbortController().signal);
+    await flush();
+    const page = pages[0]!;
+    expect(page.kind).toBe('design');
+    expect(page.state).toBeUndefined();
+    expect(page.origin).toMatch(/^damocles-design:\/\/[0-9a-f]{32}$/);
+    const token = page.origin.slice('damocles-design://'.length);
+    expect(runner.exportPageOf(token)).toBe(exportPage);
+    expect(runner.targetOf(token)).toBeUndefined();
+    expect(runner.artifactTargetOf(token)).toBeUndefined();
+    expect(page.media[0]).toMatchObject({ media: 'screen' });
+    page.release();
+    expect(await rendered).toMatchObject({ cssHeight: 2400, contentHeight: 2400, cut: false });
+    expect(page.loads).toEqual([`${page.origin}/${EXPORT_PAGE_FILE}`]);
+    // the page carries its own state's sheet, so the run hides no state's blocks
+    expect(sheets).toEqual(['html { scrollbar-width: none !important; }']);
+    expect(page.fullShots).toEqual([[768, 2400]]);
+    expect(page.closed).toBe(1);
+    expect(runner.exportPageOf(token)).toBeUndefined();
+  });
+
+  it('cuts a page taller than 16,384 px there and says so', async () => {
+    const { runner, pages } = harness({ contentHeight: 30_000 });
+    const image = await runner.exportPng(exportPage, 390, new AbortController().signal);
+    expect(image).toMatchObject({ cssHeight: MAX_EXPORT_HEIGHT, contentHeight: 30_000, cut: true });
+    expect(pngSize(image.png)).toEqual({ width: 390, height: MAX_EXPORT_HEIGHT });
+    expect(pages[0]!.sizes.at(-1)).toEqual([390, MAX_EXPORT_HEIGHT]);
+  });
+
+  it('prints an export page as one PDF page W wide and as tall as its content, under the screen media, with its own state sheet', async () => {
+    const { runner, pages, sheets } = harness({ contentHeight: 2400 });
+    const printed = await runner.exportPdf(exportPage, 768, new AbortController().signal);
+    expect(printed).toMatchObject({ cssHeight: 2400, contentHeight: 2400, cut: false });
+    expect(new TextDecoder().decode(printed.pdf)).toBe('%PDF-1.4 page');
+    const page = pages[0]!;
+    expect(page.kind).toBe('design');
+    expect(page.media[0]).toMatchObject({ media: 'screen' });
+    expect(page.loads).toEqual([`${page.origin}/${EXPORT_PAGE_FILE}`]);
+    expect(sheets).toEqual(['html { scrollbar-width: none !important; }']);
+    expect(page.sizes.at(-1)).toEqual([768, 2400]);
+    expect(page.pdfs).toEqual([{ width: 768, height: 2400 }]);
+    expect(page.closed).toBe(1);
+  });
+
+  it('prints a page taller than 16,384 px on a page cut there, and says so', async () => {
+    const { runner, pages } = harness({ contentHeight: 30_000 });
+    expect(await runner.exportPdf(exportPage, 390, new AbortController().signal)).toMatchObject({ cssHeight: MAX_EXPORT_HEIGHT, contentHeight: 30_000, cut: true });
+    expect(pages[0]!.pdfs).toEqual([{ width: 390, height: MAX_EXPORT_HEIGHT }]);
+    const short = harness({ contentHeight: 0 });
+    expect(await short.runner.exportPdf(exportPage, 390, new AbortController().signal)).toMatchObject({ cssHeight: 1, cut: false });
+  });
+
+  it('refuses a PDF width outside the render range before opening a page', async () => {
+    const { runner, pages } = harness();
+    await expect(runner.exportPdf(exportPage, 5000, new AbortController().signal)).rejects.toThrow(/Not a page width/);
+    expect(pages).toHaveLength(0);
+  });
+
+  it('refuses a width outside the render range before opening a page, and an aborted export opens none', async () => {
+    const { runner, pages } = harness();
+    await expect(runner.exportPng(exportPage, 100, new AbortController().signal)).rejects.toThrow(/Not a page width/);
+    const aborted = new AbortController();
+    aborted.abort(new Error('Cancel'));
+    await expect(runner.exportPng(exportPage, 390, aborted.signal)).rejects.toThrow('Cancel');
+    expect(pages).toHaveLength(0);
+  });
+});
+
+describe('the full-height shot', () => {
+  // each slice's PNG is its index as text, decoding to a bitmap filled with index + 1
+  function sliceImages(width: number, broken?: number): { decoded: number[] } {
+    const decoded: number[] = [];
+    nativeImages.createFromBuffer.mockImplementation((bytes: Buffer) => {
+      const slice = Number(bytes.toString());
+      const height = slice === broken ? 1 : Math.min(4096, 9000 - slice * 4096);
+      decoded.push(slice);
+      return { getSize: () => ({ width, height }), toBitmap: () => Buffer.alloc(width * height * 4, slice + 1) };
+    });
+    return { decoded };
+  }
+
+  it('captures 4,096 px clip slices of the laid-out window at scale 1, never scrolling, and joins their bitmaps into one PNG', async () => {
+    windows.length = 0;
+    const page = openOffscreenPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined }, 'design');
+    let attached = false;
+    let shot = 0;
+    const sendCommand = vi.fn(async () => ({ data: Buffer.from(String(shot++)).toString('base64') }));
+    windows[0]!.contents['debugger'] = { isAttached: () => attached, attach: vi.fn(() => { attached = true; }), sendCommand };
+    const { decoded } = sliceImages(390);
+    const joined = new Uint8Array([0x89, 0x50]);
+    nativeImages.createFromBitmap.mockImplementation(() => ({ toPNG: () => Buffer.from(joined) }));
+    expect(new Uint8Array(await page.fullShot(390, 9000))).toEqual(joined);
+    expect(sendCommand.mock.calls).toEqual([
+      ['Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 390, height: 4096, scale: 1 } }],
+      ['Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 4096, width: 390, height: 4096, scale: 1 } }],
+      ['Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 8192, width: 390, height: 808, scale: 1 } }],
+    ]);
+    expect(decoded).toEqual([0, 1, 2]);
+    const [bitmap, size] = nativeImages.createFromBitmap.mock.calls[0] as [Buffer, { width: number; height: number }];
+    expect(size).toEqual({ width: 390, height: 9000 });
+    expect(bitmap.byteLength).toBe(390 * 9000 * 4);
+    // each slice's rows land at its own top, in order
+    expect([bitmap[0], bitmap[390 * 4096 * 4 - 1], bitmap[390 * 4096 * 4], bitmap[390 * 8192 * 4], bitmap.at(-1)]).toEqual([1, 1, 2, 3, 3]);
+    page.close();
+  });
+
+  it('fails a shot one of whose slices decodes to another size', async () => {
+    windows.length = 0;
+    const page = openOffscreenPage('damocles-design://abc', 390, { consoleError: () => undefined, gone: () => undefined }, 'design');
+    let shot = 0;
+    windows[0]!.contents['debugger'] = { isAttached: () => true, attach: vi.fn(), sendCommand: vi.fn(async () => ({ data: Buffer.from(String(shot++)).toString('base64') })) };
+    sliceImages(390, 1);
+    await expect(page.fullShot(390, 9000)).rejects.toThrow('A slice of the capture is 390 × 1 px, not 390 × 4096 px');
     page.close();
   });
 });

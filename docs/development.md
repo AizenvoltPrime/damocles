@@ -30,7 +30,7 @@ npm test
 
 `scripts/smoke-desktop/` drives the dev desktop app with a real model, one step at a time, for manual smoke tests; its README covers the setup.
 
-The Vite builds (`build:webview`, `build:shell`, `watch:webview`) run Vite under `node --max-old-space-size=4096`. Rollup holds every module's syntax tree until the bundle is written, and both graphs, Monaco among them, need more than 2 GB of heap (`build:shell` failed at 2048 MB and passed at 2304 MB on 23 November 2026). Node's default heap limit scales with the machine's memory and is about 2 GB on the 7 GB macOS runners, so an unpinned build aborts there with "JavaScript heap out of memory".
+The webview and shell Vite builds (`build:webview`, `build:shell`, `watch:webview`) run Vite under `node --max-old-space-size=4096`. Rollup holds every module's syntax tree until the bundle is written, and both graphs, Monaco among them, need more than 2 GB of heap (`build:shell` failed at 2048 MB and passed at 2304 MB on 23 November 2026). Node's default heap limit scales with the machine's memory and is about 2 GB on the 7 GB macOS runners, so an unpinned build of either aborts there with "JavaScript heap out of memory". `build:viewer` runs at the default heap, since each of its two page builds holds a far smaller graph.
 
 ## Packaging the extension
 
@@ -96,6 +96,38 @@ The starred tab groups and drafts design has its journeys in `e2e/desktop/journe
 | S4 | Every part of a draft across a switch, an unload and a relaunch; the close confirm; queued messages at a quit | `chat-drafts.spec.ts`, `e2e/remote/remote-drafts.spec.ts` |
 | S4 | The row's draft dot under its hover actions | `chat-row.test.ts` |
 | S4 | The no-notice state, Dismiss, a refused Re-attach | `RestoreNotice.test.ts` |
+
+The design export formats design has its S1 journey (the export dialog's Image format) in `e2e/desktop/journey-design-export.spec.ts`, in both windows above. Its fixture is a static design, Shop, finished three times so v3 is the latest, with six screens at the fixture app's base, md and xl widths (Phone 390, Tablet 768, Desktop 1280); the Save dialog is stubbed, and Cancel is pressed while the renders run, after which neither the zip nor its temp file is left. These items run in other specs and unit tests:
+
+| Journey | Item | Specs (`e2e/desktop/` unless the path names `e2e/remote/`) and unit tests (`*.test.ts`) |
+| --- | --- | --- |
+| S1 | PDF and HTML summaries and the Export page… label | `design-export-dialog.test.ts`, `design-exports.spec.ts` |
+| S1 | Include every state and the no-states note | `design-export-dialog.test.ts`, `design-exports.spec.ts` |
+| S1 | The 1,024 limit line | `design-export-dialog.test.ts`, `bundle-overlays.test.ts` |
+| S1 | Version select | `design-exports.spec.ts`, `design-export-dialog.test.ts` |
+| S1 | A run finishing into the completion toast and the cut-pages toast | `design-exports.spec.ts`, `design-bundles.test.ts` |
+| S1 | Bundle run | `design-bundles.spec.ts` |
+| S1 | Old-server unavailable formats | `design-export-dialog.test.ts`, `e2e/remote/remote-design.spec.ts` |
+| S1 | Failed phase Close | `design-export-dialog.test.ts` |
+| S1 | Greek | `design-export-dialog.test.ts` |
+| S1 | Reduced motion: the dialog's one motion is its `d-spinning` spinner, which the app-wide reduced-motion rule stops; the counts follow the run, never an animation | `boot-theme.spec.ts` |
+| S1 | RTL: logical utilities only | `sidebar-logical-properties.test.ts` |
+
+The media and PDF viewer design has its S2 journey (a video changed on disk) in `e2e/desktop/journey-s2-media-viewer.spec.ts` and its S3 journey (a PDF's form, toolbar, links and Save a Copy…) in `e2e/desktop/journey-s3-pdf-viewer.spec.ts`, each in both windows above. These items run in other specs and unit tests:
+
+| Journey | Item | Specs (`e2e/desktop/` unless the path names `e2e/remote/`) and unit tests (`*.test.ts`) |
+| --- | --- | --- |
+| S2 | The changed state (`journey-s2-media-viewer.spec.ts`, both windows above): the video by its label in the isolated view, the strip, Reload and the meta line in the window, on the fixture `demo-walkthrough.mp4` (1920 × 1080, 141 s) padded to 48.2 MB and then 50.7 MB | `journey-s2-media-viewer.spec.ts`, `media-viewer-tab.test.ts` |
+| S2 | The native controls: play, pause, seek, speed, volume, mute, keyboard seek, picture-in-picture, fullscreen | `media-viewer.spec.ts` |
+| S2 | Portrait, audio, unsupported with Reveal only, read-error Retry, deleted, Greek | `media-viewer.spec.ts`, `media-viewer-tab.test.ts`, `media-page.test.ts` |
+| S2 | Loading, offline Reconnect and old server | `media-viewer-tab.test.ts`, `e2e/remote/file-viewer.spec.ts` |
+| S2 | RTL: logical utilities only, the player left to right | `sidebar-logical-properties.test.ts`, `media-viewer.spec.ts` |
+| S3 | The journey's steps (`journey-s3-pdf-viewer.spec.ts`, both windows above) on a generated 120-page `lease-agreement.pdf`: "Tenant name" filled in the isolated view and the filled strip, the page field and Next page, the Zoom menu, and each link found by role and name in the isolated view, clicked with input main sees, asking "Open this address from lease-agreement.pdf?" with its address in the overlay, then Cancel, and Save a Copy… answering a stubbed Save dialog, which clears the strip. The journey starts on page 4 by the page field, since a PDF opens at page 1 | `journey-s3-pdf-viewer.spec.ts`, `pdf-viewer-tab.test.ts`, `notifications.test.ts` |
+| S3 | Find 3, 4 and 5 of 17 and Escape, rotate, an out-of-range page number, Ctrl+F, Ctrl+0 and Ctrl+P from the view, More actions in the narrowest window | `pdf-viewer.spec.ts`, `pdf-viewer-tab.test.ts` |
+| S3 | Password and wrong password, damaged, changed and deleted; links clicked and by keyboard, mail, file:, javascript: and page links; a script-laden PDF | `pdf-viewer.spec.ts`, `pdf-viewer-tab.test.ts`, `pdf-page.test.ts` |
+| S3 | Loading, offline, old server and a large remote PDF read in ranges | `pdf-viewer-tab.test.ts`, `e2e/remote/file-viewer.spec.ts` |
+| S3 | Greek, and RTL by logical utilities only | `pdf-viewer-tab.test.ts`, `quit-pdfs-dialog.test.ts`, `sidebar-logical-properties.test.ts` |
+| S3 | Save a Copy…'s toast, a copy refused over its own PDF, the tab's close question, the quit and update-restart questions with "Reopen where I left off" on, a 200 MB copy, a deleted file's copy from the kept original, and Print's clean copy | `pdf-viewer.spec.ts`, `pdf-copies.test.ts`, `pdf-snapshots.test.ts`, `quit-pdfs-dialog.test.ts`, `clean-print-copy.test.ts`, `pdf-prints.test.ts` |
 
 ## Architecture
 

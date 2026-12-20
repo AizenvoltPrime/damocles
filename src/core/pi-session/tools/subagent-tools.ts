@@ -18,6 +18,7 @@ import { buildAgentResultJson } from '../subagents/subagent-stream-bridge';
 import { formatAgentConversation } from '../subagents/subagent-runner';
 import type { AgentManager, BranchAgent } from '../subagents/agent-manager';
 import type { AgentRecord } from '../subagents/types';
+import { nestedAgentsLackLine } from '../subagents/agent-toolset';
 import {
   endedOnRejection,
   isAgentTerminalStatus,
@@ -79,7 +80,7 @@ function parseAgentArguments(params: AgentArguments): AgentCall {
 /** The `Agent` tool description, enumerating the available subagent types so the model knows what exists. */
 function buildAgentDescription(agents: { name: string; description: string }[]): string {
   const base =
-    'Launch a nested in-process agent to handle a focused task. Set run_in_background:true to run asynchronously and poll with GetSubagentResult; otherwise the call blocks and returns the agent\'s final result. Nested agents cannot spawn further agents. Use resume only when the user asks to continue an interrupted subagent.';
+    `Launch a nested in-process agent to handle a focused task. Set run_in_background:true to run asynchronously and poll with GetSubagentResult; otherwise the call blocks and returns the agent's final result. Use resume only when the user asks to continue an interrupted subagent. ${nestedAgentsLackLine()}`;
   if (agents.length === 0) return base;
   const list = agents.map((a) => `- ${a.name}: ${a.description}`).join('\n');
   return `${base}\n\nAvailable subagent_type values:\n${list}`;

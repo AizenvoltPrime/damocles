@@ -1,0 +1,48 @@
+/* Bare rules: each importer names their layer, below its utilities so one such as [scrollbar-width:none] wins. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--d-faint-fill) 50%, transparent) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 0.5rem;
+  height: 0.5rem;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+  /* stylelint-disable-next-line declaration-property-value-disallowed-list -- a scrollbar keeps its shape in every theme */
+  border-radius: 0.625rem;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--d-faint-fill) 50%, transparent);
+  /* stylelint-disable-next-line declaration-property-value-disallowed-list -- a scrollbar keeps its shape in every theme */
+  border-radius: 0.375rem;
+  border: 1px solid var(--d-border);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--d-faint-fill) 70%, transparent);
+  border-color: var(--d-border2);
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background: color-mix(in srgb, var(--d-faint-fill) 80%, transparent);
+}
+
+pre::-webkit-scrollbar-thumb,
+code::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--d-faint-fill) 60%, transparent);
+}
+
+pre::-webkit-scrollbar-thumb:hover,
+code::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--d-faint-fill) 80%, transparent);
+}

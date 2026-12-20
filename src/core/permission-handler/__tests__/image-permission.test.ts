@@ -62,6 +62,18 @@ describe('GenerateImage approval', () => {
     expect(handler.takeApprovedImageModel('g9')).toBeUndefined();
   });
 
+  it('a nested agent\'s call prompts on its agent\'s card and binds the model to its own call id', async () => {
+    const { handler, messages } = handlerWith();
+    handler.setPromptOwnerResolver((parent) => (parent === 'toolu_agent' ? { kind: 'subagent', agentId: 'agent-1' } : { kind: 'main' }));
+    const pending = handler.canUseTool('GenerateImage', INPUT, { signal: new AbortController().signal, toolUseID: 'nested-g1', parentToolUseId: 'toolu_agent' });
+    await expect.poll(() => messages.length).toBe(1);
+    expect(messages[0]).toMatchObject({ type: 'requestPermission', toolUseId: 'nested-g1', toolName: 'GenerateImage', parentToolUseId: 'toolu_agent', owner: { kind: 'subagent', agentId: 'agent-1' } });
+
+    await handler.resolveApproval('nested-g1', true);
+    expect((await pending).behavior).toBe('allow');
+    expect(handler.takeApprovedImageModel('nested-g1')).toBe('openrouter/openai/gpt-image-1');
+  });
+
   it('a user rejection with feedback reads as the user\'s answer', async () => {
     const { handler, messages } = handlerWith();
     const pending = handler.canUseTool('GenerateImage', INPUT, ctx('g2'));

@@ -15,20 +15,6 @@ export function readModelsFile(file: string): ModelsFile {
   return JSON.parse(fs.readFileSync(file, 'utf8')) as ModelsFile;
 }
 
-/** Makes main's next open-file dialogs answer `file`, as the user picking it does. */
-export async function answerOpenDialog(app: ElectronApplication, file: string): Promise<void> {
-  await app.evaluate(({ dialog }, picked) => {
-    dialog.showOpenDialog = (() => Promise.resolve({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
-  }, file);
-}
-
-/** Makes main's next save dialogs answer `file`. */
-export async function answerSaveDialog(app: ElectronApplication, file: string): Promise<void> {
-  await app.evaluate(({ dialog }, picked) => {
-    dialog.showSaveDialog = (() => Promise.resolve({ canceled: false, filePath: picked })) as typeof dialog.showSaveDialog;
-  }, file);
-}
-
 /** Opens one of the Models & accounts list's "More actions" items: Edit models.json, Import a file…, Export models file…. */
 export async function moreAction(overlay: Page, name: RegExp): Promise<void> {
   await expect(overlay.getByTestId('user-models-loading')).toHaveCount(0);

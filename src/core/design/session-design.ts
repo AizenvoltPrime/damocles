@@ -14,6 +14,7 @@ import { importedName, pageFolderId } from '../../shared/page-folder-id';
 import { visibleText } from '../../shared/visible-text';
 import { ArchiveRefusedError } from '../bundles';
 import { commitDesignBundle, designVersionList, exportDesignBundle, readDesignBundle, removeImportedDesign, type DesignBundle } from './design-bundle';
+import { exportDesignPages, versionPageFacts, type DesignPagesOptions } from './design-pages';
 import { TOOL_ASK_USER_QUESTION, TOOL_DECLARE_TWEAKS, TOOL_EDIT, TOOL_RECORD_DECISION } from '../../shared/tool-names';
 import type { DesignVersionAsk } from '../permission-handler/managers/design-version-manager';
 import { LocalizedError, type LocalizedText } from '../../shared/localized-text';
@@ -1004,13 +1005,25 @@ export class SessionDesign implements Disposable {
 
   /** The export dialog's versions of design `designId` when it is this chat's own (its role, or one of its own links); undefined otherwise. */
   async designVersions(designId: string): Promise<DesignVersionList | undefined> {
-    return this.folderOf(designId) === undefined ? undefined : designVersionList(designId);
+    return this.folderOf(designId) === undefined ? undefined : versionPageFacts(designId, await designVersionList(designId));
   }
 
-  /** Version `version` of this chat's own design `designId` as a bundle; undefined for a design the chat may not open. */
-  async exportDesign(designId: string, version: number, includeReferences: boolean, appVersion: string): Promise<{ readonly bytes: Uint8Array; readonly fileName: string } | { readonly refused: LocalizedText } | undefined> {
+  /**
+   * The chosen screens of version `version` of this chat's own design `designId` as standalone pages in a zip, reporting each
+   * page built; undefined for a design the chat may not open. Throws once `signal` aborts.
+   */
+  async exportPages(designId: string, version: number, screens: readonly string[], includeStates: boolean, onProgress: DesignPagesOptions['onProgress'], signal: AbortSignal): Promise<{ readonly bytes: Uint8Array; readonly fileName: string } | { readonly refused: LocalizedText } | undefined> {
     if (this.folderOf(designId) === undefined) return undefined;
-    return exportDesignBundle(designId, { version, includeReferences, appVersion, now: Date.now() });
+    return exportDesignPages(designId, { version, screens, includeStates, onProgress, signal });
+  }
+
+  /**
+   * Version `version` of this chat's own design `designId` as a bundle; undefined for a design the chat may not open. Throws once
+   * `signal` aborts.
+   */
+  async exportDesign(designId: string, version: number, includeReferences: boolean, appVersion: string, signal: AbortSignal): Promise<{ readonly bytes: Uint8Array; readonly fileName: string } | { readonly refused: LocalizedText } | undefined> {
+    if (this.folderOf(designId) === undefined) return undefined;
+    return exportDesignBundle(designId, { version, includeReferences, appVersion, now: Date.now(), signal });
   }
 
   /** Why this chat takes no design import now, or undefined when it does. */

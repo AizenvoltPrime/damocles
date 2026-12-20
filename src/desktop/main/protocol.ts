@@ -218,17 +218,28 @@ export const PREVIEW_SCHEME = 'damocles-preview';
 // (artifacts/artifact-session.ts).
 export const ARTIFACT_SCHEME = 'damocles-artifact';
 
-// Must run before app `ready`, once: Electron keeps only the last call's schemes. The app scheme gets stream, without which a
-// media element expects the whole body at once and a video wallpaper cannot seek or loop. The design and artifact schemes get
+// The file viewer's scheme, damocles-viewer://<viewToken>/: served only in the file-viewer partition
+// (file-viewer/viewer-session.ts).
+export const VIEWER_SCHEME = 'damocles-viewer';
+
+// The print copy's scheme, damocles-print://<token>/: served only in the print host process, on its own in-memory partition
+// (print/print-host.ts).
+export const PRINT_SCHEME = 'damocles-print';
+
+// Must run before app `ready`, once: Electron keeps only the last call's schemes. The app and viewer schemes get stream,
+// without which a media element expects the whole body at once and cannot seek or loop. The design and artifact schemes get
 // no fetch, CORS, service worker or CSP bypass privilege (same-origin module scripts load without CORS, measured on Electron
-// 45); the preview scheme gets fetch and CORS, so fetch() and module
-// scripts load same-origin, and no service worker, code cache, stream or CSP bypass.
+// 45); the preview scheme gets fetch and CORS, so fetch() and module scripts load same-origin, and no service worker, code
+// cache, stream or CSP bypass; the viewer scheme gets fetch, for its page's own ranged reads of /file, and no CORS. The print
+// scheme is standard and secure only, which Chromium's PDF viewer needs to load the copy from it.
 export function registerAppScheme(): void {
   protocol.registerSchemesAsPrivileged([
     { scheme: APP_SCHEME, privileges: { standard: true, secure: true, stream: true } },
     { scheme: DESIGN_SCHEME, privileges: { standard: true, secure: true } },
     { scheme: PREVIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
     { scheme: ARTIFACT_SCHEME, privileges: { standard: true, secure: true } },
+    { scheme: VIEWER_SCHEME, privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
+    { scheme: PRINT_SCHEME, privileges: { standard: true, secure: true } },
   ]);
 }
 

@@ -36,7 +36,7 @@ import { useOpenSettings } from '@/composables/useOpenSettings';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useConnectionStore } from '@/stores/useConnectionStore';
 import { remPx } from '@/composables/useRemPx';
-import { chatHostAction, hostConnector, useChatHost } from '@/composables/useChatHost';
+import { chatHostAction, hostConnector, useChatHost, withHostUpdates } from '@/composables/useChatHost';
 import { useHostNames, type HostName } from '@/composables/useHostNames';
 import { IsolatedText } from '@/components/isolated-text';
 import { inRouterOrder, routerKindTag } from './router-model-order';
@@ -49,7 +49,11 @@ const { availableModels, activeModel, defaultModel, panelThinking, panelThinking
 const chatModel = computed(() => activeModel.value || defaultModel.value);
 const current = computed(() => availableModels.value.find((model) => model.value === chatModel.value));
 
-const pickerModels = usePickerModels();
+// A remote chat whose host runs some models on its own credentials shows the user's sign-in and the host's environment
+// apart, each named as this computer names it; otherwise one list.
+const host = useChatHost();
+const listed = usePickerModels();
+const pickerModels = computed(() => withHostUpdates(listed.value, host.value));
 const openSettings = useOpenSettings();
 const noProvidersId = useId();
 
@@ -68,9 +72,6 @@ function providerGroups(list: readonly ModelInfo[]): ModelGroup[] {
   return [...groups.values()].map((group) => ({ ...group, models: inRouterOrder(group.models) }));
 }
 
-// A remote chat whose host runs some models on its own credentials shows the user's sign-in and the host's environment
-// apart, each named as this computer names it; otherwise one list.
-const host = useChatHost();
 // A model of the host's own list runs on the host's environment whatever credential it reads.
 const onHost = (model: ModelInfo): boolean => model.credentialSource === 'host' || model.origin?.kind === 'host';
 const sources = computed(() => {
@@ -243,6 +244,13 @@ function awayEndpointHost(model: ModelInfo): HostName | undefined {
   return saved?.appOutdated || saved?.removed ? saved : undefined;
 }
 const outdatedEndpointHost = (model: ModelInfo): HostName | undefined => (awayEndpointHost(model)?.appOutdated ? awayEndpointHost(model) : undefined);
+
+// Update on a model this computer's key would run only once the chat's host takes this computer's route: Switch now of the
+// host's pending switch, which main confirms; with no switch pending, the reason line stands alone.
+function offersHostUpdate(model: ModelInfo): boolean {
+  const update = host.value?.update;
+  return model.unavailable?.reason === 'needs-update' && model.unavailableDetail?.hostId === undefined && update !== undefined && update.phase !== 'appOutdated';
+}
 
 function connectLabel(model: ModelInfo, hostId: string): string {
   const name = savedHostName(hostId);
@@ -712,6 +720,15 @@ function routerDetails(model: ModelInfo): void {
                   class="d-spinning size-3"
                   aria-hidden="true"
                 /><IsolatedText :text="t('settingsModal.models.hosts.addToHost', { host: hostLabel() })" />
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                v-else-if="offersHostUpdate(model) && host"
+                class="ms-auto flex-none @max-[24rem]/model-row:ms-8.25 rounded-6 border border-(--d-border2) px-2 py-0.75 text-11.5 text-(--d-accent-text) focus:border-(--d-accent-fill) focus:bg-(--d-accent-soft) focus:text-(--d-accent-text)"
+                :aria-label="t('settingsModal.models.actionLabel', { action: t('settingsModal.models.hosts.update'), name: host.name })"
+                data-testid="composer-model-update-host"
+                @select="chatHostAction('switchNow')"
+              >
+                {{ t('settingsModal.models.hosts.update') }}
               </DropdownMenuItem>
             </div>
           </template>

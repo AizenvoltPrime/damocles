@@ -43,6 +43,8 @@ export interface PanelHostLabel {
   readonly canAllowYolo?: true;
   // the window's shown sidebar names this host's connection and update in its notices card, so the page shows neither banner
   readonly noticesInSidebar?: true;
+  // the built-in providers whose key this computer gives the host only once its Damocles takes this computer's route of them
+  readonly keysWithheld?: readonly string[];
 }
 
 // The page banner's button: Reconnect (also Reconnect now and Retry), Sign in, Show log or Edit host, and the update banner's

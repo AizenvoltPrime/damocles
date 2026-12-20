@@ -1448,6 +1448,31 @@ describe('AgentManager → subagent gate context', () => {
     expect(withAccount.deferrable).toContain('ForgeIssues');
   });
 
+  it('lets a writer outside a design chat load the artifact tools, ImportAsset included, and neither a read-only agent nor a design chat agent hold ImportAsset', async () => {
+    vi.mocked(createSubagentExtensionFactory).mockClear();
+    const { engine } = makeEngine();
+    const ARTIFACTS = ['ArtifactScreenshot', 'OpenArtifact', 'ImportAsset'];
+    engine.parentFullToolNames = () => ['read', 'bash', 'write', 'Edit', ...ARTIFACTS, 'ToolSearch'];
+    const spawned = async (type: string): Promise<{ readonly tools: readonly string[]; readonly deferrable: readonly string[] }> => {
+      const mgr = new AgentManager(engine, 2);
+      await spawnId(mgr, { ...spec(0), type });
+      await flush();
+      const result = { tools: sessionOpts.at(-1)!.tools ?? [], deferrable: gateContexts().at(-1)!.deferrableToolNames };
+      mgr.dispose();
+      return result;
+    };
+    const writer = await spawned('general-purpose');
+    for (const name of ARTIFACTS) {
+      expect(writer.tools, name).toContain(name);
+      expect(writer.deferrable, name).toContain(name);
+    }
+    const explore = await spawned('Explore');
+    expect([...explore.tools, ...explore.deferrable]).not.toContain('ImportAsset');
+    engine.designScope = () => ({ unreadable: true });
+    const design = await spawned('general-purpose');
+    expect([...design.tools, ...design.deferrable]).not.toContain('ImportAsset');
+  });
+
   it('marks a read-only agent readOnlyShell, so no write tool means no writes via the shell either', async () => {
     vi.mocked(createSubagentExtensionFactory).mockClear();
     const { engine } = makeEngine();
@@ -1599,6 +1624,67 @@ describe('AgentManager → capability-gated prompt blocks', () => {
     expect(captured).toContain('PLAN BODY');
     expect(captured).toContain('# Delivery mechanisms');
     expect(captured).toContain('A team (`create_team`');
+  });
+
+  describe('the artifacts block', () => {
+    const ARTIFACTS = ['ArtifactScreenshot', 'OpenArtifact', 'ImportAsset'];
+    const section = (writes: boolean): string => `ARTIFACTS FOR ${writes ? 'A WRITER' : 'A READER'}`;
+    // the names the section was asked for, the agent's final ones
+    let held: readonly string[] = [];
+
+    async function artifactsPrompt(type: string, parent: string[], options: { register?: boolean } = {}): Promise<string> {
+      const { engine } = makeEngine();
+      held = [];
+      engine.parentFullToolNames = () => parent;
+      engine.getParentSystemPrompt = () => 'PARENT PROMPT';
+      engine.artifactsSection = (names) => {
+        held = names;
+        return section(names.includes('Write') || names.includes('Edit'));
+      };
+      if (options.register) {
+        engine.registry.register(new Map([
+          ['viewer', { name: 'viewer', description: 'reads pages', extensions: true, skills: true, systemPrompt: 'VIEWER BODY', promptMode: 'replace' as const, builtinToolNames: ['read', 'ArtifactScreenshot', 'OpenArtifact'] }],
+          ['no-import', { name: 'no-import', description: 'writes pages', extensions: true, skills: true, systemPrompt: 'NO IMPORT BODY', promptMode: 'append' as const, disallowedTools: ['ImportAsset', 'ToolSearch'] }],
+        ]));
+      }
+      let captured: string | undefined;
+      const createSession = engine.createSession;
+      engine.createSession = (opts) => {
+        captured = opts.systemPrompt;
+        return createSession(opts);
+      };
+      const mgr = new AgentManager(engine, 2);
+      await spawnId(mgr, { ...spec(0), type });
+      await flush();
+      mgr.dispose();
+      expect(captured, 'createSession was never called').toBeTypeOf('string');
+      return captured!;
+    }
+
+    it('gives an append-mode writer that can load the group the writer section', async () => {
+      const prompt = await artifactsPrompt('general-purpose', ['read', 'bash', 'Write', 'Edit', ...ARTIFACTS, 'ToolSearch']);
+      expect(prompt).toContain(section(true));
+      expect(prompt).not.toContain(section(false));
+    });
+
+    it('gives a replace-mode agent with no write tool that can load the group the read-only section', async () => {
+      const prompt = await artifactsPrompt('viewer', ['read', 'bash', 'Write', ...ARTIFACTS, 'ToolSearch'], { register: true });
+      expect(prompt).toContain('VIEWER BODY');
+      expect(prompt).toContain(section(false));
+      expect(prompt).not.toContain(section(true));
+    });
+
+    it('asks for the section with the names the agent holds, so it names no tool its disallowed_tools removed', async () => {
+      await artifactsPrompt('no-import', ['read', 'bash', 'Write', 'Edit', ...ARTIFACTS, 'ToolSearch'], { register: true });
+      expect(held).toEqual(expect.arrayContaining(['Write', 'Edit', 'ArtifactScreenshot', 'OpenArtifact']));
+      expect(held).not.toContain('ImportAsset');
+      expect(held).not.toContain('ToolSearch');
+    });
+
+    it('gives no section to an agent that cannot load the group', async () => {
+      expect(await artifactsPrompt('general-purpose', ['read', 'bash', 'Write', 'ToolSearch'])).not.toContain('ARTIFACTS FOR');
+      expect(await artifactsPrompt('Explore', ['read', 'bash', 'Write', ...ARTIFACTS, 'ToolSearch'])).not.toContain('ARTIFACTS FOR');
+    });
   });
 
   it('gives no mechanism block to an agent that does not plan', async () => {

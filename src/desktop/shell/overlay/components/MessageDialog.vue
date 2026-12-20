@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue';
+import { Link, Mail } from 'lucide-vue-next';
 import { Checkbox } from '@/components/ui/checkbox';
 import type { OverlayAnswer, OverlayRequest } from '../../../preload/overlay-channels';
 import OverlayDialog, { type DialogButton } from './OverlayDialog.vue';
@@ -16,10 +17,18 @@ const firstAction = computed(() => (cancelButton.value ? 1 : 0));
 // The filled button is the main action: the first, or in a danger dialog the last, which is the risky one ("Keep running",
 // then "End terminals").
 const fillIndex = computed(() => (props.request.severity === 'danger' ? props.request.actions.length - 1 : 0));
+// An address asks whether to open it, so the filled button is Cancel, the safe answer.
+const cancelFilled = computed(() => props.request.address !== undefined && cancelButton.value);
 const buttons = computed((): DialogButton[] => [
-  ...(props.request.cancelLabel === undefined ? [] : [{ label: props.request.cancelLabel, variant: 'plain' as const, testId: 'overlay-message-cancel' }]),
-  ...props.request.actions.map((label, index): DialogButton => ({ label, variant: index === fillIndex.value ? 'fill' : 'plain', testId: `overlay-message-action-${index}` })),
+  ...(props.request.cancelLabel === undefined ? [] : [{ label: props.request.cancelLabel, variant: cancelFilled.value ? 'fill' as const : 'plain' as const, testId: 'overlay-message-cancel' }]),
+  ...props.request.actions.map((label, index): DialogButton => ({ label, variant: !cancelFilled.value && index === fillIndex.value ? 'fill' : 'plain', testId: `overlay-message-action-${index}` })),
 ]);
+const addressId = useId();
+const addressIcon = computed(() => {
+  const { address } = props.request;
+  if (address === undefined) return undefined;
+  return address.toLowerCase().startsWith('mailto:') ? Mail : Link;
+});
 // The box answers with every choice, Cancel included; main applies it only with an action.
 const checked = ref(props.request.checkbox?.checked ?? false);
 const checkboxId = useId();
@@ -38,6 +47,9 @@ const previewLines = computed(() => (props.request.preview ?? []).map((line) => 
 <template>
   <OverlayDialog
     :severity="request.severity"
+    :icon="addressIcon"
+    :scroll-description-id="request.address !== undefined ? addressId : undefined"
+    :title-only="request.address !== undefined"
     :title="request.message"
     :message="request.detail"
     :buttons="buttons"
@@ -46,6 +58,21 @@ const previewLines = computed(() => (props.request.preview ?? []).map((line) => 
     test-id="overlay-message"
     @choose="choose"
   >
+    <!-- The whole address as it will open: wrapped anywhere, never cut, read left to right in every language; a long one
+         scrolls between the title and the buttons. -->
+    <template
+      v-if="request.address !== undefined"
+      #scroll
+    >
+      <p
+        :id="addressId"
+        dir="ltr"
+        translate="no"
+        data-testid="overlay-message-address"
+        class="rounded-7 border border-(--d-border2) bg-(--d-input) px-2.5 py-2 text-start font-mono text-12/relaxed wrap-anywhere text-(--d-text) select-text"
+        v-text="request.address"
+      />
+    </template>
     <!-- Main bounded the lines and drew their control characters as visible symbols; they show verbatim, as code. -->
     <div
       v-if="previewLines.length > 0"

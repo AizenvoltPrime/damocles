@@ -9,11 +9,12 @@ import { app, ipcMain } from 'electron';
 import { MAX_CONSOLE_ERRORS } from '../../../shared/design-render';
 import { optionArgs } from '../cli';
 import { hardenWebContents, loggableUrl } from '../security';
-import { DESIGN_RENDERER_DATA_PREFIX, DESIGN_RENDERER_DATA_SWITCH, DESIGN_RENDERER_SWITCH, MAX_PDF_BYTES, MAX_SCREENSHOT_BYTES, MAX_TEXT_CHARS, readRequest, type MainToRenderer, type PageOp, type RendererToMain } from './design-renderer-protocol';
+import { DESIGN_RENDERER_DATA_PREFIX, DESIGN_RENDERER_DATA_SWITCH, DESIGN_RENDERER_SWITCH, MAX_FULL_SHOT_BYTES, MAX_PDF_BYTES, MAX_SCREENSHOT_BYTES, MAX_TEXT_CHARS, readRequest, RenderRefused, type MainToRenderer, type PageOp, type RendererToMain } from './design-renderer-protocol';
 import { openOffscreenPage, type RunnerPage } from './design-runner';
 import { createDesignSession } from './design-session';
 import { installCheckStateSnapshot } from '../artifacts/artifact-bridge';
 import { createArtifactSession } from '../artifacts/artifact-session';
+import { reportFailures } from '../process-failures';
 
 export function isDesignRendererLaunch(argv: readonly string[]): boolean {
   return optionArgs(argv).includes(DESIGN_RENDERER_SWITCH);
@@ -34,17 +35,6 @@ export function channelSend(channel: Pick<NodeJS.Process, 'send' | 'connected'>)
   };
 }
 
-/** Main's failure handlers are not installed in this process, so without these Electron would show its error dialog. */
-export function reportFailures(target: Pick<NodeJS.Process, 'on'>, log: (line: string) => void, exit: (code: number) => void): void {
-  target.on('uncaughtException', (err) => {
-    log(`[design-renderer] uncaught exception: ${err.stack ?? err.message}`);
-    exit(1);
-  });
-  target.on('unhandledRejection', (reason) => {
-    log(`[design-renderer] unhandled rejection: ${reason instanceof Error ? reason.stack ?? reason.message : String(reason)}`);
-  });
-}
-
 /** A page's console errors to main, at most MAX_CONSOLE_ERRORS, all a run keeps, so a page logging in a loop sends no more. */
 export function pageConsole(page: number, send: (message: RendererToMain) => void): (text: string) => void {
   let sent = 0;
@@ -55,10 +45,16 @@ export function pageConsole(page: number, send: (message: RendererToMain) => voi
   };
 }
 
-const bounded = (bytes: Uint8Array, max: number, refusal: string): Uint8Array => {
-  if (bytes.byteLength > max) throw new Error(refusal);
+const bounded = (bytes: Uint8Array, max: number, refused: () => Error): Uint8Array => {
+  if (bytes.byteLength > max) throw refused();
   return bytes;
 };
+
+/** The done reply of a request that failed, carrying the RenderRefusal when the renderer refused the answer itself. */
+export function failedAnswer(id: number, err: unknown): RendererToMain {
+  const error = (err instanceof Error ? err.message : String(err)).slice(0, MAX_TEXT_CHARS);
+  return { t: 'done', id, ok: false, error, ...(err instanceof RenderRefused ? { refusal: err.refusal } : {}) };
+}
 
 /** A page op's answer; a capture or PDF past main's bound is refused here, since main ends a renderer that answers one. */
 export async function pageOpAnswer(page: RunnerPage, op: Exclude<PageOp, 'close'>, args: readonly unknown[]): Promise<unknown> {
@@ -69,8 +65,9 @@ export async function pageOpAnswer(page: RunnerPage, op: Exclude<PageOp, 'close'
     case 'insertCss': return page.insertCss(a);
     case 'evaluate': return page.evaluate(a);
     case 'sweep': return page.sweep(a, b);
-    case 'screenshot': return bounded(await page.screenshot(a, b, c, d), MAX_SCREENSHOT_BYTES, `The capture is larger than ${MAX_SCREENSHOT_BYTES / 1024 / 1024} MiB`);
-    case 'pdf': return bounded(await page.pdf(), MAX_PDF_BYTES, `The PDF is larger than ${MAX_PDF_BYTES / 1024 / 1024} MiB`);
+    case 'screenshot': return bounded(await page.screenshot(a, b, c, d), MAX_SCREENSHOT_BYTES, () => new Error(`The capture is larger than ${MAX_SCREENSHOT_BYTES / 1024 / 1024} MiB`));
+    case 'fullShot': return bounded(await page.fullShot(a, b), MAX_FULL_SHOT_BYTES, () => new RenderRefused('fullShotTooLarge'));
+    case 'pdf': return bounded(await page.pdf(a), MAX_PDF_BYTES, () => new RenderRefused('pdfTooLarge'));
     case 'cdp': return page.cdp(a, b);
     case 'axe': return page.axe();
   }
@@ -82,7 +79,7 @@ export function runDesignRenderer(argv: readonly string[]): void {
   const log = (line: string): void => {
     process.stderr.write(`${line.slice(0, MAX_TEXT_CHARS)}\n`);
   };
-  reportFailures(process, log, (code) => app.exit(code));
+  reportFailures(process, 'design-renderer', log, (code) => app.exit(code));
   const data = optionArgs(argv).find((arg) => arg.startsWith(DESIGN_RENDERER_DATA_SWITCH))?.slice(DESIGN_RENDERER_DATA_SWITCH.length);
   if (!process.send || data === undefined || path.dirname(data) !== path.resolve(os.tmpdir()) || !path.basename(data).startsWith(DESIGN_RENDERER_DATA_PREFIX)) {
     log('[design-renderer] started without its channel or data folder');
@@ -123,7 +120,7 @@ export function runDesignRenderer(argv: readonly string[]): void {
   const answer = (id: number, work: () => Promise<unknown>): void => {
     work().then(
       (value) => send({ t: 'done', id, ok: true, value }),
-      (err: unknown) => send({ t: 'done', id, ok: false, error: (err instanceof Error ? err.message : String(err)).slice(0, MAX_TEXT_CHARS) }),
+      (err: unknown) => send(failedAnswer(id, err)),
     );
   };
   const pageOf = (page: number): RunnerPage => {

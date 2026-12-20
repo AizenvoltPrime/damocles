@@ -71,6 +71,40 @@ describe('desktop shell service', () => {
     expect(lines).toContain('[shell] could not open a link to "http://127.0.0.1:51234": xdg-open not found');
   });
 
+  it.each(['mailto:lettings@example.com?subject=Lease', 'mailto:a@example.com,b@example.com?cc=c@example.com&body=a%0D%0Ab', 'mailto:a@xn--bcher-kva.de'])('opens %s, a form safeMailHref returns unchanged, as it is', async (href) => {
+    await expect(service().openMail(href)).resolves.toBe(true);
+    expect(shell.openExternal).toHaveBeenCalledTimes(1);
+    expect(shell.openExternal).toHaveBeenCalledWith(href);
+  });
+
+  it('never opens a mail link through openExternal', async () => {
+    await expect(service().openExternal('mailto:a@example.com')).resolves.toBe(false);
+    expect(shell.openExternal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a field safeMailHref drops', 'mailto:lettings@example.com?attach=/etc/passwd'],
+    ['a value safeMailHref encodes again', 'mailto:lettings@example.com?subject=two words'],
+    ['a field name in upper case', 'mailto:lettings@example.com?Subject=Lease'],
+    ['an upper-case scheme', 'MAILTO:lettings@example.com'],
+    ['a fragment', 'mailto:lettings@example.com#x'],
+    ['a javascript URL', 'javascript:alert("lettings")'],
+    ['a line break outside the body', 'mailto:lettings@example.com?subject=a%0D%0Ab'],
+    ['an address that does not parse', 'mailto:Lettings <lettings@example.com>'],
+    ['a web URL', 'https://example.com/'],
+    ['a file URL', 'file:///etc/passwd'],
+  ])('refuses %s without asking the OS, logging no address', async (_name, href) => {
+    await expect(service().openMail(href)).resolves.toBe(false);
+    expect(shell.openExternal).not.toHaveBeenCalled();
+    expect(lines.join('\n')).not.toContain('lettings');
+  });
+
+  it('resolves false and logs no address when the OS has no mail app', async () => {
+    shell.openExternal.mockRejectedValue(new Error('no handler'));
+    await expect(service().openMail('mailto:lettings@example.com')).resolves.toBe(false);
+    expect(lines).toEqual(['[shell] could not open a mail link: no handler']);
+  });
+
   it('opens a folder but never launches a file', async () => {
     const script = path.join(dir, 'run.command');
     fs.writeFileSync(script, 'echo hi');

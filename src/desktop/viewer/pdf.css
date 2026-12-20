@@ -1,0 +1,49 @@
+@import "../../webview/styles/scrollbars.css" layer(app);
+
+/* pdf.js's own sheet (/pdfjs/web/pdf_viewer.css) loads first and is unlayered, so this layer sets only the custom properties
+   it reads and never defines (--focus-outline-color, --link-color), plus the root font size and the page's own frame. */
+@layer app {
+  /* The shell's rem, which follows the user's text size (docs/invariants.md "Design tokens"); 16px until the theme sheet is in. */
+  :root {
+    --focus-outline-color: var(--d-accent-fill);
+    --link-color: var(--d-accent-text);
+    font-size: calc(var(--d-font-size) * 16 / 13);
+  }
+
+  html,
+  body {
+    height: 100%;
+    margin: 0;
+    background: var(--d-panel);
+    color: var(--d-text);
+    font-family: var(--d-font);
+  }
+
+  #viewer {
+    position: relative;
+    height: 100%;
+  }
+
+  /* pdf.js needs its scroll container absolutely positioned; the view covers exactly the shell's card. */
+  #viewerContainer {
+    position: absolute;
+    inset: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  #viewerContainer:focus-visible {
+    outline: 0.125rem solid var(--d-accent-fill);
+    outline-offset: -0.125rem;
+  }
+
+  @media (forced-colors: active) {
+    :root {
+      --focus-outline-color: Highlight;
+    }
+
+    #viewerContainer:focus-visible {
+      outline-color: Highlight;
+    }
+  }
+}

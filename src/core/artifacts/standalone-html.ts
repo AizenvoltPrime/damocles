@@ -2,7 +2,6 @@
 // fonts inlined as data URLs, a meta CSP that keeps the network off in any browser, a `window.damocles` whose saved state lives in
 // memory, starting at each load from the artifact's saved state when the export carries it, and the theme's variables with font
 // family names only. The CSP is what keeps the network off; inlining only keeps the page whole.
-import { parseHTML } from 'linkedom';
 import type { ArtifactStateSnapshot } from '../../shared/artifact-check';
 import { ARTIFACT_THEME_VARS } from '../../shared/artifact-theme-vars';
 import {
@@ -12,32 +11,13 @@ import {
 import type { LocalizedText } from '../../shared/localized-text';
 import { parsePageFolderId } from '../../shared/page-folder-id';
 import { isValidTokenValue } from '../../shared/themes/tokens';
-import { MAX_STANDALONE_HTML_BYTES, type ArtifactExportLook } from '../../shared/types/bundles';
-import { l } from '../l10n';
-import {
-  cssResourceRefs, declarationsOf, MAX_SERVED_FILE_BYTES, pageRefPath, readFolderFile, refAttributes, servedContentType, srcsetUrls, STANDALONE_CSP, stylesheetRefs,
-  type RefElement,
-} from '../page-folders';
+import type { ArtifactExportLook } from '../../shared/types/bundles';
+import { MAX_SERVED_FILE_BYTES, PageTooLarge, readFolderFile, scriptJson, STANDALONE_CSP, standalonePage } from '../page-folders';
 import { artifactFolderOf, INDEX_FILE, isAgentArtifactRelative } from './artifact-paths';
 import { exportedState, releaseArtifactState } from './artifact-state';
 import { underLock } from './artifact-versions';
 
 const NOT_AVAILABLE = 'not available outside Damocles';
-// stylesheets followed through @import, as the render inputs follow them
-const MAX_IMPORT_DEPTH = 8;
-// link relations that ask the browser to reach a host before any fetch, which a CSP does not stop; Firefox prefetches `next`
-const NETWORK_HINTS: ReadonlySet<string> = new Set(['dns-prefetch', 'preconnect', 'prefetch', 'prerender', 'preload', 'modulepreload', 'next']);
-const URL_PATTERN = /url\(([^()]*)\)/gi;
-const ATTRIBUTE_NAME = /^[A-Za-z_:][-A-Za-z0-9_:.]*$/;
-// an `@import` in its string form; its `url()` form is URL_PATTERN's
-const IMPORT_STRING = /@import\s+(["'])((?:(?!\1)[^\\\n]|\\.)*)\1/gi;
-
-type Element = RefElement & {
-  readonly attributes: ArrayLike<{ readonly name: string; readonly value: string }>;
-  textContent: string | null;
-  setAttribute(name: string, value: string): void;
-  remove(): void;
-};
 
 interface StubConfig {
   readonly version: number;
@@ -126,12 +106,6 @@ function installStandaloneApi(makeChecks: (maxKeyChars: number) => PageApiChecks
 }
 
 /**
- * `value` as JSON a script element may hold: every `<` escaped, so no string in it ends the element or opens a comment, and
- * U+2028 and U+2029, which engines before ES2019 read as line ends in a string.
- */
-const scriptJson = (value: unknown): string => JSON.stringify(value).replace(/[<\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
-
-/**
  * The stub's script text for the page API's calls `ops`, its saved state starting from `seedJson` (`scriptJson` of the entries)
  * when given; it holds no `</script` or `<!--`, which would end or bend the element it sits in.
  */
@@ -161,97 +135,13 @@ export function standaloneThemeCss(look: ArtifactExportLook): string {
   return `:root { color-scheme: ${look.kind === 'dark' ? 'dark' : 'light'}; ${declarations.join(' ')} }`;
 }
 
-const escapeAttribute = (value: string): string => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-const unquoted = (inner: string): string => {
-  const trimmed = inner.trim();
-  return trimmed.length >= 2 && (trimmed[0] === '"' || trimmed[0] === "'") && trimmed.at(-1) === trimmed[0] ? trimmed.slice(1, -1) : trimmed;
+/** A file of artifact `folder` a standalone page may inline: an agent file, through the confined read. */
+const artifactRead = (folder: string) => async (relPath: string): Promise<Buffer | undefined> => {
+  if (!isAgentArtifactRelative(relPath)) return undefined;
+  const file = await readFolderFile(folder, relPath, MAX_SERVED_FILE_BYTES);
+  if (file.kind === 'tooLarge') throw new PageTooLarge();
+  return file.kind === 'file' ? file.bytes : undefined;
 };
-const fragmentOf = (ref: string): string => {
-  const hash = ref.indexOf('#');
-  return hash === -1 ? '' : ref.slice(hash);
-};
-
-/** `value`, a `srcset`, with each candidate URL `inlined` maps put in its place and everything else as written. */
-function inlinedSrcset(value: string, inlined: (url: string) => string | undefined): string {
-  let out = '';
-  let from = 0;
-  for (const { url, start } of srcsetUrls(value)) {
-    const replacement = inlined(url);
-    if (replacement === undefined) continue;
-    out += value.slice(from, start) + replacement;
-    from = start + url.length;
-  }
-  return out + value.slice(from);
-}
-
-class TooLarge extends Error {}
-
-/** Reads and encodes each of the artifact's local files once, charging the page's cap at every place one lands. */
-function inliner(folder: string) {
-  const cache = new Map<string, Promise<string | undefined>>();
-  let total = 0;
-  const charge = (chars: number): void => {
-    total += chars;
-    if (total > MAX_STANDALONE_HTML_BYTES) throw new TooLarge();
-  };
-  const read = async (relPath: string): Promise<Buffer | undefined> => {
-    if (!isAgentArtifactRelative(relPath)) return undefined;
-    const file = await readFolderFile(folder, relPath, MAX_SERVED_FILE_BYTES);
-    if (file.kind === 'tooLarge') throw new TooLarge();
-    return file.kind === 'file' ? file.bytes : undefined;
-  };
-  const dataUrl = (mime: string, bytes: Uint8Array): string => `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
-
-  /**
-   * `css` (of file `from`; a style attribute's declarations when `declarations`) with every local file its scanner finds as a
-   * data URL, an imported stylesheet's own refs included.
-   */
-  const css = async (text: string, from: string, depth: number, declarations = false): Promise<string> => {
-    const { imports, resources } = declarations ? { imports: [], resources: declarationsOf(text, 1).flatMap((declaration) => cssResourceRefs(declaration.value)) } : stylesheetRefs(text);
-    const mapped = new Map<string, string>();
-    for (const ref of [...imports, ...resources]) {
-      const url = await urlOf(ref, from, imports.includes(ref) ? depth + 1 : depth);
-      if (url !== undefined) mapped.set(ref, url);
-    }
-    if (mapped.size === 0) return text;
-    return text
-      .replace(URL_PATTERN, (whole, inner: string) => {
-        const url = mapped.get(unquoted(inner));
-        return url === undefined ? whole : `url("${placed(url)}")`;
-      })
-      .replace(IMPORT_STRING, (whole, _quote: string, inner: string) => {
-        const url = mapped.get(inner);
-        return url === undefined ? whole : `@import "${placed(url)}"`;
-      });
-  };
-
-  // charged at each placement, so text naming a file many times passes the cap before the page is assembled
-  const placed = (url: string): string => {
-    charge(url.length);
-    return url;
-  };
-
-  /** The data URL of the local file `ref` (from file `from`) names, its fragment kept; undefined for anything else. */
-  const urlOf = (ref: string, from: string, depth: number): Promise<string | undefined> => {
-    const relPath = pageRefPath(from, ref);
-    const mime = relPath === undefined ? undefined : servedContentType(relPath)?.replace(/; charset=utf-8$/, '');
-    if (relPath === undefined || mime === undefined || mime === 'text/html' || depth > MAX_IMPORT_DEPTH) return Promise.resolve(undefined);
-    const key = `${relPath}\n${depth}`;
-    let url = cache.get(key);
-    if (!url) {
-      url = (async () => {
-        const bytes = await read(relPath);
-        if (!bytes) return undefined;
-        if (mime !== 'text/css') return dataUrl(mime, bytes);
-        return dataUrl(mime, Buffer.from(await css(bytes.toString('utf8'), relPath, depth)));
-      })();
-      cache.set(key, url);
-    }
-    return url.then((found) => (found === undefined ? undefined : `${found}${fragmentOf(ref)}`));
-  };
-
-  return { css, urlOf, placed, charge };
-}
 
 /** The artifact's saved state read as a bundle reads it, under its lock once its pending change was written; undefined when it has none. */
 async function savedState(artifactId: string): Promise<ArtifactStateSnapshot | undefined> {
@@ -276,84 +166,16 @@ export async function standaloneHtml(artifactId: string, options: StandaloneOpti
   const index = await readFolderFile(folder, INDEX_FILE, MAX_SERVED_FILE_BYTES);
   if (index.kind !== 'file') return undefined;
   const themeCss = options.look === undefined ? undefined : standaloneThemeCss(options.look);
-  const tooLarge = { refused: l('This page with its files inlined would be larger than {0} MB, the most a standalone page holds.', String(MAX_STANDALONE_HTML_BYTES / 1024 / 1024)) };
-  const files = inliner(folder);
   const seedJson = seed === undefined ? undefined : scriptJson(seed);
-  let html: string;
-  try {
-    files.charge(index.bytes.length);
-    if (seedJson !== undefined) files.charge(Buffer.byteLength(seedJson));
-    html = await inlinedPage(index.bytes.toString('utf8'), files, stubScript(ARTIFACT_PAGE_OPS, seedJson), themeCss);
-  } catch (err) {
-    if (err instanceof TooLarge) return tooLarge;
-    throw err;
-  }
-  const bytes = Buffer.from(html, 'utf8');
-  if (bytes.length > MAX_STANDALONE_HTML_BYTES) return tooLarge;
-  return { bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length), fileName: `${parsePageFolderId(artifactId)!.name}.html` };
-}
-
-type ParsedPage = { readonly documentElement: (Element & { readonly childNodes: ArrayLike<{ readonly nodeName: string; readonly innerHTML?: string; toString(): string }> }) | null; querySelectorAll(selector: string): ArrayLike<Element> };
-
-/** `source` parsed with an `<html>` root, which linkedom gives only a document that has one. */
-function parsedPage(source: string): ParsedPage {
-  const parsed = (parseHTML(source) as unknown as { document: ParsedPage }).document;
-  if (parsed.documentElement?.tagName.toLowerCase() === 'html') return parsed;
-  return (parseHTML(`<html>${source.replace(/^\s*<!doctype[^>]*>/i, '')}</html>`) as unknown as { document: ParsedPage }).document;
-}
-
-async function inlinedPage(source: string, files: ReturnType<typeof inliner>, stub: string, themeCss: string | undefined): Promise<string> {
-  const document = parsedPage(source);
-  for (const element of Array.from(document.querySelectorAll('*'))) {
-    const tag = element.tagName.toLowerCase();
-    const rel = (element.getAttribute('rel') ?? '').toLowerCase().split(/\s+/);
-    const equiv = (element.getAttribute('http-equiv') ?? '').trim().toLowerCase();
-    if (tag === 'base' || (tag === 'meta' && equiv === 'refresh') || (tag === 'link' && rel.some((name) => NETWORK_HINTS.has(name)))) {
-      element.remove();
-      continue;
-    }
-    for (const { name, refs } of refAttributes(element)) {
-      const value = element.getAttribute(name)!;
-      const mapped = new Map<string, string>();
-      for (const ref of refs) {
-        const url = await files.urlOf(ref, INDEX_FILE, 0);
-        if (url !== undefined) mapped.set(ref, url);
-      }
-      if (mapped.size === 0) continue;
-      const next = name === 'srcset'
-        ? inlinedSrcset(value, (ref) => {
-          const url = mapped.get(ref);
-          return url === undefined ? undefined : files.placed(url);
-        })
-        : files.placed(mapped.get(value)!);
-      element.setAttribute(name, next);
-    }
-    // an icon left on a host would be the browser's own fetch, which no page policy is sure to cover
-    if (tag === 'link' && rel.some((name) => name === 'icon' || name.endsWith('-icon')) && !(element.getAttribute('href') ?? '').trim().toLowerCase().startsWith('data:')) {
-      element.remove();
-      continue;
-    }
-    const style = element.getAttribute('style');
-    if (style !== null) element.setAttribute('style', await files.css(style, INDEX_FILE, 0, true));
-    if (tag === 'style') element.textContent = await files.css(element.textContent ?? '', INDEX_FILE, 0);
-  }
-  const root = document.documentElement!;
-  // only plain attribute names, so nothing written on the root element can close it before the policy
-  const attributes = Array.from(root.attributes).filter((attribute) => ATTRIBUTE_NAME.test(attribute.name)).map((attribute) => ` ${attribute.name}="${escapeAttribute(attribute.value)}"`).join('');
-  // first in head, so the policy covers every element after it and the stub runs before any page script
-  const prefix = [
-    '<meta charset="utf-8">',
-    `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(STANDALONE_CSP)}">`,
-    '<meta http-equiv="x-dns-prefetch-control" content="off">',
-    // an icon of its own, so a browser asks no host for /favicon.ico
-    '<link rel="icon" href="data:,">',
-    `<script>${stub}</script>`,
-    ...(themeCss === undefined ? [] : [`<style>${themeCss}</style>`]),
-  ].join('');
-  const children = Array.from(root.childNodes);
-  const head = children.find((node) => node.nodeName.toLowerCase() === 'head');
-  const rest = children.filter((node) => node !== head).map((node) => node.toString()).join('');
-  // a byte order mark: a browser's encoding sniff reads it before any declaration, and the root's attributes can push the meta
-  // charset past the 1024 bytes its prescan reads
-  return `\uFEFF<!DOCTYPE html>\n<html${attributes}><head>${prefix}${head?.innerHTML ?? ''}</head>${rest}</html>\n`;
+  const made = await standalonePage(index.bytes.toString('utf8'), {
+    read: artifactRead(folder),
+    entry: INDEX_FILE,
+    csp: STANDALONE_CSP,
+    runsScripts: true,
+    // the stub runs before any page script
+    head: [`<script>${stubScript(ARTIFACT_PAGE_OPS, seedJson)}</script>`, ...(themeCss === undefined ? [] : [`<style>${themeCss}</style>`])],
+    charged: index.bytes.length + (seedJson === undefined ? 0 : Buffer.byteLength(seedJson)),
+  });
+  if ('refused' in made) return made;
+  return { bytes: made.bytes, fileName: `${parsePageFolderId(artifactId)!.name}.html` };
 }

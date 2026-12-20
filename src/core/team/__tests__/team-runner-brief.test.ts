@@ -62,8 +62,8 @@ function makeConfig(): TeamConfig {
       // snapshot is NON-EMPTY and built by the real builder — see `team-mcp-fixture.ts` for why an
       // empty one made every spawn-site mutation unobservable.
       buildAgentToolset: () => {
-        const { toolNames, customTools, mcp } = teamAgentToolset();
-        return { toolNames, customTools, mcp };
+        const { toolNames, customTools, mcp, promptSections } = teamAgentToolset();
+        return { toolNames, customTools, mcp, promptSections };
       },
       buildExtensionFactory: (_agent: unknown, _mcp: NestedMcpToolset) => (() => undefined) as never,
       onAgentCost: () => undefined,

@@ -449,10 +449,6 @@ describe('artifact and bundle overlays', () => {
       kind: 'bundleImport', file: '/home/u/Downloads/ci-heatmap.damocles-artifact', chatTitle: 'Release planning',
       summary: { kind: 'artifact', title: 'CI heatmap', versions: 3, size: 43_008, exportedAt: EXPORTED, appVersion: '0.42.0', includesState: false, tools: [], chatId: 'c1', name: 'ci-heatmap', folder: '/home/u/.damocles/artifacts/c1/ci-heatmap/' },
     }, 'bundle-import-artifact', 'bundle-import-go', { kind: 'bundleImport', choice: 'import' }],
-    ['designExport', {
-      kind: 'designExport', title: 'Dashboard redesign',
-      versions: [{ version: 2, finishedAt: 2, size: 400 * 1024, decisions: 6, screens: 4, referencesSize: 0, references: 0, feedback: 0 }],
-    }, 'design-export', 'design-export-go', { kind: 'designExport', version: 2, includeReferences: false }],
   ] as const)('routes a %s request to its dialog and answers its choice', async (_kind, request, dialogId, goId, answer) => {
     const wrapper = mountOverlay();
     await flushPromises();
@@ -460,6 +456,22 @@ describe('artifact and bundle overlays', () => {
     expect(document.querySelector(`[data-testid="${dialogId}"]`)).not.toBeNull();
     document.querySelector<HTMLElement>(`[data-testid="${goId}"]`)!.click();
     await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('r1', answer));
+  });
+
+  it('routes a designExport request to its dialog, whose Go starts the export through the api and Cancel answers dismissed', async () => {
+    const wrapper = mountOverlay();
+    await flushPromises();
+    await open(wrapper, 'r1', {
+      kind: 'designExport', requestId: 'export-1', title: 'Dashboard redesign',
+      versions: [{ version: 2, finishedAt: 2, size: 400 * 1024, decisions: 6, screens: 4, referencesSize: 0, references: 0, feedback: 0 }],
+      screens: [], pageFormats: { available: true },
+    });
+    expect(document.querySelector('[data-testid="design-export"]')).not.toBeNull();
+    document.querySelector<HTMLElement>('[data-testid="design-export-go"]')!.click();
+    await vi.waitFor(() => expect(api.designExportStart).toHaveBeenCalledWith({ requestId: 'export-1', format: 'bundle', version: 2, includeReferences: false }));
+    expect(api.answer).not.toHaveBeenCalled();
+    document.querySelector<HTMLElement>('[data-testid="design-export-cancel"]')!.click();
+    await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('r1', { kind: 'dismissed' }));
   });
 
   it('routes an artifactHistory request to the popover, where Escape cancels an open confirmation and only then closes', async () => {

@@ -17,6 +17,7 @@ import {
 } from '../../../shared/types/bundles';
 import { boundedVisible, visibleText } from '../../../shared/visible-text';
 import type { ArtifactImage } from '../design/design-runner';
+import { SessionFileRefusedError } from '../platform/save-file';
 import type { ArtifactTransfer, ExportWire, ImportWire } from './artifact-transfer';
 
 export type ExportFormat = 'bundle' | 'html' | 'pdf' | 'png';
@@ -71,6 +72,8 @@ export interface ArtifactBundlesDeps {
   // the host's server update an outdated server's toast offers
   readonly updateServer: (authority: string) => Promise<void>;
   readonly t: (message: string, ...args: Array<string | number>) => string;
+  // the app's language, for the numbers a toast shows
+  readonly language: () => string;
   readonly render: (text: LocalizedText) => string;
   readonly log: (line: string) => void;
 }
@@ -124,8 +127,9 @@ export class ArtifactBundles {
         const bytes = image?.png ?? await this.deps.renderPdf(chat, artifactId);
         step = 'write';
         await this.deps.transfer.saveBytes(filePath, bytes);
+        const px = (value: number): string => new Intl.NumberFormat(this.deps.language()).format(value);
         void this.deps.notify('info', image && image.leftOut > 0
-          ? t('Exported {0} to {1}. The image stops at {2} px; the {3} px below it are left out.', title, saved, image.cssHeight, image.leftOut)
+          ? t('Exported {0} to {1}. The image stops at {2} px; the {3} px below it are left out.', title, saved, px(image.cssHeight), px(image.leftOut))
           : t('Exported {0} to {1}.', title, saved));
         return;
       }
@@ -138,7 +142,7 @@ export class ArtifactBundles {
       void this.deps.notify('info', t('Exported {0} to {1}.', title, saved));
     } catch (err) {
       this.deps.log(`[bundles] exporting ${artifactId} failed in its ${step} step: ${errorText(err)}`);
-      this.failed('export', title, this.reason(step));
+      this.failed('export', title, err instanceof SessionFileRefusedError ? t('It is a Damocles chat file, which only the Damocles engine that owns it saves.') : this.reason(step));
     }
   }
 

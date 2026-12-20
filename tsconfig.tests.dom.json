@@ -24,6 +24,8 @@
     "src/core/pi-session/__tests__/live-chat-page.ts",
     "src/core/chat-panel/message-router/handlers/__tests__/session-handlers-ready.test.ts",
     "src/desktop/core-host/__tests__/panel-views.test.ts",
+    // The file viewers' media and PDF pages, which run in a renderer, and their tests.
+    "src/desktop/viewer/**/*",
     // Same reason: it drives the runner and feeds its webview messages to the real team store.
     "src/core/team/__tests__/redispatch-parity.test.ts",
     "src/core/team/__tests__/member-live-transcript.test.ts",

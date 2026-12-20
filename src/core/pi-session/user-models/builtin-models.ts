@@ -23,6 +23,7 @@ import { userModelEffortLevels, userModelInfo } from './model-info';
 import { apiDisplayName, builtinRequestOf, routedImageApi, ROUTED_APIS } from './route';
 import { baseUrlRefusal } from './validate';
 import { SHOWN_ACCOUNT_PROVIDERS } from './pi-providers';
+import { providerAlwaysBillsFlat, providerBillsFlat } from '../provider-defs';
 
 export interface BuiltinSupports {
   extras: boolean;
@@ -40,13 +41,11 @@ export interface BuiltinAccount {
 
 /**
  * What pi honors per account (docs/custom-models.md "Built-in providers"): GitHub Copilot's sign-in sets the base URL of every
- * request, Damocles registers StepFun's model list and address itself, and TypeSafe serves classifiers only, so its page holds
- * only the shown selection.
+ * request, and TypeSafe serves classifiers only, so its page holds only the shown selection.
  */
 function supportsOf(account: SettingsAccountId): BuiltinSupports {
   if (account === 'typesafe') return { extras: false, overrides: false, route: false };
   if (account === 'github-copilot') return { extras: true, overrides: true, route: false };
-  if (account === 'stepfun') return { extras: false, overrides: true, route: false };
   return { extras: true, overrides: true, route: true };
 }
 
@@ -270,6 +269,15 @@ function vendorFields(account: SettingsAccountId, id: string): Partial<ModelInfo
   return account === 'typesafe' ? {} : { piProvider: account, piModelId: id };
 }
 
+/**
+ * The billing fields of a built-in extra, as its provider's catalog models carry them: `flatFee` where the provider bills flat,
+ * and its pricing only where a credential can bill it dollars, which `markUnpricedSpend` reads.
+ */
+function billingFields(provider: string, pricing: ModelInfo['pricing']): Partial<ModelInfo> {
+  if (providerAlwaysBillsFlat(provider)) return { flatFee: true };
+  return { ...(providerBillsFlat(provider) ? { flatFee: true } : {}), ...(pricing !== undefined ? { pricing } : {}) };
+}
+
 export interface BuiltinModelInfosInputs {
   catalog: readonly ModelInfo[];
   /** pi's composed model, models.json applied. */
@@ -311,9 +319,9 @@ export function builtinModelInfos(applied: UserModelsApplied | undefined, inputs
     for (const definition of extrasOf(own(applied.config.providers, provider))) {
       const model = inputs.piModel(provider, definition.id);
       if (!model || catalogEntryOfPiModel(provider, definition.id)) continue;
-      const { origin: _origin, ...info } = userModelInfo(model, { kind: 'piProvider', provider, providerName: MODEL_VENDOR_NAMES[account] });
+      const { origin: _origin, pricing, ...info } = userModelInfo(model, { kind: 'piProvider', provider, providerName: MODEL_VENDOR_NAMES[account] });
       const gateway = gatewayOf(builtin, model);
-      extras.push({ ...info, ...vendorFields(account, definition.id), ...(gateway !== undefined ? { routedThrough: gateway } : {}) });
+      extras.push({ ...info, ...vendorFields(account, definition.id), ...billingFields(provider, pricing), ...(gateway !== undefined ? { routedThrough: gateway } : {}) });
     }
   }
   return { catalog, extras };
@@ -431,6 +439,7 @@ export function builtinProvidersState(applied: UserModelsApplied, inputs: Builti
       ...(apiAddresses ? { apiAddresses } : {}),
       credential: inputs.credential(account),
       ...((SHOWN_ACCOUNT_PROVIDERS as readonly string[]).includes(account) ? { shownModels: true as const } : {}),
+      ...(providerAlwaysBillsFlat(provider) ? { flatFee: true as const } : {}),
     };
   });
 }

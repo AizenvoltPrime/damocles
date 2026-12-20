@@ -28,9 +28,11 @@ const TREE_ROOTS = [
   'src/remote',
   'src/desktop/quick-open-worker',
   'src/desktop/watch-worker',
+  'src/desktop/pdf-merge-worker',
   'src/desktop/askpass',
   'src/desktop/shell',
   'src/desktop/preload',
+  'src/desktop/viewer',
   'src/platform',
   'src/shared',
   'src/vscode',
@@ -220,9 +222,17 @@ describe('the files allowed to start processes', () => {
     for (const file of ['src/desktop/cli/cli-remote.ts', 'src/desktop/cli/cli-protocol.ts']) expect(await processFindings(file)).toBe(PROCESS_FINDINGS);
   }, 60_000);
 
-  it.each(PROCESS_STARTERS_MAIN)('%s, the one file of main that starts a process, starts the design renderer and keeps the core bans of main', async (file) => {
+  it('lists main\'s two process starters: the design renderer\'s and the print host\'s', () => {
+    expect(PROCESS_STARTERS_MAIN).toEqual(['src/desktop/main/design/design-renderer-start.ts', 'src/desktop/main/print/print-host-start.ts']);
+  });
+
+  it.each(PROCESS_STARTERS_MAIN)('%s, a file of main that starts a process, keeps the core bans of main', async (file) => {
     expect(await processFindings(file)).toBe(0);
     expect((await findings("import { a } from '../../../core/memory/memory-service';\nexport const probe = a;\n", file)).length).toBe(1);
+  }, 60_000);
+
+  it('rejects a child_process import in any other print file of main', async () => {
+    for (const file of ['src/desktop/main/print/print-host.ts', 'src/desktop/main/print/print-host-protocol.ts', 'src/desktop/main/file-viewer/pdf-prints.ts']) expect(await processFindings(file)).toBe(PROCESS_FINDINGS);
   }, 60_000);
 
   it('rejects a child_process import in any other design file of main', async () => {

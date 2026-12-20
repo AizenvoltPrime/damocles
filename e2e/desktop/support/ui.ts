@@ -177,6 +177,21 @@ export async function answerSaveDialog(app: ElectronApplication, file: string): 
   }, file);
 }
 
+/** Answers each Save dialog main opens with the next of `files`, then cancels; records each defaultPath as answerSaveDialog does. */
+export async function answerSaveDialogs(app: ElectronApplication, files: readonly string[]): Promise<void> {
+  await app.evaluate(({ dialog }, answers) => {
+    const g = globalThis as unknown as { __e2eSaveDefaults?: string[] };
+    g.__e2eSaveDefaults = [];
+    const left = [...answers];
+    dialog.showSaveDialog = ((...args: unknown[]) => {
+      const options = args.at(-1) as Electron.SaveDialogOptions;
+      g.__e2eSaveDefaults!.push(options.defaultPath ?? '');
+      const filePath = left.shift();
+      return Promise.resolve(filePath === undefined ? { canceled: true, filePath: '' } : { canceled: false, filePath });
+    }) as typeof dialog.showSaveDialog;
+  }, files);
+}
+
 /** The defaultPath of every Save dialog answerSaveDialog answered. */
 export async function saveDialogDefaults(app: ElectronApplication): Promise<string[]> {
   return app.evaluate(() => (globalThis as unknown as { __e2eSaveDefaults?: string[] }).__e2eSaveDefaults ?? []);

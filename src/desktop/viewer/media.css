@@ -1,0 +1,129 @@
+@layer app {
+  /* The shell's rem, which follows the user's text size (docs/invariants.md "Design tokens"); 16px until the theme sheet is in. */
+  :root {
+    font-size: calc(var(--d-font-size) * 16 / 13);
+  }
+
+  html,
+  body {
+    height: 100%;
+    margin: 0;
+    background: var(--d-panel);
+    color: var(--d-text);
+    font-family: var(--d-font);
+  }
+
+  /* The view covers exactly the shell's card; the player sits inset on the card's color. */
+  #viewer {
+    box-sizing: border-box;
+    display: grid;
+    height: 100%;
+    place-items: center;
+    padding: 1.25rem;
+    container: viewer / size;
+  }
+
+  .player {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+    min-height: 0;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .video {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    object-fit: contain;
+  }
+
+  .video:focus-visible,
+  .audio:focus-visible {
+    outline: 0.125rem solid var(--d-accent-fill);
+    outline-offset: 0.125rem;
+  }
+
+  .audio-card {
+    box-sizing: border-box;
+    display: flex;
+    width: 100%;
+    max-width: 28rem;
+    flex-direction: column;
+    gap: 1rem;
+    padding: 1.25rem;
+    border: 0.0625rem solid var(--d-border);
+    border-radius: calc(0.875rem * var(--d-radius-scale, 1));
+    background: var(--d-card);
+    box-shadow: var(--d-shadow);
+  }
+
+  .audio-card .player {
+    height: auto;
+  }
+
+  .audio-head {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .audio-icon {
+    display: flex;
+    width: 2.5rem;
+    height: 2.5rem;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(0.75rem * var(--d-radius-scale, 1));
+    background: var(--d-accent-soft);
+    color: var(--d-accent-text);
+  }
+
+  .audio-icon svg {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+
+  .audio-name {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .audio {
+    display: block;
+    width: 100%;
+  }
+
+  @container viewer (width < 38rem) {
+    #viewer {
+      padding: 0.75rem;
+    }
+  }
+
+  @container viewer (width < 20rem) {
+    .audio-card {
+      padding: 1rem;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .audio-card {
+      border-color: CanvasText;
+    }
+
+    .video:focus-visible,
+    .audio:focus-visible {
+      outline-color: Highlight;
+    }
+  }
+}

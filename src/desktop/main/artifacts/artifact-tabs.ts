@@ -12,7 +12,7 @@ import type { BrowserTabsEditor } from '../browser-tabs';
 import { chatTabKey, parseChatTabKey } from '../chat-tab-keys';
 import { GestureGrant, isActivationKey, isPrimaryClick } from '../clipboard-gestures';
 import type { PartStep } from '../page-focus';
-import { buildPageView, captureLastFrame, evictedViews, frameArea, lastFrameOf, layViews, newViewToken, presentedImage, type ViewFrame } from '../page-views';
+import { buildPageView, captureLastFrame, evictedViews, frameArea, lastFrameOf, layViews, newViewToken, presentedImage, replaceThemeSheet, type InsertedSheet, type ViewFrame } from '../page-views';
 import type { PersistedArtifactTab } from '../panel-state-store';
 import { ARTIFACT_SCHEME } from '../protocol';
 import { mainFrameLoadFailed } from '../security';
@@ -132,8 +132,8 @@ interface LiveView {
   doc: number;
   // from dom-ready until the next commit
   documentReady: boolean;
-  // the theme sheet's insertCSS key in the current document, after every queued step
-  sheet: Promise<string | undefined>;
+  // the theme sheet in the current document, after every queued step
+  sheet: Promise<InsertedSheet | undefined>;
   // a primary click or activation key main observed while the view showed, which one page action, download or clipboard write takes
   readonly grant: GestureGrant<true>;
   // aborted when the current document goes, which cancels its model call
@@ -1104,8 +1104,8 @@ export class ArtifactTabs {
       this.loadStateBytes(tab);
       contents.loadURL(`${origin}/index.html`).catch((err: unknown) => {
         // a reload or a navigation that replaced this load rejects it too; did-fail-load reports a real failure. The message
-        // names the URL, whose host is the view's token, so only the code is logged.
-        this.deps.log(`[artifacts] loading artifact ${tab.artifactId} (${String((err as { code?: unknown } | undefined)?.code ?? 'no code')})`);
+        // names the URL, whose host is the view's token, so only the code is logged. destroyView's close rejects it unlogged.
+        if (tab.live === live) this.deps.log(`[artifacts] loading artifact ${tab.artifactId} (${String((err as { code?: unknown } | undefined)?.code ?? 'no code')})`);
       });
     }, (err: unknown) => {
       this.deps.log(`[artifacts] the artifact session's proxy could not be set, so artifact ${tab.artifactId} does not load: ${errorText(err)}`);
@@ -1137,17 +1137,16 @@ export class ArtifactTabs {
     });
   }
 
-  // One queue per view: the previous sheet goes once the new one is in, so the page never shows unthemed between them.
+  // One queue per view, so each step starts from the sheet the step before it left in the page.
   private insertSheet(tab: ArtifactTab, live: LiveView): void {
     const doc = live.doc;
     const contents = live.contents;
     live.sheet = live.sheet.then(async (previous) => {
       if (tab.live !== live || live.doc !== doc || contents.isDestroyed()) return undefined;
-      const key = await contents.insertCSS(await this.deps.themeCss(), { cssOrigin: 'author' });
-      if (previous !== undefined) await contents.removeInsertedCSS(previous);
-      return key;
+      return replaceThemeSheet(contents, previous, await this.deps.themeCss());
     }).catch((err: unknown) => {
-      this.deps.log(`[artifacts] theming the page of artifact ${tab.artifactId} failed: ${errorText(err)}`);
+      // destroyView's close of the view rejects the request it was taking
+      if (tab.live === live) this.deps.log(`[artifacts] theming the page of artifact ${tab.artifactId} failed: ${errorText(err)}`);
       return undefined;
     });
   }

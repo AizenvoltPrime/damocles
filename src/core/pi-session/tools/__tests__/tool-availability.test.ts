@@ -92,7 +92,7 @@ describe('buildCustomTools — build gate is service-presence, not enablement', 
     expect(fake.remote.browserTool).not.toHaveBeenCalled();
   });
 
-  it('builds GenerateImage only for a caller that passes imageGeneration, which nested builds never do', () => {
+  it('builds GenerateImage only for a caller that passes imageGeneration', () => {
     const imageGeneration = { getRuntime: () => null, getModelId: () => '' };
     expect(buildNames({ pi: fakePi(), cwd: '/cwd', permissionHandler, imageGeneration, getSessionId: () => 'sid' })).toContain(TOOL_GENERATE_IMAGE);
     expect(buildNames({ pi: fakePi(), cwd: '/cwd', permissionHandler, getSessionId: () => 'sid' })).not.toContain(TOOL_GENERATE_IMAGE);

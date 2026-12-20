@@ -29,7 +29,7 @@ import { NONCE_ENV } from '../../../workspace/terminal/shell-integration-injecti
 import { createTreeListing } from '../../../workspace/tree-listing';
 import { REPO_ROOT, startInProcessDaemon } from '../../../daemon/__tests__/in-process-daemon';
 import { connect } from '../../remote/connection';
-import { carriesOutsideFiles, carriesTransfers, carriesWalks, createRemoteWorkspace, LINKS_FEATURE, ListingUnsupportedError, OUTSIDE_FILES_FEATURE, OUTSIDE_LISTING_FEATURE, OutsideFilesUnsupportedError, RANGED_READS_FEATURE, RangedReadsUnsupportedError, READ_OUTSIDE_LIMIT_FEATURE, SESSION_FILES_FEATURE, TRANSFER_FEATURES, TransfersUnsupportedError, WALK_FEATURES, WATCH_READY_FEATURE } from '../remote-workspace';
+import { carriesOutsideFiles, carriesTransfers, carriesWalks, createRemoteWorkspace, LINKS_FEATURE, ListingUnsupportedError, OUTSIDE_FILES_FEATURE, OUTSIDE_FILES_FEATURES, OUTSIDE_LISTING_FEATURE, OUTSIDE_RANGED_READS_FEATURE, OutsideFilesUnsupportedError, RANGE_STAMPS_FEATURE, RANGED_READS_FEATURE, RangedReadsUnsupportedError, READ_OUTSIDE_LIMIT_FEATURE, SESSION_FILES_FEATURE, TRANSFER_FEATURES, TransfersUnsupportedError, WALK_FEATURES, WATCH_READY_FEATURE } from '../remote-workspace';
 import { NotConnectedError } from '../workspaces';
 import { createFakePlatform } from '../../../../__mocks__/fake-platform';
 import { MAX_OPEN_STREAMS } from '../../../../remote/mux';
@@ -119,6 +119,8 @@ async function remoteAdapter(features: (listed: readonly string[]) => readonly s
     watchReady: connection.features.includes(WATCH_READY_FEATURE),
     transfers: carriesTransfers(features(connection.features)),
     rangedReads: features(connection.features).includes(RANGED_READS_FEATURE),
+    outsideRangedReads: features(connection.features).includes(OUTSIDE_RANGED_READS_FEATURE),
+    rangeStamps: features(connection.features).includes(RANGE_STAMPS_FEATURE),
     outside: carriesOutsideFiles(features(connection.features)),
     listing: features(connection.features).includes(OUTSIDE_LISTING_FEATURE),
     links: features(connection.features).includes(LINKS_FEATURE),
@@ -491,6 +493,52 @@ describe.each(ADAPTERS)('ProjectWorkspace conformance: %s', (_name, start) => {
     } finally {
       fs.rmSync(notes, { force: true });
     }
+  });
+
+  it('reads a byte range of a file outside every project by the host\'s own rule, clamped to its size, and refuses what readOutside refuses', async () => {
+    const folder = fs.realpathSync.native(root);
+    const clip = path.join(folder, 'clip.mp4');
+    const big = Buffer.from(Array.from({ length: 300 * 1024 }, (_, i) => i % 251));
+    fs.writeFileSync(clip, big);
+    const rangeOf = async (target: string, offset: number, length: number): Promise<{ offset: number; length: number; resolvedPath: string; bytes: Buffer }> => {
+      const read = await workspace.files.readOutsideRange(target, offset, length);
+      if (!read.ok) throw new Error(read.reason);
+      expect(read.size).toBe(big.length);
+      const parts: Buffer[] = [];
+      for await (const chunk of read.chunks) parts.push(Buffer.from(chunk));
+      return { offset: read.offset, length: read.length, resolvedPath: read.resolvedPath, bytes: Buffer.concat(parts) };
+    };
+    const middle = await rangeOf(clip, 100 * 1024 + 3, 150 * 1024);
+    expect([middle.offset, middle.length, middle.resolvedPath]).toEqual([100 * 1024 + 3, 150 * 1024, clip]);
+    expect(middle.bytes.equals(big.subarray(100 * 1024 + 3, 250 * 1024 + 3))).toBe(true);
+    const suffix = await rangeOf(clip, -10, 10);
+    expect(suffix.offset).toBe(big.length - 10);
+    expect(suffix.bytes.equals(big.subarray(-10))).toBe(true);
+    expect(await rangeOf(clip, 0, 0)).toEqual({ offset: 0, length: 0, resolvedPath: clip, bytes: Buffer.alloc(0) });
+    expect(await rangeOf(clip, big.length + 5, 10)).toEqual({ offset: big.length, length: 0, resolvedPath: clip, bytes: Buffer.alloc(0) });
+    expect(await workspace.files.readOutsideRange(folder, 0, 1)).toEqual({ ok: false, reason: 'notAFile', folder: true });
+    expect(await workspace.files.readOutsideRange(path.join(folder, 'gone.mp4'), 0, 1)).toEqual({ ok: false, reason: 'missing' });
+    expect(await workspace.files.readOutsideRange('relative.mp4', 0, 1)).toEqual({ ok: false, reason: 'outside' });
+    if (process.platform === 'win32') expect(await workspace.files.readOutsideRange('\\\\server\\share\\a.mp4', 0, 1)).toEqual({ ok: false, reason: 'outside' });
+    const linked = path.join(folder, 'linked.mp4');
+    fs.symlinkSync(clip, linked, 'file');
+    expect(await workspace.files.readOutsideRange(linked, 0, 1)).toEqual({ ok: false, reason: 'outside' });
+  });
+
+  it('stamps a ranged read with the file\'s mtime and inode, a project file\'s and an outside file\'s alike', async () => {
+    const stampOf = (target: string) => {
+      const stat = fs.statSync(target, { bigint: true });
+      return { mtimeMs: Number(stat.mtimeNs) / 1e6, ino: String(stat.ino) };
+    };
+    fs.writeFileSync(file('src/clip.mp4'), 'clip');
+    const inProject = await workspace.files.readFileRange(project, 'src/clip.mp4', 0, 0, { trusted: false });
+    if (!inProject.ok) throw new Error(inProject.reason);
+    expect(inProject.stamp).toEqual(stampOf(file('src/clip.mp4')));
+    const clip = path.join(fs.realpathSync.native(root), 'clip.mp4');
+    fs.writeFileSync(clip, 'clip');
+    const outsideRead = await workspace.files.readOutsideRange(clip, 0, 0);
+    if (!outsideRead.ok) throw new Error(outsideRead.reason);
+    expect(outsideRead.stamp).toEqual(stampOf(clip));
   });
 
   it('lists a typed folder outside every project by the host\'s own rule: entries by prefix, links as what they lead to', async () => {
@@ -958,6 +1006,34 @@ describe('transfers over a loopback connection', () => {
     for await (const chunk of read.chunks) expect(Buffer.from(chunk).toString('utf8')).toBe('a');
   });
 
+  it('sends no ranged read of a file outside every project to a daemon that does not list files.readOutsideRange, and still reads that file whole', async () => {
+    const requested: string[] = [];
+    await start((listed) => listed.filter((feature) => feature !== OUTSIDE_RANGED_READS_FEATURE), requested);
+    const { files } = adapter.workspace;
+    const notes = path.join(root, 'notes.txt');
+    fs.writeFileSync(notes, 'notes\n');
+    await expect(files.readOutsideRange(notes, 0, 0)).rejects.toBeInstanceOf(RangedReadsUnsupportedError);
+    expect(requested).toEqual([]);
+    const read = await files.readOutside(notes);
+    expect(requested).toEqual(['files.readOutside']);
+    expect(read.kind === 'bytes' && read.bytes.toString('utf8')).toBe('notes\n');
+  });
+
+  it('reads ranges unstamped from a daemon that does not list files.readRange.stamp', async () => {
+    await start((listed) => listed.filter((feature) => feature !== RANGE_STAMPS_FEATURE));
+    const { files } = adapter.workspace;
+    const read = await files.readFileRange(project, 'src/a.ts', 0, 1);
+    if (!read.ok) throw new Error(read.reason);
+    expect(read.stamp).toBeUndefined();
+    await read.chunks[Symbol.asyncIterator]().return?.();
+  });
+
+  it('keeps files.readOutsideRange out of the outside files features, so a daemon without it still opens files outside its projects', () => {
+    expect(OUTSIDE_FILES_FEATURES).not.toContain(OUTSIDE_RANGED_READS_FEATURE);
+    expect(carriesOutsideFiles(FEATURES.filter((feature) => feature !== OUTSIDE_RANGED_READS_FEATURE))).toBe(true);
+    expect(FEATURES).toContain(OUTSIDE_RANGED_READS_FEATURE);
+  });
+
   it('sends no Quick Open listing or search to a daemon that does not list the walk features, and the connection stays up', async () => {
     const requested: string[] = [];
     await start((listed) => listed.filter((feature) => !WALK_FEATURES.includes(feature)), requested);
@@ -1044,7 +1120,7 @@ describe('transfers over a loopback connection', () => {
 describe('the workspace channel\'s file reads', () => {
   it('carries no whole-file text read, so a host reads a file only through its bounded, confined reads', () => {
     expect(Object.keys(CLIENT_TO_WORKSPACE.requests)).not.toContain('files.readText');
-    expect(Object.keys(CLIENT_TO_WORKSPACE.requests)).toEqual(expect.arrayContaining(['files.read', 'files.readOutside', 'files.readFileRange']));
+    expect(Object.keys(CLIENT_TO_WORKSPACE.requests)).toEqual(expect.arrayContaining(['files.read', 'files.readOutside', 'files.readFileRange', 'files.readOutsideRange']));
   });
 });
 

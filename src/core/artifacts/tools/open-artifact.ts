@@ -7,26 +7,24 @@ import { englishText } from '../../../shared/localized-text';
 import { TOOL_OPEN_ARTIFACT } from '../../../shared/tool-names';
 import type { ArtifactInfo } from '../../../shared/types/artifacts';
 import type { SessionArtifacts } from '../session-artifacts';
-import { artifactIdOf } from '../artifact-paths';
+import { ARTIFACT_NAMED_FORMS } from '../artifact-paths';
 
-/** The chat's artifacts, which every call checks the chat may open. */
+/** The chat's artifacts, which name the artifact a call names and check at every call that the chat may open it. */
 export interface ArtifactToolDeps {
-  readonly artifacts: Pick<SessionArtifacts, 'info' | 'openTab'>;
-  /** The chat's working folder, which a relative path resolves against. */
-  readonly cwd: () => string;
+  readonly artifacts: Pick<SessionArtifacts, 'artifactNamed' | 'info' | 'openTab'>;
 }
 
 export const artifactParameter: TString = Type.String({
   minLength: 1,
   maxLength: 4096,
-  description: 'The artifact: its index.html path as the artifacts list shows it, its folder, or its id <chat id>.<name>.',
+  description: `The artifact: ${ARTIFACT_NAMED_FORMS}.`,
 });
 
 /** The artifact `named` names, with its title; throws a sentence the model reads when the chat may not open it or it is gone. */
 export async function namedArtifact(deps: ArtifactToolDeps, named: string): Promise<{ readonly artifactId: string; readonly info: ArtifactInfo }> {
-  const artifactId = artifactIdOf(named, deps.cwd());
+  const artifactId = deps.artifacts.artifactNamed(named);
   const info = artifactId === undefined ? undefined : await deps.artifacts.info(artifactId);
-  if (artifactId === undefined || !info) throw new Error(`${JSON.stringify(named)} is not an artifact this chat may open, or its index.html is gone. Name one from the artifacts list.`);
+  if (artifactId === undefined || !info) throw new Error(`${JSON.stringify(named.slice(0, 200))} is not an artifact this chat may open, or its index.html is gone. Name one from the artifacts list by ${ARTIFACT_NAMED_FORMS}.`);
   return { artifactId, info };
 }
 

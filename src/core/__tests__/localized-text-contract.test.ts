@@ -341,6 +341,8 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'MainRequests.user.mcp.servers.result[].tools[].title': THIRD_PARTY,
   // a design screen's <title>, which the designer wrote; the preview tab shows it as the tab's name
   'MainRequests.design.info.result.title': NAME,
+  // a design screen's <title> as a version's stored file has it; the export dialog lists it as the screen's name
+  'MainRequests.design.versions.result.screens[].title': NAME,
   // a tweak control's label, which the designer wrote in DeclareTweaks; the Tweaks column shows it as written
   'MainRequests.design.info.result.tweaks.controls[].label': MODEL,
   // design.info's answer, with a missing page told apart

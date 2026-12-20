@@ -19,7 +19,7 @@ import type { ArtifactDeleteResult, ArtifactList, ArtifactPruneResult, ArtifactR
 import { BUILTIN_THEME } from '../../../shared/themes/builtin';
 import { createPageCharacters, PAGE_CHARACTERS } from '../characters';
 import type { ThemeInstallPreview, ThemeInstallProgress } from '../../../shared/themes/install';
-import type { ArtifactHistoryView, CommitFlyoutClosed, CommitFlyoutLeft, CommitFlyoutMove, CommitFlyoutRequest, CommitFlyoutTarget, OverlayInstallCurrent, OverlayStoreResult, OverlayStoreView, OverlayThemesResult, ThemeInstallStart } from '../../preload/overlay-channels';
+import type { ArtifactHistoryView, DesignExportState, CommitFlyoutClosed, CommitFlyoutLeft, CommitFlyoutMove, CommitFlyoutRequest, CommitFlyoutTarget, OverlayInstallCurrent, OverlayStoreResult, OverlayStoreView, OverlayThemesResult, ThemeInstallStart } from '../../preload/overlay-channels';
 
 /** What a page root provides the components a test mounts without it: its characters, none shown. */
 export const PAGE_PROVIDE = { [PAGE_CHARACTERS as symbol]: createPageCharacters().characters };
@@ -566,6 +566,8 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     reportDesignPreviewBounds: vi.fn(),
     htmlPreviewAction: vi.fn(async () => {}),
     reportHtmlPreviewBounds: vi.fn(),
+    viewerAction: vi.fn(async () => {}),
+    reportViewerBounds: vi.fn(),
     artifactAction: vi.fn(async () => {}),
     reportArtifactBounds: vi.fn(),
     artifactLastFrame: vi.fn(async (): Promise<string | null> => null),
@@ -755,6 +757,7 @@ export type FakeOverlayApi = DamoclesOverlayApi & {
   // main's state pushes while a forgePublish or forgeFork request is open
   forgePublishState: (state: PublishState) => void;
   forgeForkState: (state: ForkState) => void;
+  designExportState: (state: DesignExportState) => void;
   // main's state pushes while a forgeProtectedBranch request is open
   forgeProtectedState: (state: ProtectedPushState) => void;
   // the install card main holds while the settings modal is open, each followed by main's push that it changed: a
@@ -824,6 +827,7 @@ export function fakeOverlayApi(): FakeOverlayApi {
   const pipelines = new Map<string, CiStatusView>();
   const forgePublishState = emitter<PublishState>();
   const forgeForkState = emitter<ForkState>();
+  const designExportState = emitter<DesignExportState>();
   const forgeProtectedState = emitter<ProtectedPushState>();
   const hostEntries = emitter<readonly RemoteHostEntry[]>();
   const operationsChanged = emitter<HostOperations>();
@@ -1015,6 +1019,10 @@ export function fakeOverlayApi(): FakeOverlayApi {
     artifactHistory: vi.fn(async () => opened<ArtifactHistoryView | undefined>(undefined)),
     artifactRestore: vi.fn(async () => opened<ArtifactRestoreResult>('missing')),
     artifactPrune: vi.fn(async () => opened<ArtifactPruneResult>('missing')),
+    designExportStart: vi.fn(async () => opened<'started' | 'cancelled'>('started')),
+    designExportCancel: vi.fn(async () => opened(undefined)),
+    onDesignExportState: vi.fn(designExportState.listen),
+    designExportState: designExportState.emit,
     pipelines,
     forgeCiChanged: forgeCiChanged.emit,
     forgePublishSubmit: vi.fn(async () => opened<FlowStart>('started')),

@@ -20,12 +20,21 @@ export type SubCallPurpose =
   | "btw"
   | "artifact-model";
 
-export interface SubCallAttribution {
-  cwd?: string;
-  sessionId?: string;
-  /** A daemon's core: the run's client holds no credential for the provider, so the host's own credential paid. */
-  credentialSource?: "host";
-}
+/** A daemon's core: the run's client holds no credential for the provider, so the host's own credential paid. */
+type CredentialSource = { credentialSource?: "host" };
+
+/** A sub-call that names no chat: memory work and commit messages. */
+export type NoChatAttribution = CredentialSource & { cwd?: string; sessionId?: never; chargeBudget?: never };
+
+/** A sub-call that names a chat, whose budget its spend counts toward. */
+export type ChatAttribution = CredentialSource & {
+  cwd: string;
+  sessionId: string;
+  /** Adds the call's cost to the chat's budget; does nothing once the chat no longer shows that conversation. */
+  chargeBudget(usd: number): void;
+};
+
+export type SubCallAttribution = NoChatAttribution | ChatAttribution;
 
 export interface SubCallRecord {
   v: 1;
@@ -43,11 +52,11 @@ export interface SubCallRecord {
 }
 
 /**
- * Record one sub-call's usage, or nothing when it billed nothing. A single `appendFileSync` per line keeps
- * concurrent VS Code windows from interleaving records. Never throws: losing a ledger line must not fail
- * the sub-call it describes.
+ * Record one sub-call's spend: a ledger line and, when it names a chat, one charge of its cost to that chat's budget; nothing
+ * when it billed nothing. A single `appendFileSync` per line keeps concurrent VS Code windows from interleaving records.
+ * Never throws: losing a ledger line must not fail the sub-call it describes.
  */
-export function appendSubCallUsage(
+export function recordSubCallSpend(
   message: Pick<AssistantMessage, "provider" | "model" | "stopReason" | "usage">,
   purpose: SubCallPurpose,
   attribution: SubCallAttribution = {},
@@ -73,5 +82,11 @@ export function appendSubCallUsage(
     appendFileSync(ledgerPath, `${JSON.stringify(record)}\n`, "utf8");
   } catch (err) {
     log("[SubCallLedger] could not record %s usage: %O", purpose, err);
+  }
+  if (!attribution.chargeBudget) return;
+  try {
+    attribution.chargeBudget(message.usage.cost.total);
+  } catch (err) {
+    log("[SubCallLedger] could not charge %s to its chat's budget: %O", purpose, err);
   }
 }

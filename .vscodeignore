@@ -211,6 +211,7 @@ package-lock.json
 # Desktop app: build output, the daemon and server packages, packaging config, end-to-end suite, Windows icon, terminal shell-integration scripts, and the askpass helper and its scripts (DESKTOP_EXCLUDE_RULES in scripts/sync-vscodeignore.ts)
 dist/desktop/**
 dist/desktop-shell/**
+dist/desktop-viewer/**
 dist/core-host.js
 dist/daemon.js
 dist/terminal-host.js
@@ -220,6 +221,7 @@ dist/formatter-host.js
 dist/pty-host.js
 dist/quick-open-worker.js
 dist/watch-worker.js
+dist/pdf-merge-worker.js
 dist/askpass-main.js
 dist/askpass/**
 dist/git-credential/**
@@ -231,12 +233,14 @@ types/**
 electron-builder.yml
 playwright.*.config.ts
 vite.shell.config.ts
+vite.viewer.config.ts
 resources/icon.ico
 resources/shell-integration/**
 resources/askpass/**
 resources/git-credential/**
 resources/linux/**
 resources/themes/**
+resources/pdfjs-l10n/**
 schemas/**
 
 # Python sidecar dev artefacts (the runtime ships in dist/, not from source tree)

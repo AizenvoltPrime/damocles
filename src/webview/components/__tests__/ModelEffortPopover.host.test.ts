@@ -108,4 +108,26 @@ describe('the model menu of a remote chat whose host runs some models on its own
     await openMenu([OPUS, HOSTED]);
     expect(heads()).toEqual([['client', 'Μέσω του υπολογιστή σας'], ['host', 'Περιβάλλον του prod-1']]);
   });
+
+  // main withholds this computer's OpenAI key from a host that would send it past this computer's OpenAI route
+  it('marks a model of a provider whose key main withholds from the host as needing its update, with Update starting the host\'s switch', async () => {
+    const hostAction = vi.spyOn(window.damoclesBridge!, 'hostAction');
+    page.listener?.({ hostId: 'h1', name: 'prod-1', computer: 'ALEXIOS-PC', keysWithheld: ['openai'], update: { phase: 'offer', serverVersion: '3.6.0' } } as Label);
+    try {
+      await openMenu([OPUS, GPT, HOSTED]);
+      const gpt = [...document.body.querySelectorAll<HTMLElement>('[data-testid="composer-model-option"]')].find((option) => option.textContent?.includes('GPT-6') && !option.textContent.includes('mini'));
+      expect(gpt?.dataset['unavailable']).toBe('needs-update');
+      expect(gpt?.querySelector('[data-testid="composer-model-reason"]')?.textContent?.replace(/[\u2066-\u2069]/g, '').trim()).toBe('Needs a newer Damocles on prod-1');
+      // the host's own credential still runs its model
+      expect(document.body.querySelector('[data-credential-source="host"] [data-testid="composer-model-option"]')?.hasAttribute('data-disabled')).toBe(false);
+      const updates = [...document.body.querySelectorAll<HTMLElement>('[data-testid="composer-model-update-host"]')];
+      expect(updates).toHaveLength(1);
+      updates[0]!.click();
+      await flush();
+      expect(hostAction).toHaveBeenCalledWith('switchNow');
+    } finally {
+      hostAction.mockRestore();
+      page.listener?.({ hostId: 'h1', name: 'prod-1', computer: 'ALEXIOS-PC' });
+    }
+  });
 });

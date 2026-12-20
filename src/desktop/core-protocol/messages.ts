@@ -72,7 +72,7 @@ import { JOURNEY_FAILURES, type DesignCapture, type DesignJourneyRun, type Desig
 import { MAX_JOURNEY_MESSAGE_CHARS, MAX_JOURNEY_OUTLINE_CHARS, MAX_JOURNEY_STEPS, parseJourneySteps } from '../../shared/design-journey';
 import { MAX_TWEAK_CONTROLS, MAX_TWEAK_STOPS, MIN_TWEAK_CONTROLS, MIN_TWEAK_STOPS, TWEAK_TOKEN_NAME } from '../../shared/design-tweaks';
 import { MAX_CHANGED_PATHS, MAX_CONSOLE_ERRORS, MAX_FULL_PAGE_FRAMES, MAX_OVERFLOWING, MAX_PROBE_ELEMENTS, MAX_PROBE_LINE_CHARS, MAX_PROBE_PX, MAX_PROBE_WIDTHS, MAX_RENDER_IMAGE_SIDE, MAX_RENDER_SCALE, MAX_RENDER_SELECTOR_CHARS, MAX_RENDER_WIDTH, MIN_RENDER_WIDTH, RENDER_FRAME_HEIGHT } from '../../shared/design-render';
-import { MAX_DESIGN_ID_CHARS } from '../../shared/design-paths';
+import { MAX_DESIGN_ID_CHARS, MAX_DESIGN_NAME_CHARS } from '../../shared/design-paths';
 import {
   ARTIFACT_VERSION_SOURCES, isArtifactId, MAX_ARTIFACT_HISTORY_ROWS, MAX_ARTIFACT_LIST_ROWS, MAX_ARTIFACT_MODEL_REPLY_BYTES, MAX_ARTIFACT_THUMBNAIL_BYTES, MAX_ARTIFACT_TITLE_CHARS, MAX_SESSION_ARTIFACT_TITLES,
   isArtifactToolName, MAX_ARTIFACT_TOOL_RESULT_BYTES,
@@ -90,8 +90,8 @@ import {
 import { ARTIFACT_THEME_VARS } from '../../shared/artifact-theme-vars';
 import {
   BUNDLE_CHUNK_BYTES, isTransferId, MAX_BUNDLE_BYTES, MAX_BUNDLE_FILE_NAME_CHARS, MAX_BUNDLE_TOOL_NAME_CHARS, MAX_BUNDLE_TOOLS, MAX_STANDALONE_HTML_BYTES,
-  MAX_DESIGN_BUNDLE_TITLE_CHARS, MAX_DESIGN_BUNDLE_VERSIONS,
-  type ArtifactExportFormat, type ArtifactExportLook, type ArtifactExportStart, type ArtifactImportCommit, type ArtifactImportSummary, type BundleImportStart, type DesignImportCommit, type DesignImportSummary, type DesignVersionList,
+  MAX_DESIGN_BUNDLE_TITLE_CHARS, MAX_DESIGN_BUNDLE_VERSIONS, MAX_EXPORT_PAGES, MAX_EXPORT_SCREEN_ID_CHARS, MAX_EXPORT_SCREENS, MAX_EXPORT_SIZES, MAX_EXPORT_STATES, MAX_PAGES_ZIP_BYTES,
+  type ArtifactExportFormat, type ArtifactExportLook, type ArtifactExportStart, type ArtifactImportCommit, type ArtifactImportSummary, type BundleImportStart, type DesignImportCommit, type DesignImportSummary, type DesignPagesProgress, type DesignVersionList,
 } from '../../shared/types/bundles';
 import { MAX_MARKUP_JSON_CHARS } from '../../shared/design-markup';
 import { SETTINGS_ACCOUNT_IDS, SETTINGS_SECTION_IDS, type SettingsAccountId, type SettingsSectionId } from '../../shared/settings-sections';
@@ -709,6 +709,11 @@ export interface MainRequests {
   // feature design.bundles: version `version` of that design as a bundle (references and feedback when includeReferences), held
   // for bundles.chunk; refused with the reason; nothing when the chat may not open it
   'design.exportStart': Call<{ readonly panelId: string; readonly designId: string; readonly version: number; readonly includeReferences: boolean }, ArtifactExportStart>;
+  // feature design.exportPages: the chosen screens (ids of design.versions' screens) of version `version` of that design as
+  // standalone pages in a zip, with their states when includeStates, held for bundles.chunk; each page built is reported to every
+  // client with the feature as design.exportPages.progress with exportId, which only the asking main follows; refused with the
+  // reason; nothing when the chat may not open it
+  'design.exportPages': Call<{ readonly panelId: string; readonly designId: string; readonly version: number; readonly screens: readonly string[]; readonly includeStates: boolean; readonly exportId: string }, ArtifactExportStart>;
   // feature design.bundles: a received .damocles-design read and checked for an import into chat panelId, as bundles.importPrepare
   'design.importPrepare': Call<{ readonly importId: string; readonly panelId: string; readonly fileName: string }, DesignImportSummary | undefined>;
   // feature design.bundles: writes the prepared design under chat panelId, the one it was prepared for, and opens its design
@@ -986,10 +991,11 @@ export interface MainRequests {
   // this computer's core: what every host's clientModels is built from (main classifies each definition's route per host), the
   // latest verdicts a host's core sent (absent: none known, the host is away or lacks userModels), and the saved hosts' ids and
   // names, each with whether this computer reaches its endpoints (connected) or is attached to a daemon that predates them (needsUpdate)
-  // or predates chat template variables (templateVarsNeedUpdate)
+  // or predates chat template variables (templateVarsNeedUpdate), and the built-in providers whose extras and route its daemon refuses
+  // (builtinsNeedUpdate)
   'user.models.source': Call<object, ClientModelsSource>;
   'user.models.hostVerdicts': Call<{ readonly hostId: string; readonly verdicts?: ClientModelVerdicts }, void>;
-  'user.models.hosts': Call<{ readonly hosts: readonly { readonly id: string; readonly name: string; readonly connected: boolean; readonly needsUpdate?: true; readonly templateVarsNeedUpdate?: true }[] }, void>;
+  'user.models.hosts': Call<{ readonly hosts: readonly { readonly id: string; readonly name: string; readonly connected: boolean; readonly needsUpdate?: true; readonly templateVarsNeedUpdate?: true; readonly builtinsNeedUpdate?: readonly string[] }[] }, void>;
   // this computer's core: each of its definitions located on a saved host, relayable to hosts or not, with the base its
   // requests are composed from; main checks an endpoint.viaHost request against it
   'user.models.located': Call<object, readonly LocatedDefinition[]>;
@@ -1131,6 +1137,8 @@ export interface CoreEvents {
   'ports.urlSeen': { readonly host: 'localhost' | '127.0.0.1' | '0.0.0.0'; readonly port: number };
   // files of a held design a Write or Edit changed, debounced; '/' separated below the design folder
   'design.changed': { readonly designId: string; readonly paths: readonly string[] };
+  // feature design.exportPages: a page of the design.exportPages call of exportId was built
+  'design.exportPages.progress': DesignPagesProgress;
   // feature artifacts: a file of a watched artifact changed, 150 ms after the last change; removed: its index.html or folder is gone
   'artifacts.changed': { readonly artifactId: string; readonly removed?: true };
   // feature artifacts.gallery: the artifacts of the project with this folderKey changed (created, retitled, copied, deleted)
@@ -1861,7 +1869,7 @@ const clientModelsSourceDefinition: Parser<ClientModelsSourceDefinition> = (raw)
   const located = sourceDefinitionShape(raw);
   return located === INVALID ? INVALID : { ...(raw as object), ...located } as ClientModelsSourceDefinition;
 };
-const clientModelsSourceShape = obj({ definitions: arr(clientModelsSourceDefinition, MAX_ITEMS), builtinEntries: arr(value, MAX_ITEMS), shown: value });
+const clientModelsSourceShape = obj({ definitions: arr(clientModelsSourceDefinition, MAX_ITEMS), builtinEntries: arr(value, MAX_ITEMS), shown: value, routedBuiltins: opt(arr(providerId, MAX_ITEMS)) });
 const clientModelsSource: Parser<ClientModelsSource> = (raw) => {
   const shaped = clientModelsSourceShape(raw);
   return shaped === INVALID ? INVALID : shaped as unknown as ClientModelsSource;
@@ -2046,6 +2054,7 @@ const designBundleSummary = either(
   }),
   unreadBundle,
 ) as Parser<DesignImportSummary>;
+const exportScreenId = nonEmpty(MAX_EXPORT_SCREEN_ID_CHARS);
 const designVersionList = obj({
   title: str(MAX_DESIGN_BUNDLE_TITLE_CHARS),
   versions: arr(either(
@@ -2058,10 +2067,27 @@ const designVersionList = obj({
       referencesSize: int(0, Number.MAX_SAFE_INTEGER),
       references: int(0, Number.MAX_SAFE_INTEGER),
       feedback: int(0, Number.MAX_SAFE_INTEGER),
+      pages: opt(obj({
+        screens: arr(exportScreenId, MAX_EXPORT_SCREENS),
+        sizes: arr(obj({ name: str(MAX_DESIGN_NAME_CHARS), width: int(1, Number.MAX_SAFE_INTEGER) }), MAX_EXPORT_SIZES, 1),
+        mainSize: int(1, Number.MAX_SAFE_INTEGER),
+      })),
     }),
     obj({ version: artifactVersion, finishedAt: artifactTime, unavailable: localizedMessage }),
   ), MAX_DESIGN_BUNDLE_VERSIONS),
+  screens: opt(arr(obj({
+    id: exportScreenId,
+    stem: nonEmpty(MAX_EXPORT_SCREEN_ID_CHARS),
+    title: str(MAX_DESIGN_BUNDLE_TITLE_CHARS),
+    states: arr(nonEmpty(MAX_DESIGN_NAME_CHARS), MAX_EXPORT_STATES),
+  }), MAX_EXPORT_SCREENS * MAX_DESIGN_BUNDLE_VERSIONS)),
 }) as Parser<DesignVersionList>;
+const designPagesProgress: Parser<DesignPagesProgress> = obj({
+  exportId: transferId,
+  built: int(0, MAX_EXPORT_PAGES),
+  total: int(1, MAX_EXPORT_PAGES),
+  page: opt(str(MAX_DESIGN_BUNDLE_TITLE_CHARS)),
+});
 // a forge avatar key: SHA-256 hex (core/forge/avatars.ts avatarKey)
 const forgeServerOverride: Parser<ForgeServerOverride> = obj({
   webUrl: message,
@@ -2794,6 +2820,10 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
     obj({ panelId: id, designId, version: artifactVersion, includeReferences: bool }),
     maybe(either(obj({ transferId, size: int(1, MAX_BUNDLE_BYTES), fileName: nonEmpty(MAX_BUNDLE_FILE_NAME_CHARS) }), refusedText)),
   ),
+  'design.exportPages': method(
+    obj({ panelId: id, designId, version: artifactVersion, screens: arr(exportScreenId, MAX_EXPORT_SCREENS, 1), includeStates: bool, exportId: transferId }),
+    maybe(either(obj({ transferId, size: int(1, MAX_PAGES_ZIP_BYTES), fileName: nonEmpty(MAX_BUNDLE_FILE_NAME_CHARS) }), refusedText)),
+  ),
   'design.importPrepare': method(obj({ importId: transferId, panelId: id, fileName: str(MAX_PATH_CHARS) }), maybe(designBundleSummary)),
   'design.importCommit': method(obj({ importId: transferId, panelId: id }), maybe(either(obj({ designId, title: str(MAX_DESIGN_BUNDLE_TITLE_CHARS) }), refusedText))),
   'artifacts.ofSession': method(obj({ sessionId: id }), obj({ count: int(0, MAX_ITEMS), titles: arr(str(MAX_ARTIFACT_TITLE_CHARS), MAX_SESSION_ARTIFACT_TITLES) })),
@@ -2998,7 +3028,7 @@ const MAIN_REQUESTS: Tables<MainToCore>['requests'] = {
   'user.mcp.readResource': method(obj({ server: label, uri: message }), value),
   'user.models.source': method(nothing, clientModelsSource),
   'user.models.hostVerdicts': method(obj({ hostId: id, verdicts: opt(clientModelVerdicts) }), done),
-  'user.models.hosts': method(obj({ hosts: arr(obj({ id, name: label, connected: bool, needsUpdate: opt(yes), templateVarsNeedUpdate: opt(yes) }), MAX_ITEMS) }), done),
+  'user.models.hosts': method(obj({ hosts: arr(obj({ id, name: label, connected: bool, needsUpdate: opt(yes), templateVarsNeedUpdate: opt(yes), builtinsNeedUpdate: opt(arr(providerId, USER_MODEL_BOUNDS.providers)) }), MAX_ITEMS) }), done),
   'user.models.located': method(nothing, arr(obj({ id: providerId, hostId: id, baseUrl: endpointUrl }), USER_MODEL_BOUNDS.providers)),
   'endpoint.serve.open': method(obj({ asker: endpointAsker, target: userEndpointTarget, ...endpointOpenShape }), endpointOpened),
   'endpoint.serve.write': method(obj({ asker: endpointAsker, ...endpointWriteShape }), endpointWritten),
@@ -3070,6 +3100,7 @@ export const CORE_TO_MAIN: Tables<CoreToMain> = {
     'user.modelsChanged': nothing,
     'ports.urlSeen': obj({ host: oneOf(['localhost', '127.0.0.1', '0.0.0.0'] as const), port: int(1, 65535) }),
     'design.changed': obj({ designId, paths: arr(filePath, MAX_CHANGED_PATHS) }),
+    'design.exportPages.progress': designPagesProgress,
     'artifacts.changed': obj({ artifactId, removed: opt(yes) }),
     'artifacts.listChanged': obj({ projectKey: filePath }),
     'artifacts.versionsChanged': obj({ artifactId, version: artifactVersion }),

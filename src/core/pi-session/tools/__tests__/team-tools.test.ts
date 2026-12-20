@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { MAIN_CHAT_ONLY_TOOL_KINDS, nestedAgentsLackLine } from '../../subagents/agent-toolset';
 import { Value } from 'typebox/value';
 import type { TSchema } from 'typebox';
 import type { PiCodingAgentModule } from '../../pi-loader';
@@ -101,6 +102,11 @@ describe('create_team — model-facing description', () => {
     expect(description).toContain('user-configured in settings');
     expect(description).toContain('you do not choose them');
     expect(description).toContain('Blocks until team completes.');
+  });
+
+  it('names the tools team members lack, from the one main-chat-only list', () => {
+    expect(description).toContain(nestedAgentsLackLine());
+    for (const kind of MAIN_CHAT_ONLY_TOOL_KINDS) expect(description).toContain(kind.label);
   });
 
   it('drops the old auto-selected lead / session-default specialist wording', () => {

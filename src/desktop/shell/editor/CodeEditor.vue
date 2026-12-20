@@ -174,6 +174,8 @@ function bindGit(tab: ShellEditorTab, model: MonacoEditor.ITextModel | null): vo
       lens?.run(command);
       return;
     }
+    // main sends findInPdf only to a PDF tab
+    if (command === 'findInPdf') return;
     await git?.run(command);
   });
 }

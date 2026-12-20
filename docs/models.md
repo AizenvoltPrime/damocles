@@ -38,7 +38,7 @@ GPT models run natively alongside Anthropic models on pi's `openai` provider, si
 
 These run natively as main-dropdown models:
 
-- **StepFun**: Step 5 Preview, step-plan flat-fee subscription, Low/Medium/High with thinking always on
+- **StepFun**: Step 5 Preview, step-plan flat-fee subscription, Low/Medium/High with thinking always on. Settings › Models & accounts › StepFun › **Add model** adds a model Damocles does not list yet; it runs with the saved key, bills flat, and starts with Low/Medium/High (see [Your own models](custom-models.md#built-in-providers-extra-models-and-gateway-routes))
 - **DeepSeek**: V4 Pro / V4.1 Flash, per-token metered
 - **MiniMax**: M4 and M3.1 Flash, Low through Max with thinking always on, billed by key kind
 - **xAI**: Grok 4.7, Low through Extra High with thinking always on, per-token metered

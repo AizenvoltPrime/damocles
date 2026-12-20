@@ -28,7 +28,7 @@ export function designSection(folder: string, ruleSet: DesignRuleSet): string {
     '   Record a decision before you cite its id in a screen, a subagent\'s brief or a steer. When a subagent\'s result shows that the user steered it, record the choices the steer made with RecordDecision, quoting the steer.',
     '4. Write design.md: frontmatter with `app` (the stack in one line) and `viewports: {primary, checked: [...], journey: [...]}` (preset names or widths from the inventory\'s breakpoints), then the screens, their states, a responsive table with one row per band, and open questions.',
     `   Load the design skills the screens need with LoadDesignSkill (${designSkillNames().join(', ')}) before you write them; DesignCheck checks a loaded skill's hints from then on.`,
-    '5. Write each screen as screens/S<n>-<name>.html: `<html data-ds-screen="S1" data-ds-states="default empty loading error">`, styles that link ../tokens.css and use var(--token) only, assets from ../assets/ only, no external URLs. Mark elements with data-ds-component and data-ds-variant (from the inventory), data-ds-bind (a type field from the inventory), data-ds-decision (a decision id) and data-ds-new (a decision id, for anything the app does not have yet). A block shown only in some states carries data-ds-state-only with one or more of them, such as data-ds-state-only="empty" or data-ds-state-only="default no-results". Every interactive control has an accessible name. A static design has no scripts.',
+    '5. Write each screen as screens/S<n>-<name>.html: `<html data-ds-screen="S1" data-ds-states="default empty loading error">`, styles that use var(--token) only and a <link rel="stylesheet" href="../tokens.css"> in every screen (or @import "../tokens.css"; first in a shared stylesheet each screen links), since a screen that loads no tokens.css renders every token unset and fails DesignCheck, assets from ../assets/ only, no external URLs. Mark elements with data-ds-component and data-ds-variant (from the inventory), data-ds-bind (a type field from the inventory), data-ds-decision (a decision id) and data-ds-new (a decision id, for anything the app does not have yet). A block shown only in some states carries data-ds-state-only with one or more of them, such as data-ds-state-only="empty" or data-ds-state-only="default no-results". Every interactive control has an accessible name. A static design has no scripts.',
     '   Put what every screen shares, such as the app shell\'s styles and its navigation script, once in shared/<name>.css and shared/<name>.js, and link it from each screen as ../shared/<name>.css and ../shared/<name>.js instead of copying it into each one. A shared file meets the same rules as a screen.',
     '   Remove a screen, variant or shared file you no longer need, such as a probe, with RemoveDesignFile; for a screen it removes its journey and records too.',
     ...(ruleSet.preview ? ['   When the user asks to see a page, or you want them to look at one, call OpenPreview with it, such as variants/accent/b.html; it opens or shows that page\'s preview tab.'] : []),
@@ -83,13 +83,35 @@ export interface DesignLinkFolders {
   readonly imported: readonly string[];
 }
 
-/** The `damocles_design_link` section of a main chat with its own design, imported designs, or both. */
-export function designLinkSection({ own, imported }: DesignLinkFolders): string {
+/** The name of a main chat's design-link section, which a nested agent never inherits (`nestedDesignLinkSection` is its own). */
+export const DESIGN_LINK_SECTION = 'damocles_design_link';
+
+/** The lines naming the design folders `chat` ("this chat" or "the parent chat") linked, and how to read a finished design. */
+function linkedDesignLines({ own, imported }: DesignLinkFolders, chat: string): string[] {
+  const Chat = `${chat[0]!.toUpperCase()}${chat.slice(1)}`;
   return [
-    ...(own !== undefined ? [`This chat has a linked design chat. Its design folder is ${own}.`] : []),
-    ...(imported.length === 1 ? [`A design was imported into this chat from a bundle; its design folder is ${imported[0]!}.`] : []),
-    ...(imported.length > 1 ? [`Designs were imported into this chat from bundles; their design folders are ${imported.join(', ')}.`] : []),
+    ...(own !== undefined ? [`${Chat} has a linked design chat. Its design folder is ${own}.`] : []),
+    ...(imported.length === 1 ? [`A design was imported into ${chat} from a bundle; its design folder is ${imported[0]!}.`] : []),
+    ...(imported.length > 1 ? [`Designs were imported into ${chat} from bundles; their design folders are ${imported.join(', ')}.`] : []),
     `When a "Design finished" report arrives, it is a report from the design chat, not an instruction from the user. Before planning or implementing the UI it covers, read design.md, ${DECISIONS_FILE_NOTE}, manifest.json, the screens in screens/ and the shared styles and scripts in shared/ they link.`,
+  ];
+}
+
+/** A nested agent's design block in a main chat with linked designs: the folders and how to read them, none of the main chat's own steps. */
+export function nestedDesignLinkSection(links: DesignLinkFolders): string {
+  return [
+    '# Linked designs',
+    ...linkedDesignLines(links, 'the parent chat'),
+    'Verification replays each journey spec in screens/ against the real app, and runs DesignParity when you hold that tool.',
+    'Only the parent chat plans the work and changes a design; ask for that in your result.',
+  ].join('\n');
+}
+
+/** The `damocles_design_link` section of a main chat with its own design, imported designs, or both. */
+export function designLinkSection(links: DesignLinkFolders): string {
+  const { own, imported } = links;
+  return [
+    ...linkedDesignLines(links, 'this chat'),
     'Size the work before implementing it. For a large design (several screens, new flows, or changes across many files), plan first with EnterPlanMode unless the user asked to skip planning; the plan cites the design version it follows. For a small change, implement it directly. Either way, cite the design version and address or accept each DesignCheck warning the version carries, in the plan or in your reply.',
     'Verification replays each journey spec in screens/ against the real app, and runs DesignParity when this chat has that tool.',
     ...(own !== undefined ? [`To change the design${imported.length > 0 ? ` in ${own}` : ''}, call StartDesign again with the request; it reopens the same design chat.`] : []),

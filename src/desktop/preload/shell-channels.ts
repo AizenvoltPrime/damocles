@@ -27,6 +27,7 @@ import type { ShownCharacters } from '../../shared/themes/characters';
 import type { RelocationStepName } from '../../core/project-relocation/types';
 import type { LinkRefusal } from '../../platform/file-confinement';
 import type { LocalizedText } from '../../shared/localized-text';
+import type { PdfCommand, PdfPrintPermission, PdfRotation, PdfZoomMode } from '../../shared/file-viewer-api';
 import type { ArtifactAccess, ArtifactAsk, ArtifactDeleteResult, ArtifactList, SessionArtifactsSummary } from '../../shared/types/artifacts';
 import { MAX_ROOT_KEY_LENGTH, type FolderRoot } from './folder-root';
 import type { PROJECTS_VIEWS, SEARCH_ACTIONS_POSITIONS, SEARCH_COLLAPSE_RESULTS, SEARCH_DEFAULT_VIEW_MODES, SEARCH_EDITOR_DOUBLE_CLICK, SEARCH_MODES } from '../local-services/desktop-configuration';
@@ -325,6 +326,13 @@ export const SHELL_CHANNELS = {
   // HTML preview tabs, renderer → main, send
   // HtmlPreviewArea | null: the active HTML preview tab's page card, which main covers with the tab's view
   htmlPreviewBounds: 'damocles:shell:html-preview:bounds',
+
+  // File viewer tabs: audio, video or a PDF in a view of its own, renderer → main, invoke
+  // ViewerActionRequest: a user's click on a strip or state card
+  viewerAction: 'damocles:shell:viewer:action',
+  // File viewer tabs, renderer → main, send
+  // ViewerArea | null: the active viewer tab's card, which main covers with the tab's view while its status is ready
+  viewerBounds: 'damocles:shell:viewer:bounds',
 
   // Files, renderer → main, invoke
   // FilesListRequest → FilesListResult
@@ -1088,7 +1096,7 @@ export type ShellFocusPart = 'sidebar' | 'editor' | 'terminal' | 'keepChanges';
 export const SHELL_FOCUS_PARTS: readonly ShellFocusPart[] = ['sidebar', 'editor', 'terminal', 'keepChanges'];
 
 // Editor pane (main's editor-pane.ts relay). Ids are issued by main; the shell passes them back verbatim.
-export type EditorTabKind = 'code' | 'diff' | 'markdownPreview' | 'image' | 'untitled' | 'settings' | 'log' | 'notDisplayed' | 'browser' | 'searchEditor' | 'changes' | 'review' | 'timeline' | 'merge' | 'designPreview' | 'terminal' | 'htmlPreview' | 'jobLog' | 'artifact' | 'artifactGallery';
+export type EditorTabKind = 'code' | 'diff' | 'markdownPreview' | 'image' | 'untitled' | 'settings' | 'log' | 'notDisplayed' | 'browser' | 'searchEditor' | 'changes' | 'review' | 'timeline' | 'merge' | 'designPreview' | 'terminal' | 'htmlPreview' | 'jobLog' | 'artifact' | 'artifactGallery' | 'media' | 'pdf';
 export type EditorReadOnlyReason = 'encoding' | 'log' | 'snapshot' | 'tooLarge';
 
 // A browser page of the selected chat (D14), as main observed it from the host messages core posts to the page.
@@ -1269,6 +1277,8 @@ export interface ShellEditorTab {
   readonly terminal?: { readonly id: string };
   // htmlPreview tabs only, titled "Preview <name>"; they carry projectKey and relativePath, and no documentId
   readonly htmlPreview?: ShellHtmlPreview;
+  // media and PDF tabs only; they carry documentId, projectKey, relativePath and displayPath like other file tabs
+  readonly viewer?: ShellViewer;
   // artifactGallery tabs only, titled "Artifacts · <project>"; they carry projectKey and no documentId
   readonly artifactGallery?: ShellArtifactGallery;
   // a browser tab's is the page's own title, which the shell shows without bidi controls
@@ -1470,8 +1480,9 @@ export type ShellDocumentContent =
   // connected, but its server cannot follow the link on the file's path, and the tab takes the file once a server that can connects
   | { readonly kind: 'offline'; readonly documentId: string; readonly hostId: string; readonly hostName: string; readonly updateServer?: true };
 
-// missing: a git side that does not exist there (a core-originated placeholder, never a file)
-export type NotDisplayedReason = 'binary' | 'tooLarge' | 'unreadable' | 'missing';
+// missing: a git side that does not exist there (a core-originated placeholder, never a file); notFound: a viewer's file that
+// does not exist
+export type NotDisplayedReason = 'binary' | 'tooLarge' | 'unreadable' | 'missing' | 'notFound';
 
 // A diff side main sends as text, or one it never sends (VS Code's binary or large file placeholder). openable: the side is
 // the file on disk the tab's Open File shows in its own tab.
@@ -1619,7 +1630,9 @@ export type EditorCommand =
   | 'openTimeline'
   | 'showLineBlame'
   | 'copyPermalink'
-  | 'openFileOnServer';
+  | 'openFileOnServer'
+  // a PDF tab opens its find bar and focuses its field
+  | 'findInPdf';
 
 // The editor-scoped git keys, as accelerators: the shell binds them as Monaco keybindings (editor/editor-keys.ts), since
 // Electron accelerators cannot express a chord, and main shows them only as the palette's hints (commands.ts).
@@ -1757,6 +1770,96 @@ export interface HtmlPreviewActionRequest {
 
 // The active HTML preview tab's page card; main covers it with the tab's view.
 export interface HtmlPreviewArea extends BrowserPageArea {
+  readonly tabId: string;
+}
+
+// loading: the view is building or its page has not reported its metadata; unsupported: Chromium cannot decode the file;
+// readError: the file could not be read, or the view's page crashed or hung; offline: the project's host is not connected;
+// oldServer: the host's Damocles server reads no ranges, so it must be updated
+export type ViewerStatus = 'loading' | 'ready' | 'unsupported' | 'readError' | 'offline' | 'oldServer';
+
+// A file viewer tab's state; main shows its view over the card only while status is ready. media, width, height and
+// durationMs come from the view's last valid report, sizeBytes from the file the tab pinned. hostName and hostId name the
+// project's remote host (absent for this computer); hostId is what reconnectHost takes.
+export interface ShellMediaViewer {
+  readonly kind: 'media';
+  readonly status: ViewerStatus;
+  // changed: the file changed on disk since the tab pinned it, and plays on from the old bytes only until a reload
+  readonly disk: 'current' | 'changed' | 'deleted';
+  readonly media?: 'video' | 'audio';
+  readonly width?: number;
+  readonly height?: number;
+  readonly durationMs?: number;
+  readonly sizeBytes?: number;
+  readonly hostName?: string;
+  readonly hostId?: string;
+}
+
+// password and wrong-password: the PDF asks for its password, the card in the shell takes it; damaged: pdf.js cannot open it
+export type PdfViewerStatus = ViewerStatus | 'password' | 'wrong-password' | 'damaged';
+
+// A PDF tab's state: page, pages, zoom, percent, rotation and find from the view's last valid report, each 0 or null until the
+// document opened. A restored or rebuilt tab opens at page 1, fit width.
+export interface ShellPdfViewer {
+  readonly kind: 'pdf';
+  readonly status: PdfViewerStatus;
+  readonly disk: 'current' | 'changed' | 'deleted';
+  readonly page: number;
+  readonly pages: number;
+  readonly zoom: PdfZoomMode;
+  readonly percent: number;
+  readonly rotation: PdfRotation;
+  // 0 to 100 while status is loading
+  readonly loadedPercent: number;
+  readonly find: { readonly current: number; readonly total: number } | null;
+  // filled fields no saved copy holds yet; the tab's dirty is true with it
+  readonly filled: boolean;
+  // a Save a copy under way
+  readonly copy?: PdfCopyBand;
+  // a print under way, from the request until the print dialog closed or the print failed
+  readonly print?: PdfPrintBand;
+  // the document's print permission; absent until it opened
+  readonly printPermission?: PdfPrintPermission;
+  // the original main keeps once a field was filled: keeping while it streams, kept once the view reads it alone, lost when
+  // the file changed or went before it was whole (filled is then false, and Save a copy is refused); absent before any fill
+  readonly original?: 'keeping' | 'kept' | 'lost';
+  readonly sizeBytes?: number;
+  readonly hostName?: string;
+  readonly hostId?: string;
+}
+
+// A Save a copy under way. filled: the view builds the copy; plain: main copies the file. choosing: main's Save dialog is open.
+// loading: the view loads the rest of the file (bytesDone of the file's bytesTotal loaded); writing: bytesDone written to the
+// copy, of the file's bytesTotal for a plain copy, of an unknown total for a filled one.
+export interface PdfCopyBand {
+  readonly kind: 'filled' | 'plain';
+  readonly phase: 'choosing' | 'loading' | 'writing';
+  readonly bytesDone: number;
+  readonly bytesTotal?: number;
+}
+
+// A print under way. loading: the view loads the rest of the file (bytesDone of the file's bytesTotal); preparing: the view
+// builds the print copy (pagesDone of pagesTotal embedded); opening: the copy went to the print process, whose print dialog
+// is open until the print ends.
+export type PdfPrintBand =
+  | { readonly phase: 'loading'; readonly bytesDone: number; readonly bytesTotal: number }
+  | { readonly phase: 'preparing'; readonly pagesDone: number; readonly pagesTotal: number }
+  | { readonly phase: 'opening' };
+
+export type ShellViewer = ShellMediaViewer | ShellPdfViewer;
+
+// reload: the view rebuilds from the file as it is now, after a change on disk or a read error; a PDF command goes to a PDF
+// tab's view alone; save-copy asks where and saves a copy of a PDF tab, and resolves once that ended; cancel-copy stops it;
+// print prints a PDF tab through the print dialog and resolves once the print ended, or at once while the tab's print dialog
+// is open, which it brings forward; cancel-print stops the tab's print and closes its dialog
+export type ViewerAction = 'reload' | PdfCommand | { readonly kind: 'save-copy' } | { readonly kind: 'cancel-copy' } | { readonly kind: 'print' } | { readonly kind: 'cancel-print' };
+export interface ViewerActionRequest {
+  readonly tabId: string;
+  readonly action: ViewerAction;
+}
+
+// The active viewer tab's card; main covers it with the tab's view.
+export interface ViewerArea extends BrowserPageArea {
   readonly tabId: string;
 }
 
@@ -2615,6 +2718,10 @@ export interface DamoclesShellApi {
   htmlPreviewAction(request: HtmlPreviewActionRequest): Promise<void>;
   // the active HTML preview tab's page card, null while none shows one ready (hidden, inactive, unmounted, not ready)
   reportHtmlPreviewBounds(area: HtmlPreviewArea | null): void;
+  // File viewer tabs; a failure main reports is a toast
+  viewerAction(request: ViewerActionRequest): Promise<void>;
+  // the active viewer tab's card, null while none shows one (hidden, inactive, unmounted)
+  reportViewerBounds(area: ViewerArea | null): void;
   onDesignReplay(listener: (progress: DesignReplayProgress) => void): () => void;
   // Markup (PD-12): while it is on for a tab, main keeps the tab's view hidden; a failed send rejects after main's toast
   designFreeze(tabId: string): Promise<DesignFreeze>;

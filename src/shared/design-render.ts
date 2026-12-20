@@ -16,6 +16,8 @@ export const MIN_RENDER_WIDTH = 320;
 export const MAX_RENDER_WIDTH = 2560;
 /** A run's window is as tall as the content, up to this many CSS px. */
 export const MAX_RENDER_HEIGHT = 4000;
+/** A PNG export's window and image are as tall as the content, up to this many CSS px (docs/invariants.md D85 "Full height (exports)"). */
+export const MAX_EXPORT_HEIGHT = 16_384;
 /** An image sent to the model shows W × min(this, content height) CSS px. */
 export const RENDER_FRAME_HEIGHT = 900;
 // equals SDK_SAFE_MAX_DIMENSION (core/browser/page-controller.ts); core/design/__tests__/design-render.test.ts holds them equal

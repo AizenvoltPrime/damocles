@@ -23,6 +23,7 @@ import {
   MAX_OVERLAY_TAGS,
   MAX_MESSAGE_ACTIONS,
   MAX_MESSAGE_PREVIEW_LINES,
+  MAX_MESSAGE_ADDRESS_LENGTH,
   MAX_OVERLAY_TEXT_LENGTH,
   MAX_RASTER_PNG_BYTES,
   MAX_REF_PICKER_REFS,
@@ -92,6 +93,7 @@ import {
   MAX_CLOSE_KEY_PROVIDERS,
   type CloseRemoteChoice,
   type CloseRemoteRow,
+  type QuitPdfRow,
   type WorktreeDialog,
   type WorktreeDialogAnswer,
   type WorktreeDialogRequest,
@@ -109,6 +111,8 @@ import {
   type DevcontainerTrustValue,
   type ClientCertificateRow,
   type ArtifactHistoryView,
+  type DesignExportStart,
+  type DesignExportState,
   isArtifactTabId,
   MAX_COMMIT_FLYOUT_PATH_BYTES,
   MAX_COMMIT_FLYOUT_REFS,
@@ -121,7 +125,7 @@ import {
   type CommitFlyoutView,
 } from '../preload/overlay-channels';
 import type { ArtifactPruneResult, ArtifactRestoreResult } from '../../shared/types/artifacts';
-import { parseArtifactExportAnswer, parseBundleImportAnswer, parseDesignExportAnswer } from './artifacts/bundle-overlays';
+import { parseArtifactExportAnswer, parseBundleImportAnswer, parseDesignExportStart } from './artifacts/bundle-overlays';
 import { isWslDistroName } from './remote/wsl/distro-name';
 import { CONTAINER_KEY } from './remote/containers/container-key';
 import { isContainerEngine } from '../daemon/container-values';
@@ -1444,6 +1448,25 @@ export function closeRemoteResult(answer: OverlayAnswer): CloseRemoteResult {
   return answer.kind === 'closeRemote' ? { choice: answer.choice, dontAskAgain: answer.dontAskAgain } : { choice: 'cancel', dontAskAgain: false };
 }
 
+function isQuitPdfRow(raw: unknown): raw is QuitPdfRow {
+  if (!isRecord(raw) || Object.keys(raw).length !== 2 || !isNonEmptyText(field(raw, 'name'), MAX_OVERLAY_LABEL_LENGTH)) return false;
+  const where = field(raw, 'where');
+  if (!isRecord(where) || Object.keys(where).length !== 2) return false;
+  const kind = field(where, 'kind');
+  return (kind === 'folder' && isNonEmptyText(field(where, 'path'), MAX_OVERLAY_TEXT_LENGTH)) || (kind === 'host' && isNonEmptyText(field(where, 'host'), MAX_HOST_NAME_LENGTH * 2));
+}
+
+/** The quit question for filled PDFs, or undefined when its rows exceed the overlay's bounds. Only main opens it. */
+export function parseQuitPdfsRequest(pdfs: unknown): Extract<OverlayRequest, { kind: 'quitPdfs' }> | undefined {
+  if (!Array.isArray(pdfs) || pdfs.length === 0 || pdfs.length > MAX_OVERLAY_ITEMS || !(pdfs as unknown[]).every(isQuitPdfRow)) return undefined;
+  return { kind: 'quitPdfs', pdfs: (pdfs as QuitPdfRow[]).map((row) => ({ name: row.name, where: row.where.kind === 'folder' ? { kind: 'folder', path: row.where.path } : { kind: 'host', host: row.where.host } })) };
+}
+
+/** The quit question's answer as its asker acts on it: dismissed (Escape, the scrim, a withdrawn request) is cancel. */
+export function quitPdfsChoice(answer: OverlayAnswer): 'cancel' | 'discard' | 'save' {
+  return answer.kind === 'quitPdfs' ? answer.choice : 'cancel';
+}
+
 /** The git consent request (main/remote/git-credential-client.ts) within the overlay's bounds; undefined otherwise. */
 export function parseGitCredentialConsentRequest(consent: GitCredentialConsent): Extract<OverlayRequest, { kind: 'gitCredentialConsent' }> | undefined {
   const { hostName, hostColor, credentialHost, targetHelper, forgeAccount } = consent;
@@ -1639,6 +1662,7 @@ export function parseMessageRequest(raw: unknown): Extract<OverlayRequest, { kin
   const cancelLabel = field(raw, 'cancelLabel');
   const defaultAction = field(raw, 'defaultAction');
   const preview = field(raw, 'preview');
+  const address = field(raw, 'address');
   const checkbox = field(raw, 'checkbox');
   if (severity !== 'info' && severity !== 'warning' && severity !== 'danger') return undefined;
   if (!isNonEmptyText(message, MAX_OVERLAY_TEXT_LENGTH)) return undefined;
@@ -1650,6 +1674,7 @@ export function parseMessageRequest(raw: unknown): Extract<OverlayRequest, { kin
   // Without a Cancel button the first focus must land on an action.
   if (cancelLabel === undefined && (actions.length === 0 || defaultAction === undefined)) return undefined;
   if (preview !== undefined && !(Array.isArray(preview) && preview.length <= MAX_MESSAGE_PREVIEW_LINES && (preview as unknown[]).every((line) => isText(line, MAX_OVERLAY_LABEL_LENGTH)))) return undefined;
+  if (address !== undefined && !isNonEmptyText(address, MAX_MESSAGE_ADDRESS_LENGTH)) return undefined;
   const box = checkbox === undefined ? undefined : parseMessageCheckbox(checkbox);
   if (checkbox !== undefined && !box) return undefined;
   return {
@@ -1661,6 +1686,7 @@ export function parseMessageRequest(raw: unknown): Extract<OverlayRequest, { kin
     ...(cancelLabel !== undefined ? { cancelLabel } : {}),
     ...(defaultAction !== undefined ? { defaultAction } : {}),
     ...(preview !== undefined ? { preview: [...(preview as string[])] } : {}),
+    ...(address !== undefined ? { address } : {}),
     ...(box ? { checkbox: box } : {}),
   };
 }
@@ -1787,7 +1813,6 @@ export function parseOverlayAnswer(raw: unknown, request: OverlayRequest): Overl
   }
   if (request.kind === 'artifactExport') return parseArtifactExportAnswer(raw, request);
   if (request.kind === 'bundleImport') return parseBundleImportAnswer(raw, request);
-  if (request.kind === 'designExport') return parseDesignExportAnswer(raw, request);
   if (request.kind === 'settings') return field(raw, 'closed') === true ? { kind: 'settings', closed: true } : undefined;
   if (request.kind === 'commitFlyout') {
     const reason = field(raw, 'reason');
@@ -1863,6 +1888,10 @@ export function parseOverlayAnswer(raw: unknown, request: OverlayRequest): Overl
     if (Object.keys(raw).length !== 3 || typeof dontAskAgain !== 'boolean') return undefined;
     if (choice === 'cancel') return dontAskAgain ? undefined : { kind: 'closeRemote', choice, dontAskAgain };
     return choice === 'keep' || choice === 'stop' ? { kind: 'closeRemote', choice, dontAskAgain } : undefined;
+  }
+  if (request.kind === 'quitPdfs') {
+    const choice = field(raw, 'choice');
+    return Object.keys(raw).length === 2 && (choice === 'cancel' || choice === 'discard' || choice === 'save') ? { kind: 'quitPdfs', choice } : undefined;
   }
   if (request.kind === 'refPicker') {
     if (Object.keys(raw).length !== 2) return undefined;
@@ -2069,7 +2098,7 @@ type PageState = 'none' | 'loading' | 'loaded';
 
 // Main's questions, which only main asks: they stack above whatever is open, and only their own answer closes them.
 function stacks(request: OverlayRequest): boolean {
-  return request.kind === 'message' || request.kind === 'worktreeDialog' || request.kind === 'closeRemote' || request.kind === 'gitCredentialConsent' || request.kind === 'devcontainerTrust' || request.kind === 'allowYolo' || request.kind === 'forgeChooseAccount' || request.kind === 'forgePublish' || request.kind === 'forgeFork' || request.kind === 'forgeProtectedBranch';
+  return request.kind === 'message' || request.kind === 'worktreeDialog' || request.kind === 'closeRemote' || request.kind === 'quitPdfs' || request.kind === 'gitCredentialConsent' || request.kind === 'devcontainerTrust' || request.kind === 'allowYolo' || request.kind === 'forgeChooseAccount' || request.kind === 'forgePublish' || request.kind === 'forgeFork' || request.kind === 'forgeProtectedBranch';
 }
 
 interface PendingRaster {
@@ -2601,6 +2630,11 @@ export class OverlayHost {
     if (this.openRequestOf('forgeFork')?.dialog.requestId === state.requestId) this.send(OVERLAY_CHANNELS.forgeForkState, state);
   }
 
+  /** The open design export dialog's running export; nothing unless the dialog of state.requestId is open. */
+  updateDesignExport(state: DesignExportState): void {
+    if (this.openRequestOf('designExport')?.requestId === state.requestId) this.send(OVERLAY_CHANNELS.designExportState, state);
+  }
+
   /** The open protected-branch dialog's state; nothing unless the dialog of state.requestId is open. */
   updateForgeProtected(state: ProtectedPushState): void {
     if (this.openRequestOf('forgeProtectedBranch')?.dialog.requestId === state.requestId) this.send(OVERLAY_CHANNELS.forgeProtectedState, state);
@@ -3003,5 +3037,40 @@ export function registerArtifactHistoryChannels(overlay: ArtifactHistoryOverlay,
   overlay.handleWhileOpen(OVERLAY_CHANNELS.artifactPrune, open, (raw) => {
     const call = shownTab(raw, ['tabId', 'olderThan'], 'artifact.prune');
     return actions.pruneVersions(call.tabId, call['olderThan'] as number);
+  });
+}
+
+export interface DesignExportOverlay {
+  handleWhileOpen<T>(channel: string, isOpen: (raw: unknown) => boolean, handler: (...args: unknown[]) => T | Promise<T>): void;
+  openRequestOf(kind: 'designExport'): Extract<OverlayRequest, { kind: 'designExport' }> | undefined;
+}
+
+// Main's design exports, keyed by the dialog's requestId, which hold the chat and design the dialog never names.
+export interface DesignExportActions {
+  start(start: DesignExportStart): Promise<'started' | 'cancelled'>;
+  cancel(requestId: string): void;
+}
+
+/**
+ * The design export dialog's channels, each answering closed unless the dialog of the call's requestId is open. Go is exactly a
+ * start parseDesignExportStart takes for the open dialog; Cancel is exactly that dialog's requestId; anything else rejects.
+ */
+export function registerDesignExportChannels(overlay: DesignExportOverlay, actions: DesignExportActions): void {
+  // a call with no string requestId is let through, so its handler refuses it
+  const open = (raw: unknown): boolean => {
+    const shown = overlay.openRequestOf('designExport');
+    const requestId = isRecord(raw) ? field(raw, 'requestId') : undefined;
+    return shown !== undefined && (typeof requestId !== 'string' || requestId === shown.requestId);
+  };
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.designExportStart, open, (raw) => {
+    const request = overlay.openRequestOf('designExport');
+    const start = request && parseDesignExportStart(raw, request);
+    if (!start) throw new Error('Malformed design export start from the overlay');
+    return actions.start(start);
+  });
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.designExportCancel, open, (raw) => {
+    const requestId = isRecord(raw) && Object.keys(raw).length === 1 ? field(raw, 'requestId') : undefined;
+    if (typeof requestId !== 'string' || overlay.openRequestOf('designExport')?.requestId !== requestId) throw new Error('Malformed design export cancel from the overlay');
+    actions.cancel(requestId);
   });
 }

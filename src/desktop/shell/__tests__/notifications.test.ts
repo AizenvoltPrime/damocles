@@ -312,6 +312,30 @@ describe('message dialog', () => {
     await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('m2', { kind: 'message', action: null }));
   });
 
+  it('shows a link\'s address whole in the scrolling part, as part of its description, with Cancel filled and focused', async () => {
+    const wrapper = mountOverlay();
+    await flushPromises();
+    const address = `https://example.com/${'a'.repeat(2048 - 'https://example.com/'.length)}`;
+    await open(wrapper, 'm7', { kind: 'message', severity: 'info', message: 'Open this address from lease-agreement.pdf?', address, actions: ['Open'], cancelLabel: 'Cancel' });
+
+    const shown = wrapper.get('[data-testid="overlay-message-address"]');
+    expect(shown.text()).toBe(address);
+    expect(shown.attributes('dir')).toBe('ltr');
+    expect(shown.attributes('translate')).toBe('no');
+    // A long address scrolls between the title and the buttons, so neither is ever cut off.
+    expect(wrapper.get('[data-testid="overlay-dialog-scroll"]').element.contains(shown.element)).toBe(true);
+    const dialog = wrapper.get('[role="alertdialog"]');
+    expect(dialog.attributes('aria-describedby')?.split(' ')).toContain(shown.attributes('id'));
+    // The question names the dialog as the design does, with no severity word before it.
+    expect(referenced(wrapper, dialog.attributes('aria-labelledby'))).toBe('Open this address from lease-agreement.pdf?');
+    const cancel = wrapper.get('[data-testid="overlay-message-cancel"]');
+    expect(document.activeElement).toBe(cancel.element);
+    expect(cancel.classes()).toContain('font-semibold');
+    expect(wrapper.get('[data-testid="overlay-message-action-0"]').classes()).not.toContain('font-semibold');
+    press('Escape');
+    await vi.waitFor(() => expect(api.answer).toHaveBeenCalledWith('m7', { kind: 'message', action: null }));
+  });
+
   it('shows only its actions when it has no cancel label, and Escape still cancels it', async () => {
     const wrapper = mountOverlay();
     await flushPromises();

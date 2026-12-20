@@ -22,6 +22,7 @@ import NewChatMenu from './components/NewChatMenu.vue';
 import WorktreeDialog from './components/WorktreeDialog.vue';
 import ConnectDialog from './components/ConnectDialog.vue';
 import CloseRemoteDialog from './components/CloseRemoteDialog.vue';
+import QuitPdfsDialog from './components/QuitPdfsDialog.vue';
 import GitConsentDialog from './components/GitConsentDialog.vue';
 import DevcontainerTrustDialog from './components/DevcontainerTrustDialog.vue';
 import AllowYoloDialog from './components/AllowYoloDialog.vue';
@@ -146,7 +147,7 @@ function onAfterLeave(element: Element): void {
 // and the Allow YOLO question through their reka dialogs, and Quick Open, New Terminal, the quick pick, the clone picker, the input box and
 // the version history (whose delete confirmation cancels first), the tag picker and the group editor (whose color popovers
 // close first) and the commit card (which answers escape, so focus goes back to its history row) in their own keydown.
-const OWN_ESCAPE: ReadonlySet<OverlayRequest['kind']> = new Set(['settings', 'connect', 'closeRemote', 'gitCredentialConsent', 'devcontainerTrust', 'allowYolo', 'projectLook', 'clientCertificate', 'forgeChooseAccount', 'forgePublish', 'forgeFork', 'forgeProtectedBranch', 'confirm', 'message', 'artifactExport', 'bundleImport', 'designExport', 'worktreeDialog', 'quickOpen', 'newTerminal', 'quickPick', 'input', 'cloneFromAccount', 'artifactHistory', 'tagPicker', 'starGroupEditor', 'commitFlyout']);
+const OWN_ESCAPE: ReadonlySet<OverlayRequest['kind']> = new Set(['settings', 'connect', 'closeRemote', 'quitPdfs', 'gitCredentialConsent', 'devcontainerTrust', 'allowYolo', 'projectLook', 'clientCertificate', 'forgeChooseAccount', 'forgePublish', 'forgeFork', 'forgeProtectedBranch', 'confirm', 'message', 'artifactExport', 'bundleImport', 'designExport', 'worktreeDialog', 'quickOpen', 'newTerminal', 'quickPick', 'input', 'cloneFromAccount', 'artifactHistory', 'tagPicker', 'starGroupEditor', 'commitFlyout']);
 
 // Quick Open asks main for each query; the last answer names the files a pick may choose and how main parsed the query. A
 // query starting with ">" is the command palette, as in VS Code: it lists main's commands once per open request.
@@ -352,6 +353,7 @@ onBeforeUnmount(() => {
           v-else-if="entry.request.kind === 'designExport'"
           :key="entry.id"
           :data-overlay-id="entry.id"
+          :api="api"
           :request="entry.request"
           @answer="answer(entry.id, $event)"
         />
@@ -360,6 +362,13 @@ onBeforeUnmount(() => {
           :key="entry.id"
           :data-overlay-id="entry.id"
           :api="api"
+          :request="entry.request"
+          @answer="answer(entry.id, $event)"
+        />
+        <QuitPdfsDialog
+          v-else-if="entry.request.kind === 'quitPdfs'"
+          :key="entry.id"
+          :data-overlay-id="entry.id"
           :request="entry.request"
           @answer="answer(entry.id, $event)"
         />

@@ -215,7 +215,7 @@ export async function markDesignEdited(folder: string, designId: string): Promis
 export const FIDELITY_OPTION_LABELS: Readonly<Record<DesignFidelity, string>> = { static: 'Static mockup', interactive: 'Interactive prototype' };
 
 /** The fidelity the latest current decision titled Fidelity chose: the option whose label it is, case-blind; null for any other answer. */
-export function fidelityOf(decisions: readonly DesignDecisionRecord[]): DesignFidelity | null {
+export function fidelityOf(decisions: readonly Pick<DesignDecisionRecord, 'id' | 'title' | 'chosen' | 'replaces'>[]): DesignFidelity | null {
   const decision = [...currentDecisions(decisions)].reverse().find((candidate) => candidate.title.trim().toLowerCase() === 'fidelity');
   if (!decision) return null;
   const chosen = decision.chosen.trim().toLowerCase();

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import { connect as netConnect } from 'node:net';
 import * as os from 'node:os';
@@ -88,7 +88,7 @@ import { CORE_READY_TIMEOUT_MS } from './core-process';
 import { restartDecision, RESTART_LIMIT } from '../local-services/restart-policy';
 import { RELOCATE_FEATURE, type CoreClient } from './core-client';
 import { BrowserTabs, chatTabGone } from './browser-tabs';
-import { createDesignSession, serveDesignRequest, type DesignViewTarget } from './design/design-session';
+import { createDesignSession, serveDesignRequest, serveExportPage, type DesignViewTarget } from './design/design-session';
 import { DesignPreviews, markupPngForModel, type DesignSupport } from './design/design-previews';
 import { createArtifactSession, serveArtifactRequest, type ArtifactPagePolicyDeps, type ArtifactViewTarget } from './artifacts/artifact-session';
 import { ArtifactTabs, ClosingArtifactViews, thumbnailJpeg, type ArtifactChat, type ArtifactSupport } from './artifacts/artifact-tabs';
@@ -100,9 +100,10 @@ import { ArtifactTheme } from './artifacts/artifact-theme';
 import { ARTIFACT_EXPORT_WIDTH, ArtifactBundles, MAX_WAITING_BUNDLES, shownChatTitle, type BundleChat, type ExportFormat } from './artifacts/artifact-bundles';
 import { ArtifactServer } from './artifacts/artifact-server';
 import { ArtifactTransfer } from './artifacts/artifact-transfer';
-import { artifactExportRequest, bundleImportRequest, chatPickerRequest, designExportChoice, designExportRequest, exportChoice, importChoice } from './artifacts/bundle-overlays';
-import { ARTIFACT_BUNDLE_EXTENSION, ARTIFACTS_BUNDLES_FEATURE, BUNDLES_FEATURE, DESIGN_BUNDLE_EXTENSION, DESIGN_BUNDLES_FEATURE, type BundleImportCommit, type BundleSummary } from '../../shared/types/bundles';
+import { artifactExportRequest, bundleImportRequest, chatPickerRequest, exportChoice, importChoice } from './artifacts/bundle-overlays';
+import { ARTIFACT_BUNDLE_EXTENSION, ARTIFACTS_BUNDLES_FEATURE, BUNDLES_FEATURE, DESIGN_BUNDLE_EXTENSION, DESIGN_BUNDLES_FEATURE, DESIGN_EXPORT_PAGES_FEATURE, type BundleImportCommit, type BundleSummary } from '../../shared/types/bundles';
 import { DesignBundles } from './design/design-bundles';
+import { startPdfMerge } from './design/pdf-merge';
 import { ARTIFACTS_ACTIONS_FEATURE, ARTIFACTS_FEATURE, ARTIFACTS_GALLERY_FEATURE, ARTIFACTS_LIVE_DATA_FEATURE, ARTIFACTS_VERSIONS_FEATURE, isArtifactId, type ArtifactModelAccess, type ArtifactToolAsk, type ArtifactDeleteResult, type ArtifactList, type SessionArtifactsSummary } from '../../shared/types/artifacts';
 import { galleryHostChat, shownArtifactList } from './artifacts/artifact-gallery';
 import { readFile as readResource } from '../../core/resource-fs';
@@ -110,11 +111,18 @@ import { HtmlPreviews } from './html-preview/html-previews';
 import { servedPathRefusal } from '../../core/served-pages/root-files';
 import { ServedRoots } from './html-preview/served-roots';
 import { createPreviewSession } from './html-preview/preview-session';
+import { FileViewers } from './file-viewer/file-viewers';
+import { installViewerBridge, linkQuestion } from './file-viewer/viewer-bridge';
+import { viewerThemeCss } from './file-viewer/viewer-page';
+import { buildViewerView, createViewerSession, type ViewerSessionDeps } from './file-viewer/viewer-session';
 import { DesignRunner, type ArtifactRenderRequest } from './design/design-runner';
 import { DEFAULT_RENDER_MEDIA } from '../../shared/design-render';
 import { DesignRendererHost } from './design/design-renderer-host';
 import { startDesignRenderer } from './design/design-renderer-start';
 import { isDesignRendererLaunch, runDesignRenderer } from './design/design-renderer';
+import { isPrintHostLaunch, runPrintHost } from './print/print-host';
+import { PRINT_TO_ENV } from './print/print-host-protocol';
+import { startPrintHost } from './print/print-host-start';
 import { DesignServer } from './design/design-server';
 import { authorityOfLocation, designScreenAuthority } from './design/design-screen-path';
 import type { BrowserTabSource } from './editor-pane';
@@ -169,7 +177,7 @@ import { followsLocalLinksOnly, type Project } from '../local-services/confine';
 import type { OpenFolder } from '../../platform/workspace-folders';
 import { DocumentService, locationAuthority, RefusedPathError, type Location, type TextDocument } from './documents/document-service';
 import { sessionFileEngines } from './documents/session-files';
-import { EditorPane, editorSettings, withoutHosts, type RemoteDiffTarget, type RootCloseAnswers } from './editor-pane';
+import { EditorPane, editorSettings, revealPathOf, withoutHosts, type RemoteDiffTarget, type RootCloseAnswers } from './editor-pane';
 import { FormatService } from './formatting/format-service';
 import { FileTree, type FilesTarget } from './files/file-tree';
 import { FileTransferService } from './files/file-transfer';
@@ -184,6 +192,7 @@ import { EDITOR_CONFIRM_DOCUMENT_BYTES } from '../../shared/types/messages';
 import { LAST_DOWNLOAD_FOLDER_KEY, TransferGestures } from './files/transfer-gestures';
 import { filesFailureMessage, settleFilesAction, type FilesAction, type FilesFailed } from './files/files-failure';
 import { QuickOpenIndex, QuickOpenPicker } from './quick-open';
+import { askFilledPdfs } from './quit-pdfs';
 import { acceleratorLabel, CommandPalette, desktopCommands, NEXT_WALLPAPER_ACCELERATOR } from './commands';
 import {
   buildNewTerminalMenu,
@@ -234,7 +243,7 @@ import { createAskpassBridge, type AskCredential } from './askpass-bridge';
 import { createCheckedMessageAsker, createMessageAsker, type AskCheckedMessage, type AskMessage } from './message-dialog';
 import { DO_NOT_DISTURB_KEY, handleCenterChannels, NotificationCenter, runEntryAction, type ChatKey, type ChatRef, type EntryActionDeps, type StickyNotice } from './notification-center';
 import { NotifierHost } from './notifier';
-import { closeRemoteResult, createForgeAccountAsker, createInputAsker, createQuickPickAsker, createQuickPickManyAsker, devcontainerTrustAccepted, gitCredentialConsentChoice, OverlayHost, overlayHtml, parseCloseRemoteRequest, parseDevcontainerTrustRequest, parseGitCredentialConsentRequest, parseRect, registerArtifactHistoryChannels, registerStarGroupPreview } from './overlay';
+import { closeRemoteResult, createForgeAccountAsker, createInputAsker, createQuickPickAsker, createQuickPickManyAsker, devcontainerTrustAccepted, gitCredentialConsentChoice, OverlayHost, overlayHtml, parseCloseRemoteRequest, parseDevcontainerTrustRequest, parseGitCredentialConsentRequest, parseRect, registerArtifactHistoryChannels, registerDesignExportChannels, registerStarGroupPreview } from './overlay';
 import { hostAwayOf, hostCoreFacts, lookupOnUpCore, OverlaySettings, settingsPageChat, writeDesktopSetting, type SettingsAttachTarget, type SettingsScope, type SettingsScopes } from './overlay-settings';
 import { HiddenOpening } from './hidden-opening';
 import type { SettingsTarget } from '../../shared/settings-sections';
@@ -251,7 +260,7 @@ import { chatsGroupedUnder, deleteRemovedWorktreeChats, deleteStoredChat, type D
 import { StarService } from './star-service';
 import { starRoute, type StarRoute } from './star-route';
 import { createDesktopPlatform, type DesktopPlatform } from './platform';
-import { askpassPaths, coreHostEntryPath, createDesktopAppPaths, quickOpenWorkerPath, unpackagedResourceRoot, watchWorkerPath, type DesktopLayout } from './platform/app-paths';
+import { askpassPaths, coreHostEntryPath, createDesktopAppPaths, pdfMergeWorkerPath, quickOpenWorkerPath, unpackagedResourceRoot, watchWorkerPath, type DesktopLayout } from './platform/app-paths';
 import type { ChatTabMessenger } from './platform/editor-service';
 import { createDesktopKeyValueState, type DesktopKeyValueState } from '../local-services/key-value-state';
 import { createDesktopLocalizationService, launchLanguage, readLanguageSetting, type DesktopLocalizationService } from '../local-services/localization-service';
@@ -266,6 +275,7 @@ import { AgentThemes, WINDOW_CAPTURE_TIMEOUT_MS, type AgentThemesDeps, type Scre
 import { THEME_APPLIED_TIMEOUT_MS, ThemeAcks } from './themes/theme-acks';
 import { pngSize, ThemeRenderer } from './themes/theme-renderer';
 import { presentedFrame } from './themes/window-capture';
+import { followWindowMotion, type WindowMotion } from './themes/window-motion';
 import { presentedImage } from './page-views/last-frame';
 import { createThemeRenderSession, openThemeRenderPage, themeRenderHtml } from './themes/theme-render-page';
 import { ThemeCommands } from './theme-commands';
@@ -367,7 +377,7 @@ import { setupTaskKey, WorktreeController, type WorktreeChat, type WorktreeContr
 import { groupKeyOf, worktreeGroups, type WorktreeGroupActions } from './worktrees/chat-groups';
 import { MergedState } from './worktrees/merged-state';
 import { createWorktreeDialogAsker, type AskWorktreeDialog } from './worktrees/worktree-dialogs';
-import type { OverlayQuickPickItem, WorktreeDialog } from '../preload/overlay-channels';
+import type { OverlayQuickPickItem, QuitPdfRow, WorktreeDialog } from '../preload/overlay-channels';
 import { remoteSetupShell, setupShell } from './worktrees/setup-terminal';
 import { chatRowWorktree } from './worktrees/chat-rows';
 import { UsageWarningStore } from './usage-warning-store';
@@ -554,6 +564,8 @@ const THEME_E2E_STORE = (() => {
 })();
 // The Hugging Face origin a llama.cpp router's search asks in its place (unpackaged with the e2e hooks only).
 const HUGGING_FACE_E2E_URL = E2E_HOOKS ? process.env['DAMOCLES_E2E_HUGGING_FACE_URL'] : undefined;
+// The file the print host writes each print copy it loaded to, in place of the print dialog (unpackaged with the e2e hooks only).
+const PRINT_E2E_TO = E2E_HOOKS ? process.env[PRINT_TO_ENV] : undefined;
 // how often a pending switch asks the old daemon for its runs (and a daemon of another protocol for its mirror) when it pushes
 // no runs events: a daemon without control.runs, or one of another protocol, whose frozen commands carry no events
 const SWITCH_POLL_MS = 5000;
@@ -1333,6 +1345,8 @@ class DesktopApp {
   private waitingBundles: string[] | undefined = [];
   // the editor pane's HTML preview tabs' views; outlives a window, whose close drops the views and keeps the tabs
   private htmlPreviews: HtmlPreviews | undefined;
+  // the editor pane's media and PDF tabs' views; outlives a window, whose close drops the views and keeps the tabs
+  private fileViewers: FileViewers | undefined;
   private pageTabs: BrowserTabSource | undefined;
   // main's Open in browser server and the design-preview session, one each per run
   private designServer: DesignServer | undefined;
@@ -2202,11 +2216,7 @@ class DesktopApp {
       log: bootLog,
       showLog: () => showLog(),
       load: loadAutoUpdater,
-      // the update's own quit keeps remote runs with no question (D3)
-      quit: () => {
-        this.closeRelease.keepRunsWithoutAsking();
-        return this.lifecycle.quit();
-      },
+      quit: () => this.updateQuit(),
     });
     this.updates = updates;
     this.disposables.push(updates, updates.onDidChange((snapshot) => this.updateChanged(snapshot)));
@@ -2299,6 +2309,7 @@ class DesktopApp {
         this.notifier.sendTheme(rootTheme);
         this.themeDock?.sendTheme(rootTheme);
         this.artifactTabs?.themeChanged();
+        this.fileViewers?.themeChanged();
         this.overlaySettings?.themesChanged();
         this.shellStateChanged();
       }),
@@ -2881,6 +2892,10 @@ class DesktopApp {
         if (this.views) this.selectChat(sessionId, 'local').catch(this.report('Opening a conversation here'));
       }),
       client.onDesignChanged((designId, paths) => this.designPreviews?.designChanged('local', designId, paths)),
+      client.onChatBound((viewId) => {
+        const panel = this.views?.panel(viewId);
+        if (panel) this.designPreviews?.chatBound(panel);
+      }),
       client.onArtifactsChanged((artifactId, removed) => this.artifactTabs?.artifactChanged('local', artifactId, removed)),
       client.onArtifactVersionsChanged((artifactId, version) => this.artifactTabs?.versionsChanged('local', artifactId, version)),
       client.onArtifactListChanged((projectKey) => this.artifactListChanged(projectKey)),
@@ -3089,16 +3104,14 @@ class DesktopApp {
     // a blurred window polls no CI and plays no moving wallpaper
     window.on('blur', () => {
       this.ciWindowFocused(false);
-      this.motionChanged({ focused: false });
       this.refreshNoticeHolds();
     });
     window.on('focus', () => {
       this.ciWindowFocused(true);
-      this.motionChanged({ focused: true });
       this.refreshNoticeHolds();
     });
     this.ciWindowFocused(window.isFocused());
-    this.motionChanged({ focused: window.isFocused(), minimized: window.isMinimized() });
+    const motion = followWindowMotion(window, (next) => this.motionChanged(next));
     const overlay = new OverlayHost({
       window,
       preloadPath: path.join(__dirname, 'preload-overlay.js'),
@@ -3138,6 +3151,7 @@ class DesktopApp {
       pruneVersions: (tabId, olderThan) => this.requireArtifactTabs().pruneVersions(tabId, olderThan),
     });
     registerStarGroupPreview(overlay, (groupId, name, color) => this.stars.previewGroup(groupId, name, color));
+    registerDesignExportChannels(overlay, { start: (start) => this.designBundles.start(start), cancel: (requestId) => this.designBundles.cancel(requestId) });
     // the New menu's options and the Merge dialog's Generate answer for the request open in this overlay
     overlay.handleWhileOpen(OVERLAY_CHANNELS.worktreeOptions, () => overlay.isOpen('newChatMenu'), () => {
       const open = overlay.openRequestOf('newChatMenu');
@@ -3202,6 +3216,7 @@ class DesktopApp {
     const designPreviews = this.createDesignPreviews(window, () => views.retainingStates, restack);
     const artifactTabs = this.createArtifactTabs(window, () => views.retainingStates, restack);
     this.htmlPreviews?.attach(window, restack);
+    this.fileViewers?.attach(window, restack);
     const pageTabs: BrowserTabSource = {
       tabs: () => [...browserTabs.tabs(), ...designPreviews.tabs(), ...artifactTabs.tabs()],
       close: (tabId) => (designPreviews.holds(tabId) ? designPreviews.close(tabId) : artifactTabs.holds(tabId) ? artifactTabs.close(tabId) : browserTabs.close(tabId)),
@@ -3334,7 +3349,7 @@ class DesktopApp {
       closed: () => this.themeSharing.settingsClosed(),
     });
     const detachSharing = this.themeSharing.attach(overlay, () => overlaySettings.showing());
-    const shell: ShellHost = new ShellHost(window, this.shellActions(views, browserTabs, overlay, window), (line) => log(line), () => this.shellGaveUp(shell));
+    const shell: ShellHost = new ShellHost(window, this.shellActions(views, browserTabs, overlay, window, motion), (line) => log(line), () => this.shellGaveUp(shell));
     // custom CSS never enters the shell's HTML: ShellHost gives each loaded document the latest theme, which its preload sets as textContent
     shell.sendTheme(currentTheme('region', 'shell'));
     const terminals = this.requireTerminals();
@@ -3372,12 +3387,16 @@ class DesktopApp {
       overlaySettings.close();
       this.sealPersistedState(window, tracker);
       views.retainStatesOnClose(true);
+      motion.dispose();
       for (const panelId of views.panelIds()) views.panel(panelId)?.close();
+      // the viewer views close with the chats' views, so nothing reaches a view of the closing window
+      this.fileViewers?.detach();
     });
     let closed!: (requests: Promise<void>) => void;
     this.windowClosed = new Promise<void>((resolve) => (closed = resolve));
     window.on('closed', () => {
       log('[window] closed');
+      motion.dispose();
       // Nothing waits for this window to activate any more; the next window starts with no pending focus.
       this.focusOnActivation = undefined;
       this.flash('overlay', false);
@@ -3408,6 +3427,7 @@ class DesktopApp {
         this.artifactTabs?.dispose();
         this.artifactTabs = undefined;
         this.htmlPreviews?.detach();
+        this.fileViewers?.detach();
         this.pageTabs = undefined;
         this.shell = undefined;
         this.overlay = undefined;
@@ -3431,12 +3451,10 @@ class DesktopApp {
     });
     window.on('minimize', () => {
       this.publishVisibleAuthorities();
-      this.motionChanged({ minimized: true });
       this.refreshNoticeHolds();
     });
     window.on('restore', () => {
       this.publishVisibleAuthorities();
-      this.motionChanged({ minimized: false });
       this.refreshNoticeHolds();
     });
     onWindowActivated(window, () => {
@@ -6703,7 +6721,7 @@ class DesktopApp {
     }
   }
 
-  private shellActions(views: PanelViews, browserTabs: BrowserTabs, overlay: OverlayHost, window: BrowserWindow): ShellActions {
+  private shellActions(views: PanelViews, browserTabs: BrowserTabs, overlay: OverlayHost, window: BrowserWindow, motion: WindowMotion): ShellActions {
     return {
       state: () => this.shellState(views),
       addProject: reportFailure(() => this.addProject(), this.shellFailure('Add Project', 'Damocles could not add the project: {0}')),
@@ -6871,7 +6889,7 @@ class DesktopApp {
       setThemeDockBounds: (bounds) => this.themeDock?.setBounds(bounds),
       setPageMotion: ({ visible, reducedMotion }) => {
         this.shellPageVisible = visible;
-        this.motionChanged({ visible, osReducedMotion: reducedMotion });
+        motion.page({ visible, osReducedMotion: reducedMotion });
         this.refreshNoticeHolds();
       },
       setTimeZone: (zone) => {
@@ -7023,6 +7041,10 @@ class DesktopApp {
       htmlPreview: {
         action: (request) => this.requireHtmlPreviews().action(request),
         setBounds: (frame) => this.htmlPreviews?.setBounds(frame),
+      },
+      viewer: {
+        action: (request) => this.requireFileViewers().action(request),
+        setBounds: (frame) => this.fileViewers?.setBounds(frame),
       },
       artifact: {
         action: (request) => this.requireArtifactTabs().action(request),
@@ -7260,9 +7282,71 @@ class DesktopApp {
       focusPart: (step) => this.focusPart(step),
       log: report,
     });
+    const fileViewers = new FileViewers({
+      documents,
+      hostLabel: (authority) => ({ hostId: this.hostIdOf(authority), name: this.hostName(authority) }),
+      // Greek and English are both left to right
+      language: () => ({ lang: this.requireLocalization().language, dir: 'ltr' }),
+      labels: (fileName) => ({ video: t('Video: {0}', fileName), audio: t('Audio: {0}', fileName) }),
+      themeCss: async () => viewerThemeCss(currentPageLook(), currentTextSize()),
+      buildView: (token) => buildViewerView({ token, focusPart: (step) => this.focusPart(step) }),
+      createSession: (deps) => this.viewerSession(deps),
+      asset: (name) => readResource(path.join(resourceRoot, 'dist', 'desktop-viewer', 'assets', name)),
+      pdfjs: (relative) => readResource(path.join(resourceRoot, 'dist', 'desktop-viewer', 'pdfjs', relative)),
+      font: (name) => readResource(path.join(resourceRoot, 'dist', 'desktop-shell', 'fonts', name)),
+      changed: () => this.editorPane?.viewersChanged(),
+      focusAway: () => this.focusAwayFromPage(),
+      localPath: (location) => revealPathOf(location, (authority) => {
+        const host = this.hostAuthority(authority);
+        return host?.kind === 'wsl' ? host.distro : undefined;
+      }),
+      copies: {
+        chooseFile: async (options) => {
+          const window = this.window;
+          const dialogOptions = { title: options.title, defaultPath: options.defaultPath, filters: options.filters.map((filter) => ({ name: filter.name, extensions: [...filter.extensions] })) };
+          const result = await (window ? dialog.showSaveDialog(window, dialogOptions) : dialog.showSaveDialog(dialogOptions));
+          return result.canceled || !result.filePath ? undefined : result.filePath;
+        },
+        ask: (question, signal) => this.ask(question, signal),
+        notify: async (severity, message, actions) => {
+          const chosen = await (severity === 'info' ? this.notifications.info(message, ...actions) : this.notifications.error(message, ...actions));
+          const index = chosen === undefined ? -1 : actions.indexOf(chosen);
+          return index < 0 ? undefined : index;
+        },
+        openCopy: async (filePath) => {
+          await this.requireEditorPane().openNamedPath('local', filePath, { focus: true });
+        },
+        reveal: (filePath) => platform.shell.revealPath(filePath),
+        // app.getPath throws where the Downloads folder is missing or redirected
+        downloadsDir: () => {
+          try {
+            return app.getPath('downloads');
+          } catch (err) {
+            log(`[file-viewer] this computer's Downloads folder could not be found (${err instanceof Error ? err.message : String(err)}); the Save dialog starts in its last folder`);
+            return undefined;
+          }
+        },
+        joinQuit: (work) => void this.quitJoins.join(work),
+        t,
+      },
+      prints: {
+        startHost: () => startPrintHost(__filename, (line) => log(line), PRINT_E2E_TO),
+        printsTo: () => PRINT_E2E_TO !== undefined,
+      },
+      // a per-user folder of this profile's: Windows' and macOS's temp folder is the user's own (userData may roam on Windows),
+      // Linux's /tmp is every user's, so there it is userData, which does not roam; one per userData, which the single-instance lock holds
+      snapshotDir: process.platform === 'linux'
+        ? path.join(this.userDataDir, 'pdf-originals')
+        : path.join(app.getPath('temp'), 'damocles-pdf-originals', createHash('sha256').update(this.userDataDir).digest('hex').slice(0, 16)),
+      warn: (message) => void this.notifications.warn(message),
+      error: (message) => void this.notifications.error(message),
+      log: report,
+    });
+    fileViewers.sweepSnapshots().catch((err: unknown) => log(`[file-viewer] removing an earlier run's PDF originals failed: ${err instanceof Error ? err.message : String(err)}`));
     const editorPane = new EditorPane({
       documents,
       htmlPreviews,
+      fileViewers,
       authorityOs: (authority) => this.authorityOs(authority),
       wslDistro: (authority) => {
         const host = this.hostAuthority(authority);
@@ -7270,6 +7354,7 @@ class DesktopApp {
       },
       settings: platform.settings,
       ask: this.ask,
+      askFilledPdfs: (pdfs) => this.askFilledPdfs(pdfs),
       t,
       render: (text) => localization.render(text),
       log: report,
@@ -7399,6 +7484,7 @@ class DesktopApp {
     this.scmClient = scmClient;
     const forgeHost = new ForgeHost({
       core: (label, work) => this.core.run(label, (core) => work(core.client)),
+      coreRunning: () => this.core.current() !== undefined,
       scm: scmClient,
       features: (authority) => this.authorities?.connection(authority)?.features,
       projectName: (projectKey) => this.listedProjectName(projectKey),
@@ -7564,8 +7650,9 @@ class DesktopApp {
     this.disposables.push(fileTree.onDidChangeStructure((projectKey) => {
       quickOpenIndex.invalidate(projectKey);
       this.devcontainerConfigs.refresh([projectKey]);
-    }), quickOpenIndex, fileTree, editorPane, htmlPreviews, documents, search, workspaces, formatLog);
+    }), quickOpenIndex, fileTree, editorPane, htmlPreviews, fileViewers, documents, search, workspaces, formatLog);
     this.htmlPreviews = htmlPreviews;
+    this.fileViewers = fileViewers;
     this.formatter = formatter;
     this.search = search;
     this.fileTree = fileTree;
@@ -7588,6 +7675,8 @@ class DesktopApp {
         slowedCoreRenames: (basename: string) => this.core.run('e2e', (core) => core.client.e2eSlowedRenames(basename)),
         // core's next core.shutdown never answers, so the quit's bound kills core
         holdCoreShutdown: () => this.core.run('e2e', (core) => core.client.e2eHoldShutdown()),
+        // the quit an update's Restart runs (UpdaterDeps.quit), which the unpackaged app's updater never reaches; true when cancelled
+        updateQuit: () => this.updateQuit(),
         // the paths core's recursive watch of folder reported created, starting it on the first call
         watchCoreProbe: (folder: string) => this.core.run('e2e', (core) => core.client.e2eWatchProbe(folder)),
         stopCoreWatchProbe: (folder: string) => this.core.run('e2e', (core) => core.client.e2eStopWatchProbe(folder)),
@@ -7646,8 +7735,8 @@ class DesktopApp {
         remote: {
           // the authority's core's sessions step pauses (or hangs, holding its lock) after this many chats moved; null clears it
           relocationPauseAfter: (authorityKey: string, sessions: number | null, mode: 'pause' | 'hang') => this.chatHost(authorityKey).run('E2E relocation', (core) => core.client.e2eRelocationPauseAfter(sessions, mode)),
-          // the no-dialog keep path an OS shutdown or an update's quit takes, then the quit
-          simulateShutdown: (kind: 'os' | 'quitAndInstall') => this.quitUnattended(kind === 'os' ? 'the e2e hooks shut the system down' : 'the e2e hooks install an update'),
+          // the no-dialog keep path an OS shutdown takes, then the quit; an update's quit is updateQuit
+          simulateShutdown: () => this.quitUnattended('the e2e hooks shut the system down'),
           hosts: () => this.requireHostStore().hosts().map((record) => ({
             hostId: record.id,
             name: record.name,
@@ -7925,6 +8014,46 @@ class DesktopApp {
     }
   }
 
+  private requireFileViewers(): FileViewers {
+    if (!this.fileViewers) throw new Error('File viewers used before startup finished');
+    return this.fileViewers;
+  }
+
+  // The file-viewer session and the viewer bridge, built once per run: viewer views load and report only through them.
+  private viewerSession(deps: ViewerSessionDeps): Promise<void> {
+    installViewerBridge({
+      ipcMain,
+      viewOf: (contents) => this.fileViewers?.viewOf(contents),
+      report: (view, state) => this.fileViewers?.report(view, state),
+      reportForm: (view, form, printPermission) => this.fileViewers?.reportForm(view, form, printPermission),
+      copyChunk: (view, requestId, bytes, purpose) => this.requireFileViewers().copyChunk(view, requestId, bytes, purpose),
+      copyEnd: (view, requestId, purpose) => this.requireFileViewers().copyEnd(view, requestId, purpose),
+      copyStopped: (view, requestId, why, purpose) => this.fileViewers?.copyStopped(view, requestId, why, purpose),
+      confirmLink: (view, href) => this.confirmViewerLink(view.fileName, href),
+      openExternal: (href) => this.requirePlatform().shell.openExternal(href),
+      openMail: (href) => this.requirePlatform().shell.openMail(href),
+      log: deps.log,
+    });
+    return createViewerSession(deps).ready;
+  }
+
+  private askFilledPdfs(pdfs: readonly QuitPdfRow[]): Promise<'cancel' | 'discard' | 'save'> {
+    const overlay = this.overlay;
+    return askFilledPdfs(pdfs, {
+      overlay: overlay && ((request) => overlay.request(request, webContents.getFocusedWebContents() ?? undefined)),
+      reveal: () => this.revealWindow(),
+      ask: this.ask,
+      t: (message, ...args) => this.requireLocalization().t(message, ...args),
+      log: (line) => log(line),
+    });
+  }
+
+  // A PDF's link asks first, with the whole address as it will open; Cancel is the default.
+  private async confirmViewerLink(fileName: string, href: string): Promise<boolean> {
+    const { t } = this.requireLocalization();
+    return (await this.ask(linkQuestion(t, fileName, href))) === 0;
+  }
+
   private requireHtmlPreviews(): HtmlPreviews {
     if (!this.htmlPreviews) throw new Error('HTML previews used before startup finished');
     return this.htmlPreviews;
@@ -7953,6 +8082,7 @@ class DesktopApp {
       window: { isDestroyed: () => window.isDestroyed(), getContentBounds: () => window.getContentBounds(), contentView: window.contentView },
       onRestack,
       support: (authority) => this.designSupport(authority),
+      chatBound: (chat) => this.clientFor(chat.authority)?.chatOfView(chat.panelId)?.sessionBinding !== undefined,
       info: (target, relPath) => this.requireDesignClient(target.authority).designInfo(target.designId, relPath),
       setTabs: (chatPanelId, tabs) => this.states.setDesignTabs(chatPanelId, tabs),
       retainingStates,
@@ -8047,7 +8177,11 @@ class DesktopApp {
     this.designRenderer ??= new DesignRendererHost({
       start: () => startDesignRenderer(__filename, (line) => log(line)),
       read: async (method, url) => {
-        if (!url.startsWith(`${ARTIFACT_SCHEME}:`)) return serveDesignRequest({ method, url }, { targetOf: (token) => this.designRunner?.targetOf(token), read: (target, relPath) => this.designRead(target, relPath), log: (line) => log(line) });
+        if (!url.startsWith(`${ARTIFACT_SCHEME}:`)) {
+          const exportPage = URL.canParse(url) ? this.designRunner?.exportPageOf(new URL(url).host) : undefined;
+          if (exportPage) return serveExportPage({ method, url }, exportPage.html);
+          return serveDesignRequest({ method, url }, { targetOf: (token) => this.designRunner?.targetOf(token), read: (target, relPath) => this.designRead(target, relPath), log: (line) => log(line) });
+        }
         const response = await serveArtifactRequest({ method, url }, {
           targetOf: (token) => this.designRunner?.artifactTargetOf(token),
           read: (target, relPath) => this.artifactCall(target, (client, corePanelId) => client.artifactsRead(corePanelId, target.artifactId, relPath)),
@@ -8512,6 +8646,11 @@ class DesktopApp {
     return authority === 'local' || (features?.includes(BUNDLES_FEATURE) === true && features.includes(DESIGN_BUNDLES_FEATURE));
   }
 
+  // A core builds a design's pages with design.exportPages; this computer's core always does.
+  private designPagesServed(authority: string): boolean {
+    return authority === 'local' || this.authorities?.connection(authority)?.features?.includes(DESIGN_EXPORT_PAGES_FEATURE) === true;
+  }
+
   // A design chat row's or the palette's Export design…: the row's design, through the design chat's panel, else its main
   // chat's, else the design chat opened as a click on its row would.
   private async exportDesignOfChat(chatId: string): Promise<void> {
@@ -8546,23 +8685,25 @@ class DesktopApp {
       transfer: new ArtifactTransfer({ platform: process.platform, log: (line) => log(line) }),
       served: (authority) => this.designBundlesServed(authority),
       versions: (chat, designId) => this.artifactCall(chat, (client, corePanelId) => client.designVersions(corePanelId, designId)),
+      pagesServed: (authority) => this.designPagesServed(authority),
       exportStart: (chat, designId, version, includeReferences) => this.artifactCall(chat, (client, corePanelId) => client.designExportStart(corePanelId, designId, version, includeReferences)),
+      exportPages: (chat, params, signal) => this.artifactCall(chat, (client, panelId) => client.designExportPages({ panelId, ...params }, signal)),
+      onPagesProgress: (chat, listener) => this.bundleClient(chat).onDesignExportPagesProgress(listener),
       exportWire: (chat) => ({
         chunk: (transferId, index) => this.bundleClient(chat).bundlesChunk(transferId, index),
         end: (transferId) => this.bundleClient(chat).bundlesEnd(transferId),
       }),
-      askExport: async (list) => {
-        const request = designExportRequest(list, (text) => this.requireLocalization().render(text));
+      renderPng: (chat, html, width, signal) => this.renderRunner().exportPng({ authority: chat.authority, html }, width, signal),
+      renderPdf: (chat, html, width, signal) => this.renderRunner().exportPdf({ authority: chat.authority, html }, width, signal),
+      mergePdf: (signal) => startPdfMerge(() => new Worker(pdfMergeWorkerPath(this.requirePlatform().paths)), signal),
+      showDialog: async (request, signal) => {
         const overlay = this.overlay;
-        if (!request || !overlay) {
-          log(`[bundles] the design export dialog could not be shown: ${request ? 'no overlay' : 'its request is outside the overlay bounds'}`);
-          void this.notifications.error(t('The export dialog could not be shown. Try again.'));
-          return undefined;
-        }
-        return designExportChoice(await overlay.request(request, webContents.getFocusedWebContents() ?? undefined));
+        if (!overlay) throw new Error('No overlay shows the design export dialog');
+        await overlay.request(request, webContents.getFocusedWebContents() ?? undefined, undefined, undefined, signal);
       },
-      pickSavePath: async (defaultName) => {
-        const options = { title: t('Export Design'), defaultPath: defaultName, filters: [{ name: t('Damocles design bundle'), extensions: [DESIGN_BUNDLE_EXTENSION.slice(1)] }] };
+      pushState: (state) => this.overlay?.updateDesignExport(state),
+      pickSavePath: async (defaultName, filter) => {
+        const options = { title: t('Export Design'), defaultPath: defaultName, filters: [{ name: filter.name, extensions: [filter.extension] }] };
         const window = this.window;
         const result = await (window ? dialog.showSaveDialog(window, options) : dialog.showSaveDialog(options));
         return result.canceled ? undefined : result.filePath;
@@ -8571,6 +8712,7 @@ class DesktopApp {
       hostName: (authority) => this.bundleHostName(authority),
       updateServer: (authority) => this.updateServerFor(authority),
       t,
+      language: () => this.requireLocalization().language,
       render: (text) => this.requireLocalization().render(text),
       log: (line) => log(line),
     });
@@ -8647,6 +8789,7 @@ class DesktopApp {
       hostName: (authority) => this.bundleHostName(authority),
       updateServer: (authority) => this.updateServerFor(authority),
       t,
+      language: () => this.requireLocalization().language,
       render: (text) => this.requireLocalization().render(text),
       log: (line) => log(line),
     });
@@ -9463,6 +9606,8 @@ class DesktopApp {
       relayed: (asker, definitionIds) => this.core.run("Telling the engine a host's relayed models", (core) => core.client.endpointRelayed(asker, definitionIds)),
       relayToken: (asker, definitionId) => this.core.run('A relay route token for a remote chat', (core) => core.client.endpointToken(asker, definitionId)),
       engineHalted: () => this.core.halted(),
+      // the chat pages word a refused send of such a provider as the update it needs (PanelHostLabel.keysWithheld)
+      withheldChanged: (authorityKey) => this.views?.broadcastHost(authorityKey, this.panelHostLabel(authorityKey)),
       notifications: platform.notifications,
       hostPolicy: (authorityKey) => {
         const hostId = this.savedHostIdOf(authorityKey);
@@ -11163,7 +11308,8 @@ class DesktopApp {
     const canCheckForUpdates = this.canCheckForUpdates();
     const removed = host?.removed;
     const noticesInSidebar = host !== undefined && this.noticesInSidebar(authority);
-    return { hostId: this.hostIdOf(authority), name: this.hostName(authority), ...(color !== undefined ? { color } : {}), computer: os.hostname(), ...(attention !== undefined ? { attention } : {}), ...(removed !== undefined ? { removed } : {}), ...(update !== undefined ? { update } : {}), ...(canCheckForUpdates ? { canCheckForUpdates } : {}), ...(canAllowYolo ? { canAllowYolo } : {}), ...(noticesInSidebar ? { noticesInSidebar } : {}) };
+    const keysWithheld = this.userRelays?.withheldUntilUpdate(authority) ?? [];
+    return { hostId: this.hostIdOf(authority), name: this.hostName(authority), ...(color !== undefined ? { color } : {}), computer: os.hostname(), ...(attention !== undefined ? { attention } : {}), ...(removed !== undefined ? { removed } : {}), ...(update !== undefined ? { update } : {}), ...(canCheckForUpdates ? { canCheckForUpdates } : {}), ...(canAllowYolo ? { canAllowYolo } : {}), ...(noticesInSidebar ? { noticesInSidebar } : {}), ...(keysWithheld.length > 0 ? { keysWithheld } : {}) };
   }
 
   // The shown sidebar's notices card names the selected project's saved host's connection and update (docs/desktop-app.md
@@ -11460,6 +11606,7 @@ class DesktopApp {
     this.fileTree?.connectionsChanged();
     this.documents?.connectionsChanged();
     this.htmlPreviews?.connectionsChanged();
+    this.fileViewers?.connectionsChanged();
     this.devcontainerConfigs.refresh(this.remoteProjects().filter((project) => project.authorityKey === authorityKey).map((project) => project.key));
     this.remotePresences.check(this.checkedRemoteProjects(authorityKey)).catch(this.report('Checking the remote project folders'));
     this.refreshScmRoots();
@@ -11788,6 +11935,7 @@ class DesktopApp {
       connected: this.endpointRelay?.connected(record.id) === true,
       ...(this.endpointRelay?.needsUpdate(record.id) === true ? { needsUpdate: true as const } : {}),
       ...(this.endpointRelay?.templateVarsNeedUpdate(record.id) === true ? { templateVarsNeedUpdate: true as const } : {}),
+      ...((this.endpointRelay?.builtinsNeedUpdate(record.id).length ?? 0) > 0 ? { builtinsNeedUpdate: this.endpointRelay!.builtinsNeedUpdate(record.id) } : {}),
     })) ?? [];
     const sent = JSON.stringify(hosts);
     if (this.sentModelHosts.get(client) === sent) return Promise.resolve();
@@ -13512,7 +13660,7 @@ class DesktopApp {
     const views = this.views;
     if (!views) return undefined;
     if (this.notifier.focused) return 'toasts';
-    if (this.browserTabs?.focused() || this.designPreviews?.focused() || this.artifactTabs?.focused() || this.htmlPreviews?.focused()) return 'editor';
+    if (this.browserTabs?.focused() || this.designPreviews?.focused() || this.artifactTabs?.focused() || this.htmlPreviews?.focused() || this.fileViewers?.focused()) return 'editor';
     if (views.chatFocused()) return 'chat';
     return this.shell?.focused ? (this.shellFocusedPart ?? undefined) : undefined;
   }
@@ -13539,6 +13687,8 @@ class DesktopApp {
       search: this.searchMenuState(),
       scm: this.scm?.menuState() ?? NO_SCM_MENU_STATE,
       editorKind: this.editorPane?.activeKind(),
+      pdfPrint: this.fileViewers?.activePrintable() === true,
+      pdfSaveCopy: this.fileViewers?.activeCopyable() === true,
       editorDocument: this.editorPane?.activeDocument(),
       editorGit: this.editorPane?.activeGit() ?? null,
       selectedChatHasChanges: this.chatReviews.hasChanges(this.selectedChatKey()),
@@ -13750,6 +13900,18 @@ class DesktopApp {
       },
       cloneFromAccount: () => void this.scm?.cloneFromAccount(false).catch(report('Clone from Your Repositories')),
       editorCommand: (command) => this.editorPane?.command(command),
+      pdfCommand: (command) => this.fileViewers?.activeCommand(command),
+      savePdfCopy: () => {
+        if (!this.fileViewers?.saveActiveCopy()) log('[file-viewer] Save As in a PDF tab found no active PDF tab');
+      },
+      printPdf: () => {
+        if (!this.fileViewers?.printActive()) log('[file-viewer] Print found no active PDF tab');
+      },
+      pdfFind: () => {
+        // the find bar is the shell's, so keyboard focus leaves a PDF view that holds it
+        this.window?.webContents.focus();
+        this.editorPane?.command('findInPdf');
+      },
       toggleInlineBlame: () => {
         const settings = this.requirePlatform().settings;
         const shown = settings.get<unknown>(GIT_BLAME_EDITOR_DECORATION_SETTING) !== false;
@@ -13956,7 +14118,14 @@ class DesktopApp {
       keepAtShutdown: (runs, hosts) => keepRunningAtShutdown(keepDeps, runs, hosts, UNATTENDED_PUSH_MS),
       pushTo: (host): KeepRunningHost => ({
         hostId: host.hostId,
-        push: (provider, credential, signal) => this.requireRemoteCore(host.authorityKey).client.pushCredential(provider, credential, signal),
+        push: async (provider, credential, signal) => {
+          // judged as the broker's ask is, so a push never hands a host a credential its own ask would not get
+          if (await this.requireUserRelays().keyWithheld(host.authorityKey, provider)) {
+            log(`[keep-running] ${provider} is not pushed to ${host.hostId}, which would send it past this computer's ${provider} route`);
+            return;
+          }
+          await this.requireRemoteCore(host.authorityKey).client.pushCredential(provider, credential, signal);
+        },
       }),
       stop: (authority, panelId) => this.requireRemoteCore(authority).client.stopChat(panelId),
       leftRunning: (hosts) => Promise.all(hosts.map((host) => this.requireRemoteState().setAway(host.authorityKey, awayChats(host.runs, (panelId) => {
@@ -14030,7 +14199,13 @@ class DesktopApp {
     return core;
   }
 
-  // An OS shutdown or an update's quit: the remote runs are kept with no question, their tokens pushed within the window.
+  // An update's quit keeps remote runs with no question (D3) and asks every other close question; true when the user cancelled it.
+  private updateQuit(): Promise<boolean> {
+    this.closeRelease.keepRunsWithoutAsking();
+    return this.lifecycle.quit();
+  }
+
+  // An OS shutdown: the remote runs are kept with no question, their tokens pushed within the window.
   private quitUnattended(why: string): void {
     log(`[close] ${why}: keeping the remote runs without asking`);
     this.closeRelease.keepRunsWithoutAsking();
@@ -14105,6 +14280,8 @@ class DesktopApp {
     // every Open in browser URL stops working at quit, and no render window outlives it
     this.designRunner?.closeAll('Damocles is quitting.');
     this.designRenderer?.stop('Damocles is quitting');
+    // no print host outlives the app, though an await below that throws skips the disposables' loop and fileViewers.dispose()
+    this.fileViewers?.stopPrints();
     await this.designServer?.dispose();
     await this.artifactServer?.dispose();
     const downloads = await this.artifactDownloads;
@@ -14227,13 +14404,16 @@ app.on('session-created', (created) => {
   created.setSpellCheckerEnabled(false);
   created.setSpellCheckerLanguages([]);
 });
-// in the design renderer process too, which runs this file
+// in the design renderer and print host processes too, which run this file
 refuseClientCertificates(app);
 
 const cliPathAction = parseCliPathAction(process.argv);
 if (isDesignRendererLaunch(process.argv)) {
   // main started this process for core's design renders (D85): no window, no lock, no store of the app's
   runDesignRenderer(process.argv);
+} else if (isPrintHostLaunch(process.argv)) {
+  // main started this process to print one PDF's clean copy: no window of the app, no lock, no store of the app's
+  runPrintHost(process.argv);
 } else if (cliPathAction !== undefined) {
   // before the single-instance lock, so a running Damocles neither blocks the installer nor hears this launch
   void withInstallerLog(path.join(app.getPath('userData'), 'logs'), MAIN_LOG_NAME, () => runCliPathAction(cliPathAction)).then((code) => app.exit(code));

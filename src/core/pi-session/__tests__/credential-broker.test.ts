@@ -464,6 +464,45 @@ describe('pi\'s availability reads on a daemon\'s core', () => {
     expect(vi.mocked(host.remote.credentials).mock.calls.filter(([, clientId]) => clientId === 'client-b')).toEqual([]);
   }, 60_000);
 
+  it('serves Damocles\' Step 5 Preview with the pinned client\'s key as Bearer alone', async () => {
+    const host = createFakeRemoteHost(async (provider, clientId) => ({ type: 'api_key', key: `key-${clientId}-${provider}` }));
+    const { runtime, modelRuntime } = await remoteRuntime(host);
+    expect(runtime.packageSendsProvider('stepfun')).toBe(false);
+    host.set('clientAuth', 'client-a', { providers: { stepfun: { ...keyed, flatFee: true } } });
+    const model = modelRuntime.getModel('stepfun', 'step-5-preview')!;
+    expect(model.baseUrl).toBe('https://api.stepfun.ai/step_plan');
+    expect(await inTurnOf(host, 'client-a', () => modelRuntime.hasConfiguredAuth('stepfun'))).toBe(true);
+    const sent: { url: string; authorization: string | null; apiKey: string | null }[] = [];
+    const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      sent.push({ url: url instanceof Request ? url.url : String(url), authorization: headers.get('authorization'), apiKey: headers.get('x-api-key') });
+      return new Response('{}', { status: 500 });
+    }) as typeof globalThis.fetch;
+    await inTurnOf(host, 'client-a', () => modelRuntime.streamSimple(model, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] } as never, { fetch, maxRetries: 0 } as never).result());
+    expect(sent).toEqual([{ url: 'https://api.stepfun.ai/step_plan/v1/messages?beta=true', authorization: 'Bearer key-client-a-stepfun', apiKey: null }]);
+  }, 60_000);
+
+  it('writes a client\'s StepFun extra into the host\'s own list on Add to <host>, where it composes on Damocles\' StepFun and runs with the client\'s key', async () => {
+    const host = createFakeRemoteHost(async (provider, clientId) => ({ type: 'api_key', key: `key-${clientId}-${provider}` }));
+    const { runtime, modelRuntime } = await remoteRuntime(host);
+    host.set('clientAuth', 'client-a', { providers: { stepfun: { ...keyed, flatFee: true } } });
+    host.set('clientModels', 'client-a', { definitions: [], builtinEntries: [{ provider: 'stepfun', digest: 'f'.repeat(64), models: [{ id: 'step-x', reasoning: true }], modelOverrides: {} }], shown: {} });
+    expect(runtime.relayVerdicts('client-a')?.builtins).toEqual({ stepfun: 'add-to-host' });
+    expect(await runtime.addRelayedBuiltinToHost('client-a', 'stepfun')).toBeUndefined();
+    const written = JSON.parse(fs.readFileSync(path.join(runtime.agentDir, 'models.json'), 'utf8')) as { providers: Record<string, unknown> };
+    expect(written.providers['stepfun']).toEqual({ models: [{ id: 'step-x', reasoning: true }] });
+    expect(modelRuntime.getModel('stepfun', 'step-x')).toMatchObject({ api: 'anthropic-messages', baseUrl: 'https://api.stepfun.ai/step_plan' });
+    const sent: { authorization: string | null; apiKey: string | null }[] = [];
+    const fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      sent.push({ authorization: headers.get('authorization'), apiKey: headers.get('x-api-key') });
+      return new Response('{}', { status: 500 });
+    }) as typeof globalThis.fetch;
+    const model = modelRuntime.getModel('stepfun', 'step-x')!;
+    await inTurnOf(host, 'client-a', () => modelRuntime.streamSimple(model, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] } as never, { fetch, maxRetries: 0 } as never).result());
+    expect(sent).toEqual([{ authorization: 'Bearer key-client-a-stepfun', apiKey: null }]);
+  }, 60_000);
+
   it('never sends a header value under another header\'s name when the client reordered its headers before the host saw it', async () => {
     const before = { ...relayed('lab'), digest: '1'.repeat(64), headerNames: ['X-A', 'X-B'] };
     const after = { ...before, digest: '2'.repeat(64), headerNames: ['X-B', 'X-A'] };
@@ -608,6 +647,29 @@ describe('pi\'s availability reads on a daemon\'s core', () => {
     // pi composes the package's models at xAI's own address, through xAI's own stream
     expect(await inTurnOf(host, 'client-a', () => modelRuntime.getAuth('xai'))).toMatchObject({ auth: { apiKey: 'key-client-a-xai' } });
     expect(runtime.packageSendsProvider('xai')).toBe(false);
+  }, 60_000);
+
+  it("reads a host pi package's catalog-only stepfun as sending StepFun its own way, since it replaces Damocles' provider", async () => {
+    const host = createFakeRemoteHost(async (provider, clientId) => ({ type: 'api_key', key: `key-${clientId}-${provider}` }));
+    installPlatform({ ...createFakePlatform(), remote: host.remote });
+    const agentDir = tempDir('damocles-broker-agent-');
+    const pkg = tempDir('damocles-broker-pkg-');
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'pi-stepfun-catalog', type: 'module', pi: { extensions: ['./index.js'] } }));
+    fs.writeFileSync(path.join(pkg, 'index.js'), `export default function (pi) {
+  pi.registerProvider('stepfun', { api: 'anthropic-messages', models: [{ id: 'step-team', name: 'Step Team', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 }] });
+}`);
+    fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ packages: [pkg] }));
+    // pi 1.10.0 refuses a stepfun config without a base, since Damocles' provider is no built-in of its own; this stands in for a pi that takes it
+    const accepts = vi.spyOn(ModelRuntime.prototype, 'registerProvider').mockImplementation(() => undefined);
+    try {
+      const runtime = PiRuntime.get(agentDir);
+      await runtime.init();
+      await runtime.folder(tempDir('damocles-broker-ws-'));
+      expect(accepts).toHaveBeenCalledWith('stepfun', expect.objectContaining({ api: 'anthropic-messages' }));
+      expect(runtime.packageSendsProvider('stepfun')).toBe(true);
+    } finally {
+      accepts.mockRestore();
+    }
   }, 60_000);
 
   it('asks the client nothing when a folder or a subagent is built inside a turn\'s pin', async () => {

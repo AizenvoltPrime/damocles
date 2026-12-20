@@ -11,8 +11,6 @@ import { DESIGN_RENDERER_DATA_PREFIX, DESIGN_RENDERER_DATA_SWITCH, DESIGN_RENDER
 import type { RendererChild } from './design-renderer-host';
 
 const MAX_LOG_LINE_CHARS = 500;
-// a renderer folder carries its main's pid: damocles-design-renderer-<pid>-<random>
-const FOLDER_OWNER = /^damocles-design-renderer-(\d+)-[A-Za-z0-9]+$/;
 
 const alive = (pid: number): boolean => {
   try {
@@ -24,22 +22,38 @@ const alive = (pid: number): boolean => {
   }
 };
 
-// This main's ended renderers' folders whose removal failed (on Windows a child can hold files a while after TerminateProcess).
+// The data folders of this main's ended helper processes (the design renderer, print hosts) whose removal failed; on Windows
+// a child can hold files a while after TerminateProcess.
 const leftFolders = new Set<string>();
 
-// The folders a main that crashed left behind (its renderer's exit never came), and this main's in `left`; a live owner's stay.
-export async function removeOrphanFolders(log: (line: string) => void, left: Set<string> = leftFolders): Promise<void> {
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** Removes an ended helper process's data folder; one that cannot go yet is left to the next start's removeOrphanFolders. */
+export async function removeHostFolder(folder: string, log: (line: string) => void, left: Set<string> = leftFolders): Promise<void> {
+  // the folder held only Chromium's state of the process's in-memory partition
+  await fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((err: unknown) => {
+    left.add(folder);
+    log(`removing the folder ${folder} failed; the next start tries again: ${errorText(err)}`);
+  });
+}
+
+/**
+ * Removes the data folders named `<prefix><main's pid>-<random>` in the temp folder that a main which crashed left behind (its
+ * process's exit never came), and this main's in `left`; a live owner's stay.
+ */
+export async function removeOrphanFolders(prefix: string, log: (line: string) => void, left: Set<string> = leftFolders): Promise<void> {
   for (const folder of [...left]) {
     await fs.promises.rm(folder, { recursive: true, force: true }).then(() => left.delete(folder), (err: unknown) => {
-      log(`[design] removing the design renderer's folder ${folder} failed again: ${err instanceof Error ? err.message : String(err)}`);
+      log(`removing the folder ${folder} failed again: ${errorText(err)}`);
     });
   }
+  const owned = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)-[A-Za-z0-9]+$`);
   const tmp = os.tmpdir();
   for (const name of await fs.promises.readdir(tmp)) {
-    const owner = FOLDER_OWNER.exec(name)?.[1];
+    const owner = owned.exec(name)?.[1];
     if (owner === undefined || Number(owner) === process.pid || alive(Number(owner))) continue;
     await fs.promises.rm(path.join(tmp, name), { recursive: true, force: true }).catch((err: unknown) => {
-      log(`[design] removing the left design renderer folder ${name} failed: ${err instanceof Error ? err.message : String(err)}`);
+      log(`removing the left folder ${name} failed: ${errorText(err)}`);
     });
   }
 }
@@ -57,7 +71,8 @@ export function processEnded(child: Pick<ChildProcess, 'once'>): Promise<string>
 
 /** `mainScript`: this bundle's file, which an unpackaged Electron needs as its first argument; a packaged app loads its own. */
 export async function startDesignRenderer(mainScript: string, log: (line: string) => void): Promise<RendererChild> {
-  await removeOrphanFolders(log);
+  const folderLog = (line: string): void => log(`[design] ${line}`);
+  await removeOrphanFolders(DESIGN_RENDERER_DATA_PREFIX, folderLog);
   const data = await fs.promises.mkdtemp(path.join(os.tmpdir(), `${DESIGN_RENDERER_DATA_PREFIX}${process.pid}-`));
   const args = [...(app.isPackaged ? [] : [mainScript]), DESIGN_RENDERER_SWITCH, `${DESIGN_RENDERER_DATA_SWITCH}${data}`];
   const child = spawn(process.execPath, args, { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], serialization: 'advanced', windowsHide: true, env: rendererEnvironment(process.env, process.platform) });
@@ -71,11 +86,7 @@ export async function startDesignRenderer(mainScript: string, log: (line: string
   // a later error (a failed kill, an IPC write past the channel's close) would be uncaught without a listener
   child.on('error', (err) => log(`[design] the design renderer process reported: ${err.message}`));
   const exited = processEnded(child).then(async (description) => {
-    // the folder held only Chromium's state of the renderer's in-memory partition
-    await fs.promises.rm(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((err: unknown) => {
-      leftFolders.add(data);
-      log(`[design] removing the design renderer's folder ${data} failed; the next start tries again: ${err instanceof Error ? err.message : String(err)}`);
-    });
+    await removeHostFolder(data, folderLog);
     return description;
   });
   return {

@@ -13,6 +13,7 @@ import {
   openaiTokenSource,
   buildAccountInfo,
   dollarBilled,
+  markUnpricedSpend,
   modelBilling,
   modelDollarBilled,
   piModelBilling,
@@ -183,7 +184,7 @@ describe('dollarBilled', () => {
     }
   });
 
-  // A built-in extra carries no flatFee of its own, so its provider decides, as for a template pin.
+  // The provider decides, so an info without flatFee bills as its catalog models do.
   it.each(['github-copilot', 'kimi-coding'] as const)('bills an extra %s model flat, as its catalog models', (provider) => {
     const extra: ModelInfo = { value: `${provider}/next`, displayName: 'Next', description: '', piProvider: provider, piModelId: 'next' };
     expect(dollarBilled(deps({ modelValue: extra.value, modelInfo: extra, claudeAuthMode: 'apikey' }))).toBe(false);
@@ -312,6 +313,24 @@ describe('piModelDollarBilled', () => {
     expect(piModelBilling({ provider: 'github-copilot', id: info.piModelId! }, flat)).toEqual({ dollarBilled: false });
     expect(modelBilling(info.value, flat)).toEqual({ dollarBilled: false });
     expect(buildAccountInfo(deps({ modelValue: info.value, modelInfo: info }))).toEqual({ model: info.value, dollarBilled: false });
+  });
+
+  // Unpriced says Damocles cannot estimate a dollar charge, so a model whose credential bills flat now shows none
+  it('keeps a built-in extra\'s Unpriced mark only while its credential bills dollars, and a user model\'s always', () => {
+    const extra = (provider: NonNullable<ModelInfo['piProvider']>, flatFee?: true): ModelInfo => ({
+      value: `${provider}/next`, displayName: 'Next', description: '', piProvider: provider, piModelId: 'next', pricing: 'unpriced', ...(flatFee ? { flatFee } : {}),
+    });
+    const anthropicExtra: ModelInfo = { value: 'anthropic/claude-next', displayName: 'Claude Next', description: '', pricing: 'unpriced' };
+    const models = [extra('stepfun'), extra('github-copilot', true), extra('minimax'), extra('deepseek'), anthropicExtra, unpricedUserModel, stepfunModel];
+    const marked = (over: Partial<ModelBillingDeps>) => markUnpricedSpend(models, billing(over)).filter((m) => m.pricing === 'unpriced').map((m) => m.value);
+    expect(marked({})).toEqual(['minimax/next', 'deepseek/next', 'lmstudio/qwen3-32b']);
+    expect(marked({ tokenBilledProviders: COPILOT_TOKENS })).toEqual(['github-copilot/next', 'minimax/next', 'deepseek/next', 'lmstudio/qwen3-32b']);
+    expect(marked({ flatFeeKeyProviders: TOKEN_PLAN })).toEqual(['deepseek/next', 'lmstudio/qwen3-32b']);
+    expect(marked({ claudeAuthMode: 'apikey' })).toEqual(['minimax/next', 'deepseek/next', 'anthropic/claude-next', 'lmstudio/qwen3-32b']);
+    // only the mark changes, and a model keeping it is the same object
+    const [stepfun] = markUnpricedSpend([extra('stepfun')], billing());
+    expect(stepfun).toEqual({ value: 'stepfun/next', displayName: 'Next', description: '', piProvider: 'stepfun', piModelId: 'next' });
+    expect(markUnpricedSpend([unpricedUserModel], billing({ claudeAuthMode: 'apikey' }))[0]).toBe(unpricedUserModel);
   });
 
   it('reads a provider outside the catalog as a charge, even for an id the catalog knows elsewhere', () => {

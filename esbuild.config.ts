@@ -242,6 +242,12 @@ const desktopArtifactPreloadOptions: BundleOptions = {
   outfile: 'dist/desktop/preload-artifact.js',
 };
 
+const desktopFileViewerPreloadOptions: BundleOptions = {
+  ...desktopPreloadOptions,
+  entryPoints: ['src/desktop/preload/file-viewer.ts'],
+  outfile: 'dist/desktop/preload-file-viewer.js',
+};
+
 const formatterHostOptions: BundleOptions = {
   entryPoints: ['src/desktop/formatter-host/index.ts'],
   bundle: true,
@@ -291,6 +297,13 @@ const watchWorkerOptions: BundleOptions = {
   ...formatterHostOptions,
   entryPoints: ['src/desktop/watch-worker/index.ts'],
   outfile: 'dist/watch-worker.js',
+};
+
+// main starts one per PDF export (src/desktop/main/design/pdf-merge.ts); pdf-lib is bundled here and never into main
+export const pdfMergeWorkerOptions: BundleOptions = {
+  ...formatterHostOptions,
+  entryPoints: ['src/desktop/pdf-merge-worker/index.ts'],
+  outfile: 'dist/pdf-merge-worker.js',
 };
 
 const askpassMainOptions: BundleOptions = {
@@ -410,6 +423,7 @@ export const DESKTOP_BUNDLES: BundleOptions[] = [
   consoleHelperOptions,
   quickOpenWorkerOptions,
   watchWorkerOptions,
+  pdfMergeWorkerOptions,
   walkChildOptions,
   askpassMainOptions,
   cliOptions,
@@ -422,6 +436,7 @@ export const DESKTOP_BUNDLES: BundleOptions[] = [
   desktopShellPreloadOptions,
   desktopOverlayPreloadOptions,
   desktopArtifactPreloadOptions,
+  desktopFileViewerPreloadOptions,
   workerOptions,
   usageStatsWorkerOptions,
   memoryIntegrityWorkerOptions,

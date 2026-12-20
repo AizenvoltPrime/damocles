@@ -56,8 +56,31 @@ export function servedContentType(relPath: string): string | undefined {
 }
 
 /** A design's policy: only an interactive design runs scripts, so a static one or one with no fidelity decision runs none. */
-export function designServePolicy(fidelity: DesignFidelity | null): ServePolicy {
+export function designServePolicy(fidelity: DesignFidelity | null): DesignServePolicy {
   return { scripts: fidelity === 'interactive' ? 'interactive' : 'none' };
+}
+
+export interface DesignServePolicy extends ServePolicy {
+  readonly scripts: 'none' | 'interactive';
+}
+
+/**
+ * A standalone design page's meta policy: its preview's (servedCsp) with inline and data: sources where the preview has its own
+ * origin, so the page runs what its preview ran and reaches nothing; frame-ancestors is left out, since a meta policy ignores it.
+ */
+export function standaloneDesignCsp({ scripts }: DesignServePolicy): string {
+  return [
+    "default-src 'none'",
+    scripts === 'interactive' ? "script-src 'unsafe-inline' data:" : "script-src 'none'",
+    "style-src 'unsafe-inline' data:",
+    'img-src data: blob:',
+    'font-src data:',
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "worker-src 'none'",
+    "form-action 'none'",
+    "base-uri 'none'",
+  ].join('; ');
 }
 
 /** The served Content-Security-Policy; a view adds its own sandbox directive. */

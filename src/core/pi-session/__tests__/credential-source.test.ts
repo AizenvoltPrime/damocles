@@ -15,8 +15,7 @@ import { openUsageDatabase } from '../../usage-stats/database';
 import { indexUsage } from '../../usage-stats/indexer';
 import { loadRates, queryByCredential, queryTotals } from '../../usage-stats/queries';
 import { BrokeredCredentialStore, pinRunStarts, recordCredentialSources } from '../credential-broker';
-import { clientProviderEndpoints } from '../custom-providers';
-import { markCredentialSources, markLoopbackEndpoints, resolvePiModel } from '../pi-models';
+import { markCredentialSources, resolvePiModel } from '../pi-models';
 import { PiRuntime } from '../pi-runtime';
 import { DAMOCLES_CREDENTIAL_SOURCE_ENTRY } from '../session-store/constants';
 import { withSettingsPolicy } from '../settings-policy';
@@ -62,8 +61,7 @@ describe('a remote chat\'s model list on a target with its own credential', () =
     const lookup = runtime.modelLookup!;
     const view = (): ModelInfo[] => {
       const openai = runtime.getOpenAIAuthStatus();
-      const sourced = markCredentialSources([gpt, claude], lookup, openai, false, (provider) => clientHasCredential(host.remote, provider), (provider) => runtime.hostHasOwnAuth(provider));
-      return markLoopbackEndpoints(sourced, lookup, openai, false, false, clientProviderEndpoints());
+      return markCredentialSources([gpt, claude], lookup, openai, false, (provider) => clientHasCredential(host.remote, provider), (provider) => runtime.hostHasOwnAuth(provider));
     };
     const signInNeeded = (info: ModelInfo): boolean => resolvePiModel(info.value, lookup, runtime.getOpenAIAuthStatus(), false).authRequired === true;
     return { host, runtime, registry, gpt, claude, view, signInNeeded };

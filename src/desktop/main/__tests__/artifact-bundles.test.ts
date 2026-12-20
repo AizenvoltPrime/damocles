@@ -49,7 +49,7 @@ function setUp(overrides: Partial<ArtifactBundlesDeps> = {}): { bundles: Artifac
     importCommit: vi.fn(async () => ({ artifactId: `c.${SUMMARY.name}`, title: 'Release dashboard' })),
     look: () => LOOK,
     renderPdf: vi.fn(async () => new TextEncoder().encode('%PDF-1.7')),
-    renderPng: vi.fn(async () => ({ png: new Uint8Array([0x89]), cssWidth: 1280, cssHeight: 4000, contentHeight: 6500, leftOut: 2500 })),
+    renderPng: vi.fn(async () => ({ png: new Uint8Array([0x89]), cssWidth: 1280, cssHeight: 16_384, contentHeight: 20_000, leftOut: 3616 })),
     chatTitle: async () => 'Release planning',
     askExport: vi.fn(async () => ({ format: 'bundle' as const, includeState: true })),
     pickSavePath: vi.fn(async (_format, name) => path.join(dir, name)),
@@ -64,6 +64,7 @@ function setUp(overrides: Partial<ArtifactBundlesDeps> = {}): { bundles: Artifac
     hostName: (authority) => (authority === 'local' ? undefined : 'devbox'),
     updateServer: vi.fn(async () => undefined),
     t,
+    language: () => 'en',
     render: (text) => text.message,
     log: () => undefined,
     ...overrides,
@@ -128,6 +129,17 @@ describe('export', () => {
     expect(toasts).toEqual(['Could not export Release dashboard: The file could not be written.']);
   });
 
+  it('refuses a Save dialog answer in a session store, writing nothing there, and says why', async () => {
+    const sessions = path.join(dir, '.damocles', 'pi', 'agent', 'sessions');
+    await fs.mkdir(sessions, { recursive: true });
+    for (const format of ['bundle', 'pdf'] as const) {
+      const { bundles } = setUp({ askExport: vi.fn(async () => ({ format, includeState: false })), pickSavePath: vi.fn(async (_format, name) => path.join(sessions, name)) });
+      await bundles.exportArtifact(chat, ARTIFACT, {});
+    }
+    expect(await fs.readdir(sessions)).toEqual([]);
+    expect(toasts).toEqual(Array(2).fill('Could not export Release dashboard: It is a Damocles chat file, which only the Damocles engine that owns it saves.'));
+  });
+
   it('shows core\'s refusal, and refuses a bundle or page on a server without the bundle features before the Save dialog', async () => {
     const refused = setUp({ exportStart: vi.fn(async () => ({ refused: { message: 'The artifact is larger than 64 MiB.' } })) });
     await refused.bundles.exportArtifact(chat, ARTIFACT, {});
@@ -171,7 +183,14 @@ describe('export', () => {
     const png = setUp({ askExport: vi.fn(async () => ({ format: 'png' as const, includeState: false })) });
     await png.bundles.exportArtifact(chat, ARTIFACT, {});
     expect(png.deps.renderPdf).not.toHaveBeenCalled();
-    expect(toasts).toEqual(['Exported Release dashboard to release-dashboard.pdf.', 'Exported Release dashboard to release-dashboard.png. The image stops at 4000 px; the 2500 px below it are left out.']);
+    expect(toasts).toEqual(['Exported Release dashboard to release-dashboard.pdf.', 'Exported Release dashboard to release-dashboard.png. The image stops at 16,384 px; the 3,616 px below it are left out.']);
+  });
+
+  it('saves a 6,000 px page as one uncut PNG and names no height left out', async () => {
+    const tall = setUp({ askExport: vi.fn(async () => ({ format: 'png' as const, includeState: false })), renderPng: vi.fn(async () => ({ png: new Uint8Array([0x89, 0x50]), cssWidth: 1280, cssHeight: 6000, contentHeight: 6000, leftOut: 0 })) });
+    await tall.bundles.exportArtifact(chat, ARTIFACT, {});
+    expect(new Uint8Array(await fs.readFile(path.join(dir, 'release-dashboard.png')))).toEqual(new Uint8Array([0x89, 0x50]));
+    expect(toasts).toEqual(['Exported Release dashboard to release-dashboard.png.']);
   });
 });
 

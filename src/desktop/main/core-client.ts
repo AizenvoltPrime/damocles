@@ -119,6 +119,7 @@ export class CoreClient implements Disposable {
   private readonly attachmentsById = new Map<string, CoreMirrorTopics['chatAttachments']>();
   private readonly attachmentListeners = new Set<(viewId: string) => void>();
   private readonly liveSessionListeners = new Set<(viewId: string) => void>();
+  private readonly boundListeners = new Set<(viewId: string) => void>();
 
   // features: a daemon's welcome.features; 'local': this computer's core, which serves them all
   constructor(endpoint: MainEndpoint, adoptView: <T>(view: RelayView, attach: () => Promise<T>) => Promise<T>, keys: ProjectKeys, features: 'local' | readonly string[] = keys.authorityKey === 'local' ? 'local' : []) {
@@ -149,6 +150,7 @@ export class CoreClient implements Disposable {
         const change = setupChanged(previous, shown);
         if (change) for (const listener of [...this.setupListeners]) listener(shown.viewId, change);
         if (previous?.liveSessionId !== shown.liveSessionId) for (const listener of [...this.liveSessionListeners]) listener(shown.viewId);
+        if (previous?.sessionBinding === undefined && shown.sessionBinding !== undefined) for (const listener of [...this.boundListeners]) listener(shown.viewId);
       }),
       endpoint.onMirror('folderTargets', ({ defaultKey, targets }) => {
         const shown = targets.map((target) => folderTargetToShell(keys, target));
@@ -206,6 +208,7 @@ export class CoreClient implements Disposable {
     this.setupListeners.clear();
     this.attachmentListeners.clear();
     this.liveSessionListeners.clear();
+    this.boundListeners.clear();
     this.heldMemoryListeners.clear();
     this.forgeListeners.clear();
     this.relocationListeners.clear();
@@ -237,6 +240,12 @@ export class CoreClient implements Disposable {
   onChatLiveSessionChanged(listener: (viewId: string) => void): Disposable {
     this.liveSessionListeners.add(listener);
     return { dispose: () => { this.liveSessionListeners.delete(listener); } };
+  }
+
+  /** A registered chat's entry first names its sessionBinding, its first entry included: core bound it, after recording its design holds. */
+  onChatBound(listener: (viewId: string) => void): Disposable {
+    this.boundListeners.add(listener);
+    return { dispose: () => { this.boundListeners.delete(listener); } };
   }
 
   /** A registered chat's attachments changed. */
@@ -838,6 +847,15 @@ export class CoreClient implements Disposable {
 
   designExportStart(panelId: string, designId: string, version: number, includeReferences: boolean): Promise<ArtifactExportStart> {
     return this.request('design.exportStart', { panelId, designId, version, includeReferences });
+  }
+
+  // signal: the export dialog's Cancel ends the build on core
+  designExportPages(params: Params<'design.exportPages'>, signal: AbortSignal): Promise<Result<'design.exportPages'>> {
+    return this.endpoint.request('design.exportPages', params, signal);
+  }
+
+  onDesignExportPagesProgress(listener: (progress: CoreEvents['design.exportPages.progress']) => void): Disposable {
+    return this.endpoint.onEvent('design.exportPages.progress', listener);
   }
 
   designImportPrepare(importId: string, panelId: string, fileName: string): Promise<DesignImportSummary | undefined> {

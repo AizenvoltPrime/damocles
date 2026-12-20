@@ -6,6 +6,7 @@ import type { AgentManager } from '../../subagents/agent-manager';
 import type { PiCodingAgentModule } from '../../pi-loader';
 import type { AgentRecord } from '../../subagents/types';
 import { emptyAgentUsage } from '../../../../shared/usage-accounting';
+import { MAIN_CHAT_ONLY_TOOL_KINDS, nestedAgentsLackLine } from '../../subagents/agent-toolset';
 
 function rec(over: Partial<AgentRecord>): AgentRecord {
   return {
@@ -28,6 +29,18 @@ describe('recordResultText', () => {
 
   it('is byte-for-byte unchanged when no user steers occurred', () => {
     expect(recordResultText(rec({ result: 'done' }))).toBe('done');
+  });
+});
+
+describe('Agent tool description', () => {
+  it('names the tools nested agents lack, from the one main-chat-only list, with and without agent types', () => {
+    const piStub = { defineTool: (tool: unknown) => tool } as unknown as PiCodingAgentModule;
+    for (const agents of [[], [{ name: 'Explore', description: 'reads' }]]) {
+      const tools = buildSubagentTools(piStub, { getSpawnableAgents: () => agents } as unknown as AgentManager, NO_USER_INPUT);
+      const { description } = tools[0] as unknown as { description: string };
+      expect(description).toContain(nestedAgentsLackLine());
+      for (const kind of MAIN_CHAT_ONLY_TOOL_KINDS) expect(description).toContain(kind.label);
+    }
   });
 });
 

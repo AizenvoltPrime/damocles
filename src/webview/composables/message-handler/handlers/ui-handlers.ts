@@ -9,6 +9,7 @@ import { accountSignsIn } from "@shared/settings-sections";
 import type { HandlerRegistry } from "../types";
 import { nestedTranscript } from "./nested-transcript";
 import { renderText } from "@/composables/useLocalizedText";
+import { chatHostAction, useChatHost } from "@/composables/useChatHost";
 
 export function createUIHandlers(): Partial<HandlerRegistry> {
   return {
@@ -107,6 +108,15 @@ export function createUIHandlers(): Partial<HandlerRegistry> {
       const composer = ctx.refs.chatInputRef.value;
       if (composer) composer.restoreQueued(msg.content);
       else ctx.stores.uiStore.returnedPrompt = [...(ctx.stores.uiStore.returnedPrompt ?? []), ...msg.content];
+      // A key this computer withholds from the chat's host is fixed by that host's update, never by a sign-in or a key.
+      const host = useChatHost().value;
+      if (msg.account !== undefined && host?.keysWithheld?.includes(msg.account)) {
+        const text = i18n.global.t("toast.promptReturned.hostNeedsUpdate", { host: host.name });
+        const update = host.update !== undefined && host.update.phase !== "appOutdated";
+        if (update) toast.info(text, { action: { label: i18n.global.t("settingsModal.models.hosts.update"), onClick: () => chatHostAction("switchNow") } });
+        else toast.info(text);
+        return;
+      }
       // The title names the fix, as settings open at it: a provider's sign-in or key, else what the reason says.
       const title = msg.account
         ? i18n.global.t(accountSignsIn(msg.account) ? "toast.promptReturned.providerSignIn" : "toast.promptReturned.providerKey", { provider: MODEL_VENDOR_NAMES[msg.account] })

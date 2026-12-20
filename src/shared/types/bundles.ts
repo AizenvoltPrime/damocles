@@ -77,6 +77,45 @@ export interface ArtifactBundleSummary {
   readonly folder: string;
 }
 
+/** The FEATURES name of `design.exportPages`, its progress event and the page facts of `design.versions`. */
+export const DESIGN_EXPORT_PAGES_FEATURE = 'design.exportPages';
+/** The largest pages zip written. */
+export const MAX_PAGES_ZIP_BYTES: number = MAX_BUNDLE_BYTES;
+/** An HTML export holds at most this many screens, and this many pages with their states. */
+export const MAX_EXPORT_SCREENS = 64;
+export const MAX_EXPORT_PAGES = 2048;
+/** A version's sizes: design.md's checked widths (at most 16) and its primary width. */
+export const MAX_EXPORT_SIZES = 17;
+/** At most this many of a screen's declared states other than default export, its first ones. */
+export const MAX_EXPORT_STATES = 31;
+export const MAX_EXPORT_SCREEN_ID_CHARS = 512;
+/** A PNG or PDF export renders at most this many pages, each a screen at one size in one state. */
+export const MAX_EXPORT_UNITS = 1024;
+/** One PNG of an export, and a PNG export's zip, which is written without ZIP64. */
+export const MAX_EXPORT_PNG_BYTES: number = 128 * 1024 * 1024;
+export const MAX_PNG_ZIP_BYTES: number = 2 * 1024 * 1024 * 1024;
+/** One page of a PDF export as Chromium prints it, and the merged PDF. */
+export const MAX_EXPORT_PAGE_PDF_BYTES: number = 64 * 1024 * 1024;
+export const MAX_MERGED_PDF_BYTES: number = 256 * 1024 * 1024;
+
+/** A screen as the export dialog lists it: its states other than default, each a page of its own when included. */
+export interface DesignVersionScreen {
+  /** Names the screen's file and facts, so one id is one title and one set of states; a key of `DesignVersionPages.screens`. */
+  readonly id: string;
+  /** The screen file's name without `.html`, which its exported page keeps. */
+  readonly stem: string;
+  readonly title: string;
+  readonly states: readonly string[];
+}
+
+/** The pages a version exports: its screens' ids in design order, its sizes ascending, and the width of its primary size. */
+export interface DesignVersionPages {
+  readonly screens: readonly string[];
+  /** name: the breakpoint the width is, `base` for 390, or empty for a width no breakpoint names. */
+  readonly sizes: readonly { readonly name: string; readonly width: number }[];
+  readonly mainSize: number;
+}
+
 /** A version of a design in the export dialog: exportable with its size and counts, or not, with why. */
 export type DesignVersionChoice =
   | {
@@ -91,6 +130,8 @@ export type DesignVersionChoice =
       /** That version's reference images and markup notes. */
       readonly references: number;
       readonly feedback: number;
+      /** feature design.exportPages: absent when its pages cannot be read, so it exports as a bundle only. */
+      readonly pages?: DesignVersionPages;
     }
   | { readonly version: number; readonly finishedAt: number; readonly unavailable: LocalizedText };
 
@@ -100,6 +141,19 @@ export interface DesignVersionList {
   readonly title: string;
   /** Ascending, the latest last. */
   readonly versions: readonly DesignVersionChoice[];
+  /** feature design.exportPages: every screen the versions' pages name, once. */
+  readonly screens?: readonly DesignVersionScreen[];
+}
+
+/**
+ * `design.exportPages.progress`: pages built of `total`; page: the title of the screen built last. Every client with the
+ * feature receives it, and only the main that generated `exportId` follows it.
+ */
+export interface DesignPagesProgress {
+  readonly exportId: string;
+  readonly built: number;
+  readonly total: number;
+  readonly page?: string;
 }
 
 export interface DesignBundleSummary {

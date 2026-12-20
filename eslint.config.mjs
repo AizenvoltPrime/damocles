@@ -1,3 +1,5 @@
+import { builtinModules } from 'node:module';
+import { dirname, relative, resolve } from 'node:path';
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import vue from 'eslint-plugin-vue';
@@ -115,7 +117,29 @@ const hostDiff = {
     };
   },
 };
-const damoclesPlugin = { rules: { 'no-sync': noSync, 'json-import-attributes': jsonImportAttributes, 'session-open-async': sessionOpenAsync, 'host-diff': hostDiff } };
+// A file viewer page's relative imports resolve, from the file that names them, into its own tree or src/shared only.
+const NO_DESKTOP_VIEWER = 'A file viewer page imports only its own modules, src/shared and packages.';
+const VIEWER_REACHABLE = ['src/desktop/viewer', 'src/shared'];
+const viewerImports = {
+  meta: { type: 'problem', messages: { outside: NO_DESKTOP_VIEWER }, schema: [] },
+  create(context) {
+    const check = (source) => {
+      if (source?.type !== 'Literal' || typeof source.value !== 'string' || !source.value.startsWith('.')) return;
+      const target = relative(import.meta.dirname, resolve(dirname(context.filename), source.value)).replaceAll('\\', '/');
+      if (!VIEWER_REACHABLE.some((root) => target === root || target.startsWith(`${root}/`))) context.report({ node: source, messageId: 'outside' });
+    };
+    return {
+      ImportDeclaration: (node) => check(node.source),
+      ExportNamedDeclaration: (node) => check(node.source),
+      ExportAllDeclaration: (node) => check(node.source),
+      ImportExpression: (node) => check(node.source),
+      TSImportType: (node) => check(node.source ?? node.argument?.literal),
+      TSExternalModuleReference: (node) => check(node.expression),
+      'CallExpression[callee.name="require"]': (node) => check(node.arguments[0]),
+    };
+  },
+};
+const damoclesPlugin = { rules: { 'no-sync': noSync, 'json-import-attributes': jsonImportAttributes, 'session-open-async': sessionOpenAsync, 'host-diff': hostDiff, 'viewer-imports': viewerImports } };
 // Files only worker threads load, where a synchronous call blocks no UI or chat thread. Listed one by one, because a
 // folder can hold a file the host imports (compass/detect.ts); scripts/__tests__/no-sync-lint-scope.test.ts fails when
 // a host bundle includes one.
@@ -187,7 +211,9 @@ export const NO_SYNC_FILES = [
 const VSCODE_ONLY = 'Only src/vscode may import vscode; core code reaches the host through src/platform.';
 const NO_ELECTRON = 'Only src/desktop may import electron.';
 const NO_ELECTRON_SHELL = 'The shell renderer never imports electron; it reaches main only through window.damoclesShell.';
-const NO_ELECTRON_WORKER = 'The Quick Open and watch workers are plain Node worker threads and never import electron.';
+const NO_ELECTRON_VIEWER = 'A file viewer page runs in a sandboxed renderer; it reaches main only through window.damoclesViewer.';
+const NO_NODE_VIEWER = 'A file viewer page runs in a sandboxed renderer with no Node: it imports no Node built-in.';
+const NO_ELECTRON_WORKER = 'The Quick Open, watch and PDF merge workers and the askpass helper run as plain Node and never import electron.';
 const NO_ELECTRON_CORE = 'Damocles Core reaches the host only through the core protocol (src/desktop/core-protocol), never electron.';
 const NO_MAIN_IN_CORE = 'Damocles Core never imports desktop main; it reaches main only through the core protocol.';
 const NO_CORE_HOST_IN_MAIN = 'Desktop main reaches Damocles Core only through the core protocol (core-client.ts); import a type.';
@@ -226,6 +252,13 @@ function electronBan(message) {
 }
 const OUTSIDE_DESKTOP = electronBan(NO_ELECTRON);
 const IN_SHELL = electronBan(NO_ELECTRON_SHELL);
+const IN_VIEWER = electronBan(NO_ELECTRON_VIEWER);
+// Exact names: a bare name in a gitignore-style group would match a path segment, so `../../shared/types/constants` too.
+const VIEWER_NODE_BAN = {
+  paths: builtinModules.map((name) => ({ name, message: NO_NODE_VIEWER })),
+  pattern: { regex: '^node:', message: NO_NODE_VIEWER },
+  syntax: valueImportSyntax(`/^(?:node:.*|${builtinModules.map((name) => name.replaceAll('/', String.raw`\u002F`)).join('|')})$/`, NO_NODE_VIEWER),
+};
 const IN_WORKER = electronBan(NO_ELECTRON_WORKER);
 const IN_CORE_HOST = electronBan(NO_ELECTRON_CORE);
 const IN_NODE_HOST = electronBan(NO_ELECTRON_NODE_HOST);
@@ -295,12 +328,13 @@ const NODE_HOST_ROOTS = PROCESS_STARTERS_DESKTOP.map((glob) => glob.replace(/\/\
 export const PROCESS_STARTERS_DAEMON = ['src/desktop/daemon/process-starts.ts'];
 // the damocles command on this computer, a program of its own that starts the app detached (docs/perf.md "Starts outside the launcher")
 export const PROCESS_STARTERS_CLI = ['src/desktop/cli/cli.ts'];
-// main's start of the design renderer, whose IPC channel belongs to main's thread (docs/perf.md "Starts outside the launcher")
-export const PROCESS_STARTERS_MAIN = ['src/desktop/main/design/design-renderer-start.ts'];
+// main's starts of the design renderer and the print host, whose IPC channels belong to main's thread (docs/perf.md "Starts
+// outside the launcher")
+export const PROCESS_STARTERS_MAIN = ['src/desktop/main/design/design-renderer-start.ts', 'src/desktop/main/print/print-host-start.ts'];
 // the theme validator's launcher, a program of the store's CI that starts its Electron host (docs/perf.md "Starts outside the launcher")
 export const PROCESS_STARTERS_THEME_VALIDATOR = ['src/desktop/theme-validate/cli.ts', 'src/desktop/theme-validate/launcher.ts'];
 const testsUnder = (root) => [`${root}/**/__tests__/**`, `${root}/**/*.test.ts`, `${root}/**/*.bench.ts`];
-const WORKER_ROOTS = ['src/desktop/quick-open-worker', 'src/desktop/watch-worker', 'src/desktop/askpass'];
+const WORKER_ROOTS = ['src/desktop/quick-open-worker', 'src/desktop/watch-worker', 'src/desktop/pdf-merge-worker', 'src/desktop/askpass'];
 // Damocles Core, its protocol, the per-process services both main and Core load, the host-neutral workspace modules, the
 // daemon that hosts them on a target and the terminal host it starts there
 const CORE_HOST_ROOTS = ['src/desktop/core-host', 'src/desktop/core-protocol', 'src/desktop/local-services', 'src/desktop/workspace', 'src/desktop/daemon', 'src/desktop/terminal-host'];
@@ -317,6 +351,10 @@ export const MAIN_CORE_IMPORTS = [
   'browser/net-guard',
   // the remote browser profile folder main removes with its host, which core classifies as a credential
   'browser/profile-dirs',
+  // the zip reader, writer and bounds of every export main unpacks or packs itself, as core does
+  'bundles/limits',
+  'bundles/zip-read',
+  'bundles/zip-write',
   'chat-panel/ripgrep',
   'chat-panel/settings-file-editor',
   'config/json-config-write',
@@ -371,6 +409,8 @@ export const MAIN_CORE_IMPORTS = [
   'scm/worktrees',
   // main's own walk host, whose processes Quick Open and Search of this computer's projects walk on
   'search-walk/walk-host',
+  // the drive path a Windows path into a WSL distro's drive mount names, which a PDF copy reaches its file by
+  'served-pages/data-stores',
   // a served root's loopback server and its policy (Open in Browser, the agent's browser), which core runs for VS Code
   'served-pages/preview-http-server',
   'served-pages/preview-reader',
@@ -425,6 +465,8 @@ export const MAIN_WORKSPACE_IMPORTS = [
   'runWithin',
   'searchRequest',
   'windowsBuildNumber',
+  // the session-file rule a path the Save dialog answered must pass before main writes it (platform/save-file.ts)
+  'isSessionFile',
 ];
 const NO_WORKSPACE_IN_MAIN = 'Desktop main reaches the workspace modules through workspaces.forProject (main/workspace/); import a type, or add a pure helper to MAIN_WORKSPACE_IMPORTS.';
 // src/desktop/workspace from a file of main (`up`: one or more ../) or of a main subfolder (two or more, as ../workspace is
@@ -815,6 +857,33 @@ export default [
       }],
       'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...IN_SHELL.syntax, ...WATCH_FRESH_VALUE],
     },
+  },
+  {
+    files: ['src/desktop/viewer/**/*.ts'],
+    ignores: testsUnder('src/desktop/viewer'),
+    rules: {
+      '@typescript-eslint/no-restricted-imports': ['error', {
+        paths: [{ name: 'vscode', message: VSCODE_ONLY }, IN_VIEWER.path, ...PROCESS_BAN.paths, ...VIEWER_NODE_BAN.paths],
+        patterns: [IN_VIEWER.pattern, VIEWER_NODE_BAN.pattern],
+      }],
+      'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...IN_VIEWER.syntax, ...PROCESS_BAN.syntax, ...VIEWER_NODE_BAN.syntax, ...WATCH_FRESH_VALUE],
+    },
+  },
+  {
+    // the viewer's tests run in Node, so they may import Node built-ins and start processes
+    files: testsUnder('src/desktop/viewer'),
+    rules: {
+      '@typescript-eslint/no-restricted-imports': ['error', {
+        paths: [{ name: 'vscode', message: VSCODE_ONLY }, IN_VIEWER.path],
+        patterns: [IN_VIEWER.pattern],
+      }],
+      'no-restricted-syntax': ['error', ...VSCODE_SYNTAX, ...IN_VIEWER.syntax, ...FS_BUILTIN_BAN, ...WATCH_FRESH_VALUE],
+    },
+  },
+  {
+    files: ['src/desktop/viewer/**/*.ts'],
+    plugins: { damocles: damoclesPlugin },
+    rules: { 'damocles/viewer-imports': 'error' },
   },
   {
     files: WORKER_ROOTS.flatMap(testsUnder),

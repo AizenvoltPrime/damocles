@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { designServePolicy, servedContentType, servedCsp, servedHeaders, STANDALONE_CSP } from '../serve-policy';
+import { designServePolicy, servedContentType, servedCsp, servedHeaders, STANDALONE_CSP, standaloneDesignCsp } from '../serve-policy';
 
 describe('the page folder serve policy', () => {
   it('serves the allowlisted types by extension, in any case, and nothing else', () => {
@@ -51,6 +51,20 @@ describe('the page folder serve policy', () => {
       'Cross-Origin-Opener-Policy': 'same-origin',
     });
     expect(servedHeaders({ scripts: 'always' })['Content-Security-Policy']).toBe(servedCsp({ scripts: 'always' }));
+  });
+
+  it('gives a standalone design page its preview\'s policy with inline and data: sources in place of its own origin, never eval', () => {
+    const shared = "style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
+    expect(standaloneDesignCsp(designServePolicy('interactive'))).toBe(`default-src 'none'; script-src 'unsafe-inline' data:; ${shared}`);
+    expect(standaloneDesignCsp(designServePolicy('static'))).toBe(`default-src 'none'; script-src 'none'; ${shared}`);
+    expect(standaloneDesignCsp(designServePolicy(null))).toBe(standaloneDesignCsp(designServePolicy('static')));
+    for (const fidelity of ['interactive', 'static'] as const) {
+      const csp = standaloneDesignCsp(designServePolicy(fidelity));
+      expect(csp).not.toMatch(/eval|'self'|frame-ancestors|sandbox/);
+      // each directive the preview's policy has, the standalone one has too, but frame-ancestors, which a meta policy ignores
+      const directives = (policy: string): string[] => policy.split('; ').map((directive) => directive.split(' ')[0]!);
+      expect(directives(csp)).toEqual(directives(servedCsp(designServePolicy(fidelity))).filter((name) => name !== 'frame-ancestors'));
+    }
   });
 
   // the header and the page's meta policy both apply, so the header must allow the page's inlined data: scripts and styles

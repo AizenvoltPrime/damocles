@@ -842,7 +842,8 @@ export class DesktopPanel implements PanelHost {
   private load(): void {
     if (this.html === undefined || this.webContents.isDestroyed()) return;
     loadAppPage(this.webContents, this.pageUrl).catch((err: unknown) => {
-      this.deps.log(`[views] panel ${this.panelId} failed to load: ${err instanceof Error ? err.message : String(err)}`);
+      // close() closes the page under a load still running, which rejects it
+      if (!this.disposed) this.deps.log(`[views] panel ${this.panelId} failed to load: ${err instanceof Error ? err.message : String(err)}`);
     });
   }
 

@@ -64,6 +64,20 @@ describe('nested subagent gate routing', () => {
     expect(canUseTool).not.toHaveBeenCalled();
   });
 
+  it('a nested GenerateImage asks under the agent\'s call, and is blocked in plan mode and for a read-only agent', async () => {
+    const input = { prompt: 'a fox', file_path: 'fox.png' };
+    const asks = makeGate(false);
+    expect(await runPermissionGate(ev('GenerateImage', 'nested-img', input), asks.ctx, undefined, 'agent-parent-1')).toBeUndefined();
+    expect(asks.canUseTool.mock.calls[0]![2]).toMatchObject({ toolUseID: 'nested-img', parentToolUseId: 'agent-parent-1' });
+    for (const [plan, readOnlyShell] of [[true, false], [false, true]] as const) {
+      const { ctx, canUseTool } = makeGate(plan);
+      const result = await runPermissionGate(ev('GenerateImage', 'nested-img', input), { ...ctx, readOnlyShell }, undefined, 'agent-parent-1');
+      expect(result?.block, `plan ${plan}`).toBe(true);
+      expect(result?.reason).toContain(POLICY_BLOCK_MARKER);
+      expect(canUseTool).not.toHaveBeenCalled();
+    }
+  });
+
   it('a subagent read is auto-allowed (no approval prompt)', async () => {
     const { ctx, canUseTool } = makeGate(false);
     const result = await runPermissionGate(ev('read', 'nested-call', { path: '/a.ts' }), ctx, undefined, 'agent-parent-1');

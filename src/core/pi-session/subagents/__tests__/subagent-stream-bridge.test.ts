@@ -43,7 +43,7 @@ function makeFakeSession(initial: Partial<Totals> = {}, stored: readonly unknown
       // pi persists a message after its listeners ran, as `agent-session.js` `_handleAgentEvent` does.
       const { type, message } = e as { type: string; message?: { role: string; usage?: Omit<Totals, 'cost'> & { cost: { total: number } } } };
       if (type === 'message_end' && message) branch.push({ type: 'message', id: `e${branch.length}`, message });
-      if (type === 'message_end' && message?.role === 'assistant' && message.usage) {
+      if (type === 'message_end' && (message?.role === 'assistant' || message?.role === 'toolResult') && message.usage) {
         const u = message.usage;
         totals.input += u.input;
         totals.output += u.output;
@@ -402,6 +402,23 @@ describe('SubagentStreamBridge usage', () => {
     ]);
     // The budget roll is fed the same reading the card is sent, one per response.
     expect(readings).toEqual(usageUpdates(sent).map((u) => u.usage));
+  });
+
+  it('publishes a tool result\'s usage once pi persisted it, before the next model call', async () => {
+    const sent: ExtensionToWebviewMessage[] = [];
+    const readings: AgentUsageTotals[] = [];
+    const bridge = makeBridge(sent, readings);
+    const session = makeFakeSession();
+    bridge.attach(session as never);
+
+    session.emit(assistantEnd({ input: 10, output: 20, cacheRead: 0, cacheWrite: 0 }, 0.01));
+    await Promise.resolve();
+    // GenerateImage's cost rides on its result message
+    session.emit({ type: 'message_end', message: { role: 'toolResult', toolCallId: 'img-1', toolName: 'GenerateImage', content: [], isError: false, usage: { input: 5, output: 1290, cacheRead: 0, cacheWrite: 0, cost: { total: 0.04 } } } });
+    await Promise.resolve();
+
+    expect(readings.at(-1)).toEqual({ totalInputTokens: 15, totalOutputTokens: 1310, cacheReadTokens: 0, cacheCreationTokens: 0, costUsd: expect.closeTo(0.05) });
+    expect(usageUpdates(sent).at(-1)!.usage).toEqual(readings.at(-1));
   });
 
   it('a reopened session counts only the spend after it was attached', async () => {

@@ -9,10 +9,10 @@ import type { StreamChannel } from '../../remote/mux';
 import { streamBytes, writeBytes } from '../../remote/tunnel-pipe';
 import { englishText } from '../../shared/localized-text';
 import type { HostLinkRefusal, LinkRule } from '../local-services/confine';
-import type { DeleteResult, EntryIdentity, EntryResult, LocalFileSystem, WorkspaceFileSystem } from '../workspace/file-system';
+import type { DeleteResult, EntryIdentity, EntryResult, LocalFileSystem, OutsideRangeResult, WorkspaceFileSystem } from '../workspace/file-system';
 import type { MoveResult, ReadRangeResult, ReadResult, TransferEntry, TransferResult } from '../workspace/transfer-ops';
 import type { Formatter } from '../workspace/format/formatter';
-import { CLIENT_TO_WORKSPACE, WORKSPACE_TO_CLIENT, type ClientToWorkspace, type TerminalResponding, type WalkPage, type WireConfinedEntry, type WireReadRangeResult, type WireReadResult, type WireIdentity, type WireTransferEntry, type WorkspaceToClient } from '../workspace/messages';
+import { CLIENT_TO_WORKSPACE, WORKSPACE_TO_CLIENT, type ClientToWorkspace, type TerminalResponding, type WalkPage, type WireConfinedEntry, type WireReadOutsideRangeResult, type WireReadRangeResult, type WireReadResult, type WireIdentity, type WireTransferEntry, type WorkspaceToClient } from '../workspace/messages';
 import type { QuickOpenListing } from '../workspace/quick-open-listing';
 import type { SearchRunner } from '../workspace/search/search-runner';
 import type { DaemonTerminalBackend } from '../workspace/terminal/terminal-backend';
@@ -193,7 +193,7 @@ export function createWorkspaceHost(modules: WorkspaceModules, log: (line: strin
         }
       });
       // a read whose bytes follow on the client's stream once it is answered; a refusal or a throw ends the stream at once
-      const streamRead = async <R extends ReadResult | ReadRangeResult>(stream: number, relativePath: string, reading: () => Promise<R>): Promise<R> => {
+      const streamRead = async <R extends ReadResult | ReadRangeResult | OutsideRangeResult>(stream: number, relativePath: string, reading: () => Promise<R>): Promise<R> => {
         const bytes = claim(stream);
         const read = await reading().catch((err: unknown) => {
           bytes.end();
@@ -215,7 +215,11 @@ export function createWorkspaceHost(modules: WorkspaceModules, log: (line: strin
       });
       endpoint.serve('files.readFileRange', async ({ project, relativePath, stream, offset, length, preview }): Promise<WireReadRangeResult> => {
         const read = await streamRead(stream, relativePath, () => files.readFileRange(project, relativePath, offset, length, preview));
-        return read.ok ? { ok: true, size: read.size, offset: read.offset, length: read.length, resolvedPath: read.resolvedPath } : read;
+        return read.ok ? { ok: true, size: read.size, offset: read.offset, length: read.length, resolvedPath: read.resolvedPath, ...(read.stamp ? { stamp: read.stamp } : {}) } : read;
+      });
+      endpoint.serve('files.readOutsideRange', async ({ path, stream, offset, length }): Promise<WireReadOutsideRangeResult> => {
+        const read = await streamRead(stream, path, () => files.readOutsideRange(path, offset, length));
+        return read.ok ? { ok: true, size: read.size, offset: read.offset, length: read.length, resolvedPath: read.resolvedPath, ...(read.stamp ? { stamp: read.stamp } : {}) } : read;
       });
       // the client's cancel of either stops it between files and removes the part being written
       endpoint.serve('files.copy', ({ from, relativePath, to, toDir, name, replace, links }, signal) => told(files.under(ruleOf(links)).copy(from, relativePath, to, toDir, name, replace, signal)));

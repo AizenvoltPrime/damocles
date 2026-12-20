@@ -44,10 +44,11 @@ describe('generateSessionTitle', () => {
 
   it('forwards the exchange as the user message with the title schema/tool', async () => {
     const runtime = stubRuntime({ authed: true, result: { kind: 'answered', value: { title: 'Ok' } } });
-    await generateSessionTitle('the first exchange', runtime, { cwd: '/ws', sessionId: 'sess-1' });
+    const attribution = { cwd: '/ws', sessionId: 'sess-1', chargeBudget: () => undefined };
+    await generateSessionTitle('the first exchange', runtime, attribution);
     const req = runtime.runStructuredCompletion.mock.calls[0]![0];
     expect(req.purpose).toBe('session-title');
-    expect(req.attribution).toEqual({ cwd: '/ws', sessionId: 'sess-1' });
+    expect(req.attribution).toBe(attribution);
     expect(req.userMessage).toBe('the first exchange');
     expect(req.outputToolName).toBe('set_session_title');
     expect(req.schema).toMatchObject({ type: 'object', required: ['title'] });

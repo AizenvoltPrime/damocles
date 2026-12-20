@@ -20,6 +20,8 @@ files:
   - dist/package.json
   - dist/desktop/**
   - dist/desktop-shell/**
+  # the file viewers' pages (vite.viewer.config.ts), read through resource-fs
+  - dist/desktop-viewer/**
   - dist/webview/**
   # Damocles Core's bundle, forked from inside app.asar and never unpacked (coreHostEntryPath).
   - dist/core-host.js
@@ -39,6 +41,7 @@ files:
   - dist/console-helper.js
   - dist/quick-open-worker.js
   - dist/watch-worker.js
+  - dist/pdf-merge-worker.js
   # The askpass scripts ship from dist/askpass, where the desktop build set their mode; resources/askpass is their source.
   - dist/askpass-main.js
   - dist/askpass/**
@@ -60,6 +63,8 @@ files:
   - '!resources/server-bin{,/**}'
   # the built-in themes' source; core and main read the copy the shell build writes to dist/desktop-shell/themes
   - '!resources/themes{,/**}'
+  # pdf.js's strings' source; the PDF view reads the copy the viewer build writes to dist/desktop-viewer/pdfjs/locale
+  - '!resources/pdfjs-l10n{,/**}'
   - python/**
   - '!python/**/.venv{,/**}'
   - '!python/**/__pycache__{,/**}'
@@ -119,6 +124,7 @@ asarUnpack:
   - dist/console-helper.js
   - dist/quick-open-worker.js
   - dist/watch-worker.js
+  - dist/pdf-merge-worker.js
   - dist/askpass-main.js
   - dist/askpass/**
   - dist/git-credential/**

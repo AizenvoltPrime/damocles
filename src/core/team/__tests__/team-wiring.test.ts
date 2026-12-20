@@ -66,6 +66,9 @@ interface Wiring {
   /** The snapshot each `buildAgentToolset` returned, and the one each factory was handed. */
   toolsetSnapshots: NestedMcpToolset[];
   factoryMcpSnapshots: NestedMcpToolset[];
+  /** The deferrable set each `buildAgentToolset` returned, and the one each factory was handed. */
+  toolsetDeferrable: string[][];
+  factoryDeferrable: (readonly string[])[];
   /** Flush the microtask queue so the runner's deferred sends and prompt loop settle. */
   settle: () => Promise<void>;
 }
@@ -83,6 +86,8 @@ function makeWiring(specialistNames: string[], overrides?: { cwd?: string; resol
   const sessionOpts: Array<Record<string, unknown>> = [];
   const toolsetSnapshots: NestedMcpToolset[] = [];
   const factoryMcpSnapshots: NestedMcpToolset[] = [];
+  const toolsetDeferrable: string[][] = [];
+  const factoryDeferrable: (readonly string[])[] = [];
 
   const config = {
     teamId: 'team-1',
@@ -120,12 +125,14 @@ function makeWiring(specialistNames: string[], overrides?: { cwd?: string; resol
       // snapshot is NON-EMPTY and built by the real builder — see `team-mcp-fixture.ts` for why an
       // empty one made every spawn-site mutation unobservable.
       buildAgentToolset: () => {
-        const { toolNames, customTools, mcp } = teamAgentToolset();
+        const { toolNames, customTools, mcp, deferrableToolNames, promptSections } = teamAgentToolset();
         toolsetSnapshots.push(mcp);
-        return { toolNames, customTools, mcp };
+        toolsetDeferrable.push(deferrableToolNames);
+        return { toolNames, customTools, mcp, deferrableToolNames, promptSections };
       },
-      buildExtensionFactory: (_agent: unknown, mcp: NestedMcpToolset) => {
+      buildExtensionFactory: (_agent: unknown, mcp: NestedMcpToolset, _readOnly: boolean, deferrableToolNames: readonly string[]) => {
         factoryMcpSnapshots.push(mcp);
+        factoryDeferrable.push(deferrableToolNames);
         return (() => undefined) as never;
       },
       onAgentCost: () => undefined,
@@ -154,7 +161,7 @@ function makeWiring(specialistNames: string[], overrides?: { cwd?: string; resol
   wiredRunners.push(runner);
 
   return {
-    runner, scratchpad, messageBus, teamEntries, webviewMessages, sessionOpts, toolsetSnapshots, factoryMcpSnapshots,
+    runner, scratchpad, messageBus, teamEntries, webviewMessages, sessionOpts, toolsetSnapshots, factoryMcpSnapshots, toolsetDeferrable, factoryDeferrable,
     useSession: (session) => { pendingSessions.push(session); },
     settle: async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); },
   };
@@ -637,6 +644,7 @@ describe('team wiring — the ledger is seeded on the REAL startup path', () => 
     // that the fixture allocates a fresh snapshot per call (see `team-mcp-fixture.ts`).
     expect(w.toolsetSnapshots).toHaveLength(1);
     expect(w.factoryMcpSnapshots[0]).toBe(w.toolsetSnapshots[0]);
+    expect(w.factoryDeferrable[0]).toBe(w.toolsetDeferrable[0]);
 
     expectEventLogUnderTestHome(cwd);
     w.runner.cancel('user');

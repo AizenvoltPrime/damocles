@@ -421,6 +421,31 @@ describe('page states', () => {
     expect(artifactOf(h).status).toBe('stopped');
   });
 
+  it("logs a page load that failed, but not one its view's close cancelled", async () => {
+    const logs: string[] = [];
+    let setProxy!: () => void;
+    const aborted = (): Error => Object.assign(new Error('ERR_ABORTED (-3) loading the artifact'), { errno: -3, code: 'ERR_ABORTED' });
+    Object.assign(h.deps, { log: (line: string) => logs.push(line), sessionReady: () => new Promise<void>((resolve) => { setProxy = resolve; }) });
+    const loads = (): string[] => logs.filter((line) => line.startsWith(`[artifacts] loading artifact`));
+    h.tabs.open(local, ARTIFACT);
+    await flush();
+    vi.mocked(views(h)[0]!.webContents.loadURL).mockRejectedValueOnce(aborted());
+    setProxy();
+    await flush();
+    expect(loads()).toEqual([`[artifacts] loading artifact ${ARTIFACT} (ERR_ABORTED)`]);
+    h.tabs.close(h.active!);
+    h.tabs.open(local, ARTIFACT);
+    await flush();
+    let cancel!: () => void;
+    vi.mocked(views(h)[0]!.webContents.loadURL).mockImplementationOnce(() => new Promise((_resolve, reject) => (cancel = () => reject(aborted()))));
+    setProxy();
+    await flush();
+    h.tabs.close(h.active!);
+    cancel();
+    await flush();
+    expect(loads()).toHaveLength(1);
+  });
+
   it("leaves a page's own link to a missing file on the scheme's Not found, and stops only a failing index.html", async () => {
     const { contents } = await shown(h);
     contents.followLink(contents.getURL().replace('index.html', 'missing.html'), 404);

@@ -1,13 +1,17 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
+import { activeChat } from '../desktop/support/fixtures';
 import { writeUserSettings, type HermeticHome } from '../desktop/support/hermetic';
 import { sendPrompt } from '../desktop/support/loopback-agent';
 import { agentRequests, startOpenAIStub, STUB_MODEL_ID, type OpenAIStub, type RecordedRequest, type StubReply } from '../desktop/support/openai-stub';
 import { closeSettingsModal, openSettingsModal } from '../desktop/support/settings';
-import { awaitTurnEnd } from '../desktop/support/ui';
+import { awaitTurnEnd, hostMessages, recordHostMessages } from '../desktop/support/ui';
 import { QWEN } from '../desktop/support/user-models';
+import { customProviderDef } from '../../src/core/pi-session/provider-defs';
+import { CLIENT_MODEL_STEPFUN_FEATURE } from '../../src/shared/remote-user';
 import { shutdownHostDaemon } from './support/daemon-teardown';
+import { CURRENT_PACKAGE, daemonFeatures, installOlderServer, OLD } from './support/older-server';
 import { addHost, expect, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import { closeRemoteDialog, exited, requestQuit, targetCoreLog, targetSessions } from './support/remote-runs';
 import { secondDevice } from './support/second-device';
@@ -300,6 +304,55 @@ test("a model added to the host's own list in Settings runs in a new chat on tha
   } finally {
     await stub.close();
   }
+});
+
+// a daemon without userModels.stepfun refuses a StepFun extra and ignores a StepFun route, so this computer's StepFun key would go to StepFun past the route
+test('a host whose Damocles predates StepFun\'s extras and routes shows StepFun needing an update, in Settings, the picker and a refused send, and gets neither StepFun\'s extra nor its key while this computer routes StepFun', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
+  test.setTimeout(600_000);
+  const fixture = await sshd('prod-1');
+  // this tree's package as an older build whose daemon does not list the feature
+  await installOlderServer(fixture, CURRENT_PACKAGE, { version: OLD, withoutFeature: CLIENT_MODEL_STEPFUN_FEATURE });
+  writeLocalModels(home, { stepfun: { baseUrl: 'https://gateway.invalid/stepfun', models: [{ id: 'step-x', name: 'Step X', reasoning: true }] } });
+  writeUserSettings(home, { 'damocles.model': 'step-5-preview' });
+  const { app } = await launch({ env: { ...remoteEnv(ssh, mirror), DAMOCLES_E2E_APP_VERSION: OLD } });
+  const local = await activeChat(app);
+  await recordHostMessages(local);
+  await app.evaluate((_electron, [secretKey, key]) => (globalThis as unknown as { __damoclesE2e: { secrets: { store(key: string, value: string): Promise<void> } } }).__damoclesE2e.secrets.store(secretKey, key), [customProviderDef('stepfun').key.secretKey, 'sk-e2e-stepfun-6a2d'] as const);
+  await expect.poll(async () => ((await hostMessages(local, 'accountInfo')).at(-1)?.['data'] as { pickerProviders?: string[] } | undefined)?.pickerProviders, { timeout: 30_000 }).toContain('stepfun');
+  const { hostId, key } = await connect(app);
+  expect(await daemonFeatures(fixture, OLD)).not.toContain(CLIENT_MODEL_STEPFUN_FEATURE);
+  const tab = await newRemoteChat(app, key);
+
+  // a remote chat's Settings opens on its host's tab; this computer's built-in rows are on the User tab
+  const overlay = await openSettingsModal(app, 'accounts');
+  await overlay.getByTestId('settings-scope-user').click();
+  await expect(overlay.getByTestId('settings-scope-user')).toHaveAttribute('aria-selected', 'true');
+  const stepfun = overlay.getByTestId('host-add-subrow').filter({ hasText: 'step-x' });
+  await expect(stepfun.getByTestId('host-add-reason')).toHaveText('Needs a newer Damocles on prod-1', { timeout: 30_000 });
+  await expect(stepfun.getByTestId('host-add-update')).toBeVisible();
+  await expect(stepfun.getByTestId('host-add-button')).toHaveCount(0);
+  await closeSettingsModal(overlay);
+
+  // the host holds no StepFun key of this computer's, so its chat refuses the send before any request, and this computer's
+  // page says the host's update mends it, never that a key is missing
+  await expect(tab.getByTestId('composer-model')).toContainText('Step 5 Preview');
+  await recordHostMessages(tab);
+  await sendPrompt(tab, 'Run on StepFun');
+  await expect.poll(async () => (await hostMessages(tab, 'promptReturned')).at(-1), { timeout: 30_000 })
+    .toMatchObject({ account: 'stepfun' });
+  await expect(tab.locator('[data-sonner-toast]').filter({ hasText: 'Needs a newer Damocles on prod-1 to send messages with this chat\'s model.' })).toHaveCount(1);
+  await expect(tab.locator('[data-sonner-toast]').filter({ hasText: 'Add an API key for StepFun' })).toHaveCount(0);
+  expect(await hostFilesHolding(fixture, 'sk-e2e-stepfun-6a2d')).toEqual([]);
+
+  // the host is sent no StepFun extra, so its picker offers no Add to prod-1 that host would refuse; StepFun's own model
+  // needs the host's update, which this computer's key waits for
+  const menu = await openPicker(tab);
+  await expect(option(menu, 'Step 5 Preview')).toHaveAttribute('data-unavailable', 'needs-update');
+  await expect(option(menu, 'Step 5 Preview').getByTestId('composer-model-reason')).toContainText('Needs a newer Damocles on prod-1');
+  await expect(option(menu, 'Step X')).toHaveCount(0);
+  await tab.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await shutdownHostDaemon(app, hostId, fixture);
 });
 
 test('a model this computer adds to a built-in shows "Not on <host> yet" in a remote chat, and runs there after Add to <host>', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {

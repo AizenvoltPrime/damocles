@@ -26,9 +26,9 @@ const actions = new Proxy({} as MenuActions, {
 });
 
 const PROJECTS = [{ fsPath: 'C:\\work\\alpha', name: 'alpha' }] as never;
-const CHAT: MenuState = { chat: true, liveChat: true, artifacts: true, editor: false, browser: true, page: false, focus: 'chat', updateCheck: true, terminalCreate: true, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
+const CHAT: MenuState = { chat: true, liveChat: true, artifacts: true, editor: false, browser: true, page: false, focus: 'chat', updateCheck: true, terminalCreate: true, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, pdfPrint: false, pdfSaveCopy: false, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
 const EDITOR: MenuState = { ...CHAT, editor: true, focus: 'editor', editorKind: 'code', editorDocument: { writable: true, formattable: true } };
-const NONE: MenuState = { chat: false, liveChat: false, artifacts: false, editor: false, browser: false, page: false, focus: undefined, updateCheck: false, terminalCreate: false, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
+const NONE: MenuState = { chat: false, liveChat: false, artifacts: false, editor: false, browser: false, page: false, focus: undefined, updateCheck: false, terminalCreate: false, terminal: undefined, terminalEditor: false, terminalTask: false, terminalSplit: false, terminalJoin: false, terminalInput: false, search: { editorActive: false, viewHasSearch: false, viewHasResults: false, viewRunning: false, viewVisible: false }, scm: NO_SCM_MENU_STATE, editorKind: undefined, pdfPrint: false, pdfSaveCopy: false, editorDocument: undefined, editorGit: null, selectedChatHasChanges: false, finishedDesign: false, worktree: undefined, handOff: undefined, newChatInWorktree: undefined, remoteHostConnected: false, remoteHostSaved: false, clientCertificateSite: false, locatableProject: false };
 const PLATFORMS = ['win32', 'linux', 'darwin'] as const;
 
 const en = createDesktopLocalizationService(process.cwd(), 'en', () => undefined);
@@ -175,6 +175,110 @@ describe('command registry', () => {
       expect(enabled(id, live)).toBe(true);
     }
     expect(enabled(MENU_IDS.togglePromptNavigator, offline)).toBe(true);
+  });
+
+  describe('in a PDF tab', () => {
+    const PDF: MenuState = { ...EDITOR, editorKind: 'pdf', editorDocument: undefined, pdfSaveCopy: true };
+    // an accelerator as Electron reads it, so CmdOrCtrl, CommandOrControl and Ctrl compare equal on Windows and Linux
+    const normalized = (accelerator: string): string => accelerator.split('+').map((part) => (/^(CmdOrCtrl|CommandOrControl|Ctrl|Control)$/.test(part) ? 'Ctrl' : part)).sort().join('+');
+    const firing = (context: MenuState, platform: NodeJS.Platform = 'win32') => desktopCommands(PROJECTS, actions, platform).filter((command) => keyFires(command, context));
+    const PDF_KEYS: ReadonlyArray<readonly [string, string, string]> = [
+      [MENU_IDS.pdfFitWidth, 'CmdOrCtrl+0', 'pdfCommand:{"kind":"zoom","zoom":"fit-width"}'],
+      [MENU_IDS.pdfZoomIn, 'CmdOrCtrl+=', 'pdfCommand:{"kind":"zoom","zoom":"in"}'],
+      [MENU_IDS.pdfZoomOut, 'CmdOrCtrl+-', 'pdfCommand:{"kind":"zoom","zoom":"out"}'],
+      [MENU_IDS.pdfFind, 'CmdOrCtrl+F', 'pdfFind'],
+    ];
+
+    it('fires Fit Width, Zoom In, Zoom Out and Find by their keys, each against the active PDF tab', () => {
+      for (const [id, accelerator, call] of PDF_KEYS) {
+        const command = firing(PDF).find((candidate) => candidate.id === id);
+        expect(command?.accelerator, id).toBe(accelerator);
+        calls.length = 0;
+        command!.run(PDF, 'accelerator');
+        expect(calls, id).toEqual([call]);
+      }
+    });
+
+    it('fires none of them outside a PDF tab or outside the editor, and leaves a code tab\'s keys as they were', () => {
+      const ids = new Set(PDF_KEYS.map(([id]) => id));
+      for (const editorKind of ['code', 'markdownPreview', 'media', 'htmlPreview', undefined] as const) {
+        expect(firing({ ...EDITOR, editorKind }).filter((command) => ids.has(command.id)), String(editorKind)).toEqual([]);
+      }
+      expect(firing({ ...PDF, focus: 'chat' }).filter((command) => ids.has(command.id))).toEqual([]);
+      expect(firing(NONE).filter((command) => ids.has(command.id))).toEqual([]);
+      const keys = new Set(PDF_KEYS.map(([, accelerator]) => normalized(accelerator)));
+      expect(firing(EDITOR).filter((command) => command.accelerator !== undefined && keys.has(normalized(command.accelerator)))).toEqual([]);
+    });
+
+    it('routes Save As (Ctrl+Shift+S) to Save a copy in a PDF tab, and leaves a code tab\'s Save As as it was', () => {
+      const saveAs = desktopCommands(PROJECTS, actions, 'win32').find((command) => command.id === MENU_IDS.saveAs)!;
+      expect(normalized(saveAs.accelerator!)).toBe(normalized('Ctrl+Shift+S'));
+      expect(isEnabled(saveAs, PDF)).toBe(true);
+      expect(firing(PDF).filter((command) => command.accelerator !== undefined && normalized(command.accelerator) === normalized('Ctrl+Shift+S')).map((command) => command.id)).toEqual([MENU_IDS.saveAs]);
+      calls.length = 0;
+      saveAs.run(PDF, 'accelerator');
+      saveAs.run(EDITOR, 'accelerator');
+      expect(calls).toEqual(['savePdfCopy', 'saveEditorAs']);
+      expect(isEnabled(saveAs, { ...EDITOR, editorKind: 'media', editorDocument: undefined })).toBe(false);
+    });
+
+    it('turns Save As off in a PDF tab that takes no Save a copy, and its key fires nothing there', () => {
+      const saveAs = desktopCommands(PROJECTS, actions, 'win32').find((command) => command.id === MENU_IDS.saveAs)!;
+      // not ready, printing, saving a copy already, or its original lost
+      expect(isEnabled(saveAs, { ...PDF, pdfSaveCopy: false })).toBe(false);
+      expect(firing({ ...PDF, pdfSaveCopy: false }).filter((command) => command.accelerator !== undefined && normalized(command.accelerator) === normalized('Ctrl+Shift+S'))).toEqual([]);
+      expect(isEnabled(saveAs, { ...EDITOR, pdfSaveCopy: false })).toBe(true);
+    });
+
+    it('keeps Ctrl+P for Quick Open and gives no command a Print key', () => {
+      for (const platform of PLATFORMS) {
+        const fires = firing(PDF, platform);
+        const quickOpen = fires.filter((command) => command.accelerator !== undefined && normalized(command.accelerator) === normalized('CmdOrCtrl+P'));
+        expect(quickOpen.map((command) => command.id), platform).toEqual([MENU_IDS.quickOpen]);
+        const print = desktopCommands(PROJECTS, actions, platform).filter((command) => /print/i.test(command.id) || /print/i.test(JSON.stringify(command.title)));
+        expect(print.filter((command) => command.accelerator !== undefined), platform).toEqual([]);
+      }
+    });
+
+    it('puts Print... in the File menu right after Save As, with no key, enabled only for a PDF tab that prints, and runs it', () => {
+      const print = desktopCommands(PROJECTS, actions, 'win32').find((command) => command.id === MENU_IDS.pdfPrint)!;
+      expect(print.accelerator).toBeUndefined();
+      expect(palette().list({ ...PDF, pdfPrint: true }).find((entry) => entry.id === MENU_IDS.pdfPrint)?.label).toBe('File: Print...');
+      expect(palette(el).list({ ...PDF, pdfPrint: true }).find((entry) => entry.id === MENU_IDS.pdfPrint)?.label).toBe('Αρχείο: Εκτύπωση...');
+      expect(isEnabled(print, { ...PDF, pdfPrint: true })).toBe(true);
+      // a PDF that allows no printing, or one whose copy is being saved
+      expect(isEnabled(print, { ...PDF, pdfPrint: false })).toBe(false);
+      expect(isEnabled(print, { ...EDITOR, pdfPrint: true })).toBe(false);
+      expect(isEnabled(print, { ...EDITOR, editorKind: 'media', editorDocument: undefined, pdfPrint: true })).toBe(false);
+      calls.length = 0;
+      print.run({ ...PDF, pdfPrint: true }, 'menu');
+      expect(calls).toEqual(['printPdf']);
+      for (const platform of PLATFORMS) {
+        const ids = menuItems(platform).map((item) => item.id);
+        expect(ids.indexOf(MENU_IDS.pdfPrint), platform).toBe(ids.indexOf(MENU_IDS.saveAs) + 1);
+        expect(menuItems(platform).find((item) => item.id === MENU_IDS.pdfPrint)?.accelerator, platform).toBeUndefined();
+      }
+    });
+
+    it('keeps Ctrl+P for Quick Open while a PDF tab that prints holds focus, in its view or its toolbar', () => {
+      for (const platform of PLATFORMS) {
+        const quickOpen = firing({ ...PDF, pdfPrint: true }, platform).filter((command) => command.accelerator !== undefined && normalized(command.accelerator) === normalized('CmdOrCtrl+P'));
+        expect(quickOpen.map((command) => command.id), platform).toEqual([MENU_IDS.quickOpen]);
+      }
+    });
+
+    it('fires no key twice in a PDF tab, with focus in the editor or in its view', () => {
+      for (const platform of PLATFORMS) {
+        const keys = firing(PDF, platform).flatMap((command) => (command.accelerator === undefined ? [] : [normalized(command.accelerator)]));
+        expect(new Set(keys).size, platform).toBe(keys.length);
+      }
+    });
+
+    it('lists them in the palette only in a PDF tab, in English and Greek', () => {
+      expect(palette().list(PDF).filter((entry) => entry.id.startsWith('damocles.pdf.')).map((entry) => [entry.label, entry.accelerator])).toEqual(expect.arrayContaining([['PDF: Fit Width', 'Ctrl+0'], ['PDF: Zoom In', 'Ctrl+='], ['PDF: Zoom Out', 'Ctrl+-'], ['PDF: Find', 'Ctrl+F']]));
+      expect(palette(el).list(PDF).find((entry) => entry.id === MENU_IDS.pdfFitWidth)?.label).toBe('PDF: Προσαρμογή στο πλάτος');
+      expect(palette().list(EDITOR).some((entry) => entry.id.startsWith('damocles.pdf.'))).toBe(false);
+    });
   });
 
   it('has unique ids and registers each accelerator once per platform', () => {

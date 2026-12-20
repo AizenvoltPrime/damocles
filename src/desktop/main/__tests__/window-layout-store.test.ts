@@ -860,6 +860,28 @@ describe('saved editors', () => {
     }
   });
 
+  it('keeps a media or PDF tab by its project file or its path outside every project, with no backup and no position', () => {
+    const media = { kind: 'media', file: { projectKey: 'p', relativePath: 'clips/demo.mp4' } };
+    expect(parsePersistedTab(media)).toEqual(media);
+    expect(parsePersistedTab({ ...media, kind: 'pdf' })).toEqual({ ...media, kind: 'pdf' });
+    // a restored media tab plays from its start, and a restored PDF tab opens at page 1, fit width
+    expect(parsePersistedTab({ ...media, positionMs: 12_000 })).toEqual(media);
+    expect(parsePersistedTab({ ...media, kind: 'pdf', page: 4, zoom: 'percent', percent: 125, rotation: 90, password: 'SENTINEL-7f3a' })).toEqual({ ...media, kind: 'pdf' });
+    expect(parsePersistedTab({ kind: 'media', path: OUTSIDE_README })).toEqual({ kind: 'media', path: OUTSIDE_README });
+    expect(parsePersistedTab({ kind: 'pdf', authority: 'ssh:box', path: '/srv/demo.pdf' })).toEqual({ kind: 'pdf', authority: 'ssh:box', path: '/srv/demo.pdf' });
+    for (const malformed of [
+      { ...media, backupId: BACKUP },
+      { ...media, file: { projectKey: 'p', relativePath: '../demo.mp4' } },
+      { kind: 'media', path: OUTSIDE_README, backupId: BACKUP },
+      { kind: 'media', path: 'clips/demo.mp4' },
+      { kind: 'media', authority: 'local', path: '/srv/demo.mp4' },
+      { kind: 'media', authority: 'ssh:box', path: 'srv/demo.mp4' },
+      { kind: 'media' },
+    ]) {
+      expect(parsePersistedTab(malformed), JSON.stringify(malformed)).toBeUndefined();
+    }
+  });
+
   it('keeps a saved Search Editor by its .code-search file or by its header, and drops one out of bounds', () => {
     const config = { query: 'x', isRegex: false, matchCase: true, wholeWord: false, include: '', exclude: '', useExcludeSettingsAndIgnoreFiles: true, onlyOpenEditors: false, contextLines: 2, showIncludesExcludes: false };
     expect(parsePersistedTab({ kind: 'searchEditor', file: { projectKey: 'p', relativePath: 'q.code-search' }, backupId: BACKUP })).toEqual({ kind: 'searchEditor', file: { projectKey: 'p', relativePath: 'q.code-search' }, backupId: BACKUP });

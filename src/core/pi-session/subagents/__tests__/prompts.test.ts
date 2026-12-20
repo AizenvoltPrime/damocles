@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { buildAgentPrompt, buildPlanMechanismBlock } from '../prompts';
+import { buildAgentPrompt, buildPlanMechanismBlock, inheritedParentPrompt } from '../prompts';
+import { MODEL_SECTION } from '../../system-prompt';
+import { ARTIFACTS_SECTION } from '../../../artifacts/artifact-guidance';
 import { STEER_INSTRUCTION_PREFIX } from '../../../../shared/steer';
-import { designSection, nestedDesignSection } from '../../../design/guidance';
+import { designLinkSection, designSection, nestedDesignLinkSection, nestedDesignSection } from '../../../design/guidance';
 import { designRuleSet } from '../../../design/rule-set';
 import { nestedDesignGrantOf } from '../agent-toolset';
 import type { AgentConfig, EnvInfo } from '../types';
@@ -163,6 +165,41 @@ describe('buildAgentPrompt', () => {
 
     expect(buildAgentPrompt(cfg({ systemPrompt: 'BODY' }), '/ws', ENV)).not.toContain(precedence);
     expect(buildAgentPrompt(cfg({ promptMode: 'append', systemPrompt: '' }), '/ws', ENV, 'PARENT', { writesFiles: true })).not.toContain(precedence);
+  });
+
+  it('renders the artifacts block in both prompt modes, after the agent body, and only when asked for', () => {
+    for (const mode of ['replace', 'append'] as const) {
+      const out = buildAgentPrompt(cfg({ promptMode: mode, systemPrompt: 'BODY' }), '/ws', ENV, 'PARENT', { artifactsBlock: 'ARTIFACTS BLOCK' });
+      expect(out).toContain('ARTIFACTS BLOCK');
+      expect(out.indexOf('ARTIFACTS BLOCK')).toBeGreaterThan(out.indexOf('BODY'));
+      expect(buildAgentPrompt(cfg({ promptMode: mode, systemPrompt: 'BODY' }), '/ws', ENV, 'PARENT')).not.toContain('ARTIFACTS BLOCK');
+    }
+  });
+
+  it("an append-mode agent inherits the chat's prompt without its own artifacts guidance and model section, its artifacts list kept", () => {
+    const piAi = {
+      getCurrentSystemMessage: () => ({ sections: { [MODEL_SECTION]: 'MODEL', [ARTIFACTS_SECTION]: 'CHAT GUIDANCE', damocles_artifacts_list: 'LIST', other: 'OTHER' } }),
+      getSystemMessageText: (message: { sections: Record<string, string> }) => Object.values(message.sections).join('\n'),
+    };
+    const inherited = inheritedParentPrompt([], piAi as never);
+    expect(inherited).toBe('LIST\nOTHER');
+  });
+
+  it("an append-mode agent inherits no design-link section, whose plan-mode and StartDesign steps are the chat's, and gets its own variant", () => {
+    const links = { own: '/designs/d1', imported: ['/designs/d2'] };
+    const piAi = {
+      getCurrentSystemMessage: () => ({ sections: { damocles_design_link: designLinkSection(links), other: 'OTHER' } }),
+      getSystemMessageText: (message: { sections: Record<string, string> }) => Object.values(message.sections).join('\n'),
+    };
+    expect(inheritedParentPrompt([], piAi as never)).toBe('OTHER');
+    const nested = nestedDesignLinkSection(links);
+    expect(nested).toContain('The parent chat has a linked design chat. Its design folder is /designs/d1.');
+    expect(nested).toContain('imported into the parent chat from a bundle; its design folder is /designs/d2.');
+    expect(nested).toContain('When a "Design finished" report arrives');
+    expect(nested).not.toMatch(/EnterPlanMode|StartDesign/);
+    const append = buildAgentPrompt(cfg({ promptMode: 'append', systemPrompt: 'BODY' }), '/ws', ENV, 'PARENT', { designLinkBlock: nested });
+    expect(append.indexOf(nested)).toBeGreaterThan(append.indexOf('BODY'));
+    expect(buildAgentPrompt(cfg({ promptMode: 'replace', systemPrompt: 'BODY' }), '/ws', ENV, undefined, { designLinkBlock: nested })).not.toContain(nested);
   });
 
   it('append mode with no parent prompt falls back to the generic base', () => {

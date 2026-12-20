@@ -1,14 +1,13 @@
 // Bundle and page bytes between this computer and a chat's core (docs/artifacts.md "Export and import"): an export lands only
 // at the path a Save dialog answered, through a temp file in that folder and a rename; an import reads a local file that passed
 // the bundle path rule, in chunks, through a handle whose identity is the checked file's.
-import { randomBytes } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { renameWithRetry } from '../../../core/config/json-config-write';
 import { checkConfigPath } from '../../../core/config/local-config-path';
 import type { LocalizedText } from '../../../shared/localized-text';
 import { isAbsoluteOn, isUncOrDevicePath } from '../../../shared/project-location';
 import { BUNDLE_CHUNK_BYTES, bundleKindOfFile, isTransferId, type BundleImportStart } from '../../../shared/types/bundles';
+import { saveFile } from '../platform/save-file';
 
 // a path as long as Windows' extended form allows
 export const MAX_BUNDLE_PATH_CHARS = 32_767;
@@ -52,23 +51,6 @@ export interface ArtifactTransferDeps {
 }
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
-
-// a file name's bound: 255 UTF-16 units on Windows, 255 bytes of UTF-8 elsewhere
-const MAX_NAME_SIZE = 255;
-
-/** A fresh `.<name>.<12 hex>.part` path beside `filePath`, its name part cut between code points so the whole name fits MAX_NAME_SIZE. */
-export function tempPathBeside(filePath: string, platform: NodeJS.Platform = process.platform): string {
-  const suffix = `.${randomBytes(6).toString('hex')}.part`;
-  const sizeOf = (text: string): number => (platform === 'win32' ? text.length : Buffer.byteLength(text));
-  let room = MAX_NAME_SIZE - sizeOf(`.${suffix}`);
-  let name = '';
-  for (const char of path.basename(filePath)) {
-    room -= sizeOf(char);
-    if (room < 0) break;
-    name += char;
-  }
-  return path.join(path.dirname(filePath), `.${name}${suffix}`);
-}
 
 export class ArtifactTransfer {
   private readonly deps: ArtifactTransferDeps;
@@ -132,13 +114,16 @@ export class ArtifactTransfer {
     }
   }
 
-  /** Pulls every chunk of an export into `filePath`, which a Save dialog answered, through a temp file and a rename; ends the export always. */
-  async saveExport(handle: ExportHandle, maxBytes: number, wire: ExportWire, filePath: string): Promise<void> {
-    await this.receive(handle, maxBytes, wire, (sink) => this.writeThroughTemp(filePath, sink));
+  /**
+   * Pulls every chunk of an export into `filePath`, which a Save dialog answered, through a temp file and a rename; ends the export
+   * always. An aborted `signal` stops it between chunks, removing the temp file.
+   */
+  async saveExport(handle: ExportHandle, maxBytes: number, wire: ExportWire, filePath: string, signal?: AbortSignal): Promise<void> {
+    await this.receive(handle, maxBytes, wire, (sink) => this.saveStream(filePath, sink, signal), signal);
   }
 
   /** Pulls every chunk of an export into memory; ends the export always. */
-  async readExport(handle: ExportHandle, maxBytes: number, wire: ExportWire): Promise<Uint8Array> {
+  async readExport(handle: ExportHandle, maxBytes: number, wire: ExportWire, signal?: AbortSignal): Promise<Uint8Array> {
     let bytes = new Uint8Array(0);
     let offset = 0;
     await this.receive(handle, maxBytes, wire, async (chunks) => {
@@ -148,26 +133,36 @@ export class ArtifactTransfer {
         bytes.set(chunk, offset);
         offset += chunk.byteLength;
       }
-    });
+    }, signal);
     return bytes;
   }
 
   /** Writes `bytes` to `filePath`, which a Save dialog answered, through a temp file and a rename. */
-  async saveBytes(filePath: string, bytes: Uint8Array): Promise<void> {
-    await this.writeThroughTemp(filePath, async function* () {
+  async saveBytes(filePath: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+    await this.saveStream(filePath, async function* () {
       yield bytes;
-    }());
+    }(), signal);
+  }
+
+  /**
+   * Writes `chunks` to `filePath`, which a Save dialog answered, through a temp file beside it and a rename, so the rename never
+   * crosses a volume; a failure or an aborted `signal` removes the temp file and leaves the target as it was.
+   */
+  async saveStream(filePath: string, chunks: AsyncIterable<Uint8Array>, signal?: AbortSignal): Promise<void> {
+    await saveFile(filePath, chunks, this.deps, signal);
   }
 
   // Core is another trust domain: its id and size are checked, and each chunk must be exactly the size its index implies.
-  private async receive(handle: ExportHandle, maxBytes: number, wire: ExportWire, consume: (chunks: AsyncIterable<Uint8Array>) => Promise<void>): Promise<void> {
+  private async receive(handle: ExportHandle, maxBytes: number, wire: ExportWire, consume: (chunks: AsyncIterable<Uint8Array>) => Promise<void>, signal: AbortSignal | undefined): Promise<void> {
     const { transferId, size } = handle;
     if (!isTransferId(transferId)) throw new Error('Core answered an export with a malformed id');
     try {
       if (!Number.isSafeInteger(size) || size < 1 || size > maxBytes) throw new Error(`Core answered an export of ${String(size)} bytes, outside 1 to ${maxBytes}`);
+      signal?.throwIfAborted();
       const count = Math.ceil(size / BUNDLE_CHUNK_BYTES);
       await consume(async function* () {
         for (let index = 0; index < count; index++) {
+          signal?.throwIfAborted();
           const answer = await wire.chunk(transferId, index);
           if (!answer) throw new Error(`The export ended before its chunk ${index + 1} of ${count}`);
           const expected = Math.min(BUNDLE_CHUNK_BYTES, size - index * BUNDLE_CHUNK_BYTES);
@@ -177,24 +172,6 @@ export class ArtifactTransfer {
       }());
     } finally {
       await wire.end(transferId).catch((err: unknown) => this.deps.log(`[bundles] ending export ${transferId} failed: ${errorText(err)}`));
-    }
-  }
-
-  // The temp file sits beside the target, so the rename never crosses a volume; a failure removes it and leaves the target as it was.
-  private async writeThroughTemp(filePath: string, chunks: AsyncIterable<Uint8Array>): Promise<void> {
-    const temp = tempPathBeside(filePath, this.deps.platform);
-    try {
-      const out = await fs.open(temp, 'wx');
-      try {
-        // writeFile loops until every byte is written; write() answers a short count, not an error, on a full disk
-        for await (const chunk of chunks) await out.writeFile(chunk);
-      } finally {
-        await out.close();
-      }
-      await renameWithRetry(temp, filePath);
-    } catch (err) {
-      await fs.rm(temp, { force: true }).catch((rmErr: unknown) => this.deps.log(`[bundles] removing ${JSON.stringify(temp)} failed: ${errorText(rmErr)}`));
-      throw err;
     }
   }
 

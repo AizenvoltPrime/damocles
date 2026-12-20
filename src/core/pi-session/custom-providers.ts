@@ -1,13 +1,10 @@
 /**
- * custom-providers.ts — Native multi-provider registration for subagents (Phase 5, US-018.8).
+ * custom-providers.ts — the key sync of the key providers' saved API keys.
  *
- * Replaces the explore proxy's purpose with native pi providers (no loopback). Keys come from
- * SecretStorage entries and are applied to the live `ModelRuntime` as
- * in-memory runtime API keys (`setRuntimeApiKey`) — never `process.env`. StepFun is registered fresh
- * against its step-plan SUBSCRIPTION endpoint
- * (`api.stepfun.ai/step_plan`, Anthropic-shaped, Bearer auth, model `step-5-preview`); DeepSeek, MiniMax, xAI,
- * Kimi Code, Meta, OpenRouter and TypeSafe are existing pi providers that only need their key. GitHub Copilot has no key, only
- * pi's sign-in.
+ * Keys come from SecretStorage entries and are applied to the live `ModelRuntime` as
+ * in-memory runtime API keys (`setRuntimeApiKey`) — never `process.env`. Every key provider is a pi provider that only
+ * needs its key: StepFun is the one Damocles installs itself (`stepfun-provider.ts`), DeepSeek, MiniMax, xAI, Kimi Code,
+ * Meta, OpenRouter and TypeSafe are pi's own. GitHub Copilot has no key, only pi's sign-in.
  *
  * This module owns the key sync and the cheap-model lookup (provider-matched Explore default, §4.9); the provider table is provider-defs.ts.
  *
@@ -35,14 +32,13 @@ import { log } from '../logger';
 import { writeFileAtomic } from './checkpoints/atomic-write';
 import { providerRuntimeKeyWanted, readProviderSignIns } from './provider-auth';
 import type { RemoteHost } from '../../platform/remote-host';
-import { currentPin, outsidePins } from '../client-snapshots';
+import { currentPin } from '../client-snapshots';
 import { describeAuthError, isCredentialSyncError } from './describe-error';
 import type { ModelLookup } from './pi-models';
 import { CUSTOM_PROVIDER_DEFS, KEYED_PROVIDER_DEFS, type KeyedProviderDef } from './provider-defs';
 import type { KeyProviderId } from '../../shared/settings-sections';
 import type { ModelInfo } from '../../shared/types/settings';
 import { modelInfoFor } from './user-models';
-import { ownRegistration } from './package-registrations';
 
 /** Resolves a provider's secret value, or undefined when unset. PromiseLike so VS Code's
  *  `SecretStorage.get` (a `Thenable`) can be passed directly. */
@@ -114,11 +110,7 @@ export function flatFeeKeyProviders(runtime: ModelRuntime, remote?: RemoteHost):
   return flat;
 }
 
-/**
- * Drop the runtime key Damocles applied, which restores pi's stored credential. Idempotent. Never logs out: that would
- * delete a stored sign-in. A fresh-registered provider (StepFun) whose key was deleted is dropped entirely, since its
- * register config carries the key; `unregisterProvider` is synchronous and takes no signal.
- */
+/** Drop the runtime key Damocles applied, which restores pi's stored credential. Idempotent. Never logs out: that would delete a stored sign-in. */
 async function removeAppliedKey(
   runtime: ModelRuntime,
   def: KeyedProviderDef,
@@ -130,7 +122,6 @@ async function removeAppliedKey(
   const hadKey = cache.delete(def.provider);
   if (!hadKey && runtime.getProviderAuthStatus(def.provider).source !== 'runtime') return false;
   beforeCredentialChange?.(def.provider);
-  if (def.key.mode === 'register' && !keySaved) runtime.unregisterProvider(def.provider);
   await runtime.removeRuntimeApiKey(def.provider, authOptions);
   log('[custom-providers] removed the %s runtime key (%s)', def.provider, keySaved ? 'a sign-in outranks it' : 'secret absent');
   return true;
@@ -277,18 +268,16 @@ function isKnownConfigured(
 }
 
 /**
- * Register/authenticate the key-backed providers on the SHARED runtime. StepFun is registered
- * fresh (its key in the provider config); the others are existing pi providers that only need their
- * API key. Keys are applied as in-memory `ModelRuntime` runtime overrides (`setRuntimeApiKey`),
+ * Apply the key-backed providers' keys on the shared runtime. Keys are applied as in-memory `ModelRuntime` runtime overrides (`setRuntimeApiKey`),
  * never persisted to auth.json and never `process.env`, and only while `providerRuntimeKeyWanted` holds.
  * A key that is not wanted has its runtime key removed (`removeAppliedKey`), and an unchanged key pi still
  * holds is skipped entirely, so the common session-start path with stable keys enqueues zero credential
- * operations. Idempotent, so safe to call on every session start and on secret change. `registerProvider`
- * needs no trailing `refresh()`; `setRuntimeApiKey` runs its own offline, single-provider one. Cancellable
+ * operations. Idempotent, so safe to call on every session start and on secret change. `setRuntimeApiKey` needs no
+ * trailing `refresh()`: it runs its own offline, single-provider one. Cancellable
  * via `deps.signal`, and what it did and did not reach is reported rather than swallowed (`SyncCustomProvidersResult`).
  */
 export async function syncCustomProviders(deps: SyncCustomProvidersDeps): Promise<SyncCustomProvidersResult> {
-  if (deps.remote) return registerForBroker(deps.modelRuntime, deps.remote);
+  if (deps.remote) return clientKeysWired(deps.remote);
   const wired: string[] = [];
   const notWired: string[] = [];
   const changed: string[] = [];
@@ -362,12 +351,7 @@ export async function syncCustomProviders(deps: SyncCustomProvidersDeps): Promis
         continue;
       }
       deps.beforeCredentialChange?.(def.provider);
-      if (def.key.mode === 'register' && def.key.registerConfig) {
-        deps.modelRuntime.registerProvider(def.provider, ownRegistration({ ...def.key.registerConfig, apiKey: key }));
-      }
-      // Apply the key as an in-memory runtime override so request-auth resolution + availability checks
-      // see it (the auth mechanism for `mode: 'authenticate'` providers; harmless belt-and-braces for
-      // `register` ones). Runs last per provider.
+      // An in-memory runtime override, which request-auth resolution and availability checks both read.
       await deps.modelRuntime.setRuntimeApiKey(def.provider, key, authOptions);
       cache.set(def.provider, key);
       wired.push(def.provider);
@@ -409,22 +393,8 @@ export async function syncCustomProviders(deps: SyncCustomProvidersDeps): Promis
   return { wired, aborted: cutShortAt >= 0, notWired, changed, keysSaved };
 }
 
-/** The endpoints a daemon's core registers for the client's key providers (`registerForBroker`); any other endpoint there is pi's or the host's own config. */
-export function clientProviderEndpoints(): ReadonlySet<string> {
-  return new Set(KEYED_PROVIDER_DEFS.flatMap((def) => (def.key.mode === 'register' && def.key.registerConfig?.baseUrl ? [def.key.registerConfig.baseUrl] : [])));
-}
-
-const brokerRegistered = new WeakSet<ModelRuntime>();
-
 // pi reads its runtime keys before any credential store, so a key there would serve every client's turns (plan "Token broker").
-function registerForBroker(runtime: ModelRuntime, remote: RemoteHost): SyncCustomProvidersResult {
-  if (!brokerRegistered.has(runtime)) {
-    brokerRegistered.add(runtime);
-    // registering queues pi's availability check of the provider, which must never run inside a turn's pin
-    outsidePins(() => {
-      for (const def of KEYED_PROVIDER_DEFS) if (def.key.mode === 'register' && def.key.registerConfig) runtime.registerProvider(def.provider, ownRegistration(def.key.registerConfig));
-    });
-  }
+function clientKeysWired(remote: RemoteHost): SyncCustomProvidersResult {
   const clientId = currentPin(remote).clientId;
   const providers = clientId === undefined ? undefined : remote.clients.auth(clientId)?.providers;
   return { wired: KEYED_PROVIDER_DEFS.filter((def) => providers?.[def.provider]?.hasKey === true).map((def) => def.provider), aborted: false, notWired: [], changed: [], keysSaved: new Map() };

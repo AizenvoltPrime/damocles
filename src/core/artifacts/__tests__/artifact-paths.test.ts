@@ -108,21 +108,29 @@ describe('agentArtifactFileOf', () => {
 
 describe('artifactIdOf', () => {
   it('names an artifact by its id, or by a path of its folder or a file in it against the working folder', () => {
-    expect(artifactIdOf(`${CHAT}.dashboard`, OUTSIDE)).toBe(`${CHAT}.dashboard`);
-    expect(artifactIdOf(path.join(FOLDER, 'index.html'), OUTSIDE)).toBe(`${CHAT}.dashboard`);
-    expect(artifactIdOf(path.join(CHAT, 'dashboard'), DAMOCLES_ARTIFACTS_DIR)).toBe(`${CHAT}.dashboard`);
-    for (const none of [path.join(OUTSIDE, 'index.html'), DAMOCLES_ARTIFACTS_DIR, path.join(DAMOCLES_ARTIFACTS_DIR, CHAT), 'dashboard']) expect(artifactIdOf(none, OUTSIDE), none).toBeUndefined();
+    expect(artifactIdOf(`${CHAT}.dashboard`, OTHER, OUTSIDE)).toBe(`${CHAT}.dashboard`);
+    expect(artifactIdOf(path.join(FOLDER, 'index.html'), OTHER, OUTSIDE)).toBe(`${CHAT}.dashboard`);
+    expect(artifactIdOf(path.join(CHAT, 'dashboard'), OTHER, DAMOCLES_ARTIFACTS_DIR)).toBe(`${CHAT}.dashboard`);
+    for (const none of [path.join(OUTSIDE, 'index.html'), DAMOCLES_ARTIFACTS_DIR, path.join(DAMOCLES_ARTIFACTS_DIR, CHAT), 'dashboard']) expect(artifactIdOf(none, undefined, OUTSIDE), none).toBeUndefined();
+  });
+
+  it("names an artifact of the chat's own folder by its bare name, and reads anything else that is no name as a path", () => {
+    expect(artifactIdOf('dashboard', CHAT, OUTSIDE)).toBe(`${CHAT}.dashboard`);
+    expect(artifactIdOf('dashboard', OTHER, OUTSIDE)).toBe(`${OTHER}.dashboard`);
+    // a bare name never resolves against the working folder, even one in another chat's artifacts folder
+    expect(artifactIdOf('dashboard', CHAT, path.join(DAMOCLES_ARTIFACTS_DIR, OTHER))).toBe(`${CHAT}.dashboard`);
+    for (const none of ['con', '-x', 'Dashboard', './dashboard', '..', 'dash/board']) expect(artifactIdOf(none, CHAT, OUTSIDE), none).toBeUndefined();
   });
 
   // the test home sits below os.tmpdir(), which Windows may spell with an 8.3 name
   it('names it by the artifacts folder as the file system spells it', () => {
     const real = fs.realpathSync.native(DAMOCLES_ARTIFACTS_DIR);
-    expect(artifactIdOf(path.join(real, CHAT, 'dashboard', 'index.html'), OUTSIDE)).toBe(`${CHAT}.dashboard`);
+    expect(artifactIdOf(path.join(real, CHAT, 'dashboard', 'index.html'), OTHER, OUTSIDE)).toBe(`${CHAT}.dashboard`);
   });
 
   it.runIf(canLink)('names it through a link to the artifacts folder', () => {
     fs.symlinkSync(DAMOCLES_ARTIFACTS_DIR, path.join(OUTSIDE, 'linked-artifacts'), 'junction');
-    expect(artifactIdOf(path.join(OUTSIDE, 'linked-artifacts', CHAT, 'dashboard', 'index.html'), OUTSIDE)).toBe(`${CHAT}.dashboard`);
+    expect(artifactIdOf(path.join(OUTSIDE, 'linked-artifacts', CHAT, 'dashboard', 'index.html'), OTHER, OUTSIDE)).toBe(`${CHAT}.dashboard`);
     fs.unlinkSync(path.join(OUTSIDE, 'linked-artifacts'));
   });
 });

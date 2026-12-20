@@ -46,8 +46,8 @@ export interface ForgeOverlayActions {
 }
 
 export interface ForgeOverlay {
-  handleWhileOpen<T>(channel: string, isOpen: () => boolean, handler: (...args: unknown[]) => T | Promise<T>): void;
-  isOpen(kind: 'settings' | 'pipeline' | 'cloneFromAccount' | 'forgePublish' | 'forgeFork' | 'forgeProtectedBranch'): boolean;
+  handleWhileOpen<T>(channel: string, isOpen: (raw: unknown) => boolean, handler: (...args: unknown[]) => T | Promise<T>): void;
+  isOpen(kind: 'settings' | 'cloneFromAccount'): boolean;
   openRequestOf<K extends 'pipeline' | 'cloneFromAccount' | 'forgePublish' | 'forgeFork' | 'forgeProtectedBranch'>(kind: K): Extract<OverlayRequest, { kind: K }> | undefined;
   send(channel: string, payload: unknown): void;
 }
@@ -61,6 +61,18 @@ function exactFields(raw: unknown, required: readonly string[], optional: readon
 }
 
 const isId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= MAX_OVERLAY_ID_LENGTH;
+
+// own properties only
+function ownField(raw: unknown, key: string): unknown {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw) && Object.hasOwn(raw, key) ? (raw as Record<string, unknown>)[key] : undefined;
+}
+
+// Open unless the call names another of its kind than the one shown; a call naming none is let through, so its handler refuses it.
+const openFor = (shown: () => string | undefined, key: string) => (raw: unknown): boolean => {
+  const named = shown();
+  const id = ownField(raw, key);
+  return named !== undefined && (!isId(id) || id === named);
+};
 
 function malformed(channel: string): Error {
   return new Error(`Malformed ${channel} request from the overlay`);
@@ -90,10 +102,10 @@ export function registerForgeOverlayChannels(overlay: ForgeOverlay, actions: For
     return actions.openAccounts({ ...(serverId !== undefined ? { serverId: serverId as string } : {}), ...(call['signIn'] === true ? { signIn: true } : {}) });
   });
 
-  // the job list answers only for the repository it shows; isOpen is checked again against the call's repoId
-  const pipelineOpen = (): boolean => overlay.isOpen('pipeline');
+  // the job list answers only for the repository it shows
+  const pipelineOpen = openFor(() => overlay.openRequestOf('pipeline')?.repoId, 'repoId');
   const shownRepo = (raw: unknown, channel: string): string => {
-    const repoId = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)['repoId'] : undefined;
+    const repoId = ownField(raw, 'repoId');
     if (!isId(repoId)) throw malformed(channel);
     if (overlay.openRequestOf('pipeline')?.repoId !== repoId) throw new Error(`${channel} names a repository the job list does not show`);
     return repoId;
@@ -162,14 +174,15 @@ export function registerForgeOverlayChannels(overlay: ForgeOverlay, actions: For
   });
 
   // the Publish and fork dialogs': answered only for the open dialog of the call's requestId
-  overlay.handleWhileOpen(FORGE_CHANNELS.publishSubmit, () => overlay.isOpen('forgePublish'), (raw) => {
+  const publishOpen = openFor(() => overlay.openRequestOf('forgePublish')?.dialog.requestId, 'requestId');
+  overlay.handleWhileOpen(FORGE_CHANNELS.publishSubmit, publishOpen, (raw) => {
     const call = exactFields(raw, ['requestId', 'owner', 'name', 'visibility']);
     const { requestId, owner, name, visibility } = call ?? {};
     if (!call || !isId(requestId) || !isText(owner, MAX_OWNER_VALUE_CHARS) || !isText(name, MAX_REPOSITORY_NAME_CHARS * 4) || !isPublishVisibility(visibility)) throw malformed('forge.publishSubmit');
     if (overlay.openRequestOf('forgePublish')?.dialog.requestId !== requestId) throw new Error('forge.publishSubmit names a Publish dialog that is not open');
     return actions.publishSubmit(requestId, owner, name, visibility);
   });
-  overlay.handleWhileOpen(FORGE_CHANNELS.forkStart, () => overlay.isOpen('forgeFork'), (raw) => {
+  overlay.handleWhileOpen(FORGE_CHANNELS.forkStart, openFor(() => overlay.openRequestOf('forgeFork')?.dialog.requestId, 'requestId'), (raw) => {
     const call = exactFields(raw, ['requestId']);
     const requestId = call?.['requestId'];
     if (!call || !isId(requestId)) throw malformed('forge.forkStart');
@@ -177,7 +190,7 @@ export function registerForgeOverlayChannels(overlay: ForgeOverlay, actions: For
     return actions.forkStart(requestId);
   });
 
-  overlay.handleWhileOpen(FORGE_CHANNELS.publishOwners, () => overlay.isOpen('forgePublish'), (raw) => {
+  overlay.handleWhileOpen(FORGE_CHANNELS.publishOwners, publishOpen, (raw) => {
     const call = exactFields(raw, ['requestId', 'accountId']);
     const { requestId, accountId } = call ?? {};
     if (!call || !isId(requestId) || !isId(accountId)) throw malformed('forge.publishOwners');
@@ -186,6 +199,7 @@ export function registerForgeOverlayChannels(overlay: ForgeOverlay, actions: For
   });
 
   // the protected-branch dialog's: answered only for the open dialog of the call's requestId
+  const protectedOpen = openFor(() => overlay.openRequestOf('forgeProtectedBranch')?.dialog.requestId, 'requestId');
   const protectedCall = (raw: unknown, channel: string): { readonly requestId: string; readonly name: string } => {
     const call = exactFields(raw, ['requestId', 'name']);
     const { requestId, name } = call ?? {};
@@ -193,11 +207,11 @@ export function registerForgeOverlayChannels(overlay: ForgeOverlay, actions: For
     if (overlay.openRequestOf('forgeProtectedBranch')?.dialog.requestId !== requestId) throw new Error(`${channel} names a protected-branch dialog that is not open`);
     return { requestId, name };
   };
-  overlay.handleWhileOpen(FORGE_CHANNELS.protectedCheckName, () => overlay.isOpen('forgeProtectedBranch'), (raw) => {
+  overlay.handleWhileOpen(FORGE_CHANNELS.protectedCheckName, protectedOpen, (raw) => {
     const { requestId, name } = protectedCall(raw, 'forge.protectedCheckName');
     return actions.protectedCheckName(requestId, name);
   });
-  overlay.handleWhileOpen(FORGE_CHANNELS.protectedPush, () => overlay.isOpen('forgeProtectedBranch'), (raw) => {
+  overlay.handleWhileOpen(FORGE_CHANNELS.protectedPush, protectedOpen, (raw) => {
     const { requestId, name } = protectedCall(raw, 'forge.protectedPush');
     return actions.protectedPush(requestId, name);
   });

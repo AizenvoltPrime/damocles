@@ -1,9 +1,12 @@
 // DesignParity (PD-13, PD-14, PD-34, PD-42): the parent's real app against its linked design, per width, judged by the
 // background model on the 12 fixed checks; the score is computed here from the booleans, never taken from the model.
 import { Type } from 'typebox';
+import type { Api, Model } from '@earendil-works/pi-ai';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { PiCodingAgentModule } from '../../pi-session/pi-loader';
 import type { StructuredCompletionRequest, StructuredCompletionResult } from '../../pi-session/structured-completion';
+import { resultImageBudget } from '../../pi-session/context-image-pruning';
+import type { SubCallAttribution } from '../../usage-stats/subcall-ledger';
 import type { DesignPreviewHost } from '../../../platform/design-preview';
 import { l, verbatim } from '../../l10n';
 import { log } from '../../logger';
@@ -36,15 +39,15 @@ export interface ParityAppCapture {
   release(scope: string): Promise<void>;
 }
 
+/** The chat that started the design: a nested agent's call reads the parent's branch and link, and its judge is the parent's spend. */
 export interface DesignParityDeps {
   enabled(): boolean;
   designChat(): boolean;
   sessionId(): string;
   branch(): readonly unknown[];
-  readonly cwd: string;
+  /** The judge's ledger attribution and budget charge. */
+  spend(): SubCallAttribution;
   render(): DesignPreviewHost | undefined;
-  /** How many images of one result the chat's model keeps; 0 when it reads no images. */
-  imageBudget(): number;
   /** `damocles.browser.enabled`, as the browser tools read it. */
   browserEnabled(): boolean;
   /** undefined where this chat has no browser. */
@@ -96,9 +99,10 @@ export function createDesignParityTool(pi: PiCodingAgentModule, deps: DesignPari
     label: 'DesignParity',
     description: `Compare the running app with this chat's linked design while you verify an implementation of it: the screen at each width (by default the design's checked widths) is captured from the design and from the app at the URL you give, and a judge answers ${DESIGN_PARITY_CHECK_COUNT} fixed yes-or-no checks (layout, color, typography, content, components) per width. The score is the checks passed out of ${DESIGN_PARITY_CHECK_COUNT}. It needs the Damocles browser setting on, the app running, this chat open in the Damocles app, and a background model that reads images. Each width returns the design's image and the app's, so one call takes at most half as many widths as your context keeps images from one result (6 for most models).`,
     parameters: paritySchema,
-    execute: async (toolCallId, params, signal) => {
+    execute: async (toolCallId, params, signal, _onUpdate, ctx) => {
       try {
-        return await runParity(deps, toolCallId, params, signal ?? new AbortController().signal);
+        // the model of the session running the call, a nested agent's own
+        return await runParity(deps, toolCallId, params, signal ?? new AbortController().signal, ctx.model);
       } catch (err) {
         if (err instanceof ParityRefusedError) return refusalResult(err.text);
         throw err;
@@ -107,13 +111,13 @@ export function createDesignParityTool(pi: PiCodingAgentModule, deps: DesignPari
   });
 }
 
-async function runParity(deps: DesignParityDeps, toolCallId: string, params: { screen: string; url: string; widths?: number[] }, signal: AbortSignal): Promise<{ content: ParityContent; details: DesignParityDetails }> {
+async function runParity(deps: DesignParityDeps, toolCallId: string, params: { screen: string; url: string; widths?: number[] }, signal: AbortSignal, model: Model<Api> | undefined): Promise<{ content: ParityContent; details: DesignParityDetails }> {
   if (!deps.enabled()) refuse(l('Design mode is off. The user turns it on in Settings.'));
   if (deps.designChat()) refuse(l('DesignParity runs in the chat that started the design, not in a design chat.'));
   const branch = deps.branch();
   const link = ownDesignLink(branch, deps.sessionId());
   const delivered = link ? latestDesignResult(branch, link.designId) : undefined;
-  if (!link || !delivered) refuse(l('DesignParity runs in a chat that has a finished design. Start one with StartDesign and wait for its result.'));
+  if (!link || !delivered) refuse(l('DesignParity runs in a chat that has a finished design. Ask the user to start one, and call DesignParity once its result is in.'));
   const { designId, folder } = link!;
   const screens = (await readManifest(folder, designId)).screens;
   const screen = screens.find((candidate) => candidate.id === params.screen || candidate.file === params.screen);
@@ -126,8 +130,8 @@ async function runParity(deps: DesignParityDeps, toolCallId: string, params: { s
   const viewports = await designViewports(folder);
   const widths = params.widths ? [...new Set(params.widths)].sort((a, b) => a - b) : checkedWidthsOf(viewports).map((checked) => checked.width);
   // more images than the model keeps would be pruned from this very result before it reads them
-  const budget = deps.imageBudget();
-  if (budget === 1) refuse(l("The chat's model keeps too few images from one result to show the design beside the app."));
+  const budget = resultImageBudget(model);
+  if (budget === 1) refuse(l('Your model keeps too few images from one result to show the design beside the app.'));
   if (budget > 0 && widths.length * 2 > budget) refuse(l('{0} widths need {1} images, over the {2} one result keeps. Name at most {3} widths.', widths.length, widths.length * 2, budget, Math.floor(budget / 2)));
   if (!deps.browserEnabled()) refuse(l('DesignParity captures the app with the Damocles browser, which is off. Turn on the browser in Settings, then call DesignParity again.'));
   const app = deps.appCapture();
@@ -165,7 +169,7 @@ async function runParity(deps: DesignParityDeps, toolCallId: string, params: { s
         outputToolDescription: `Record the ${DESIGN_PARITY_CHECK_COUNT} checks.`,
         schema: PARITY_SCHEMA,
         purpose: 'design-parity',
-        attribution: { cwd: deps.cwd, sessionId: deps.sessionId() },
+        attribution: deps.spend(),
         abortSignal: signal,
         timeoutMs: JUDGE_TIMEOUT_MS,
       });

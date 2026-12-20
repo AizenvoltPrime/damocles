@@ -1812,7 +1812,8 @@
       "queueBudgetStopped": "The budget limit stopped this turn before your message could join it, so your message is back in the input.",
       "queueNoRuntime": "This chat's agent is not running, so your message is back in the input. Send it again to start it.",
       "providerSignIn": "Sign in to {provider} to send messages with this chat's model. Your message is back in the input.",
-      "providerKey": "Add an API key for {provider} to send messages with this chat's model. Your message is back in the input."
+      "providerKey": "Add an API key for {provider} to send messages with this chat's model. Your message is back in the input.",
+      "hostNeedsUpdate": "Needs a newer Damocles on {host} to send messages with this chat's model. Your message is back in the input."
     }
   },
   "backgroundTask": {
@@ -3215,6 +3216,7 @@
         "removeLabel": "Remove {name}",
         "emptyKeeps": "Empty fields keep Damocles' value.",
         "usesCredential": "Uses the {provider} sign-in or key.",
+        "flatFeeNoPrice": "{provider} bills a flat subscription, so this model takes no price.",
         "model": "Model",
         "was": "was",
         "on": "On",
@@ -4526,7 +4528,8 @@
           "spacing": "Spacing not from a token",
           "radius": "Radius not from a token",
           "unknown-var": "Unknown token",
-          "redefined": "Token set to a literal"
+          "redefined": "Token set to a literal",
+          "not-loaded": "tokens.css not loaded"
         },
         "screen": {
           "states": "Undeclared state",
@@ -4545,7 +4548,8 @@
           "no-external": "External request"
         },
         "assets": {
-          "local-only": "Asset outside the design"
+          "local-only": "Asset outside the design",
+          "exact-case": "File named in another case"
         },
         "a11y": {
           "control-name": "Control without a name",

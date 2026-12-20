@@ -201,9 +201,13 @@ function isLikelyJSRendered(html: string): boolean {
   return document.querySelectorAll('script').length > 3 && visibleText(document.body).length < 500;
 }
 
+// What the CommonJS bundle runs with, also under unbundled Node, where unpdf would read pdfjs-dist's files through
+// getBuiltinModule('fs') (docs/invariants.md "Desktop packaging and updates").
+const PDF_DOCUMENT_OPTIONS = { useSystemFonts: true, standardFontDataUrl: undefined, cMapUrl: undefined, wasmUrl: undefined };
+
 /** Extract PDF bytes to markdown INLINE (no disk write), capping pages + chars to the budget. */
 async function extractPdf(url: string, bytes: Uint8Array, budget: number): Promise<ExtractedResult> {
-  const pdf = await getDocumentProxy(bytes);
+  const pdf = await getDocumentProxy(bytes, PDF_DOCUMENT_OPTIONS);
   const metadata = await pdf.getMetadata().catch(() => null);
   const info = metadata?.info && typeof metadata.info === 'object' ? (metadata.info as Record<string, unknown>) : null;
   const rawTitle = info?.['Title'];

@@ -1928,6 +1928,104 @@
     "image": {
       "meta": "{width} × {height} · {size}"
     },
+    "media": {
+      "label": "Media viewer",
+      "loadingVideo": "Loading video…",
+      "loadingAudio": "Loading audio…",
+      "dimensions": "{width} × {height}",
+      "unsupported": "This file's format can't be played here",
+      "unsupportedDetail": "Open it from File Explorer in an app that plays it.",
+      "retry": "Retry",
+      "changed": "Reload to play the new version.",
+      "reload": "Reload",
+      "deleted": "This file was deleted on disk.",
+      "stopped": "Playback stopped.",
+      "updateServer": "Update the Damocles server on {host} to preview media."
+    },
+    "pdf": {
+      "updateServer": "Update the Damocles server on {host} to preview PDFs.",
+      "label": "PDF viewer",
+      "toolbar": "PDF actions",
+      "previousPage": "Previous page",
+      "nextPage": "Next page",
+      "pageNumber": "Page number",
+      "pageCount": "of {n} page | of {n} pages",
+      "zoomOut": "Zoom out",
+      "zoomOutTitle": "Zoom out ({shortcut})",
+      "zoomIn": "Zoom in",
+      "zoomInTitle": "Zoom in ({shortcut})",
+      "zoom": "Zoom",
+      "zoomName": "Zoom: {mode}, {percent}",
+      "zoomNamePercent": "Zoom: {percent}",
+      "fitWidth": "Fit width",
+      "fitPage": "Fit page",
+      "actualSize": "Actual size",
+      "rotate": "Rotate",
+      "rotateTitle": "Rotate clockwise",
+      "find": "Find",
+      "findTitle": "Find in PDF ({shortcut})",
+      "printTitle": "Print a clean copy",
+      "printMenu": "Print…",
+      "printForbidden": "This PDF doesn't allow printing.",
+      "moreActions": "More actions",
+      "findInput": "Find in PDF",
+      "findPlaceholder": "Find",
+      "matchCase": "Match case",
+      "matchWord": "Match whole word",
+      "findPosition": "{index} of {count}",
+      "findNone": "No results",
+      "findPrevious": "Previous match (Shift+Enter)",
+      "findNext": "Next match (Enter)",
+      "findClose": "Close (Escape)",
+      "pageOf": "Page {n} of {total}",
+      "pageOut": "There is no page {value}. This PDF has {total} page. | There is no page {value}. This PDF has {total} pages.",
+      "zoomed": "Zoom {label}",
+      "rotated": "Pages rotated {degrees}°",
+      "loading": "Loading {name}… {percent}",
+      "loadedOf": "{loaded} of {total}",
+      "opened": "Opened {name}.",
+      "damaged": "This PDF can't be opened",
+      "damagedDetail": "It is damaged or is not a PDF: pdf.js found an invalid file structure.",
+      "damagedSpoken": "This PDF can't be opened.",
+      "passwordTitle": "{name} is protected with a password.",
+      "passwordText": "Enter its password to open it here.",
+      "password": "Password",
+      "showPassword": "Show password",
+      "wrongPassword": "That password is not correct.",
+      "open": "Open",
+      "changed": "Reload shows the new version.",
+      "reload": "Reload",
+      "deleted": "{name} was deleted from disk.",
+      "deletedDetail": "It stays open here until you close the tab.",
+      "retry": "Retry",
+      "saveCopy": "Save a copy…",
+      "saveCopyRemote": "Save a copy on this computer…",
+      "saveCopyTitle": "Save a copy of the PDF, with any filled fields ({shortcut})",
+      "saveCopyRemoteTitle": "Save a copy on this computer, with any filled fields; the original stays on {host} ({shortcut})",
+      "saveACopy": "Save a Copy…",
+      "filled": "Filled fields are kept only in a copy.",
+      "filledLocal": "The original file never changes.",
+      "filledRemote": "The copy is saved on this computer; the original on {host} never changes.",
+      "filledSpoken": "Filled fields are kept only in a copy. Use Save a copy to keep them.",
+      "lost": "The filled fields can't be saved, since the file changed before Damocles kept its original.",
+      "changedFilled": "Reload shows the new version and clears the filled fields; save a copy first to keep them.",
+      "band": "Saving a copy to this computer…",
+      "bandLoaded": "{done} of {total}\u00a0MB loaded from {host}",
+      "bandLoadedLocal": "{done} of {total}\u00a0MB loaded",
+      "bandCopied": "{done} of {total}\u00a0MB copied from {host}",
+      "bandCopiedLocal": "{done} of {total}\u00a0MB copied",
+      "bandWritten": "{done}\u00a0MB saved",
+      "bandCancel": "Cancel",
+      "startLoad": "Loading the rest of {name} from {host}.",
+      "startLoadLocal": "Loading the rest of {name}.",
+      "startCopy": "Copying {name} from {host} to this computer.",
+      "startSave": "Saving a copy of {name}.",
+      "bandPrint": "Preparing to print…",
+      "bandPages": "{done} of {total} page | {done} of {total} pages",
+      "startPrint": "Preparing {name} to print.",
+      "printOpening": "Opening the print dialog…",
+      "cancelled": "Cancelled."
+    },
     "conflict": {
       "title": "{name} changed on disk.",
       "detail": "Your unsaved edits are kept until you choose.",
@@ -1953,6 +2051,7 @@
       "overLimit": "It is over the editor's {limit} limit.",
       "unreadable": "Damocles could not read it.",
       "missing": "It does not exist in this version.",
+      "notFound": "It does not exist. Open it again once it does.",
       "openAnyway": "Open Anyway"
     },
     "browser": {
@@ -3824,7 +3923,8 @@
     "editor": {
       "offline": "{name} is offline.",
       "reconnect": "Reconnect",
-      "updateServer": "Update the Damocles server on {name} to open links that lead outside the project."
+      "updateServer": "Update the Damocles server on {name} to open links that lead outside the project.",
+      "connecting": "Connecting to {name}…"
     },
     "add": {
       "menuLabel": "Open a project",
@@ -4166,6 +4266,16 @@
     "tokenNote": "{provider} token valid for {minutes} min | {provider} token valid for {minutes} min",
     "keyProviders": "{providers} uses an API key from this computer, which the host gets only when the chat asks. Until you are back, a prompt on it waits with Sign-in needed, and memory, titles and classifiers on it fail. | {providers} use API keys from this computer, which the host gets only when the chat asks. Until you are back, a prompt on them waits with Sign-in needed, and memory, titles and classifiers on them fail.",
     "linger": "{name} ends your processes when you log out there, so these agents stop then."
+  },
+  "quitPdfs": {
+    "title": "Save a copy of {n} PDF with filled fields? | Save copies of {n} PDFs with filled fields?",
+    "message": "The original never changes. Filled fields are lost if you don't save a copy. | The originals never change. Filled fields are lost if you don't save copies.",
+    "listLabel": "PDFs with filled fields",
+    "inFolder": "in {path}",
+    "onHost": "on {host}",
+    "cancel": "Cancel",
+    "discard": "Don't Save",
+    "save": "Save a Copy… | Save Copies…"
   },
   "hostUpdate": {
     "running": "{host} is running {count} agent on Damocles {from}. Damocles {to} is ready. | {host} is running {count} agents on Damocles {from}. Damocles {to} is ready.",
@@ -5018,9 +5128,7 @@
   },
   "designExport": {
     "title": "Export {title}",
-    "description": "Saves the design as a bundle that another Damocles imports as a design chat.",
     "format": "Format",
-    "bundle": "Damocles bundle",
     "versionLabel": "Version",
     "version": "v{n}",
     "latest": "v{n} (latest)",
@@ -5036,7 +5144,96 @@
     "noReferences": "This version has no reference images or markup feedback.",
     "size": "Bundle about {size}",
     "cancel": "Cancel",
-    "go": "Export…"
+    "description": "Saves a version of the design as a bundle, a website, a PDF or images.",
+    "formats": {
+      "bundle": {
+        "name": "Damocles bundle",
+        "desc": "For another Damocles to import as a design chat, with its decisions and history."
+      },
+      "html": {
+        "name": "Standalone HTML",
+        "desc": "One self-contained page per screen; links between screens work. One page saves as an .html file; several save as a .zip with an index."
+      },
+      "pdf": {
+        "name": "PDF",
+        "desc": "One page per screen and size, each the screen's full size. Each page has a bookmark: Cart · Desktop 1280, or Cart (empty) · Desktop 1280 for a declared state."
+      },
+      "png": {
+        "name": "Image",
+        "desc": "One PNG per screen and size. One image saves as a .png file; several save as a .zip."
+      }
+    },
+    "pagesUnavailable": "Update the Damocles server on {host} to export HTML, PDF and Image.",
+    "pagesCarry": "Exports the screens of v{n} as that version left them.",
+    "bundleOnly": "This version exports as a bundle only.",
+    "screensLabel": "Screens",
+    "screenCount": "{on} of {all}",
+    "selectAll": "Select all",
+    "selectNone": "None",
+    "stateCount": "{n} state | {n} states",
+    "includeStates": "Include every state",
+    "statesNote": "Adds a page for each declared state, such as {example}: {n} on the ticked screens.",
+    "stateExample": "{screen} ({state})",
+    "noStates": "The ticked screens declare no other states.",
+    "sizesLabel": "Sizes",
+    "mainSize": "(main)",
+    "sizeName": {
+      "phone": "Phone {width}",
+      "tablet": "Tablet {width}",
+      "desktop": "Desktop {width}"
+    },
+    "summary": {
+      "htmlOne": "1 page, saved as an HTML file",
+      "html": "{pages} and an index, saved as a .zip",
+      "pdf": "{pages}: {items} × {sizes}",
+      "pngOne": "1 image, saved as a PNG",
+      "png": "{images}: {items} × {sizes}, saved as a .zip",
+      "pages": "{n} page | {n} pages",
+      "images": "{n} image | {n} images",
+      "sizes": "{n} size | {n} sizes",
+      "withStates": "({screens} + {states})"
+    },
+    "need": {
+      "screen": "Tick at least one screen to export.",
+      "size": "Tick at least one size to export.",
+      "limitSized": "Up to {limit} pages per export. Untick screens, sizes or states.",
+      "limitHtml": "Up to {limit} pages per export. Untick screens or states."
+    },
+    "go": {
+      "bundle": "Export bundle…",
+      "html": "Export HTML…",
+      "htmlOne": "Export page…",
+      "pdf": "Export PDF…",
+      "png": "Export images…",
+      "pngOne": "Export image…"
+    },
+    "close": "Close",
+    "running": {
+      "title": {
+        "bundle": "Exporting {title} v{n} as a bundle",
+        "html": "Exporting {title} v{n} as HTML",
+        "pdf": "Exporting {title} v{n} as PDF",
+        "png": "Exporting {title} v{n} as PNG"
+      },
+      "message": {
+        "bundle": "Builds each screen's page into the bundle. Cancel stops it and saves nothing.",
+        "html": "Builds a self-contained page for each screen. Cancel stops it and saves nothing.",
+        "pdf": "Builds a page for each screen, then renders it at each size. Cancel stops it and saves nothing.",
+        "png": "Builds a page for each screen, then renders it at each size. Cancel stops it and saves nothing."
+      },
+      "build": "Building pages {built} of {total}",
+      "render": "Rendering {rendered} of {total}",
+      "progress": "Export progress",
+      "step": {
+        "building": "Building pages",
+        "rendering": "Rendering pages",
+        "saving": "Saving the file"
+      }
+    },
+    "failed": {
+      "title": "Couldn't export {title} v{n}",
+      "message": "The export stopped and saved nothing. Check the screen in the design, then export again."
+    }
   },
   "themeEditor": {
     "title": "Theme editor",

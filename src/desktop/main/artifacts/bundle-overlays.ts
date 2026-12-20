@@ -3,7 +3,12 @@
 import type { LocalizedText } from '../../../shared/localized-text';
 import { pageFolderId } from '../../../shared/page-folder-id';
 import { boundedVisible, visibleText } from '../../../shared/visible-text';
-import { MAX_BUNDLE_TOOL_NAME_CHARS, MAX_BUNDLE_TOOLS, type BundleSummary, type BundleTool, type DesignBundleSummary, type DesignVersionList } from '../../../shared/types/bundles';
+import { DESIGN_NAME } from '../../../shared/design-paths';
+import { MAX_RENDER_WIDTH, MIN_RENDER_WIDTH } from '../../../shared/design-render';
+import {
+  MAX_BUNDLE_TOOL_NAME_CHARS, MAX_BUNDLE_TOOLS, MAX_EXPORT_PAGES, MAX_EXPORT_SCREEN_ID_CHARS, MAX_EXPORT_SCREENS, MAX_EXPORT_SIZES, MAX_EXPORT_STATES, MAX_EXPORT_UNITS,
+  type BundleSummary, type BundleTool, type DesignBundleSummary, type DesignVersionList, type DesignVersionPages,
+} from '../../../shared/types/bundles';
 import {
   ARTIFACT_EXPORT_DIALOG_FORMATS,
   MAX_DESIGN_EXPORT_VERSIONS,
@@ -13,6 +18,9 @@ import {
   MAX_REMOTE_PATH_LENGTH,
   type ArtifactExportDialogFormat,
   type BundleImportView,
+  type DesignExportPages,
+  type DesignExportScreen,
+  type DesignExportStart,
   type DesignExportVersion,
   type OverlayAnswer,
   type OverlayQuickPickItem,
@@ -21,7 +29,7 @@ import {
 
 type ExportRequest = Extract<OverlayRequest, { kind: 'artifactExport' }>;
 type ImportRequest = Extract<OverlayRequest, { kind: 'bundleImport' }>;
-type DesignExportRequest = Extract<OverlayRequest, { kind: 'designExport' }>;
+export type DesignExportRequest = Extract<OverlayRequest, { kind: 'designExport' }>;
 
 const isCount = (value: unknown, least: number): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= least;
 const isTime = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -70,41 +78,102 @@ function ascending(versions: readonly { readonly version: number }[]): boolean {
   return versions.every((entry, index) => isCount(entry.version, 1) && (index === 0 || entry.version > versions[index - 1]!.version));
 }
 
-function boundDesignVersion(choice: DesignVersionList['versions'][number], render: (text: LocalizedText) => string): DesignExportVersion | undefined {
+const isScreenId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= MAX_EXPORT_SCREEN_ID_CHARS;
+const isOrderedSet = (values: readonly string[]): boolean => new Set(values).size === values.length;
+
+// The screens table: each id once, a title that is only shown, and the states a page is built in, each a design name once.
+function boundScreens(screens: DesignVersionList['screens']): Map<string, DesignExportScreen> | undefined {
+  if (screens === undefined) return new Map();
+  if (!Array.isArray(screens) || screens.length > MAX_EXPORT_SCREENS * MAX_DESIGN_EXPORT_VERSIONS) return undefined;
+  const table = new Map<string, DesignExportScreen>();
+  for (const screen of screens) {
+    if (typeof screen !== 'object' || screen === null || !isScreenId(screen.id) || table.has(screen.id)) return undefined;
+    const title = shownCut(screen.title, MAX_OVERLAY_LABEL_LENGTH);
+    const { states } = screen;
+    if (title === undefined || !Array.isArray(states) || states.length > MAX_EXPORT_STATES || !states.every((state) => typeof state === 'string' && DESIGN_NAME.test(state)) || !isOrderedSet(states)) return undefined;
+    table.set(screen.id, { id: screen.id, title, states: [...states] });
+  }
+  return table;
+}
+
+// A version's pages: screens of the table each once, sizes ascending, the main size one of them, and pages within the export's
+// count; undefined when malformed. Only the sizes the design renderer renders are offered, and 'none' when the main size is not one.
+function boundPages(pages: DesignVersionPages, table: ReadonlyMap<string, DesignExportScreen>): DesignExportPages | 'none' | undefined {
+  if (typeof pages !== 'object' || pages === null) return undefined;
+  const { screens, sizes, mainSize } = pages;
+  if (!Array.isArray(screens) || screens.length === 0 || screens.length > MAX_EXPORT_SCREENS || !screens.every((id) => typeof id === 'string' && table.has(id)) || !isOrderedSet(screens)) return undefined;
+  if (screens.reduce((sum, id) => sum + 1 + table.get(id)!.states.length, 0) > MAX_EXPORT_PAGES) return undefined;
+  if (!Array.isArray(sizes) || sizes.length === 0 || sizes.length > MAX_EXPORT_SIZES) return undefined;
+  const bounded = sizes.map((size) => (typeof size === 'object' && size !== null && isCount(size.width, 1) && typeof size.name === 'string' && (size.name === '' || DESIGN_NAME.test(size.name)) ? { name: size.name, width: size.width } : undefined));
+  if (!bounded.every((size, index): size is { name: string; width: number } => size !== undefined && (index === 0 || size.width > bounded[index - 1]!.width))) return undefined;
+  if (!bounded.some((size) => size.width === mainSize)) return undefined;
+  const renderable = bounded.filter((size) => size.width >= MIN_RENDER_WIDTH && size.width <= MAX_RENDER_WIDTH);
+  return renderable.some((size) => size.width === mainSize) ? { screens: [...screens], sizes: renderable, mainSize } : 'none';
+}
+
+function boundDesignVersion(choice: DesignVersionList['versions'][number], render: (text: LocalizedText) => string, table: ReadonlyMap<string, DesignExportScreen>): DesignExportVersion | undefined {
   if (typeof choice !== 'object' || choice === null || !isTime(choice.finishedAt)) return undefined;
   const { version, finishedAt } = choice;
   if ('unavailable' in choice) return { version, finishedAt, unavailable: cut(render(choice.unavailable), MAX_OVERLAY_TEXT_LENGTH) };
   const { size, decisions, screens, referencesSize, references, feedback } = choice;
-  return [size, decisions, screens, referencesSize, references, feedback].every((count) => isCount(count, 0))
-    ? { version, finishedAt, size, decisions, screens, referencesSize, references, feedback }
-    : undefined;
+  if (![size, decisions, screens, referencesSize, references, feedback].every((count) => isCount(count, 0))) return undefined;
+  const pages = choice.pages === undefined ? 'none' : boundPages(choice.pages, table);
+  if (pages === undefined) return undefined;
+  return { version, finishedAt, size, decisions, screens, referencesSize, references, feedback, ...(pages !== 'none' ? { pages } : {}) };
 }
 
 /**
  * The export dialog of a design, or undefined when a field is out of the overlay's bounds or no version can be exported.
- * render: main's rendering of an unavailable version's reason in the app's language.
+ * render: main's rendering of an unavailable version's reason in the app's language; pageFormats: whether the chat's server
+ * builds pages, else its host as this computer names it.
  */
-export function designExportRequest(list: DesignVersionList, render: (text: LocalizedText) => string): DesignExportRequest | undefined {
+export function designExportRequest(list: DesignVersionList, render: (text: LocalizedText) => string, requestId: string, pageFormats: DesignExportRequest['pageFormats']): DesignExportRequest | undefined {
   const title = shown(list.title, MAX_OVERLAY_LABEL_LENGTH);
   if (!title) return undefined;
   if (!Array.isArray(list.versions) || list.versions.length === 0 || list.versions.length > MAX_DESIGN_EXPORT_VERSIONS || !ascending(list.versions)) return undefined;
-  const versions = list.versions.map((choice) => boundDesignVersion(choice, render));
+  const table = boundScreens(list.screens);
+  if (!table) return undefined;
+  const versions = list.versions.map((choice) => boundDesignVersion(choice, render, table));
   if (!versions.every((choice): choice is DesignExportVersion => choice !== undefined) || versions.every((choice) => 'unavailable' in choice)) return undefined;
-  return { kind: 'designExport', title, versions };
+  const formats = pageFormats.available ? pageFormats : { available: false as const, host: cut(pageFormats.host, MAX_OVERLAY_LABEL_LENGTH) };
+  return { kind: 'designExport', requestId, title, versions, screens: [...table.values()], pageFormats: formats };
 }
 
-/** Exactly `{kind, version, includeReferences}`, the version one the request offered as exportable; references only when it has some. */
-export function parseDesignExportAnswer(raw: Record<string, unknown>, request: DesignExportRequest): OverlayAnswer | undefined {
-  const { version, includeReferences } = raw;
-  if (Object.keys(raw).length !== 3 || typeof includeReferences !== 'boolean') return undefined;
+const hasExactly = (raw: Record<string, unknown>, keys: readonly string[]): boolean => {
+  const own = Object.keys(raw);
+  return own.length === keys.length && keys.every((key) => Object.hasOwn(raw, key));
+};
+
+/**
+ * The dialog's Go for open request `request`, or undefined for anything else: exactly a bundle's, HTML's, PNG's or PDF's fields,
+ * the request's own requestId and a version it offered as exportable; references only where that version has some; HTML, PNG and
+ * PDF only from a server that builds pages, of 1 to 64 distinct screens that version's pages list; HTML within MAX_EXPORT_PAGES
+ * with their states when included, PNG and PDF at 1 or more of that version's sizes, ascending, within MAX_EXPORT_UNITS pages
+ * times sizes.
+ */
+export function parseDesignExportStart(raw: unknown, request: DesignExportRequest): DesignExportStart | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const fields = raw as Record<string, unknown>;
+  const { requestId, format, version } = fields;
+  if (requestId !== request.requestId) return undefined;
   const offered = request.versions.find((choice) => choice.version === version);
-  if (!offered || 'unavailable' in offered || (includeReferences && offered.referencesSize === 0)) return undefined;
-  return { kind: 'designExport', version: offered.version, includeReferences };
-}
-
-/** The design export's choice; undefined for Cancel, Escape, the scrim or a withdrawn request. */
-export function designExportChoice(answer: OverlayAnswer): { readonly version: number; readonly includeReferences: boolean } | undefined {
-  return answer.kind === 'designExport' ? { version: answer.version, includeReferences: answer.includeReferences } : undefined;
+  if (!offered || 'unavailable' in offered) return undefined;
+  if (format === 'bundle') {
+    const { includeReferences } = fields;
+    if (!hasExactly(fields, ['requestId', 'format', 'version', 'includeReferences']) || typeof includeReferences !== 'boolean' || (includeReferences && offered.referencesSize === 0)) return undefined;
+    return { requestId: request.requestId, format, version: offered.version, includeReferences };
+  }
+  if ((format !== 'html' && format !== 'png' && format !== 'pdf') || !request.pageFormats.available || !offered.pages) return undefined;
+  const { screens, includeStates, sizes } = fields;
+  if (!hasExactly(fields, ['requestId', 'format', 'version', 'screens', 'includeStates', ...(format === 'html' ? [] : ['sizes'])]) || typeof includeStates !== 'boolean') return undefined;
+  const listed = new Set(offered.pages.screens);
+  if (!Array.isArray(screens) || screens.length === 0 || screens.length > MAX_EXPORT_SCREENS || !screens.every((id): id is string => typeof id === 'string' && listed.has(id)) || !isOrderedSet(screens)) return undefined;
+  const pages = screens.reduce((sum, id) => sum + 1 + (includeStates ? request.screens.find((screen) => screen.id === id)!.states.length : 0), 0);
+  if (format === 'html') return pages > MAX_EXPORT_PAGES ? undefined : { requestId: request.requestId, format, version: offered.version, screens: [...screens], includeStates };
+  const widths = offered.pages.sizes.map((size) => size.width);
+  if (!Array.isArray(sizes) || sizes.length === 0 || !sizes.every((width, index): width is number => widths.includes(width as number) && (index === 0 || (sizes[index - 1] as number) < (width as number)))) return undefined;
+  if (pages * sizes.length > MAX_EXPORT_UNITS) return undefined;
+  return { requestId: request.requestId, format, version: offered.version, screens: [...screens], includeStates, sizes: [...sizes] };
 }
 
 function boundTool(tool: BundleTool): BundleTool | undefined {

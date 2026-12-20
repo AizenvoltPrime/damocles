@@ -258,6 +258,10 @@ export const DESKTOP_ONLY_PACKAGES = [
   // main and the daemon run its devcontainer.js by path; nothing imports it
   '@devcontainers/cli',
   'monaco-editor',
+  // the PDF view's and the PDF merge worker's bundles; WebFetch's pdf.js is the one unpdf bundles
+  'pdfjs-dist',
+  '@cantoo/pdf-lib',
+  '@cantoo/fontkit',
   '@fontsource-variable/geist',
   '@fontsource-variable/geist-mono',
   '@fontsource-variable/inter',
@@ -732,6 +736,7 @@ export const DESKTOP_EXCLUDE_RULES = [
   '**/*.log',
   'dist/desktop/**',
   'dist/desktop-shell/**',
+  'dist/desktop-viewer/**',
   'dist/core-host.js',
   'dist/daemon.js',
   'dist/terminal-host.js',
@@ -741,6 +746,7 @@ export const DESKTOP_EXCLUDE_RULES = [
   'dist/pty-host.js',
   'dist/quick-open-worker.js',
   'dist/watch-worker.js',
+  'dist/pdf-merge-worker.js',
   'dist/askpass-main.js',
   'dist/askpass/**',
   'dist/git-credential/**',
@@ -752,12 +758,14 @@ export const DESKTOP_EXCLUDE_RULES = [
   'electron-builder.yml',
   'playwright.*.config.ts',
   'vite.shell.config.ts',
+  'vite.viewer.config.ts',
   'resources/icon.ico',
   'resources/shell-integration/**',
   'resources/askpass/**',
   'resources/git-credential/**',
   'resources/linux/**',
   'resources/themes/**',
+  'resources/pdfjs-l10n/**',
   'schemas/**',
 ];
 

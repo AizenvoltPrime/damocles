@@ -1,6 +1,7 @@
 // The Windows registry through koffi: the user's Path read raw and written back as REG_EXPAND_SZ, so entries such as
 // %USERPROFILE%\bin stay unexpanded, which [Environment]::SetEnvironmentVariable would turn into fixed paths
 // (docs/invariants.md "The damocles command"), and the environment keys a new local terminal is built from.
+import { koffi } from './platform/koffi';
 
 // The value's registry types this file reads and writes.
 const REG_SZ = 1;
@@ -88,15 +89,6 @@ export function changePath(registry: PathRegistry, change: (value: string) => st
   return true;
 }
 
-interface KoffiFunction {
-  (...args: unknown[]): unknown;
-  async: (...args: unknown[]) => void;
-}
-
-interface KoffiModule {
-  load: (library: string) => { func: (convention: string, name: string, result: string, parameters: string[]) => KoffiFunction };
-}
-
 type RegHandle = number | bigint;
 
 interface Advapi32 {
@@ -110,22 +102,16 @@ interface Advapi32 {
 
 let advapi32: Advapi32 | undefined;
 
-// koffi is required lazily, so no other platform loads it.
-function koffi(): KoffiModule {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('koffi') as KoffiModule;
-}
-
 function loadAdvapi32(): Advapi32 {
   if (advapi32) return advapi32;
   const library = koffi().load('advapi32.dll');
   advapi32 = {
-    open: library.func('__stdcall', 'RegOpenKeyExW', 'long', ['intptr', 'str16', 'uint32', 'uint32', '_Out_ intptr*']) as unknown as Advapi32['open'],
-    query: library.func('__stdcall', 'RegQueryValueExW', 'long', ['intptr', 'str16', 'void*', '_Out_ uint32*', 'void*', '_Inout_ uint32*']) as unknown as Advapi32['query'],
-    enumValue: library.func('__stdcall', 'RegEnumValueW', 'long', ['intptr', 'uint32', 'void*', '_Inout_ uint32*', 'void*', '_Out_ uint32*', 'void*', '_Inout_ uint32*']) as unknown as Advapi32['enumValue'],
-    set: library.func('__stdcall', 'RegSetValueExW', 'long', ['intptr', 'str16', 'uint32', 'uint32', 'void*', 'uint32']) as unknown as Advapi32['set'],
-    remove: library.func('__stdcall', 'RegDeleteValueW', 'long', ['intptr', 'str16']) as unknown as Advapi32['remove'],
-    close: library.func('__stdcall', 'RegCloseKey', 'long', ['intptr']) as unknown as Advapi32['close'],
+    open: library.func('__stdcall', 'RegOpenKeyExW', 'long', ['intptr', 'str16', 'uint32', 'uint32', '_Out_ intptr*']) as Advapi32['open'],
+    query: library.func('__stdcall', 'RegQueryValueExW', 'long', ['intptr', 'str16', 'void*', '_Out_ uint32*', 'void*', '_Inout_ uint32*']) as Advapi32['query'],
+    enumValue: library.func('__stdcall', 'RegEnumValueW', 'long', ['intptr', 'uint32', 'void*', '_Inout_ uint32*', 'void*', '_Out_ uint32*', 'void*', '_Inout_ uint32*']) as Advapi32['enumValue'],
+    set: library.func('__stdcall', 'RegSetValueExW', 'long', ['intptr', 'str16', 'uint32', 'uint32', 'void*', 'uint32']) as Advapi32['set'],
+    remove: library.func('__stdcall', 'RegDeleteValueW', 'long', ['intptr', 'str16']) as Advapi32['remove'],
+    close: library.func('__stdcall', 'RegCloseKey', 'long', ['intptr']) as Advapi32['close'],
   };
   return advapi32;
 }
@@ -203,14 +189,17 @@ export function readStringValues(hive: RegistryHive, subKey: string): RegistryVa
   });
 }
 
-type SendMessageTimeout = Pick<KoffiFunction, 'async'>;
+// koffi's call of the bound function on its worker thread
+interface SendMessageTimeout {
+  async: (...args: unknown[]) => void;
+}
 
 /**
  * Tells running programs, Explorer included, that the user's environment changed, so a terminal opened next sees the new Path.
  * The call runs on koffi's worker thread: SendMessageTimeoutW waits on each top-level window in turn, up to
  * BROADCAST_TIMEOUT_MS for each slow one, which on main's thread would freeze the window.
  */
-export function broadcastEnvironmentChange(send: SendMessageTimeout = koffi().load('user32.dll').func('__stdcall', 'SendMessageTimeoutW', 'intptr', ['intptr', 'uint32', 'uintptr', 'str16', 'uint32', 'uint32', '_Out_ uintptr*'])): Promise<void> {
+export function broadcastEnvironmentChange(send: SendMessageTimeout = koffi().load('user32.dll').func('__stdcall', 'SendMessageTimeoutW', 'intptr', ['intptr', 'uint32', 'uintptr', 'str16', 'uint32', 'uint32', '_Out_ uintptr*']) as SendMessageTimeout): Promise<void> {
   return new Promise((resolve, reject) => {
     send.async(HWND_BROADCAST, WM_SETTINGCHANGE, 0, 'Environment', SMTO_ABORTIFHUNG, BROADCAST_TIMEOUT_MS, [0], (err: unknown) => {
       if (err) reject(err instanceof Error ? err : new Error(String(err)));
