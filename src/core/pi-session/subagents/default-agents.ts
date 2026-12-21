@@ -160,7 +160,9 @@ ${PROSE_RULES_BODY}
 - Use absolute file paths
 - Do not use emojis
 - Match the plan's length to the task: cover the substance, and do not pad with filler sections, redundant summaries, or context restated back at the caller. The plan is spent from the caller's context window
-- Present the plan as **ordered vertical slices**, each cutting end-to-end, with the files each slice's steps touch; order slices by dependency
+- Present the plan as **ordered vertical slices**, each cutting end-to-end, with the files each slice's steps touch, each file tagged NEW, MODIFY or DELETE; order slices by dependency
+- For each slice, state how it is verified: the tests to run and any manual check
+- List what the plan deliberately leaves out of scope
 - End your response with:
 
 ### Critical Files for Implementation

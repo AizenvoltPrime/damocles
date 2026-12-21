@@ -52,7 +52,7 @@ const TRACKED_DIVISIONS = new Set([
 // --prune). This is the right tool when a large division holds a few relevant agents — a denylist
 // would need an entry per rejection AND would silently admit whatever upstream adds next.
 //
-// `game-development` holds 20 agents across 5 engine subdirectories; only these 5 are engine-neutral
+// `game-development` holds 21 agents across 5 engine subdirectories; only these 6 are engine-neutral
 // or otherwise applicable. The three Godot agents are deliberately absent: godot-gameplay-scripter
 // mandates a signal-bus autoload and GDScript static-typing rules that contradict this project's
 // composition root, godot-multiplayer-engineer has no prediction/reconciliation content at all, and
@@ -64,6 +64,7 @@ const DIVISION_ALLOWLIST = new Map([
     'game-development',
     new Set([
       'blender-addon-engineer',
+      'economy-designer',
       'game-audio-engineer',
       'game-designer',
       'level-designer',
@@ -74,7 +75,6 @@ const DIVISION_ALLOWLIST = new Map([
 
 // Permanently excluded agent slugs (filename without .md). The mirror never copies these, and with
 // --prune it deletes any that exist locally — so non-software/business verticals stay out across syncs.
-// All currently resolve to the `specialized` division.
 //
 // Mirrored from ~/.claude/scripts/sync-claude-agents.mjs. The two lists live in separate repos and
 // cannot share state — they must be edited together. The committed catalog regression test
@@ -135,6 +135,7 @@ const EXCLUDE = new Set([
   'specialized-fedramp-rmf-compliance',
   // Infrastructure and platform domains outside this stack
   'engineering-api-platform-engineer',
+  'engineering-china-network-engineer',
   'engineering-database-reliability-engineer',
   'engineering-finops-engineer',
   'engineering-gaussdb-expert',
@@ -142,13 +143,20 @@ const EXCLUDE = new Set([
   'engineering-iot-fleet-engineer',
   'engineering-network-engineer',
   'engineering-payments-billing-engineer',
+  'engineering-platform-engineer',
   'engineering-privacy-engineer',
   'engineering-search-relevance-engineer',
+  'engineering-servicenow-developer-mentor',
   'engineering-video-streaming-engineer',
   'engineering-webassembly-engineer',
   // ML/AI specialisms not used here
+  'engineering-knowledge-graph-engineer',
   'engineering-llm-post-training-engineer',
   'engineering-rag-pipeline-engineer',
+  // Document and PDF pipeline specialisms not used here
+  'engineering-ats-validator-architect',
+  'engineering-pdf-engine-architect',
+  'engineering-universal-document-compiler',
   // Language/CMS specialisms not used here
   'engineering-drupal-performance',
   'engineering-rust-refactoring-specialist',
@@ -157,9 +165,13 @@ const EXCLUDE = new Set([
   'design-ui-finish-gate-reviewer',
   'engineering-data-visualization-engineer',
   'engineering-mobile-release-engineer',
-  // Non-software verticals that landed in `specialized`
+  'product-dx-engineer',
+  'specialized-master-plan-architect',
+  // Non-software verticals that landed in tracked divisions
+  'engineering-electrical-engineer',
   'healthcare-aging-parent-care-companion',
   'resume-tailor',
+  'specialized-focus-music-architect',
 ]);
 
 /** Strip the .md extension from a basename to get the agent slug. */
