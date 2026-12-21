@@ -11,8 +11,9 @@ export interface ZipWriteEntry {
   readonly stored?: boolean;
 }
 
-// A fixed time keeps two writes of the same entries byte for byte the same.
-const ENTRY_TIME = new Date(Date.UTC(2020, 0, 1));
+// A fixed time keeps two writes of the same entries byte for byte the same. fflate writes the zone-less DOS time from the
+// Date's local fields, so it is built from local fields at each write to read 2020-01-01 00:00:00 in every time zone.
+const entryTime = (): Date => new Date(2020, 0, 1);
 // Bytes compressed between yields to the event loop.
 const WRITE_CHUNK = 256 * 1024;
 
@@ -88,7 +89,7 @@ export async function* zipStream(entries: AsyncIterable<ZipWriteEntry>, maxBytes
     written += LOCAL_HEADER + nameBytes + bytes.length + DATA_DESCRIPTOR;
     central += CENTRAL_RECORD + nameBytes;
     const file = new ZipPassThrough(name);
-    file.mtime = ENTRY_TIME;
+    file.mtime = entryTime();
     zip.add(file);
     // the CRC runs on each chunk as it is pushed, so a large entry yields to the event loop between chunks
     for (let at = 0; at < bytes.length; at += WRITE_CHUNK) {
@@ -119,13 +120,13 @@ export async function writeZip(entries: readonly ZipWriteEntry[], signal?: Abort
   for (const { name, bytes, stored: compressed } of entries) {
     const packed = compressed === true ? undefined : await deflated(bytes, signal);
     if (packed && packed.size * MAX_ENTRY_RATIO >= bytes.length) {
-      const file: ZipInputFile = { filename: name, size: bytes.length, crc: packed.crc, compression: 8, flag: LEVEL_9_FLAG, mtime: ENTRY_TIME };
+      const file: ZipInputFile = { filename: name, size: bytes.length, crc: packed.crc, compression: 8, flag: LEVEL_9_FLAG, mtime: entryTime() };
       zip.add(file);
       packed.chunks.forEach((chunk, at) => file.ondata!(null, chunk, at === packed.chunks.length - 1));
       continue;
     }
     const file = new ZipPassThrough(name);
-    file.mtime = ENTRY_TIME;
+    file.mtime = entryTime();
     zip.add(file);
     for (let at = 0; at < bytes.length; at += WRITE_CHUNK) {
       signal?.throwIfAborted();

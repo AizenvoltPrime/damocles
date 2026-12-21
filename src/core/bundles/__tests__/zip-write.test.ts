@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BUNDLE_LIMITS, MAX_ENTRY_RATIO, openZip, writeZip, zipStream, ZipTooLarge } from '..';
 import { hexText, text } from './zip-fixture';
 
@@ -34,6 +34,21 @@ describe('a zip written in memory', () => {
     expect(await writeZip(entries)).toEqual(await writeZip(entries));
   });
 
+  // a DOS time has no zone, so the entry time it holds must read 2020-01-01 00:00:00 whatever zone the writing machine is in
+  it('writes the same entry time in every time zone', async () => {
+    const dosDate = ((2020 - 1980) << 9) | (1 << 5) | 1;
+    try {
+      for (const zone of ['UTC', 'Pacific/Kiritimati', 'America/Los_Angeles']) {
+        vi.stubEnv('TZ', zone);
+        const written = await writeZip([{ name: 'a', bytes: text('a') }]);
+        const localHeader = new DataView(written.buffer, written.byteOffset);
+        expect([localHeader.getUint16(10, true), localHeader.getUint16(12, true)], zone).toEqual([0, dosDate]);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // the archive's bytes for these entries are fixed, so a change to how entries are compressed cannot change what it writes
   it('writes exactly the known archive for a fixed set of entries', async () => {
     const entries = [
@@ -43,7 +58,7 @@ describe('a zip written in memory', () => {
       { name: 'photo.png', bytes: hexText(3000, 3), stored: true },
       { name: 'empty', bytes: new Uint8Array(0) },
     ];
-    expect(createHash('sha256').update(await writeZip(entries)).digest('hex')).toBe('353fa7c36f04f46c06d68dd787203bc10157ae91d313cebe46edf707ba0015d7');
+    expect(createHash('sha256').update(await writeZip(entries)).digest('hex')).toBe('0488b23952cf84b2095a77623f6fc9e84e4b2c3d9cc9f475a529b4c64147acb0');
   });
 
   it('stops between chunks once its signal aborts', async () => {
