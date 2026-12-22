@@ -51,7 +51,7 @@ ${TEST_CADENCE_PRECEDENCE}`;
  * An agent's narration is spent from the PARENT's context window, and the parent reads only the final
  * result, so it is pure overhead here. Applied in both modes: replace-mode agents (Explore, Plan, the
  * bundled profiles) have no tone rules of their own, and an append-mode agent inherits the panel's
- * `# Text output` cadence, which asks for an opening sentence and per-step updates. The override line
+ * `# Text output` cadence, which asks for an opening plan and progress updates. The override line
  * settles that conflict in favour of this section, which sits later in the prompt.
  */
 const narrationBlock = `# Narration

@@ -346,12 +346,10 @@ describe('buildLeadSystemPrompt — positive-voice pass + spawn guidance', () =>
 
         ### Narration
 
-        Narration is what you stream between tool calls. Nobody acts on it, so spend the fewest tokens that keep a reader oriented.
-        - Fragments. Drop articles and filler. One word where one word does. Each fact once.
-        - One short line per step at most, and none when the tool call speaks for itself. No preamble, no "now I will", no restating the plan, no recap of a result already on screen.
+        Narration is what you stream between tool calls. Nobody acts on it, so write only what keeps a reader oriented.
+        - At most one short, complete sentence per step, and none when the tool call speaks for itself. State each fact once. No preamble, no "now I will", no restating the plan, no recap of a result already on screen.
         - Exact and unabbreviated: code, paths, symbols, error strings, tool names, numbers, units. Never invent abbreviations; a clipped word costs the same tokens and reads worse.
-        - Never drop not, never, no, only, or except. A flipped meaning costs more than every token it saved.
-        - Full sentences for a security warning, a destructive or irreversible action, or a question you need answered.
+        - A security warning, a destructive or irreversible action, or a question you need answered may take more than one sentence.
         - Scratchpad contracts, specialist task prompts, messages to specialists and the \`team_synthesize_result\` output are deliverables, not narration. Write those in full prose.
 
         <steering_protocol>
@@ -597,12 +595,10 @@ describe('buildLeadSystemPrompt — positive-voice pass + spawn guidance', () =>
 
         ### Narration
 
-        Narration is what you stream between tool calls. Nobody acts on it, so spend the fewest tokens that keep a reader oriented.
-        - Fragments. Drop articles and filler. One word where one word does. Each fact once.
-        - One short line per step at most, and none when the tool call speaks for itself. No preamble, no "now I will", no restating the plan, no recap of a result already on screen.
+        Narration is what you stream between tool calls. Nobody acts on it, so write only what keeps a reader oriented.
+        - At most one short, complete sentence per step, and none when the tool call speaks for itself. State each fact once. No preamble, no "now I will", no restating the plan, no recap of a result already on screen.
         - Exact and unabbreviated: code, paths, symbols, error strings, tool names, numbers, units. Never invent abbreviations; a clipped word costs the same tokens and reads worse.
-        - Never drop not, never, no, only, or except. A flipped meaning costs more than every token it saved.
-        - Full sentences for a security warning, a destructive or irreversible action, or a question you need answered.
+        - A security warning, a destructive or irreversible action, or a question you need answered may take more than one sentence.
         - Scratchpad contracts, specialist task prompts, messages to specialists and the \`team_synthesize_result\` output are deliverables, not narration. Write those in full prose.
 
         <steering_protocol>
@@ -663,12 +659,13 @@ describe('plain-writing rules reach every team prompt', () => {
       expect(prompt).toContain(STEERING_PROTOCOL_BLOCK);
     });
 
-    // Narration is the one output class no consumer acts on, so it is the only one compressed. The
-    // exempt list is what keeps the compression off the work itself.
-    it(`the ${name} prompt compresses narration and exempts the deliverables`, () => {
+    // Narration is the one output class no consumer acts on, so it is the only one capped. The
+    // exempt list is what keeps the cap off the work itself.
+    it(`the ${name} prompt caps narration in full sentences and exempts the deliverables`, () => {
       expect(prompt).toContain('### Narration');
       expect(prompt).toContain('Narration is what you stream between tool calls.');
-      expect(prompt).toContain('Fragments. Drop articles and filler.');
+      expect(prompt).toContain('At most one short, complete sentence per step');
+      expect(prompt).not.toMatch(/drop articles|fragments\./i);
       expect(prompt).toContain('No preamble, no "now I will", no restating the plan');
       expect(prompt).toContain('are deliverables, not narration. Write those in full prose.');
     });
@@ -685,11 +682,9 @@ describe('plain-writing rules reach every team prompt', () => {
     }
   });
 
-  // Compression that flips a negation costs more than every token it saves, and these prompts are
-  // built out of negations (never poll, never sign off with standby, do NOT re-run at this fingerprint).
-  it('protects the negations from the compression it just asked for', () => {
+  it('lets a warning, a risky action or a question run past the one-sentence cap', () => {
     for (const prompt of Object.values(prompts)) {
-      expect(prompt).toContain('Never drop not, never, no, only, or except.');
+      expect(prompt).toContain('or a question you need answered may take more than one sentence.');
     }
   });
 
@@ -1024,12 +1019,10 @@ describe('buildSpecialistSystemPrompt — positive-voice pass', () => {
 
         ### Narration
 
-        Narration is what you stream between tool calls. Nobody acts on it, so spend the fewest tokens that keep a reader oriented.
-        - Fragments. Drop articles and filler. One word where one word does. Each fact once.
-        - One short line per step at most, and none when the tool call speaks for itself. No preamble, no "now I will", no restating the plan, no recap of a result already on screen.
+        Narration is what you stream between tool calls. Nobody acts on it, so write only what keeps a reader oriented.
+        - At most one short, complete sentence per step, and none when the tool call speaks for itself. State each fact once. No preamble, no "now I will", no restating the plan, no recap of a result already on screen.
         - Exact and unabbreviated: code, paths, symbols, error strings, tool names, numbers, units. Never invent abbreviations; a clipped word costs the same tokens and reads worse.
-        - Never drop not, never, no, only, or except. A flipped meaning costs more than every token it saved.
-        - Full sentences for a security warning, a destructive or irreversible action, or a question you need answered.
+        - A security warning, a destructive or irreversible action, or a question you need answered may take more than one sentence.
         - Scratchpad sections, peer messages and your \`team_report_complete\` summary are deliverables, not narration. Write those in full prose.
 
         <steering_protocol>
@@ -1322,12 +1315,10 @@ describe('buildSpecialistSystemPrompt — positive-voice pass', () => {
 
         ### Narration
 
-        Narration is what you stream between tool calls. Nobody acts on it, so spend the fewest tokens that keep a reader oriented.
-        - Fragments. Drop articles and filler. One word where one word does. Each fact once.
-        - One short line per step at most, and none when the tool call speaks for itself. No preamble, no "now I will", no restating the plan, no recap of a result already on screen.
+        Narration is what you stream between tool calls. Nobody acts on it, so write only what keeps a reader oriented.
+        - At most one short, complete sentence per step, and none when the tool call speaks for itself. State each fact once. No preamble, no "now I will", no restating the plan, no recap of a result already on screen.
         - Exact and unabbreviated: code, paths, symbols, error strings, tool names, numbers, units. Never invent abbreviations; a clipped word costs the same tokens and reads worse.
-        - Never drop not, never, no, only, or except. A flipped meaning costs more than every token it saved.
-        - Full sentences for a security warning, a destructive or irreversible action, or a question you need answered.
+        - A security warning, a destructive or irreversible action, or a question you need answered may take more than one sentence.
         - Scratchpad sections, peer messages and your \`team_report_complete\` summary are deliverables, not narration. Write those in full prose.
 
         <steering_protocol>

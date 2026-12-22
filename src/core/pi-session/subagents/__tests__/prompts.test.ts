@@ -76,12 +76,12 @@ describe('buildAgentPrompt', () => {
       expect(out).toContain('# Narration');
       expect(out).toContain('Narration is what you stream between tool calls.');
       expect(out).toContain('Your final result to the parent agent, and anything you write into a file are deliverables');
-      expect(out).toContain('Never drop not, never, no, only, or except.');
+      expect(out).toContain('At most one short, complete sentence per step');
     }
   });
 
-  // Append mode inherits the panel's `# Text output` cadence, which asks for an opening sentence and
-  // per-step updates. Without the override line the agent holds two contradictory cadences.
+  // Append mode inherits the panel's `# Text output` cadence, which asks for an opening plan and
+  // progress updates. Without the override line the agent holds two contradictory cadences.
   it('append mode alone declares the narration rule the winner over the inherited cadence', () => {
     const append = buildAgentPrompt(cfg({ promptMode: 'append', systemPrompt: '' }), '/ws', ENV, 'PARENT PROMPT');
     expect(append).toContain('This section replaces any narration or progress-update cadence stated earlier in this prompt.');

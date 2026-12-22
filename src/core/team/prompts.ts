@@ -38,7 +38,7 @@ const LEAD_NARRATION = buildNarrationRule(
   "Scratchpad contracts, specialist task prompts, messages to specialists and the `team_synthesize_result` output",
 );
 
-/** Shared by both specialist builders so the compressed register cannot drift between them. */
+/** Shared by both specialist builders so the narration rule cannot drift between them. */
 const SPECIALIST_NARRATION = buildNarrationRule(
   "Scratchpad sections, peer messages and your `team_report_complete` summary",
 );
