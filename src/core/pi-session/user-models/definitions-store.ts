@@ -40,6 +40,7 @@ import {
   type SchemaCheck,
 } from './validate';
 import type { ImportedProvider } from './import-export';
+import { withInferredApis, withoutInferredApis, type CatalogModels } from './inferred-api';
 import { normalizeRouterUrl, ROUTER_EFFORT_KWARGS, ROUTER_EFFORT_LEVELS, type RouterThinking } from './llama-router';
 import type { DiscoveredRouterModel } from './llama-routers';
 
@@ -69,7 +70,7 @@ export interface UserModelsSidecar {
 
 /** What pi runs and what Settings shows: the snapshot's config, the current file's error, and the sidecar as read with it. */
 export interface UserModelsApplied {
-  /** The snapshot's config, which pi loads. */
+  /** models.json as the snapshot holds it, without the APIs `withInferredApis` adds for pi: what Settings shows and saves back, exports and relays. */
   config: ModelsJson;
   /** undefined: models.damocles.json could not be read and no earlier read exists, so every reader fails closed. */
   sidecar: UserModelsSidecar | undefined;
@@ -94,6 +95,8 @@ export interface UserModelsStoreDeps {
   resourceRoot: string;
   /** Every chat API pi registers. */
   chatApis: () => readonly string[];
+  /** Absent: no API is inferred for an extra model that names none (`withInferredApis`). */
+  catalogModels?: CatalogModels;
   notifications?: ConfigNotices;
   /** Built-in and extension provider ids, whose models.json entries Settings writes only through `changeBuiltin`. */
   reservedIds?: () => ReadonlySet<string>;
@@ -566,6 +569,12 @@ type FileRead = { kind: 'text'; text: string } | { kind: 'absent' } | { kind: 'u
 
 type SnapshotRead = { kind: 'snapshot'; text: string; config: ModelsJson } | { kind: 'firstStart' } | { kind: 'unreadable' };
 
+/** What an apply makes the snapshot: `config` as `UserModelsApplied` holds it, `text` as pi loads it. */
+interface Snapshot {
+  config: ModelsJson;
+  text: string;
+}
+
 interface Judged {
   wanted?: ModelsJson;
   fileError?: UserModelsFileError;
@@ -577,10 +586,10 @@ function sameRead(a: FileRead, b: FileRead): boolean {
 }
 
 /** A snapshot's config, or undefined for text pi would load nothing from. */
-function snapshotConfigOf(text: string): ModelsJson | undefined {
+function snapshotConfigOf(text: string, catalogOf: CatalogModels): ModelsJson | undefined {
   try {
     const value: unknown = JSON.parse(text);
-    return isRecord(value) && isRecord(value['providers']) ? (value as ModelsJson) : undefined;
+    return isRecord(value) && isRecord(value['providers']) ? withoutInferredApis(value as ModelsJson, catalogOf) : undefined;
   } catch {
     return undefined;
   }
@@ -601,6 +610,7 @@ export class UserModelsStore {
   private readonly _sidecarPath: string;
   private readonly _baseFolder: string;
   private readonly _linkPolicy: (file: string) => boolean;
+  private readonly _catalogModels: CatalogModels;
   private _schema: Promise<SchemaCheck> | null = null;
   private _chain: Promise<unknown> = Promise.resolve();
   private _current: UserModelsApplied | undefined;
@@ -616,6 +626,7 @@ export class UserModelsStore {
     const home = os.homedir();
     this._baseFolder = isWithin(home, deps.agentDir) ? userConfigBase(this._modelsPath, home) : deps.agentDir;
     this._linkPolicy = deps.linkPolicy ?? configLinkPolicy(agentConfigBases(deps.agentDir, home));
+    this._catalogModels = deps.catalogModels ?? (() => []);
   }
 
   get modelsPath(): string {
@@ -683,7 +694,7 @@ export class UserModelsStore {
     const read = await this._read(this._snapshotPath);
     if (read.kind === 'unreadable') return read;
     if (read.kind === 'absent') return { kind: 'firstStart' };
-    const config = snapshotConfigOf(read.text);
+    const config = snapshotConfigOf(read.text, this._catalogModels);
     if (config !== undefined) return { kind: 'snapshot', text: read.text, config };
     log('[UserModels] %s is not a models config; it is written again from models.json', path.basename(this._snapshotPath));
     return { kind: 'firstStart' };
@@ -701,9 +712,13 @@ export class UserModelsStore {
   }
 
   /** The snapshot a judged read leaves: a first start always gets one, and a remote engine's holds no built-in address. */
-  private _snapshotOf(judged: Judged, firstStart: boolean): ModelsJson | undefined {
+  private _snapshotOf(judged: Judged, firstStart: boolean): Snapshot | undefined {
     const wanted = judged.wanted ?? (firstStart ? EMPTY_MODELS_CONFIG : undefined);
-    return wanted !== undefined && this._deps.remoteEngine ? withoutAddresses(wanted, this._deps.remoteEngine.builtinIds()) : wanted;
+    if (wanted === undefined) return undefined;
+    const remote = this._deps.remoteEngine;
+    const held = (config: ModelsJson): ModelsJson => (remote ? withoutAddresses(config, remote.builtinIds()) : config);
+    // inferred before the addresses go, since a model with one of its own gets none
+    return { config: held(wanted), text: snapshotTextOf(held(withInferredApis(wanted, this._catalogModels))) };
   }
 
   /** The addresses `_snapshotOf` drops from the same read; undefined for a local engine or a read that leaves no snapshot. */
@@ -753,25 +768,25 @@ export class UserModelsStore {
     let judged = this._judge(file, sidecar, schema);
     const wanted = this._snapshotOf(judged, snapshot.kind === 'firstStart');
     // an unreadable snapshot with no valid file to replace it is left to pi, which keeps what it loaded; Settings keeps the last view
-    let config = wanted ?? (snapshot.kind === 'snapshot' ? snapshot.config : this._current?.config ?? EMPTY_MODELS_CONFIG);
+    let config = wanted?.config ?? (snapshot.kind === 'snapshot' ? snapshot.config : this._current?.config ?? EMPTY_MODELS_CONFIG);
     // a kept snapshot keeps the addresses this process last applied with it; one an earlier process wrote has none known
     let addresses = this._addressesOf(judged, snapshot.kind === 'firstStart') ?? this._current?.builtinAddresses;
     let changed = false;
-    if (wanted !== undefined && (snapshot.kind !== 'snapshot' || snapshot.text !== snapshotTextOf(wanted))) {
+    if (wanted !== undefined && (snapshot.kind !== 'snapshot' || snapshot.text !== wanted.text)) {
       // models.json is read again under the snapshot's lock, so a save another process landed since the read above is never undone
       await writeJsonConfig(this._snapshotPath, async (current) => {
         const again = await this._read(this._modelsPath);
         if (!sameRead(again, file)) judged = this._judge(again, sidecar, schema);
         const latest = this._snapshotOf(judged, current === undefined);
-        const kept = latest === undefined && current !== undefined ? snapshotConfigOf(current) : undefined;
+        const kept = latest === undefined && current !== undefined ? snapshotConfigOf(current, this._catalogModels) : undefined;
         if (latest === undefined && kept !== undefined) {
           config = kept;
           addresses = this._current?.builtinAddresses;
           return current!;
         }
-        config = latest ?? EMPTY_MODELS_CONFIG;
+        config = latest?.config ?? EMPTY_MODELS_CONFIG;
         addresses = this._addressesOf(judged, current === undefined) ?? (this._deps.remoteEngine ? {} : undefined);
-        const text = snapshotTextOf(config);
+        const text = latest?.text ?? snapshotTextOf(EMPTY_MODELS_CONFIG);
         changed = text !== current;
         return text;
       }, this._ownerOnlyWrite());

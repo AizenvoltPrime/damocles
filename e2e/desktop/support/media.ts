@@ -1,9 +1,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { ElectronApplication, Page } from '@playwright/test';
+import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect } from './fixtures';
 import { REPO_ROOT } from './hermetic';
-import { SHELL_URL } from './shell';
+import { onMainWindow } from './shell';
 
 // The media fixtures (fixtures/media/README.md) and what the media specs do with them: padded copies, a long WAV, and the
 // isolated view reached from main, which no shell DOM query can see into.
@@ -12,6 +12,16 @@ export const VIEWER_SCHEME = 'damocles-viewer:';
 export const MEDIA_FIXTURES = path.join(REPO_ROOT, 'e2e', 'desktop', 'fixtures', 'media');
 
 export const fixture = (name: string): Buffer => fs.readFileSync(path.join(MEDIA_FIXTURES, name));
+
+/** Whether a viewer strip's buttons, at least one, all sit wholly below its message. */
+export function buttonsBelowMessage(strip: Locator): Promise<boolean> {
+  return strip.evaluate((element) => {
+    const bottom = element.querySelector('p')!.getBoundingClientRect().bottom;
+    const buttons = [...element.querySelectorAll('button')];
+    if (buttons.length === 0) throw new Error('the strip has no button');
+    return buttons.every((button) => button.getBoundingClientRect().top >= bottom);
+  });
+}
 
 interface Box {
   readonly type: string;
@@ -87,12 +97,9 @@ export function wav(seconds: number): Buffer {
 
 /** How many viewer views the window holds, and how many of them show. */
 export async function viewerViews(app: ElectronApplication): Promise<{ readonly url: string; readonly visible: boolean; readonly bounds: Electron.Rectangle }[]> {
-  return app.evaluate(({ BrowserWindow, WebContentsView }, [scheme, shellUrl]) => {
-    const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!;
-    return win.contentView.children.flatMap((view) => (view instanceof WebContentsView && view.webContents.getURL().startsWith(scheme)
-      ? [{ url: view.webContents.getURL(), visible: view.getVisible(), bounds: view.getBounds() }]
-      : []));
-  }, [VIEWER_SCHEME, SHELL_URL] as const);
+  return onMainWindow(app, ({ electron: { WebContentsView }, window }, scheme) => window.contentView.children.flatMap((view) => (view instanceof WebContentsView && view.webContents.getURL().startsWith(scheme)
+    ? [{ url: view.webContents.getURL(), visible: view.getVisible(), bounds: view.getBounds() }]
+    : [])), VIEWER_SCHEME);
 }
 
 /**
@@ -101,11 +108,10 @@ export async function viewerViews(app: ElectronApplication): Promise<{ readonly 
  */
 export async function inViewer<T>(app: ElectronApplication, code: string, gesture = false): Promise<T> {
   await expect.poll(async () => (await viewerViews(app)).filter((view) => view.visible).length, { message: 'one viewer view shows', timeout: 60_000 }).toBe(1);
-  const ran = await app.evaluate(async ({ BrowserWindow, WebContentsView }, [scheme, shellUrl, script, withGesture]) => {
-    const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!;
-    const view = win.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView | undefined;
+  const ran = await onMainWindow(app, async ({ electron: { WebContentsView }, window }, [scheme, script, withGesture]) => {
+    const view = window.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView | undefined;
     return view ? { value: await (view.webContents.executeJavaScript(script, withGesture) as Promise<T>) } : undefined;
-  }, [VIEWER_SCHEME, SHELL_URL, code, gesture] as const);
+  }, [VIEWER_SCHEME, code, gesture] as const);
   if (!ran) throw new Error('the viewer view stopped showing');
   return ran.value;
 }
@@ -126,4 +132,13 @@ export function mediaEvent(app: ElectronApplication, event: string, action: stri
     await (async () => { ${action} })();
     return fired;
   })()`, true);
+}
+
+/** Takes the shown video into fullscreen as its native button does, and resolves once the window entered with it. */
+export async function enterVideoFullScreen(app: ElectronApplication): Promise<void> {
+  await onMainWindow(app, ({ window: win }) => {
+    (globalThis as unknown as { __e2eEntered: Promise<void> }).__e2eEntered = new Promise<void>((resolve) => win.once('enter-full-screen', () => resolve()));
+  });
+  await inViewer(app, 'document.querySelector("video").requestFullscreen()', true);
+  await app.evaluate(() => (globalThis as unknown as { __e2eEntered: Promise<void> }).__e2eEntered);
 }

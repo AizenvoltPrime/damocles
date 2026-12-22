@@ -8,7 +8,7 @@ import { gitLog, pickItem, scmSection } from './support/scm';
 import { growDock, openTool, splitTool } from './support/dock';
 import { openProjectChat } from './support/screenshots';
 import { overlayPage, shellPage, shellState } from './support/shell';
-import { clickSectionAction, cssString, sectionAction } from './support/shell-ui';
+import { clickRevealed, clickSectionAction, cssString, sectionAction } from './support/shell-ui';
 import { quickPick } from './support/editor';
 import { PORTABLE_CONTENT_SIZE, setContentSize } from './support/settings';
 import { addProject, answerDialogs, TRUST_PROMPT } from './support/ui';
@@ -61,10 +61,9 @@ async function expand(target: Locator): Promise<void> {
   await expect(target).toHaveAttribute('aria-expanded', 'true');
 }
 
-/** A row's inline action, shown as a user shows it: by hovering the row. */
+/** A row's inline action, shown as a user shows it: by hovering the row. The caller takes the `foreground` fixture. */
 async function hoverAction(target: Locator, action: string): Promise<void> {
-  await target.hover();
-  await target.getByTestId(`repositories-action-${action}`).click();
+  await clickRevealed(target, target.getByTestId(`repositories-action-${action}`));
 }
 
 /** Opens a row's menu and chooses `itemId`. */
@@ -237,8 +236,7 @@ test('Apply Stash from the row and from the Stashes group run the same operation
   await hoverAction(stashRow, 'applyStash');
   await expect.poll(() => fs.readFileSync(path.join(home.project, 'a.ts'), 'utf8')).toBe('export const a = 2;\n');
   await git(home, home.project, 'checkout', '--', 'a.ts');
-  await scmSection(shell).getByTestId('scm-stash').hover();
-  await scmSection(shell).getByTestId('scm-stash-apply').click();
+  await clickRevealed(scmSection(shell).getByTestId('scm-stash'), scmSection(shell).getByTestId('scm-stash-apply'));
   await expect.poll(() => fs.readFileSync(path.join(home.project, 'a.ts'), 'utf8')).toBe('export const a = 2;\n');
   await expect.poll(async () => (await applies()).length).toBe(2);
   const [fromRow, fromGroup] = await applies();

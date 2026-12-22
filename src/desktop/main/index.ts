@@ -243,6 +243,7 @@ import { createAskpassBridge, type AskCredential } from './askpass-bridge';
 import { createCheckedMessageAsker, createMessageAsker, type AskCheckedMessage, type AskMessage } from './message-dialog';
 import { DO_NOT_DISTURB_KEY, handleCenterChannels, NotificationCenter, runEntryAction, type ChatKey, type ChatRef, type EntryActionDeps, type StickyNotice } from './notification-center';
 import { NotifierHost } from './notifier';
+import { OpenFocus, type TabFocus } from './open-focus';
 import { closeRemoteResult, createForgeAccountAsker, createInputAsker, createQuickPickAsker, createQuickPickManyAsker, devcontainerTrustAccepted, gitCredentialConsentChoice, OverlayHost, overlayHtml, parseCloseRemoteRequest, parseDevcontainerTrustRequest, parseGitCredentialConsentRequest, parseRect, registerArtifactHistoryChannels, registerDesignExportChannels, registerStarGroupPreview } from './overlay';
 import { hostAwayOf, hostCoreFacts, lookupOnUpCore, OverlaySettings, settingsPageChat, writeDesktopSetting, type SettingsAttachTarget, type SettingsScope, type SettingsScopes } from './overlay-settings';
 import { HiddenOpening } from './hidden-opening';
@@ -1777,7 +1778,9 @@ class DesktopApp {
   // What the main window focuses once it gains focus (a part left from the popups, or an overlay popup opened while it was
   // unfocused), until a later focusOn places focus, that popup closes or the window does.
   private focusOnActivation: FocusPart | 'overlay' | undefined;
+  private pendingFocusAway: NodeJS.Immediate | undefined;
   private readonly activationFocus = new ActivationFocus<WebContents>((contents) => contents === this.window?.webContents);
+  private readonly openFocus = new OpenFocus((ask) => this.shell?.editorFocusAsked(ask.serial));
   // Why the taskbar button flashes: an entry waiting on the user, or an overlay popup waiting for the window to activate.
   private readonly flashReasons = new Set<'notifications' | 'overlay'>();
 
@@ -1912,6 +1915,8 @@ class DesktopApp {
         this.views?.focused(contents);
         if (contents === this.window?.webContents || this.windowView(contents)) this.activationFocus.focused(contents);
         const overlay = this.overlay;
+        // a popup that opened over an open still reading keeps focus
+        if (overlay?.mode === 'full' && contents === overlay.view.webContents) this.openFocus.userMoved();
         if (overlay && focusClosesCommitFlyout(contents, { shell: this.window?.webContents, overlay: overlay.view.webContents, isWindowView: (focused) => this.windowView(focused) !== undefined })) {
           overlay.closeCommitFlyout('focusLost');
         }
@@ -1919,13 +1924,15 @@ class DesktopApp {
         this.refreshMenuState();
       });
       contents.on('blur', () => this.refreshMenuState());
-      // The user's first key or click drops a launch's focus and decides an activation's; page script's synthetic events never reach these.
+      // The user's key or click drops a launch's focus, decides an activation's and ends an open's ask; page script's synthetic events never reach these.
       contents.on('before-input-event', (_event, input) => {
+        this.openFocus.keyInput(input, contents === this.window?.webContents);
         if (input.type !== 'keyDown') return;
         this.views?.userInput();
         this.activationFocus.userInput();
       });
       contents.on('before-mouse-event', (_event, mouse) => {
+        this.openFocus.mouseInput(mouse);
         if (mouse.type !== 'mouseDown') return;
         this.views?.userInput();
         this.activationFocus.userInput();
@@ -3216,6 +3223,7 @@ class DesktopApp {
     const designPreviews = this.createDesignPreviews(window, () => views.retainingStates, restack);
     const artifactTabs = this.createArtifactTabs(window, () => views.retainingStates, restack);
     this.htmlPreviews?.attach(window, restack);
+    // before savePlacement's listeners below: a page's fullscreen has ended by the time they save the placement
     this.fileViewers?.attach(window, restack);
     const pageTabs: BrowserTabSource = {
       tabs: () => [...browserTabs.tabs(), ...designPreviews.tabs(), ...artifactTabs.tabs()],
@@ -3353,7 +3361,10 @@ class DesktopApp {
     // custom CSS never enters the shell's HTML: ShellHost gives each loaded document the latest theme, which its preload sets as textContent
     shell.sendTheme(currentTheme('region', 'shell'));
     const terminals = this.requireTerminals();
-    terminals.attach({ state: (state) => shell.terminalState(state), data: (data) => shell.terminalData(data), screen: (screen) => shell.terminalScreen(screen), focus: (id) => shell.focusTerminal(id) });
+    terminals.attach({ state: (state) => shell.terminalState(state), data: (data) => shell.terminalData(data), screen: (screen) => shell.terminalScreen(screen), focus: (id) => {
+      this.focusTaken();
+      shell.focusTerminal(id);
+    } });
     // A restored shell's first output (its banner and prompt) is pushed only to a loaded page, after ShellHost's own load handler.
     const firstLoad = new Promise<void>((resolve) => window.webContents.once('did-finish-load', () => resolve()));
     // Toggle Terminal awaits it, so it always resolves.
@@ -3775,7 +3786,8 @@ class DesktopApp {
 
   // Normal bounds, so a maximized window restores to the size it had before it was maximized.
   private saveWindowPlacement(window: BrowserWindow, tracker: WindowBoundsTracker): void {
-    if (window.isDestroyed()) return;
+    // a fullscreen a viewer page took the window to is no placement: the one saved just before it stands
+    if (window.isDestroyed() || this.fileViewers?.ownsFullScreen()) return;
     refreshNormalBounds(window, tracker);
     const bounds = boundsToPersist(tracker.applied, tracker.normal);
     this.windowLayout.setWindow({ bounds, maximized: window.isMaximized(), fullScreen: window.isFullScreen() });
@@ -4500,22 +4512,29 @@ class DesktopApp {
     read?.then(() => this.shellStateChanged(), this.report('Reading the chat list'));
   }
 
-  private showChat(panel: DesktopPanel, options: { readonly focus: ShowFocus }): void {
+  // shown: runs once the panel is selected; never for one core closed while an unload held the show back
+  private showChat(panel: DesktopPanel, options: { readonly focus: ShowFocus; readonly shown?: () => void }): void {
     const views = this.views;
     if (!views || panel.isDisposed) return;
     const chatId = this.chatIdOf(panel);
     const projectKey = this.projectOf(panel);
     if (this.unloads.defer(panel, () => this.showAfterUnload(panel, chatId, projectKey, options))) return;
+    this.fileViewers?.exitFullScreen();
     views.show(panel.panelId, options);
+    if (options.focus === true) {
+      this.focusTaken();
+      this.openFocus.userMoved();
+    }
     this.lastViewed.set(panel, ++this.viewCount);
     this.viewedAt.set(panel, Date.now());
     this.selectionChanged(panel);
     this.scheduleRetention();
+    options.shown?.();
   }
 
   // Core answered the unload a show waited for: the chat it kept shows, one it closed opens again from its session file or, parked,
   // from its saved entry or record; a new chat it closed for good leaves its project selected.
-  private showAfterUnload(panel: DesktopPanel, chatId: string, projectKey: string | undefined, options: { readonly focus: ShowFocus }): void {
+  private showAfterUnload(panel: DesktopPanel, chatId: string, projectKey: string | undefined, options: { readonly focus: ShowFocus; readonly shown?: () => void }): void {
     if (!panel.isDisposed) {
       this.showChat(panel, options);
       return;
@@ -7012,7 +7031,10 @@ class DesktopApp {
         uploadMergeInputs: (tabId) => this.requireEditorPane().uploadMergeInputs(tabId),
         completeUploadMerge: (tabId) => this.requireEditorPane().completeUploadMerge(tabId),
         setFocusOverlay: (open) => views.setFocusOverlay(open),
-        focusPage: (tabId) => this.requireEditorPane().focusPage(tabId),
+        focusPage: (tabId) => {
+          this.openFocus.userMoved();
+          return this.requireEditorPane().focusPage(tabId);
+        },
         flushed: (requestId) => this.requireEditorPane().flushed(requestId),
       },
       browser: {
@@ -7053,11 +7075,7 @@ class DesktopApp {
           const thumbnail = await this.galleryCall(tabId, (client, corePanelId) => client.artifactsThumbnail(corePanelId, artifactId));
           return thumbnail && `data:image/jpeg;base64,${Buffer.from(thumbnail.jpeg).toString('base64')}`;
         },
-        galleryOpen: async ({ tabId, artifactId }) => {
-          const chat = this.requireGalleryHostChat(tabId);
-          this.requireArtifactTabs().open(chat, artifactId);
-          if (this.views?.selected() !== chat) this.showChat(chat, { focus: false });
-        },
+        galleryOpen: async ({ tabId, artifactId }) => this.openArtifactForUser(this.requireGalleryHostChat(tabId), artifactId),
         // the chip goes to the gallery's host chat, which is shown, as an open is
         galleryAttach: async ({ tabId, artifactId }) => {
           const chat = this.requireGalleryHostChat(tabId);
@@ -7107,6 +7125,7 @@ class DesktopApp {
         download: (file) => this.requireTransferGestures().download(file),
         cancelTransfer: (transferId) => this.requireFileTransfers().cancel(transferId),
       },
+      userFocused: () => this.openFocus.userMoved(),
       setFocusedPart: (part) => {
         this.shellFocusedPart = part;
         if (part !== 'keepChanges') this.keepFocus.left();
@@ -7214,7 +7233,7 @@ class DesktopApp {
       spellings: this.rootSpellings,
       workspaces,
       authorityOs: (authority) => this.authorityOs(authority),
-      ask: this.ask,
+      ask: (question, signal) => this.openFocus.question(() => this.ask(question, signal)),
       t,
       render: (text) => localization.render(text),
       log: report,
@@ -7289,13 +7308,22 @@ class DesktopApp {
       language: () => ({ lang: this.requireLocalization().language, dir: 'ltr' }),
       labels: (fileName) => ({ video: t('Video: {0}', fileName), audio: t('Audio: {0}', fileName) }),
       themeCss: async () => viewerThemeCss(currentPageLook(), currentTextSize()),
-      buildView: (token) => buildViewerView({ token, focusPart: (step) => this.focusPart(step) }),
+      buildView: (token, format) => buildViewerView({ token, format, focusPart: (step) => this.focusPart(step) }),
       createSession: (deps) => this.viewerSession(deps),
       asset: (name) => readResource(path.join(resourceRoot, 'dist', 'desktop-viewer', 'assets', name)),
       pdfjs: (relative) => readResource(path.join(resourceRoot, 'dist', 'desktop-viewer', 'pdfjs', relative)),
       font: (name) => readResource(path.join(resourceRoot, 'dist', 'desktop-shell', 'fonts', name)),
       changed: () => this.editorPane?.viewersChanged(),
       focusAway: () => this.focusAwayFromPage(),
+      savePlacement: () => {
+        if (this.window && this.windowBounds) this.saveWindowPlacement(this.window, this.windowBounds);
+      },
+      // AppKit's own notification, since Electron sends no event as an enter starts
+      onWillEnterFullScreen: (listener) => {
+        if (process.platform !== 'darwin') return { dispose: () => undefined };
+        const id = systemPreferences.subscribeLocalNotification('NSWindowWillEnterFullScreenNotification', listener);
+        return { dispose: () => systemPreferences.unsubscribeLocalNotification(id) };
+      },
       localPath: (location) => revealPathOf(location, (authority) => {
         const host = this.hostAuthority(authority);
         return host?.kind === 'wsl' ? host.distro : undefined;
@@ -7371,7 +7399,13 @@ class DesktopApp {
       sendDocument: (documentId, content) => this.shell?.documentChanged(documentId, content),
       sendCommand: (command) => this.shell?.editorCommand(command),
       sendFlush: (requestId, format) => this.shell?.editorFlush(requestId, format) ?? false,
-      focusTab: (tabId) => this.shell?.focusEditorTab(tabId),
+      openFocus: this.openFocus,
+      focusTab: (tabId, ask) => {
+        // Next Editor and the like: the tab the user chose later than an open still reading
+        if (!ask) this.openFocus.userMoved();
+        this.focusTaken();
+        this.shell?.focusEditorTab(tabId, ask?.serial);
+      },
       revealLine: (tabId, line, range) => this.shell?.revealEditorLine(tabId, line, range),
       showPane: () => {
         if (!this.windowLayout.sidebar().grid.visible.editor) this.toggleGridPane('editor');
@@ -7586,7 +7620,7 @@ class DesktopApp {
       showGitLog: () => {
         const authority = authorityKeyOfProject(this.selectedProjectKey ?? '');
         if (authority === 'local') this.openLogTab(path.join(this.logsDir, logFileName('Git')), false);
-        else this.showRemoteLog(authority, logFileName('Git'), false).catch(this.report('Show Git Output'));
+        else this.showRemoteLog(authority, logFileName('Git'), true).catch(this.report('Show Git Output'));
       },
       // the host's kind, OS and switch from this computer's host store
       agentForwarding: (authority) => {
@@ -8333,6 +8367,18 @@ class DesktopApp {
     this.artifactTabs.open(chat, artifactId);
   }
 
+  // The user's own open (a gallery card, an imported bundle): once its host chat shows, the tab opens and asks for focus.
+  private openArtifactForUser(chat: DesktopPanel, artifactId: string): void {
+    // an unload the chat waits for holds its show, and so the tab, back
+    const ask = this.requireEditorPane().askFocus();
+    const open = (): void => {
+      const tabId = this.requireArtifactTabs().open(chat, artifactId);
+      if (tabId !== undefined) this.requireEditorPane().focusTab(tabId, ask);
+    };
+    if (this.views?.selected() === chat) open();
+    else this.showChat(chat, { focus: false, shown: open });
+  }
+
   // A core serves the gallery's messages only when artifacts are on and it names the feature; this computer's core always does.
   private galleryServed(authority: string): boolean {
     if (!this.artifactsEnabled() || this.artifactSupport(authority) !== 'yes') return false;
@@ -8781,9 +8827,7 @@ class DesktopApp {
       pickChat: (fileName) => this.pickBundleChat(fileName),
       openTab: (chat, artifactId) => {
         const panel = this.views?.panel(chat.panelId);
-        if (!panel || panel.kind !== 'chat' || panel.isDisposed) return;
-        this.requireArtifactTabs().open(panel, artifactId);
-        if (this.views?.selected() !== panel) this.showChat(panel, { focus: false });
+        if (panel && panel.kind === 'chat' && !panel.isDisposed) this.openArtifactForUser(panel, artifactId);
       },
       notify: (severity, message, actions = []) => (severity === 'info' ? this.notifications.info(message, ...actions) : this.notifications.error(message, ...actions)),
       hostName: (authority) => this.bundleHostName(authority),
@@ -9827,7 +9871,7 @@ class DesktopApp {
         await this.requireEditorPane().openNamedPath(authority, targetPath, { ...(line !== undefined ? { line } : {}), focus });
       },
       showLog: (name, preserveFocus) => {
-        this.showRemoteLog(authority, logFileName(name), preserveFocus).catch(this.report('Show Log'));
+        this.showRemoteLog(authority, logFileName(name), !preserveFocus).catch(this.report('Show Log'));
       },
       isDirty: (targetPath) => this.requireEditorPane().isFileDirty(authority, targetPath),
       showDiff: (request) => this.showRemoteDiff(authority, request),
@@ -10758,9 +10802,10 @@ class DesktopApp {
       addFolder: async (authorityKey, folder) => {
         await openFolderAsProject(opening(), authorityKey, folder);
       },
-      confirm: async (question, action, focusAction) => (await this.ask({ severity: 'info', message: question, actions: [action], cancelLabel: t('Cancel'), ...(focusAction ? { defaultAction: 0 } : {}) })) === 0,
-      openNamed: (authorityKey, filePath, position) => this.requireEditorPane().openNamedPath(authorityKey, filePath, { ...position, focus: true }),
-      showPatch: (tab) => this.requireEditorPane().showPatch(tab, { focus: true }),
+      confirm: async (question, action, focusAction) => (await this.openFocus.question(() => this.ask({ severity: 'info', message: question, actions: [action], cancelLabel: t('Cancel'), ...(focusAction ? { defaultAction: 0 } : {}) }))) === 0,
+      askFocus: () => this.openFocus.ask(),
+      openNamed: (authorityKey, filePath, position, focus) => this.requireEditorPane().openNamedPath(authorityKey, filePath, { ...position, focus }),
+      showPatch: (tab, focus) => this.requireEditorPane().showPatch(tab, { focus }),
       whenClosed: (tabId) => this.requireEditorPane().whenClosed(tabId),
       showWindow: () => this.showWindow(),
       openExternal: async (authorityKey, url) => {
@@ -11295,7 +11340,7 @@ class DesktopApp {
     const { t } = this.requireLocalization();
     const output = transportOutputDocument(record, this.hostName(authority), this.requireRemoteConnections().stderrTail(hostId), t);
     this.requireEditorPane().openReadOnly(output.title, output.text, output.fileName, false);
-    if (this.authorities?.connection(authority)) await this.showRemoteLog(authority, DAEMON_LOG, false);
+    if (this.authorities?.connection(authority)) await this.showRemoteLog(authority, DAEMON_LOG, true);
   }
 
   // The label a remote chat page shows for its host, from this computer's host store; its banner says what the shell's would.
@@ -11679,13 +11724,15 @@ class DesktopApp {
 
   // Show log for the loopback host: the end of its daemon.log through control logs.read, as inert read-only text.
   private async showLocalDaemonLog(): Promise<void> {
+    const ask = this.requireEditorPane().askFocus();
     await this.requireAuthorities().connect('loopback');
-    await this.showRemoteLog('loopback', DAEMON_LOG, false);
+    await this.showRemoteLog('loopback', DAEMON_LOG, ask);
   }
 
   // A log on a host (its daemon's, its core's, its Git log): the end of the file through control logs.read, as a read-only
   // editor tab named with the host; the text is never interpreted.
-  private async showRemoteLog(authority: string, name: string, preserveFocus: boolean): Promise<void> {
+  private async showRemoteLog(authority: string, name: string, takesFocus: TabFocus): Promise<void> {
+    const focus = takesFocus === true ? this.requireEditorPane().askFocus() : takesFocus;
     const { t } = this.requireLocalization();
     const control = this.authorities?.connection(authority)?.control;
     if (!control) throw this.notConnected(authority);
@@ -11694,7 +11741,7 @@ class DesktopApp {
     if (!entry) throw new Error(t('{0} has no log yet.', this.hostName(authority)));
     const length = Math.min(entry.size, MAX_LOG_READ_BYTES);
     const { bytes } = await control.request('logs.read', { name, offset: entry.size - length, length });
-    this.requireEditorPane().openReadOnly(t('{0}: {1}', this.hostName(authority), name), Buffer.from(bytes).toString('utf8'), name, !preserveFocus);
+    this.requireEditorPane().openReadOnly(t('{0}: {1}', this.hostName(authority), name), Buffer.from(bytes).toString('utf8'), name, focus);
   }
 
   private loopbackControl(): RemoteConnection['control'] {
@@ -12886,6 +12933,7 @@ class DesktopApp {
   private async openTerminalLink(request: TerminalOpenLink): Promise<void> {
     const base = this.requireTerminals().linkBase(request.id);
     if (!base || !this.linksReachable(base)) return;
+    const ask = this.requireEditorPane().askFocus();
     const link = await this.terminalLinks.resolveFresh(request.path, base);
     if (!link) return;
     if (link.kind === 'folder') {
@@ -12895,6 +12943,7 @@ class DesktopApp {
       return;
     }
     await this.requireEditorPane().openFromUser(base.project.key, link.relativePath, {
+      ask,
       ...(request.line !== null ? { line: request.line } : {}),
       ...(request.column !== null ? { column: request.column } : {}),
     });
@@ -13747,6 +13796,7 @@ class DesktopApp {
   private focusPart(delta: 1 | -1): void {
     const views = this.views;
     if (!views || !this.shell) return;
+    this.openFocus.userMoved();
     const parts: FocusPart[] = [];
     // the keep-changes banner leads while it counts, so Keep and Revert are one F6 away
     if (this.agentThemes.counting()) parts.push('keepChanges');
@@ -13767,7 +13817,16 @@ class DesktopApp {
 
   // The desktop popups are left out: focus that returns there finds a popup that may be gone.
   private partFocused(part: FocusPart | undefined): void {
-    if (part !== undefined && part !== 'toasts') this.lastFocusedPart = part;
+    if (part === undefined) return;
+    if (part !== 'toasts') this.lastFocusedPart = part;
+    // the window's page also reports a part while it holds focus for a moment as the window activates
+    if (part === this.focusedPart()) this.leaveVideoFor(part);
+  }
+
+  // As Chrome ends a tab's fullscreen once another tab shows, so no key goes to a view under a video. The popups and the
+  // overlay lie over it.
+  private leaveVideoFor(part: FocusPart | 'overlay'): void {
+    if (part !== 'editor' && part !== 'toasts' && part !== 'overlay') this.fileViewers?.exitFullScreen();
   }
 
   // The screenshot notice names a chat only from this computer's records: its title from main's chat list for a panel showing
@@ -13816,9 +13875,11 @@ class DesktopApp {
   // A part that is no longer shown, or an overlay with no popup open, falls back to the selected chat, and with none
   // selected to the window's own page.
   private focusOn(part: FocusPart | 'overlay'): void {
+    this.focusTaken();
     this.focusOnActivation = undefined;
     const views = this.views;
     if (!views) return;
+    this.leaveVideoFor(part);
     if (part === 'overlay' && this.overlay?.mode === 'full') this.overlay.focus();
     else if (part === 'toasts') this.notifier.focusToasts();
     else if (part === 'keepChanges' && this.agentThemes.counting()) this.shell?.focusPart('keepChanges');
@@ -13828,10 +13889,17 @@ class DesktopApp {
     else this.window?.webContents.focus();
   }
 
+  // Main gives focus itself, for the action that hid the page view: it is the only focus given.
+  private focusTaken(): void {
+    clearImmediate(this.pendingFocusAway);
+    this.pendingFocusAway = undefined;
+  }
+
   // A page or design view that held focus closed or hid; after the editor's republish, so the shell focuses the tab that
-  // took its place.
+  // took its place, unless main gives focus first (focusTaken).
   private focusAwayFromPage(): void {
-    setImmediate(() => this.focusOn(this.windowLayout.sidebar().grid.visible.editor && this.editorPane?.hasTabs() ? 'editor' : 'chat'));
+    clearImmediate(this.pendingFocusAway);
+    this.pendingFocusAway = setImmediate(() => this.focusOn(this.windowLayout.sidebar().grid.visible.editor && this.editorPane?.hasTabs() ? 'editor' : 'chat'));
   }
 
   // A refusal of a user's click: a toast, and the shell's invoke rejects with the same text.

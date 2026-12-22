@@ -1,4 +1,4 @@
-import { ref, computed, shallowRef } from 'vue';
+import { ref, shallowRef } from 'vue';
 import { defineStore } from 'pinia';
 import type { PendingPermissionInfo } from '@shared/types/permissions';
 import type { PlanApprovalDesignLink } from '@shared/types/design';
@@ -27,7 +27,7 @@ export interface PendingSignIn {
   reason?: LocalizedText;
 }
 
-interface PendingSkillApproval {
+export interface PendingSkillApproval {
   toolUseId: string;
   skillName: string;
   skillDescription?: string;
@@ -37,7 +37,7 @@ export const usePermissionStore = defineStore('permission', () => {
   const pendingPermissions = ref<Record<string, PendingPermissionInfo>>({});
   const pendingPlanApproval = ref<PendingPlanApproval | null>(null);
   const isPlanOverlayVisible = ref(false);
-  const pendingSkillApproval = ref<PendingSkillApproval | null>(null);
+  const pendingSkillApprovals = ref<PendingSkillApproval[]>([]);
   const approvedPlans = ref<Record<string, ApprovedPlanInfo>>({});
   const pendingSignIns = ref<PendingSignIn[]>([]);
   // A prompt's approvedStatus after Yes (or a control-file prompt's rejection after No), shown in its place until the next
@@ -45,14 +45,6 @@ export const usePermissionStore = defineStore('permission', () => {
   const approvedStatus = shallowRef<ViewText | null>(null);
   // How the user answered each control-file prompt in this view, which its tool card names; not kept across a reload.
   const controlFileAnswers = ref<Record<string, ControlFileAnswer>>({});
-
-  const currentPermission = computed(() => {
-    const entries = Object.values(pendingPermissions.value);
-    if (entries.length === 0) return null;
-    return entries[0];
-  });
-
-  const pendingCount = computed(() => Object.keys(pendingPermissions.value).length);
 
   function addPermission(
     toolUseId: string,
@@ -73,7 +65,7 @@ export const usePermissionStore = defineStore('permission', () => {
     pendingPermissions.value = {};
     pendingPlanApproval.value = null;
     isPlanOverlayVisible.value = false;
-    pendingSkillApproval.value = null;
+    pendingSkillApprovals.value = [];
     approvedPlans.value = {};
     pendingSignIns.value = [];
     approvedStatus.value = null;
@@ -128,12 +120,14 @@ export const usePermissionStore = defineStore('permission', () => {
     return approvedPlans.value[toolUseId] ?? null;
   }
 
-  function setPendingSkillApproval(info: PendingSkillApproval | null) {
-    pendingSkillApproval.value = info;
+  // core posts every pending prompt again on ready and views.join, so a known id is that same prompt
+  function addSkillApproval(info: PendingSkillApproval) {
+    if (pendingSkillApprovals.value.some((pending) => pending.toolUseId === info.toolUseId)) return;
+    pendingSkillApprovals.value = [...pendingSkillApprovals.value, info];
   }
 
-  function clearPendingSkillApproval() {
-    pendingSkillApproval.value = null;
+  function removeSkillApproval(toolUseId: string) {
+    pendingSkillApprovals.value = pendingSkillApprovals.value.filter((pending) => pending.toolUseId !== toolUseId);
   }
 
   // core posts every pending prompt again on ready and views.join, so a known request id is that same wait
@@ -148,8 +142,6 @@ export const usePermissionStore = defineStore('permission', () => {
 
   return {
     pendingPermissions,
-    currentPermission,
-    pendingCount,
     addPermission,
     removePermission,
     pendingPlanApproval,
@@ -161,9 +153,9 @@ export const usePermissionStore = defineStore('permission', () => {
     approvedPlans,
     storePlanApproval,
     getApprovedPlan,
-    pendingSkillApproval,
-    setPendingSkillApproval,
-    clearPendingSkillApproval,
+    pendingSkillApprovals,
+    addSkillApproval,
+    removeSkillApproval,
     pendingSignIns,
     addSignIn,
     resolveSignIn,

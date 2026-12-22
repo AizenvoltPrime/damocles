@@ -6,7 +6,7 @@ import { setWindowContentSize } from '../support/browser';
 import { captureThemes, openProjectChat } from '../support/screenshots';
 import { shellPage } from '../support/shell';
 import { chatInput } from '../support/ui';
-import { activeTab, conflictBar, editorShows, editorTab, filesRow } from '../support/editor';
+import { activeTab, conflictBar, editorShows, editorTab, filesRow, focusFilesRow } from '../support/editor';
 
 // Review captures for the Files name box, renamed and deleted tabs and the conflict bar, saved to DAMOCLES_SCREENSHOT_DIR, dark and light.
 const OUT = process.env.DAMOCLES_SCREENSHOT_DIR ?? path.join(process.env.USERPROFILE ?? REPO_ROOT, '.damocles', 'screenshots', 'i29-i32');
@@ -30,7 +30,7 @@ test('Files name box, renamed and deleted tabs, and conflict bar captures', asyn
   await filesRow(shell, 'src').click();
 
   // I30: the name is checked as it is typed.
-  await filesRow(shell, 'src/notes.txt').focus();
+  await focusFilesRow(shell, 'src/notes.txt');
   await shell.keyboard.press('F2');
   await shell.getByTestId('files-edit-input').fill('todo.md');
   await expect(shell.getByTestId('files-edit-message')).toBeVisible();
@@ -44,7 +44,7 @@ test('Files name box, renamed and deleted tabs, and conflict bar captures', asyn
   await shell.keyboard.press('Control+End');
   await shell.keyboard.type('unsaved');
   await expect(editorTab(shell, 'notes.txt')).toHaveAttribute('data-dirty', 'true');
-  await filesRow(shell, 'src/notes.txt').focus();
+  await focusFilesRow(shell, 'src/notes.txt');
   await shell.keyboard.press('F2');
   await shell.getByTestId('files-edit-input').fill('renamed.txt');
   await shell.getByTestId('files-edit-input').press('Enter');

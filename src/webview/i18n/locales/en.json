@@ -464,7 +464,6 @@
     "imageSize": "Size:",
     "imageBilled": "Billed to your account with the model's provider.",
     "imageForTheme": "The image goes into the theme's own files; nothing is saved in your project.",
-    "queuePosition": "{position} of {total} pending",
     "options": {
       "yes": "Yes",
       "alwaysAllow": "Always allow {pattern}",
@@ -536,8 +535,7 @@
       "openLiveAria": "Open live: {label}",
       "openInBrowserAria": "Open in browser: {label}"
     },
-    "ariaLabel": "Question prompt",
-    "moreWaiting": "{n} more question waiting | {n} more questions waiting"
+    "ariaLabel": "Question prompt"
   },
   "form": {
     "ariaLabel": "Input form prompt",
@@ -3950,6 +3948,13 @@
     }
   },
   "prompts": {
+    "queue": {
+      "label": "Waiting prompts",
+      "position": "{position} of {total}",
+      "announcement": "Prompt {position} of {total}",
+      "previous": "Previous prompt",
+      "next": "Next prompt"
+    },
     "keys": {
       "enter": "Enter",
       "esc": "Esc"

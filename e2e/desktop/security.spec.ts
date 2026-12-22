@@ -9,6 +9,7 @@ import { auroraPng, openThemeEditor, storeBlob, THEME_EDITOR_URL, writeTheme } f
 import { THEME_RENDER_PARTITION } from '../../src/desktop/preload/page-paths';
 import { png, webpLossy } from '../../src/shared/themes/testing/image-fixtures';
 import { chatInput, postFromWebview } from './support/ui';
+import { liveWindows } from './support/windows';
 
 // Records shell.openExternal in main instead of launching the OS browser.
 async function recordOpenExternal(app: ElectronApplication): Promise<void> {
@@ -48,16 +49,16 @@ test.describe('renderer security at runtime', () => {
     await postFromWebview(tab, { type: 'openSessionLog' });
     await popupPage(app);
 
-    const prefs = await app.evaluate(({ webContents, BrowserWindow }, pages) => {
-      const views = webContents.getAllWebContents().filter((w) => w.getURL().startsWith('app://damocles/panel/') || pages.includes(w.getURL()));
-      const windows = BrowserWindow.getAllWindows().map((w) => w.webContents);
+    const windowIds = (await liveWindows(app)).map((window) => window.id);
+    const prefs = await app.evaluate(({ webContents }, { pages, ids }) => {
+      const checked = webContents.getAllWebContents().filter((w) => w.getURL().startsWith('app://damocles/panel/') || pages.includes(w.getURL()) || ids.includes(w.id));
       // Undocumented and absent from electron.d.ts, but it is how Electron's own spec suite reads applied preferences.
       type Prefs = { contextIsolation?: boolean; nodeIntegration?: boolean; sandbox?: boolean; webviewTag?: boolean };
-      return [...views, ...windows].map((w) => {
+      return checked.map((w) => {
         const p = (w as unknown as { getLastWebPreferences(): Prefs | null }).getLastWebPreferences();
         return { url: w.getURL(), contextIsolation: p?.contextIsolation, nodeIntegration: p?.nodeIntegration, sandbox: p?.sandbox, webviewTag: p?.webviewTag };
       });
-    }, [OVERLAY_URL, NOTIFIER_URL]);
+    }, { pages: [OVERLAY_URL, NOTIFIER_URL], ids: windowIds });
     expect(prefs.length).toBeGreaterThanOrEqual(3);
     expect(prefs.map((p) => p.url)).toContain(NOTIFIER_URL);
     for (const p of prefs) expect(p, p.url).toMatchObject({ contextIsolation: true, nodeIntegration: false, sandbox: true });
@@ -128,10 +129,10 @@ test.describe('renderer security at runtime', () => {
     expect(permissions.query).toBe('denied');
 
     // Only sanitized clipboard writes are allowed (copy buttons); reading the clipboard stays denied.
-    await app.evaluate(({ BrowserWindow, webContents }, [id, shellUrl]) => {
-      BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().startsWith(shellUrl))!.focus();
+    await onMainWindow(app, ({ electron: { webContents }, window }, id) => {
+      window.focus();
       webContents.getAllWebContents().find((w) => w.getURL().includes(`/panel/${id}/`))!.focus();
-    }, [panelId, SHELL_URL] as const);
+    }, panelId);
     const probe = await clipboard.probeFromPage(tab, 'copied by e2e');
     expect(probe.write).toBe('resolved');
     expect(probe.read).toBe('NotAllowedError');
@@ -419,17 +420,19 @@ test.describe('renderer security at runtime', () => {
   test('a second launch focuses the existing window and exits', async ({ launch, secondLaunch }) => {
     const { app } = await launch();
     await expect(chatInput(await activeChat(app))).toBeVisible();
-    await onMainWindow(app, (win) => win.minimize());
-    await expect.poll(() => onMainWindow(app, (win) => win.isMinimized())).toBe(true);
+    await onMainWindow(app, ({ window: win }) => win.minimize());
+    await expect.poll(() => onMainWindow(app, ({ window: win }) => win.isMinimized())).toBe(true);
     // Read ahead of main's own handler, which restores the window: it must still be minimized when the second launch arrives.
-    const minimizedOnArrival = app.evaluate(({ app: electronApp, BrowserWindow }, shellUrl) => new Promise<boolean>((resolve) => {
-      electronApp.prependOnceListener('second-instance', () => resolve(BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().startsWith(shellUrl))!.isMinimized()));
-    }), SHELL_URL);
+    await onMainWindow(app, ({ electron: { app: electronApp }, window }) => {
+      (globalThis as unknown as { __e2eMinimizedOnArrival: Promise<boolean> }).__e2eMinimizedOnArrival = new Promise<boolean>((resolve) => {
+        electronApp.prependOnceListener('second-instance', () => resolve(window.isMinimized()));
+      });
+    });
 
     expect(await secondLaunch()).toBe(0);
-    expect(await minimizedOnArrival).toBe(true);
-    await expect.poll(() => onMainWindow(app, (win) => win.isMinimized())).toBe(false);
+    expect(await app.evaluate(() => (globalThis as unknown as { __e2eMinimizedOnArrival: Promise<boolean> }).__e2eMinimizedOnArrival)).toBe(true);
+    await expect.poll(() => onMainWindow(app, ({ window: win }) => win.isMinimized())).toBe(false);
     // the theme renderer's offscreen window may come and go, so only windows showing the shell count
-    expect(await app.evaluate(({ BrowserWindow }, shellUrl) => BrowserWindow.getAllWindows().filter((win) => win.webContents.getURL().startsWith(shellUrl)).length, SHELL_URL)).toBe(1);
+    expect((await liveWindows(app)).filter((window) => window.url.startsWith(SHELL_URL))).toHaveLength(1);
   });
 });

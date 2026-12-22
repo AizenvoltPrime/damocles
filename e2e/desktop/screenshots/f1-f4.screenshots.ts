@@ -6,7 +6,7 @@ import { setWindowContentSize } from '../support/browser';
 import { captureThemes, openProjectChat, settled, showTheme, THEMES } from '../support/screenshots';
 import { overlayPage, popupPage, popupToasts, selectedProjectKey, shellPage } from '../support/shell';
 import { chatInput } from '../support/ui';
-import { activeTab, codeEditor, editorShows, editorTab, filesRow, openInEditor } from '../support/editor';
+import { activeTab, codeEditor, editorShows, editorTab, filesRow, focusFilesRow, openInEditor } from '../support/editor';
 
 // Review captures for a restored Deleted tab and a failed Files delete, saved to DAMOCLES_SCREENSHOT_DIR, dark and light.
 const OUT = process.env.DAMOCLES_SCREENSHOT_DIR ?? path.join(process.env.USERPROFILE ?? REPO_ROOT, '.damocles', 'screenshots', 'f1-f4');
@@ -65,7 +65,7 @@ test('a failed move to the trash and a failed delete', async ({ home, launch }) 
   const shell = await shellPage(app);
   const dialog = (await overlayPage(app)).getByRole('alertdialog');
   await filesRow(shell, 'src').click();
-  await filesRow(shell, 'src/locked.ts').focus();
+  await focusFilesRow(shell, 'src/locked.ts');
   await shell.keyboard.press('Delete');
   await dialog.getByRole('button', { name: 'Move to Trash' }).click();
   await expect(dialog.getByRole('button', { name: 'Delete Permanently' })).toBeVisible();

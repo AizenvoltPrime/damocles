@@ -7,7 +7,7 @@ import { badgeArt } from '../../../src/desktop/main/notification-art';
 import { activeChat, expect, test } from '../support/fixtures';
 import { readyOverlay } from '../support/overlay';
 import { saveScreenshot, settled, THEMES } from '../support/screenshots';
-import { NOTIFIER_URL, OVERLAY_URL, popupPage, popupWindowState, SHELL_URL } from '../support/shell';
+import { NOTIFIER_URL, onMainWindow, OVERLAY_URL, popupPage, popupWindowState } from '../support/shell';
 import { chatInput, postFromWebview, setLook } from '../support/ui';
 
 // Sends main's art to the overlay page on main's own channel and catches the PNG it answers with (main ignores an id it
@@ -80,13 +80,12 @@ test('D52: popups over the focused app window, captured from the primary screen'
   const { app } = await launch();
   const tab = await activeChat(app);
   await expect(chatInput(tab)).toBeVisible();
-  await app.evaluate(({ BrowserWindow }, url) => {
-    const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL() === url)!;
+  await onMainWindow(app, ({ window: win }) => {
     win.maximize();
     win.show();
     win.focus();
-  }, SHELL_URL);
-  await expect.poll(() => app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL() === url)!.isFocused(), SHELL_URL)).toBe(true);
+  });
+  await expect.poll(() => onMainWindow(app, ({ window }) => window.isFocused())).toBe(true);
 
   // A real notice opens the popup window while the main window has focus; two kinds join it on its page.
   await postFromWebview(tab, { type: 'openSessionLog' });
@@ -106,7 +105,7 @@ test('D52: popups over the focused app window, captured from the primary screen'
   await expect(popup.getByTestId('overlay-toast')).toHaveCount(3);
   await settled(popup);
   const windows = [
-    await app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL() === url)!.getBounds(), SHELL_URL),
+    await onMainWindow(app, ({ window }) => window.getBounds()),
     (await popupWindowState(app))!.bounds,
   ];
   // The screen holds other apps too; the capture keeps only the box around the app's two windows, inside the work area.

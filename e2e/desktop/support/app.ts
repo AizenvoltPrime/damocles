@@ -180,6 +180,29 @@ const SOFTWARE_GL_ARGS: readonly string[] = process.env['DAMOCLES_E2E_SOFTWARE_G
 
 const homes = new WeakMap<ElectronApplication, HermeticHome>();
 
+/** Holds main's answers on an invoke channel: calls wait until the returned release, then get the real handler's answer. */
+export async function holdInvoke(app: ElectronApplication, channel: string): Promise<() => Promise<void>> {
+  await app.evaluate(({ ipcMain }, held) => {
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (event: unknown, ...args: unknown[]) => unknown> })._invokeHandlers;
+    const answer = handlers.get(held)!;
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const releases = (globalThis as unknown as { __e2eHeldInvokes?: Map<string, () => void> }).__e2eHeldInvokes ??= new Map();
+    releases.set(held, () => {
+      releases.delete(held);
+      handlers.set(held, answer);
+      open();
+    });
+    handlers.set(held, async (event, ...args) => {
+      await gate;
+      return answer(event, ...args);
+    });
+  }, channel);
+  return async () => {
+    await app.evaluate((_electron, held) => (globalThis as unknown as { __e2eHeldInvokes: Map<string, () => void> }).__e2eHeldInvokes.get(held)!(), channel);
+  };
+}
+
 /** The hermetic home `app` runs on, for a helper handed only the launch's app. */
 export function homeOf(app: ElectronApplication): HermeticHome {
   const h = homes.get(app);

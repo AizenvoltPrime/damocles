@@ -67,6 +67,8 @@ for (const viewport of JOURNEY_VIEWPORTS) {
       const grouping = shell.getByRole('radiogroup', { name: 'Group chats by', exact: true });
       // the steps on the chat list need both groups on screen, which the narrowest window leaves only with the dock at its least
       await shrinkDock(shell);
+      // the merge adds a line to its group, which moves every row under it
+      await expect(groupOption(shell, landed.branch!)).toHaveAccessibleName(/, merged into main, /, { timeout: 60_000 });
 
       await test.step('a worktree group folds its chats away and unfolds them', async () => {
         const group = groupOption(shell, kept.branch!);

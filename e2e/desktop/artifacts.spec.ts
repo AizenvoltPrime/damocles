@@ -5,16 +5,19 @@ import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { mainLog } from './support/app';
-import { ARTIFACT_SCHEME, artifactTabs, artifactViews, chatWithSession, inArtifactView, loadedAt, paneWidth, send, tabStatus } from './support/artifacts';
+import { ARTIFACT_SCHEME, artifactPage, artifactPageOf, artifactTabs, artifactViews, chatWithSession, inArtifactView, loadedAt, paneWidth, send, tabStatus } from './support/artifacts';
 import { manifestTree, versionsOnDisk } from './support/artifact-versions';
+import { focusedPage, windowViews } from './support/browser';
 import { withClipboardLock } from './support/clipboard';
-import { chatById, expect, selectChatPage, test } from './support/fixtures';
+import { codeEditor, editorShows, editorTab, quickOpen, quickPick } from './support/editor';
+import { chatById, expect, nextChat, selectChatPage, test } from './support/fixtures';
 import { seedStubModel } from './support/hermetic';
 import { agentRequests, call, lastToolResult, startOpenAIStub, type OpenAIStub } from './support/openai-stub';
-import { readyOverlay } from './support/overlay';
+import { menuItem, readyOverlay } from './support/overlay';
 import { setPageSize } from './support/screenshots';
 import { applyUserSettings, setContentSize } from './support/settings';
-import { SHELL_URL, shellPage } from './support/shell';
+import { onMainWindow, pressKeys, PRIMARY, shellPage } from './support/shell';
+import { openTerminal, terminalPane, useTestProfile } from './support/terminal';
 import { awaitCheckedTurnEnd, sendAndAwaitEcho, setLook } from './support/ui';
 
 // A page the agent writes under ~/.damocles/artifacts/<chat>/<name>/ opens in a sandboxed editor tab beside the chat, on main's
@@ -221,6 +224,87 @@ test('the first card opens the tab; the toolbar keeps its names from a 390 px pa
   }
 });
 
+test('an action from a focused artifact page that shows something else moves keyboard focus once: Next Editor to the tab in the strip or the terminal, Quick Open to the file\'s editor, New Chat to its composer', async ({ foreground: _foreground, home, launch }) => {
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    useTestProfile(home);
+    fs.writeFileSync(path.join(home.project, 'notes.ts'), 'export const notes = 1;\n');
+    const { app } = await launch();
+    const { tab, folder } = await chatWithSession(app, home);
+    const shell = await shellPage(app);
+    const TITLES = ['First page', 'Second page'] as const;
+    const write = (title: string) => call('write', { path: path.join(folder, title.toLowerCase().replace(' ', '-'), 'index.html'), content: artifactPage(title) });
+    stub.replies.push(write(TITLES[0]), write(TITLES[1]), { chunks: ['Made both.'] });
+    await send(tab, 'Make two pages');
+    await expect(tab.getByText('Made both.')).toBeVisible({ timeout: 60_000 });
+    await awaitCheckedTurnEnd(tab);
+
+    const strip = (title: string) => editorTab(shell, title);
+    const urlOf = async (title: string): Promise<string> => (await artifactPageOf(app, title))!.url;
+    // shown and ready, so main could move focus into the page at once
+    const shows = async (title: string): Promise<void> => {
+      await expect(strip(title)).toHaveAttribute('aria-selected', 'true');
+      await expect(tabStatus(shell)).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
+      const url = await urlOf(title);
+      await expect.poll(async () => (await windowViews(app)).filter((view) => view.visible && view.url.startsWith(ARTIFACT_SCHEME)).map((view) => view.url)).toEqual([url]);
+    };
+    // Three round trips after the action showed its result: a part focus main sent reaches the shell, the shell asks for the
+    // page, and main answers.
+    const settled = (): Promise<void> => shell.evaluate(async () => {
+      for (let trip = 0; trip < 3; trip++) await window.damoclesShell!.getEditorState();
+    });
+
+    for (const title of TITLES) {
+      await strip(title).click();
+      await shows(title);
+    }
+    for (let switches = 0; switches < 6; switches++) {
+      const [to, from] = switches % 2 === 0 ? TITLES : [TITLES[1], TITLES[0]];
+      await shows(from!);
+      await pressKeys(app, await urlOf(from!), 'Tab', ['control']);
+      await expect(strip(to!)).toHaveAttribute('aria-selected', 'true');
+      await settled();
+      expect(await focusedPage(app), `switch ${switches}`).toBe('shell');
+      await expect(strip(to!)).toBeFocused();
+    }
+
+    await strip(TITLES[1]).click();
+    await shows(TITLES[1]);
+    const overlay = await quickOpen(app, 'notes.ts', await urlOf(TITLES[1]));
+    await expect(quickPick(overlay).getByTestId('quick-pick-item').first()).toContainText('notes.ts');
+    await overlay.getByTestId('quick-pick-input').press('Enter');
+    await editorShows(shell, 'export const notes = 1;');
+    await settled();
+    expect(await focusedPage(app)).toBe('shell');
+    await expect(codeEditor(shell).locator(':focus')).toHaveCount(1);
+
+    await openTerminal(app);
+    await terminalPane(shell).getByTestId('terminal-tab').click({ button: 'right' });
+    await menuItem(overlay, 'moveToEditor').click();
+    const terminal = shell.getByTestId('terminal-editor-host').locator('.xterm-helper-textarea');
+    await expect(terminal).toBeFocused();
+    // the tab left of the terminal's: the page's, since the terminal opened right of the file
+    await strip('notes.ts').click();
+    await strip('notes.ts').getByTestId('editor-tab-close').click();
+    await strip(TITLES[1]).click();
+    await shows(TITLES[1]);
+    await pressKeys(app, await urlOf(TITLES[1]), 'Tab', ['control']);
+    await settled();
+    expect(await focusedPage(app)).toBe('shell');
+    await expect(terminal).toBeFocused();
+
+    await strip(TITLES[1]).click();
+    await shows(TITLES[1]);
+    await pressKeys(app, await urlOf(TITLES[1]), 'N', [PRIMARY]);
+    const opened = await nextChat(app, [tab]);
+    await settled();
+    await expect.poll(() => focusedPage(app)).toBe(opened.url());
+  } finally {
+    await stub.close();
+  }
+});
+
 test('a hung page shows that it stopped responding and Reload recovers it; core-owned files, another chat\'s folder and the shell are refused even in YOLO, and an image arrives through ImportAsset', async ({ home, launch }) => {
   const stub = await startOpenAIStub();
   try {
@@ -233,9 +317,8 @@ test('a hung page shows that it stopped responding and Reload recovers it; core-
     // A click starts an endless loop, seen by its LOOPING line, since an executeJavaScript probe can reach the page's main thread
     // before the input does. Chromium's hang monitor reports nothing while DevTools (Playwright) is attached to the renderer,
     // so once the page is seen hung the test raises the 'unresponsive' Chromium raises after the user's next input.
-    const hung = await app.evaluate(async ({ BrowserWindow, WebContentsView }, [scheme, shellUrl, looping]) => {
-      const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!;
-      const view = win.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView;
+    const hung = await onMainWindow(app, async ({ electron: { WebContentsView }, window }, [scheme, looping]) => {
+      const view = window.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView;
       const seen = new Promise<string>((resolve) => {
         view.webContents.on('console-message', (event) => {
           if (event.message === looping) resolve('looping');
@@ -247,7 +330,7 @@ test('a hung page shows that it stopped responding and Reload recovers it; core-
       const answer = await Promise.race([seen, new Promise<string>((resolve) => setTimeout(() => resolve('no click reached the page'), 15_000))]);
       if (answer === 'looping') view.webContents.emit('unresponsive');
       return answer;
-    }, [ARTIFACT_SCHEME, SHELL_URL, LOOPING] as const);
+    }, [ARTIFACT_SCHEME, LOOPING] as const);
     expect(hung).toBe('looping');
     await expect(tabStatus(shell)).toHaveAttribute('data-status', 'stopped', { timeout: 60_000 });
     const status = shell.getByTestId('artifact-status');

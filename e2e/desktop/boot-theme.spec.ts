@@ -93,7 +93,7 @@ test('damocles.desktop.theme switches every renderer live, system follows the OS
 
   writeUserSettings(home, { 'damocles.desktop.theme': 'dark' });
   await expectBackground([tab, shell], DARK_BG);
-  expect(await onMainWindow(app, (win) => win.getBackgroundColor().toLowerCase())).toBe('#0b0f14');
+  expect(await onMainWindow(app, ({ window: win }) => win.getBackgroundColor().toLowerCase())).toBe('#0b0f14');
 
   writeUserSettings(home, { 'damocles.desktop.theme': 'system' });
   await expect.poll(() => themeSource(app)).toBe('system');

@@ -5,7 +5,7 @@ import type { HeldAuthEntry } from '../../shared/remote-user';
 import { credentialOwner, outsidePins, runPin } from '../client-snapshots';
 import { clientNotConnected, clientPendingError, statusCredentialOf } from './credential-broker';
 
-type AvailabilityReads = Pick<ModelRuntime, 'getProviders' | 'getProvider' | 'getAvailableSnapshot' | 'getAvailable' | 'checkAuth' | 'isUsingOAuth' | 'getProviderAuthStatus' | 'hasConfiguredAuth'>;
+type AvailabilityReads = Pick<ModelRuntime, 'getProviders' | 'getProvider' | 'getModels' | 'getAvailableSnapshot' | 'getAvailable' | 'checkAuth' | 'isUsingOAuth' | 'getProviderAuthStatus' | 'hasConfiguredAuth'>;
 
 /**
  * A daemon's core: replaces pi's availability reads on `modelRuntime`, whose snapshot holds only the host's own credentials,
@@ -40,7 +40,8 @@ export function installClientAvailability(modelRuntime: AvailabilityReads, remot
       if (owner.kind === 'noDevice' || owner.kind === 'pending') return [];
       if (owner.kind === 'host') return hostByProvider.get(provider.id) ?? [];
       if (!accepts(provider.id, owner.entry)) return [];
-      const models = provider.getModels();
+      // not `provider.getModels()`, which skips `applyClaudeDefaults`
+      const models = modelRuntime.getModels(provider.id);
       return [...(provider.filterModels?.(models, statusCredentialOf(owner.entry)) ?? models)];
     });
   };

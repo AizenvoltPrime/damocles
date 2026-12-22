@@ -85,9 +85,8 @@ export function buildMcpPiTool(
       // the server was told "cancelled" and the model was told nothing at all. `ctx.hasUI` is the ONLY
       // correct predicate here. Never `ctx.ui ? …`, never `ctx.ui !== undefined`.
       //
-      // And the key must be OMITTED, not set to `undefined`: `callTool` decides whether to push onto
-      // `activeCallUis` by KEY PRESENCE (`opts.elicitationUi ? …`), and pushing a no-op is what strands
-      // a server's elicitation on a dead bridge.
+      // And the key must be OMITTED for such a session: `callTool` routes a server's elicitation to the
+      // call's `elicitationUi`, and a no-op there answers `cancel` as if the user had.
       const elicitationUi = opts.elicitationUi ?? (ctx?.hasUI ? ctx.ui : undefined);
       const reachFor = opts.resourceReach(ctx);
       let result: McpCallResult;

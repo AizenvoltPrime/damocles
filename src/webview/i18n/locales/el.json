@@ -464,7 +464,6 @@
     "imageSize": "Μέγεθος:",
     "imageBilled": "Χρεώνεται στον λογαριασμό σας στον πάροχο του μοντέλου.",
     "imageForTheme": "Η εικόνα μπαίνει στα αρχεία του θέματος· τίποτα δεν αποθηκεύεται στο έργο σας.",
-    "queuePosition": "{position} από {total} σε αναμονή",
     "options": {
       "yes": "Ναι",
       "alwaysAllow": "Πάντα να επιτρέπεται {pattern}",
@@ -536,8 +535,7 @@
       "openLiveAria": "Ζωντανό άνοιγμα: {label}",
       "openInBrowserAria": "Άνοιγμα στο πρόγραμμα περιήγησης: {label}"
     },
-    "ariaLabel": "Ερώτηση",
-    "moreWaiting": "{n} ακόμη ερώτηση σε αναμονή | {n} ακόμη ερωτήσεις σε αναμονή"
+    "ariaLabel": "Ερώτηση"
   },
   "form": {
     "ariaLabel": "Φόρμα εισαγωγής δεδομένων",
@@ -3950,6 +3948,13 @@
     }
   },
   "prompts": {
+    "queue": {
+      "label": "Αιτήματα σε αναμονή",
+      "position": "{position} από {total}",
+      "announcement": "Αίτημα {position} από {total}",
+      "previous": "Προηγούμενο αίτημα",
+      "next": "Επόμενο αίτημα"
+    },
     "keys": {
       "enter": "Enter",
       "esc": "Esc"

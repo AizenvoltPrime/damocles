@@ -6,7 +6,7 @@ import { REPO_ROOT, writeUserSettings } from '../support/hermetic';
 import { overlayMenu } from '../support/overlay';
 import { openProjectChat, settled, showTheme, THEMES } from '../support/screenshots';
 import { closeSettingsModal, openSettingsModal, setContentSize } from '../support/settings';
-import { overlayPage, pressKeys, PRIMARY, selectedProjectKey, SHELL_URL, shellPage } from '../support/shell';
+import { onMainWindow, overlayPage, pressKeys, PRIMARY, selectedProjectKey, shellPage } from '../support/shell';
 import { codeEditor, editorShows, editorTab, filesRow, openInEditor } from '../support/editor';
 import { clickSectionAction, sectionAction } from '../support/shell-ui';
 import { growDock, openTool } from '../support/dock';
@@ -35,8 +35,7 @@ async function windowShot(app: ElectronApplication, name: string): Promise<void>
   await settled(shell);
   const overlay = await overlayPage(app);
   await settled(overlay);
-  const layers = await app.evaluate(async ({ BrowserWindow }, url) => {
-    const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL() === url)!;
+  const layers = await onMainWindow(app, async ({ window: win }) => {
     const capture = async (contents: Electron.WebContents, bounds: Electron.Rectangle) => ({ bounds, png: (await contents.capturePage()).toDataURL() });
     const { width, height } = win.getContentBounds();
     const out = [await capture(win.webContents, { x: 0, y: 0, width, height })];
@@ -45,7 +44,7 @@ async function windowShot(app: ElectronApplication, name: string): Promise<void>
       out.push(await capture(child.webContents, child.getBounds()));
     }
     return out;
-  }, SHELL_URL);
+  });
   const data = await shell.evaluate(async (parts) => {
     const scale = window.devicePixelRatio;
     const canvas = document.createElement('canvas');

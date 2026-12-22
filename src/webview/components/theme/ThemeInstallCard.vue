@@ -19,15 +19,21 @@ import ThemeMiniature from './ThemeMiniature.vue';
 import { contrastText, droppedCssText, listText, themeNameText } from './theme-words';
 import { isHexColor } from './theme-view';
 import { formatBytes } from '@/utils/format-bytes';
+import { useAttentionCard } from '@/composables/useAttention';
 import { useDockPromptDigits } from '@/composables/useDockPrompt';
 import { useLocalizedText } from '@/composables/useLocalizedText';
 import { useTrustedVisibility } from '@/composables/useTrustedVisibility';
+import { useKeepWholeInView } from '@/composables/useKeepWholeInView';
 
 // What a theme file holds before anything installs: docked above a chat's composer for the agent's ThemeSet install, and the
 // body of the Settings install dialog for Import, Install from link and damocles:// links. Trusted UI with Damocles' fonts.
 const props = defineProps<{
   preview: ThemeInstallPreview;
   variant: 'dock' | 'dialog';
+  // the dock shows another prompt: draws nothing and keeps what the user chose
+  hidden?: boolean;
+  // whether the dock still shows this card's prompt (useTrustedVisibility's `current`)
+  current?: (() => boolean) | undefined;
   // HostCapabilities.damoclesTheme in a chat; the overlay always checks
   gated: boolean;
   // a chat whose host is away holds its prompts and says so itself, so the card does not explain the check
@@ -53,7 +59,10 @@ const emit = defineEmits<{
 const { t, te, locale } = useI18n();
 const { rt } = useLocalizedText();
 const cardRef = ref<HTMLElement | null>(null);
-const { isVisible, explain, refuse } = useTrustedVisibility(cardRef, () => props.gated, { quiet: () => props.quiet === true });
+const { isVisible, explain, refuse, restartHold } = useTrustedVisibility(cardRef, () => props.gated, { quiet: () => props.quiet === true, current: () => props.current?.() !== false });
+const dockCard = (): HTMLElement | null => (props.variant === 'dock' ? cardRef.value : null);
+useKeepWholeInView(dockCard, restartHold);
+useAttentionCard(dockCard);
 const locked = computed(() => !isVisible.value || props.busy === true);
 // Core takes a docked card's Cancel whenever it takes an answer; the Settings dialog's install cannot be cancelled once it commits.
 const cancelLocked = computed(() => !isVisible.value || (props.busy === true && props.variant === 'dialog'));
@@ -185,17 +194,19 @@ const arrangementText = computed(() => {
 const clash = computed(() => props.preview.clash);
 const onClash = ref<ThemeInstallClashChoice>('keepBoth');
 const useArrangement = ref(false);
-watch(() => props.preview.installId, (_id, was) => {
-  if (was !== undefined && cardRef.value?.contains(document.activeElement)) emit('release-focus');
+function releaseFocus(): void {
+  if (cardRef.value?.contains(document.activeElement)) emit('release-focus');
+}
+watch(() => props.hidden, releaseFocus, { flush: 'pre' });
+onBeforeUnmount(releaseFocus);
+watch(() => props.preview.installId, () => {
+  releaseFocus();
   onClash.value = 'keepBoth';
   useArrangement.value = false;
 }, { flush: 'pre' });
 // a clash that changed while the card was open (another theme of that name, maybe a built-in) is chosen afresh
 watch([() => clash.value?.themeId, () => clash.value?.replaceable], () => {
   onClash.value = 'keepBoth';
-});
-onBeforeUnmount(() => {
-  if (cardRef.value?.contains(document.activeElement)) emit('release-focus');
 });
 
 const installLabel = computed(() => {
@@ -214,7 +225,7 @@ function cancel(): void {
 }
 
 // Docked, digits answer as on the other theme cards: 1 installs, 2 cancels; another device's card has Cancel alone, as 1.
-useDockPromptDigits(() => (props.variant === 'dock' ? cardRef.value : null), (digit) => {
+useDockPromptDigits(dockCard, (digit) => {
   if (cancelLocked.value) return false;
   if (props.otherDevice !== undefined) {
     if (digit !== 1) return false;
@@ -233,6 +244,7 @@ const subTag = computed(() => (props.variant === 'dialog' ? DialogDescription : 
 
 <template>
   <section
+    v-if="!hidden"
     ref="cardRef"
     class="@container/pcard relative flex min-h-0 flex-col overflow-x-hidden overflow-y-auto text-(--d-text)"
     :class="variant === 'dock' ? 'max-h-[70dvh] rounded-14 border border-[color-mix(in_srgb,var(--d-accent-fill)_40%,var(--d-border))] bg-(--d-card) [--attention-ring:var(--d-accent-fill)]' : ''"

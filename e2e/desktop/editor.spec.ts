@@ -29,6 +29,7 @@ import {
   editorState,
   editorTab,
   filesRow,
+  focusFilesRow,
   lineEndings,
   openInEditor,
   quickOpen,
@@ -333,6 +334,7 @@ test('a file past 10 MiB shows the notice with Open Anyway, which opens it in th
   await expect(notice).toContainText('It is too large to open in the editor.');
   await notice.getByTestId('editor-open-anyway').click();
   await editorShows(shell, 'x'.repeat(63));
+  await expect(codeEditor(shell).locator(':focus')).toHaveCount(1);
   await expect(editorTab(shell, 'big.log')).toHaveAttribute('aria-selected', 'true');
   await expect(editorTab(shell, 'big.log')).not.toHaveAttribute('data-dirty', 'true');
   await expect(notice).toHaveCount(0);
@@ -448,6 +450,62 @@ test('a dirty buffer survives quit and relaunch with "Reopen where I left off" o
   expect(fs.readFileSync(file, 'utf8')).toContain('// ask');
 });
 
+for (const changed of ['before the quit', 'while the app was closed'] as const) {
+  test(`unsaved text of a file changed on disk ${changed} comes back after a relaunch with the conflict bar, Save leaves the other version, and Overwrite asks first`, async ({ foreground: _foreground, home, launch }) => {
+    const file = path.join(home.project, 'draft.ts');
+    const theirs = 'export const draft = 2;\n';
+    fs.writeFileSync(file, 'export const draft = 1;\n');
+    {
+      const { app, close } = await launch();
+      await openProjectChat(app, home.project);
+      const shell = await shellPage(app);
+      const projectKey = await selectedProjectKey(app);
+      expect(await openInEditor(app, { projectKey, relativePath: 'draft.ts' })).toMatchObject({ ok: true });
+      await editorShows(shell, 'draft = 1');
+      await codeEditor(shell).locator('.view-lines').click();
+      await shell.keyboard.press(DOCUMENT_END);
+      await shell.keyboard.type('// unsaved');
+      await expect.poll(async () => (await activeTab(app))?.dirty).toBe(true);
+      if (changed === 'before the quit') {
+        fs.writeFileSync(file, theirs);
+        await expect(conflictBar(shell)).toBeVisible();
+      }
+      await close();
+    }
+    fs.writeFileSync(file, theirs);
+
+    const { app } = await launch();
+    const shell = await shellPage(app);
+    const tab = editorTab(shell, 'draft.ts');
+    await expect(tab).toHaveAttribute('data-dirty', 'true');
+    await tab.click();
+    await editorShows(shell, '// unsaved');
+    await expect(conflictBar(shell)).toContainText('draft.ts changed on disk.');
+
+    await codeEditor(shell).locator('.view-lines').click();
+    await saveWithKeyboard(app);
+    // main's own answer to a save, since the refused Ctrl+S changes nothing the page shows
+    const documentId = (await activeTab(app))!.documentId!;
+    expect(await shell.evaluate(async (id) => {
+      const content = await window.damoclesShell!.getDocument(id);
+      if (content.kind !== 'text') throw new Error(`${id} shows no text`);
+      return window.damoclesShell!.saveDocument({ documentId: id, version: content.version, text: content.text });
+    }, documentId)).toEqual({ ok: false, reason: 'conflict' });
+    expect(fs.readFileSync(file, 'utf8')).toBe(theirs);
+    await expect(conflictBar(shell)).toBeVisible();
+
+    const overlay = await overlayPage(app);
+    await conflictBar(shell).getByTestId('conflict-overwrite').click();
+    const dialog = overlay.getByRole('alertdialog');
+    await expect(dialog).toContainText('Overwrite draft.ts?');
+    expect(fs.readFileSync(file, 'utf8')).toBe(theirs);
+    await dialog.getByRole('button', { name: 'Overwrite', exact: true }).click();
+    await expect.poll(() => fs.readFileSync(file, 'utf8')).toBe('export const draft = 1;\n// unsaved');
+    await expect(conflictBar(shell)).toBeHidden();
+    await expect(tab).not.toHaveAttribute('data-dirty', 'true');
+  });
+}
+
 test('the unsaved text of a file deleted on disk comes back after a relaunch in a dirty Deleted tab, and Save recreates the file', async ({ foreground: _foreground, home, launch }) => {
   const file = path.join(home.project, 'src', 'gone.ts');
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -532,7 +590,7 @@ test('a diff tab of the agent\'s takes its file\'s new name and path after a Fil
 
   // Files reveals the active diff tab's file.
   await expect(filesRow(shell, 'src/agent.ts')).toBeVisible();
-  await filesRow(shell, 'src/agent.ts').focus();
+  await focusFilesRow(shell, 'src/agent.ts');
   await shell.keyboard.press('F2');
   await shell.getByTestId('files-edit-input').fill('renamed.ts');
   await shell.getByTestId('files-edit-input').press('Enter');

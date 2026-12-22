@@ -8,10 +8,13 @@ import DiffEditor from '../editor/DiffEditor.vue';
 import ImagePreview from '../editor/ImagePreview.vue';
 import MarkdownPreview from '../editor/MarkdownPreview.vue';
 import MergeEditor from '../editor/merge/MergeEditor.vue';
+import EditorPane from '../editor/EditorPane.vue';
 import { createEditorStore, EDITOR_STORE, type EditorStore, type ShellMonacoModule } from '../editor/editor-store';
+import { editorTabElement } from '../editor/page-focus';
 import { createScmStore, SCM_STORE } from '../scm/scm-store';
+import { createTerminalStore, TERMINAL_STORE } from '../terminal/terminal-store';
 import { shellI18n } from '../i18n';
-import { EDITOR_STATE, fakeScmApi, fakeShellApi, STATE, type FakeShellApi } from './fakes';
+import { EDITOR_STATE, FakeResizeObserver, fakeScmApi, fakeShellApi, SEARCH_EDITOR, STATE, type FakeShellApi } from './fakes';
 
 vi.mock('../editor/context-menu', () => ({ attachEditorContextMenu: () => ({ dispose: () => {} }) }));
 // the merge editor's Result works from its markers alone when its worker aligns nothing
@@ -37,7 +40,9 @@ class FakeModel {
   setEOL(): void {}
   updateOptions(): void {}
   detectIndentation(): void {}
+  deltaDecorations(): string[] { return []; }
   getLanguageId(): string { return 'markdown'; }
+  getLineCount(): number { return this.text.split('\n').length; }
   getOptions(): { tabSize: number; indentSize: number; insertSpaces: boolean } { return { tabSize: 4, indentSize: 4, insertSpaces: true }; }
   onDidChangeContent(listener: ChangeListener): { dispose(): void } {
     this.listeners.add(listener);
@@ -77,6 +82,10 @@ class FakeCodeEditor {
   getScrollHeight(): number { return 10_000; }
   getLayoutInfo(): { height: number } { return { height: 500 }; }
   setScrollTop(top: number): void { this.scrollTop = top; }
+  readonly positions: number[] = [];
+  setPosition({ lineNumber }: { lineNumber: number }): void { this.positions.push(lineNumber); }
+  revealLineInCenter(): void {}
+  layout(): void {}
   getSelection(): null { return null; }
   getPosition(): null { return null; }
   focus(): void {}
@@ -90,6 +99,7 @@ class FakeCodeEditor {
   readonly actions: string[] = [];
   addAction(action: { id: string }): typeof disposable { this.actions.push(action.id); return { dispose: () => { this.actions.splice(this.actions.indexOf(action.id), 1); } }; }
   onMouseDown(): typeof disposable { return disposable; }
+  onMouseUp(): typeof disposable { return disposable; }
   onMouseLeave(): typeof disposable { return disposable; }
   onMouseMove(): typeof disposable { return disposable; }
   onDidChangeCursorPosition(): typeof disposable { return disposable; }
@@ -105,7 +115,11 @@ class FakeDiffEditor {
   scrollTop = 0;
   readonly options: Array<Record<string, unknown>> = [];
   readonly sides = [new FakeCodeEditor(), new FakeCodeEditor()];
-  setModel(): void { this.scrollTop = 0; }
+  readonly setModelCalls: Array<{ original: FakeModel; modified: FakeModel }> = [];
+  setModel(model: { original: FakeModel; modified: FakeModel }): void {
+    this.setModelCalls.push(model);
+    this.scrollTop = 0;
+  }
   getModel(): null { return null; }
   saveViewState(): unknown { return { original: null, modified: { cursorState: [], viewState: { scrollTop: this.scrollTop }, contributionsState: {} } }; }
   restoreViewState(state: { modified: { viewState: { scrollTop: number } } } | null): void { this.scrollTop = state?.modified.viewState.scrollTop ?? 0; }
@@ -203,11 +217,21 @@ function mountWith<T>(component: T, store: EditorStore, props: Record<string, un
   return wrapper;
 }
 
+async function mountPane(store: EditorStore, api: FakeShellApi): Promise<VueWrapper> {
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+  const wrapper = mount(EditorPane, { props: { api, state: STATE }, global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: store, [SCM_STORE]: createScmStore(fakeScmApi()), [TERMINAL_STORE as symbol]: createTerminalStore(api) }, stubs: { PaneGrip: true } }, attachTo: document.body });
+  mounted.push(wrapper);
+  await flushPromises();
+  return wrapper;
+}
+
 beforeEach(() => {
   editors.length = 0;
   diffEditors.length = 0;
   models.clear();
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  // jsdom has no scrollIntoView, which the tab strip calls on its active tab
+  Element.prototype.scrollIntoView = () => undefined;
 });
 
 afterEach(() => {
@@ -215,6 +239,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
 });
 
 describe('the markdown preview', () => {
@@ -591,6 +616,24 @@ describe('a diff tab', () => {
     expect(store.diffStats.value.has('d')).toBe(false);
   });
 
+  it('takes a focus request that came while its documents loaded once its editor exists', async () => {
+    const diff = diffTab();
+    let resolve: (content: ShellDocumentContent) => void = () => {};
+    const slow = new Promise<ShellDocumentContent>((settle) => { resolve = settle; });
+    const { api, store } = await setup(state([diff]), { 'doc-old': text('doc-old', 'a'), 'doc-new': slow });
+    mountWith(DiffEditor, store, { api, tab: diff, menuShortcuts: STATE.shortcuts.editorMenu });
+    await flushPromises();
+    store.requestFocus('d');
+    await flushPromises();
+    expect(store.focusRequest.value?.tabId).toBe('d');
+    const focus = vi.spyOn(FakeCodeEditor.prototype, 'focus');
+    resolve(text('doc-new', 'b'));
+    await flushPromises();
+    expect(focus).toHaveBeenCalledOnce();
+    expect(focus.mock.contexts[0]).toBe(diffEditors[0]!.getModifiedEditor());
+    expect(store.focusRequest.value).toBeNull();
+  });
+
   it('takes the editor settings live, as every other editor does', async () => {
     const diff = diffTab();
     const { api, store } = await setup(state([diff]), { 'doc-old': text('doc-old', 'a'), 'doc-new': text('doc-new', 'b') });
@@ -599,5 +642,518 @@ describe('a diff tab', () => {
     api.pushEditorState(state([diff], { fontSize: 18, wordWrap: 'on', renderWhitespace: 'all' }));
     await flushPromises();
     expect(diffEditors[0]!.options.at(-1)).toEqual({ fontSize: 18, wordWrap: 'on', renderWhitespace: 'all' });
+  });
+});
+
+describe('focus an open asked for, in the editor pane', () => {
+  it('goes to a code tab\'s editor once its text loads, and is not taken by the tab in the strip meanwhile', async () => {
+    const code = tab('a', { title: 'a.ts' });
+    let resolve: (content: ShellDocumentContent) => void = () => {};
+    const slow = new Promise<ShellDocumentContent>((settle) => { resolve = settle; });
+    const { api, store } = await setup(state([]), { 'doc-a': slow });
+    await mountPane(store, api);
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    outside.focus();
+    const focus = vi.spyOn(FakeCodeEditor.prototype, 'focus');
+
+    api.editorFocus('a');
+    api.pushEditorState(state([code]));
+    await flushPromises();
+    expect(document.activeElement).toBe(outside);
+    expect(store.focusRequest.value?.tabId).toBe('a');
+    resolve(text('doc-a', 'const a = 1;'));
+    await flushPromises();
+    expect(focus).toHaveBeenCalledOnce();
+    expect(focus.mock.contexts[0]).toBe(editors[0]);
+    expect(document.activeElement).toBe(outside);
+    expect(store.focusRequest.value).toBeNull();
+    outside.remove();
+  });
+
+  it('goes to the text editor a notDisplayed tab turns into with Open Anyway, never to its tab in the strip', async () => {
+    const big = tab('big', { kind: 'notDisplayed', title: 'big.log', documentId: 'doc-big' });
+    const { api, store } = await setup(state([big]), { 'doc-big': { kind: 'notDisplayed', documentId: 'doc-big', reason: 'tooLarge', bytes: 20_000_000, openAnyway: true } });
+    const pane = await mountPane(store, api);
+    const openAnyway = pane.get('[data-testid="editor-open-anyway"]').element as HTMLElement;
+    openAnyway.focus();
+    const focus = vi.spyOn(FakeCodeEditor.prototype, 'focus');
+    // main's order: the document's text, the focus request, then the state whose tab is a code tab
+    api.documentChanged({ documentId: 'doc-big', content: text('doc-big', 'one line') });
+    api.editorFocus('big');
+    await flushPromises();
+    expect(store.focusRequest.value?.tabId).toBe('big');
+    api.pushEditorState(state([{ ...big, kind: 'code' }]));
+    await flushPromises();
+    expect(focus).toHaveBeenCalledOnce();
+    expect(document.activeElement).not.toBe(editorTabElement('big'));
+    expect(store.focusRequest.value).toBeNull();
+  });
+
+  it('goes to a merge tab\'s Result when it comes while the merge shows, as F6 asks', async () => {
+    const merge = tab('m', { kind: 'merge', title: 'a.ts', displayPath: '/srv/a.ts', documentId: 'doc-m', merge: { upload: true, path: 'src/a.ts', documentId: 'doc-m' } }) as ShellEditorTab & { merge: NonNullable<ShellEditorTab['merge']> };
+    const { api, store } = await setup(state([merge]), { 'doc-m': text('doc-m', 'resolved\n') });
+    const label = { title: 'side', marker: 'side' };
+    vi.mocked(api.uploadMergeInputs).mockResolvedValue({ ok: true, base: 'a\n', current: 'b\n', incoming: 'c\n', labels: { current: label, incoming: label, base: label }, operation: 'merge' });
+    await mountPane(store, api);
+    expect(editors).toHaveLength(3);
+    const focus = vi.spyOn(FakeCodeEditor.prototype, 'focus');
+    store.requestFocus('m');
+    await flushPromises();
+    expect(focus).toHaveBeenCalledOnce();
+    expect(focus.mock.contexts[0]).toBe(editors[2]);
+    expect(store.focusRequest.value).toBeNull();
+  });
+
+  it('goes to a Search Editor\'s results, never to its tab in the strip', async () => {
+    const { api, store } = await setup(state([]), { 'doc-s': text('doc-s', '1 result - 1 file') });
+    await mountPane(store, api);
+    const focus = vi.spyOn(FakeCodeEditor.prototype, 'focus');
+    api.editorFocus('s');
+    api.pushEditorState(state([searchEditor]));
+    await flushPromises();
+    expect(focus).toHaveBeenCalledOnce();
+    expect(focus.mock.contexts[0]).toBe(editors[0]);
+    expect(document.activeElement).not.toBe(editorTabElement('s'));
+    expect(store.focusRequest.value).toBeNull();
+  });
+
+  const label = { title: 'side', marker: 'side' };
+  const inputs = { ok: true as const, base: 'a\n', current: 'b\n', incoming: 'c\n', labels: { current: label, incoming: label, base: label }, operation: 'merge' as const };
+  const searchEditor = tab('s', { kind: 'searchEditor', searchEditor: SEARCH_EDITOR });
+  const upload = tab('m', { kind: 'merge', merge: { upload: true, path: 'src/a.ts', documentId: 'doc-m' } });
+  const repository = tab('m', { kind: 'merge', merge: { repoId: 'repo-1', path: 'src/a.ts', documentId: 'doc-m' } });
+  const oneSided = { ...diffTab(), diff: { ...diffTab().diff, sides: { original: { kind: 'notDisplayed' as const, reason: 'binary' as const, openable: false }, modified: { kind: 'text' as const } } } };
+  const offline = (documentId: string): ShellDocumentContent => ({ kind: 'offline', documentId, hostId: 'h1', hostName: 'prod' });
+  // how the tab's editor cannot show: a document main could not give, one of a host that is away, or refused merge inputs
+  type Failing = { shown: ShellEditorTab; rejects?: string; away?: string; refused?: true };
+  const FAILING: ReadonlyArray<readonly [name: string, failing: Failing]> = [
+    ['a code tab whose file did not load', { shown: tab('a'), rejects: 'doc-a' }],
+    ['a code tab whose host is offline', { shown: tab('a'), away: 'doc-a' }],
+    ['a Search Editor whose results did not load', { shown: searchEditor, rejects: 'doc-s' }],
+    ['a Search Editor whose host is offline', { shown: searchEditor, away: 'doc-s' }],
+    ['a diff whose side did not load', { shown: diffTab(), rejects: 'doc-new' }],
+    ['a diff whose one text side did not load', { shown: oneSided, rejects: 'doc-new' }],
+    ['an upload merge whose Result did not load', { shown: upload, rejects: 'doc-m' }],
+    ['a merge whose file is no longer conflicted', { shown: repository, refused: true }],
+  ];
+
+  /** The pane showing nothing yet; after repair main answers every load and request. */
+  async function failingPane({ rejects, away, refused }: Failing): Promise<{ api: FakeShellApi; store: EditorStore; outside: HTMLElement; repair: () => void }> {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let failing = true;
+    const { api, store } = await setup(state([]), {});
+    vi.mocked(api.getDocument).mockImplementation(async (documentId) => {
+      if (failing && documentId === rejects) throw new Error('main could not read it');
+      return failing && documentId === away ? offline(documentId) : text(documentId, 'text\n');
+    });
+    vi.mocked(api.uploadMergeInputs).mockResolvedValue(inputs);
+    vi.mocked(api.scm.mergeInputs).mockImplementation(async () => (failing && refused ? { ok: false, reason: 'notConflicted' } : inputs));
+    await mountPane(store, api);
+    const outside = document.createElement('button');
+    outside.id = 'outside';
+    document.body.append(outside);
+    outside.focus();
+    return { api, store, outside, repair: () => { failing = false; } };
+  }
+  afterEach(() => document.getElementById('outside')?.remove());
+
+  it.each(FAILING)('goes to the tab in the strip for %s: on an open that waited for it, on F6 and on a remount', async (_name, failing) => {
+    const { shown } = failing;
+    const { api, store, outside } = await failingPane(failing);
+    const open = async (): Promise<void> => {
+      api.editorFocus(shown.id);
+      api.pushEditorState(state([shown]));
+      await flushPromises();
+    };
+    await open();
+    expect(document.activeElement).toBe(editorTabElement(shown.id));
+    expect(store.focusRequest.value).toBeNull();
+
+    outside.focus();
+    store.requestFocus(shown.id);
+    await flushPromises();
+    expect(document.activeElement).toBe(editorTabElement(shown.id));
+    expect(store.focusRequest.value).toBeNull();
+
+    // another tab shows in its place, which unmounts its editor
+    api.pushEditorState({ ...state([tab('img', { kind: 'image' }), shown]) });
+    await flushPromises();
+    outside.focus();
+    await open();
+    expect(document.activeElement).toBe(editorTabElement(shown.id));
+    expect(store.focusRequest.value).toBeNull();
+  });
+
+  it.each(FAILING.filter(([, { away }]) => away === undefined))('goes to the editor for %s, once a later show of the tab loads it', async (_name, failing) => {
+    const { shown } = failing;
+    const { api, store, repair } = await failingPane(failing);
+    api.pushEditorState(state([shown]));
+    await flushPromises();
+    api.pushEditorState(state([tab('img', { kind: 'image' }), shown]));
+    await flushPromises();
+    repair();
+    const focus = vi.spyOn(FakeCodeEditor.prototype, 'focus');
+    api.editorFocus(shown.id);
+    api.pushEditorState(state([shown]));
+    await flushPromises();
+    expect(focus).toHaveBeenCalledOnce();
+    expect(document.activeElement).not.toBe(editorTabElement(shown.id));
+    expect(store.focusRequest.value).toBeNull();
+  });
+
+  it('goes to the tab in the strip once the shown tab\'s new document fails to load, never to the hidden editor', async () => {
+    const shown = tab('a');
+    const { api, store, outside } = await failingPane({ shown, rejects: 'doc-a2' });
+    api.pushEditorState(state([shown]));
+    await flushPromises();
+    api.pushEditorState(state([{ ...shown, documentId: 'doc-a2' }]));
+    await flushPromises();
+    outside.focus();
+    const focus = vi.spyOn(FakeCodeEditor.prototype, 'focus');
+    store.requestFocus('a');
+    await flushPromises();
+    expect(focus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(editorTabElement('a'));
+    expect(store.focusRequest.value).toBeNull();
+  });
+
+  it.each<[string, ShellEditorTab]>([
+    ['code tab', tab('a')],
+    ['Search Editor', searchEditor],
+    ['two-sided diff', diffTab()],
+    ['one-sided diff', oneSided],
+    ['merge', upload],
+  ])('goes to the tab in the strip for a %s whose text editor itself did not load, which is logged once', async (_name, shown) => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failure = new Error('the chunk did not load');
+    const api = fakeShellApi([], { getEditorState: vi.fn(async () => state([])), getDocument: vi.fn(async (documentId: string) => text(documentId, 'text\n')) });
+    vi.mocked(api.uploadMergeInputs).mockResolvedValue(inputs);
+    const store = createEditorStore(api, async () => { throw failure; });
+    await store.start();
+    await mountPane(store, api);
+    api.editorFocus(shown.id);
+    api.pushEditorState(state([shown]));
+    await flushPromises();
+    expect(document.activeElement).toBe(editorTabElement(shown.id));
+    expect(store.focusRequest.value).toBeNull();
+    expect(logged.mock.calls).toEqual([['[editor] loading Monaco failed', failure]]);
+  });
+
+  it('yields to a press that moved focus while the merge was reading its versions', async () => {
+    const { api, store } = await failingPane({ shown: repository, refused: true });
+    let answer: (result: { ok: false; reason: 'notConflicted' }) => void = () => {};
+    vi.mocked(api.scm.mergeInputs).mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    api.editorFocus('m');
+    api.pushEditorState(state([repository]));
+    await flushPromises();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+    const next = document.createElement('button');
+    document.body.append(next);
+    next.focus();
+    answer({ ok: false, reason: 'notConflicted' });
+    await flushPromises();
+    expect(document.activeElement).toBe(next);
+    expect(store.focusRequest.value).toBeNull();
+    next.remove();
+  });
+});
+
+describe('an editor whose document\'s text comes after its attempt to show it', () => {
+  type Answer = ShellDocumentContent | Promise<ShellDocumentContent> | 'fails';
+  const label = { title: 'side', marker: 'side' };
+  const inputs = { ok: true as const, base: 'a\n', current: 'b\n', incoming: 'c\n', labels: { current: label, incoming: label, base: label }, operation: 'merge' as const };
+  const code = tab('a', { title: 'a.ts' });
+  const searchEditor = tab('s', { kind: 'searchEditor', searchEditor: SEARCH_EDITOR });
+  const oneSided = { ...diffTab(), diff: { ...diffTab().diff, sides: { original: { kind: 'notDisplayed' as const, reason: 'binary' as const, openable: false }, modified: { kind: 'text' as const } } } };
+  const merge = tab('m', { kind: 'merge', merge: { upload: true, path: 'src/a.ts', documentId: 'doc-m' } });
+  const other = tab('b', { title: 'b.ts' });
+  const image = tab('img', { kind: 'image' });
+  // every text an editor of each kind was given, in order
+  const textsShown = (): string[] => editors.flatMap((each) => each.setModelCalls.map((call) => call.model!.getValue()));
+  const diffsShown = (): string[][] => diffEditors.flatMap((each) => each.setModelCalls.map(({ original, modified }) => [original.getValue(), modified.getValue()]));
+  const mergesShown = (): string[][] => [editors.flatMap((each) => (each.options[0]!['model'] ? [(each.options[0]!['model'] as FakeModel).getValue()] : []))].filter((panes) => panes.length > 0);
+
+  function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (reason: Error) => void } {
+    let resolve: (value: T) => void = () => {};
+    let reject: (reason: Error) => void = () => {};
+    const promise = new Promise<T>((settle, fail) => { resolve = settle; reject = fail; });
+    return { promise, resolve, reject };
+  }
+
+  /** The pane showing `shown`; a test changes what main answers for a document in `main`, and `requests` counts from here on. */
+  async function paneOf(shown: ShellEditorTab, main: Record<string, Answer>): Promise<{ api: FakeShellApi; store: EditorStore; pane: VueWrapper; requests: (documentId: string) => number }> {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { api, store } = await setup(state([shown]), {});
+    vi.mocked(api.getDocument).mockImplementation(async (documentId) => {
+      const answer = main[documentId] ?? 'fails';
+      if (answer === 'fails') throw new Error('main could not read it');
+      return answer;
+    });
+    vi.mocked(api.uploadMergeInputs).mockResolvedValue(inputs);
+    const pane = await mountPane(store, api);
+    vi.mocked(api.getDocument).mockClear();
+    return { api, store, pane, requests: (documentId) => vi.mocked(api.getDocument).mock.calls.filter(([asked]) => asked === documentId).length };
+  }
+  const saysFailed = (pane: VueWrapper): boolean => pane.find('[data-testid="editor-load-failed"]').exists();
+  async function push(api: FakeShellApi, tabs: ShellEditorTab[], activeTabId = tabs[0]!.id): Promise<void> {
+    api.pushEditorState({ ...state(tabs.map((each) => ({ ...each }))), activeTabId });
+    await flushPromises();
+  }
+  async function pushText(api: FakeShellApi, content: ShellDocumentContent): Promise<void> {
+    api.documentChanged({ documentId: content.documentId, content });
+    await flushPromises();
+  }
+  /** The load of another view of the document, which every view asks the store for. */
+  async function loadElsewhere(store: EditorStore, documentId: string): Promise<void> {
+    await store.loadShown(documentId);
+    await flushPromises();
+  }
+
+  it('shows a code tab once a state push loads it, after a push whose load failed again', async () => {
+    const main: Record<string, Answer> = { 'doc-a': 'fails' };
+    const { api, pane, requests } = await paneOf(code, main);
+    expect(saysFailed(pane)).toBe(true);
+    await push(api, [code]);
+    expect(saysFailed(pane)).toBe(true);
+    expect(textsShown()).toEqual([]);
+
+    main['doc-a'] = text('doc-a', 'const a = 1;');
+    await push(api, [code]);
+    expect(saysFailed(pane)).toBe(false);
+    expect(textsShown()).toEqual(['const a = 1;']);
+    expect(pane.get('[data-testid="code-editor"]').attributes('data-monaco-ready')).toBe('true');
+    expect(requests('doc-a')).toBe(2);
+  });
+
+  it('puts the line an open asked for in view once the text comes, measured in the pane that hid the editor until then', async () => {
+    const main: Record<string, Answer> = { 'doc-a': 'fails' };
+    const { api, store, pane } = await paneOf(image, main);
+    api.editorReveal({ tabId: 'a', line: 2 });
+    await push(api, [code]);
+    expect(saysFailed(pane)).toBe(true);
+    main['doc-a'] = text('doc-a', 'one\ntwo\nthree');
+    const measured = vi.spyOn(editors[0]!, 'layout').mockImplementation(() => {
+      expect(pane.get('[data-testid="code-editor"]').isVisible()).toBe(true);
+    });
+    const revealed = vi.spyOn(editors[0]!, 'revealLineInCenter');
+    await push(api, [code]);
+    expect(editors[0]!.positions).toEqual([2]);
+    expect(measured).toHaveBeenCalledOnce();
+    expect(measured).toHaveBeenCalledBefore(revealed);
+    expect(store.revealRequest.value).toBeNull();
+  });
+
+  it('shows a two-sided diff once another tab loads the side it missed', async () => {
+    const main: Record<string, Answer> = { 'doc-old': text('doc-old', 'a'), 'doc-new': 'fails' };
+    const { store, pane, requests } = await paneOf(diffTab(), main);
+    expect(saysFailed(pane)).toBe(true);
+    main['doc-new'] = text('doc-new', 'b');
+    await loadElsewhere(store, 'doc-new');
+    expect(saysFailed(pane)).toBe(false);
+    expect(diffsShown()).toEqual([['a', 'b']]);
+    expect(pane.get('[data-testid="diff-editor"]').attributes('data-monaco-ready')).toBe('true');
+    expect([requests('doc-old'), requests('doc-new')]).toEqual([0, 1]);
+  });
+
+  it('shows a two-sided diff that missed both sides only once both came', async () => {
+    const main: Record<string, Answer> = { 'doc-old': 'fails', 'doc-new': 'fails' };
+    const { store, pane, requests } = await paneOf(diffTab(), main);
+    main['doc-old'] = text('doc-old', 'a');
+    main['doc-new'] = text('doc-new', 'b');
+    await loadElsewhere(store, 'doc-old');
+    expect(saysFailed(pane)).toBe(true);
+    expect(diffsShown()).toEqual([]);
+    expect(requests('doc-new')).toBe(0);
+    await loadElsewhere(store, 'doc-new');
+    expect(saysFailed(pane)).toBe(false);
+    expect(diffsShown()).toEqual([['a', 'b']]);
+  });
+
+  it('shows a diff\'s one text side once another tab loads it', async () => {
+    const main: Record<string, Answer> = { 'doc-new': 'fails' };
+    const { store, pane, requests } = await paneOf(oneSided, main);
+    expect(saysFailed(pane)).toBe(true);
+    main['doc-new'] = text('doc-new', 'b');
+    await loadElsewhere(store, 'doc-new');
+    expect(saysFailed(pane)).toBe(false);
+    expect(textsShown()).toEqual(['b']);
+    expect(requests('doc-new')).toBe(1);
+  });
+
+  it('shows a merge once another tab loads its Result, from the inputs main already gave', async () => {
+    const main: Record<string, Answer> = { 'doc-m': 'fails' };
+    const { api, store, pane, requests } = await paneOf(merge, main);
+    const complete = () => pane.get('[data-testid="merge-complete"]').attributes('disabled');
+    expect(saysFailed(pane)).toBe(true);
+    expect(complete()).toBeDefined();
+    main['doc-m'] = text('doc-m', 'resolved\n');
+    await loadElsewhere(store, 'doc-m');
+    expect(saysFailed(pane)).toBe(false);
+    expect(mergesShown()).toEqual([['c\n', 'b\n', 'resolved\n']]);
+    expect(complete()).toBeUndefined();
+    expect(api.uploadMergeInputs).toHaveBeenCalledOnce();
+    expect(requests('doc-m')).toBe(1);
+  });
+
+  it('shows a merge whose Result failed and came while main still read its inputs', async () => {
+    const main: Record<string, Answer> = { 'doc-m': 'fails' };
+    const { api, store, pane } = await paneOf(image, main);
+    const answer = deferred<typeof inputs>();
+    vi.mocked(api.uploadMergeInputs).mockReturnValue(answer.promise);
+    await push(api, [merge]);
+    expect(saysFailed(pane)).toBe(true);
+    main['doc-m'] = text('doc-m', 'resolved\n');
+    await loadElsewhere(store, 'doc-m');
+    expect(mergesShown()).toEqual([]);
+    answer.resolve(inputs);
+    await flushPromises();
+    expect(mergesShown()).toEqual([['c\n', 'b\n', 'resolved\n']]);
+  });
+
+  it('keeps a refused merge refused when its Result comes, and asks main for no other inputs', async () => {
+    const main: Record<string, Answer> = { 'doc-m': 'fails' };
+    const { api, store, pane } = await paneOf(image, main);
+    vi.mocked(api.uploadMergeInputs).mockResolvedValue({ ok: false, reason: 'notConflicted' });
+    await push(api, [merge]);
+    main['doc-m'] = text('doc-m', 'resolved\n');
+    await loadElsewhere(store, 'doc-m');
+    expect(saysFailed(pane)).toBe(false);
+    expect(pane.find('[data-testid="merge-failure"]').exists()).toBe(true);
+    expect(mergesShown()).toEqual([]);
+    expect(api.uploadMergeInputs).toHaveBeenCalledOnce();
+  });
+
+  it('shows a Search Editor\'s results once its next run brings them', async () => {
+    const { api, pane, requests } = await paneOf(searchEditor, {});
+    expect(saysFailed(pane)).toBe(true);
+    await pushText(api, text('doc-s', '1 result - 1 file'));
+    expect(saysFailed(pane)).toBe(false);
+    expect(textsShown()).toEqual(['1 result - 1 file']);
+    // the results' own keys, which SearchEditorTab adds once its editor shows them
+    expect(editors[0]!.actions.filter((id) => id === 'damocles.searchEditor.openResult')).toHaveLength(1);
+    expect(requests('doc-s')).toBe(0);
+  });
+
+  it('shows a document main pushed before its load failed, with no failure left', async () => {
+    const load = deferred<ShellDocumentContent>();
+    const { api, pane } = await paneOf(code, { 'doc-a': load.promise });
+    await pushText(api, text('doc-a', 'pushed'));
+    load.reject(new Error('main could not read it'));
+    await flushPromises();
+    expect(saysFailed(pane)).toBe(false);
+    expect(textsShown()).toEqual(['pushed']);
+  });
+
+  it.each<[string, ShellDocumentContent]>([
+    ['whose host is offline', { kind: 'offline', documentId: 'doc-a', hostId: 'h1', hostName: 'prod' }],
+    ['past the size main opens', { kind: 'notDisplayed', documentId: 'doc-a', reason: 'tooLarge', bytes: 11, openAnyway: true }],
+  ])('shows nothing of a document %s, and its text once it has some', async (_name, content) => {
+    const { api, requests } = await paneOf(code, { 'doc-a': content });
+    await pushText(api, { ...content });
+    expect(textsShown()).toEqual([]);
+    await pushText(api, text('doc-a', 'const a = 1;'));
+    expect(textsShown()).toEqual(['const a = 1;']);
+    expect(requests('doc-a')).toBe(0);
+  });
+
+  it.each<[string, ShellEditorTab, string, () => unknown, unknown]>([
+    ['code tab', code, 'doc-a', textsShown, ['text']],
+    ['Search Editor', searchEditor, 'doc-s', textsShown, ['text']],
+    ['two-sided diff', diffTab(), 'doc-new', diffsShown, [['a', 'text']]],
+    ['one-sided diff', oneSided, 'doc-new', textsShown, ['text']],
+    ['merge', merge, 'doc-m', mergesShown, [['c\n', 'b\n', 'text']]],
+  ])('shows a %s once when its first load succeeds', async (_name, shown, documentId, seen, expected) => {
+    const load = deferred<ShellDocumentContent>();
+    const { api, store, pane, requests } = await paneOf(shown, { 'doc-old': text('doc-old', 'a'), [documentId]: load.promise });
+    const model = vi.spyOn(store, 'model');
+    await push(api, [shown]);
+    load.resolve(text(documentId, 'text'));
+    await flushPromises();
+    expect(seen()).toEqual(expected);
+    expect(model.mock.calls.filter(([asked]) => asked === documentId)).toHaveLength(1);
+    expect(saysFailed(pane)).toBe(false);
+    expect(requests(documentId)).toBe(0);
+  });
+
+  it('keeps the tab the user switched to while the failed one loads again', async () => {
+    const main: Record<string, Answer> = { 'doc-a': 'fails', 'doc-b': text('doc-b', 'other') };
+    const { api } = await paneOf(code, main);
+    const retry = deferred<ShellDocumentContent>();
+    main['doc-a'] = retry.promise;
+    await push(api, [code, other]);
+    await push(api, [code, other], 'b');
+    retry.resolve(text('doc-a', 'const a = 1;'));
+    await flushPromises();
+    expect(textsShown()).toEqual(['other']);
+    await push(api, [code, other]);
+    expect(textsShown()).toEqual(['other', 'const a = 1;']);
+  });
+
+  it.each<[string, ShellEditorTab, string[]]>([
+    ['another text tab shows', other, ['other']],
+    ['the editor unmounts', image, []],
+  ])('drops a late show whose model is still being made once %s', async (_name, next, expected) => {
+    const main: Record<string, Answer> = { 'doc-a': 'fails', 'doc-b': text('doc-b', 'other') };
+    const { api, store } = await paneOf(code, main);
+    const made = deferred<void>();
+    const model = store.model;
+    const making = vi.spyOn(store, 'model').mockImplementation(async (documentId) => {
+      if (documentId === 'doc-a') await made.promise;
+      return model(documentId);
+    });
+    main['doc-a'] = text('doc-a', 'const a = 1;');
+    await push(api, [code, next]);
+    expect(making.mock.calls).toEqual([['doc-a']]);
+    await push(api, [next, code]);
+    made.resolve();
+    await flushPromises();
+    expect(textsShown()).toEqual(expected);
+  });
+
+  it('keeps the document the tab has now when the one it had before loads late', async () => {
+    const before = deferred<ShellDocumentContent>();
+    const { api } = await paneOf(code, { 'doc-a': before.promise, 'doc-a2': text('doc-a2', 'now') });
+    await push(api, [{ ...code, documentId: 'doc-a2' }]);
+    before.resolve(text('doc-a', 'before'));
+    await flushPromises();
+    expect(textsShown()).toEqual(['now']);
+  });
+
+  // each kind of editor with the document it misses
+  const KINDS: ReadonlyArray<readonly [name: string, shown: ShellEditorTab, documentId: string]> = [
+    ['code tab', code, 'doc-a'],
+    ['Search Editor', searchEditor, 'doc-s'],
+    ['two-sided diff', diffTab(), 'doc-new'],
+    ['one-sided diff', oneSided, 'doc-new'],
+    ['merge', merge, 'doc-m'],
+  ];
+
+  it.each(KINDS)('leaves focus where the strip took it when a %s shows late, and gives its editor the next request', async (_name, shown, documentId) => {
+    const main: Record<string, Answer> = { 'doc-old': text('doc-old', 'a'), [documentId]: 'fails' };
+    const { api, store } = await paneOf(image, main);
+    api.editorFocus(shown.id);
+    await push(api, [shown]);
+    expect(document.activeElement).toBe(editorTabElement(shown.id));
+
+    const focus = vi.spyOn(FakeCodeEditor.prototype, 'focus');
+    main[documentId] = text(documentId, 'text');
+    await loadElsewhere(store, documentId);
+    expect(focus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(editorTabElement(shown.id));
+    store.requestFocus(shown.id);
+    await flushPromises();
+    expect(focus).toHaveBeenCalledOnce();
+    expect(store.focusRequest.value).toBeNull();
+  });
+
+  it.each(KINDS)('gives the editor of a %s a request that comes with its document\'s text', async (_name, shown, documentId) => {
+    const { api, store } = await paneOf(shown, { 'doc-old': text('doc-old', 'a') });
+    const focus = vi.spyOn(FakeCodeEditor.prototype, 'focus');
+    store.requestFocus(shown.id);
+    await pushText(api, text(documentId, 'text'));
+    expect(focus).toHaveBeenCalledOnce();
+    expect(document.activeElement).not.toBe(editorTabElement(shown.id));
+    expect(store.focusRequest.value).toBeNull();
   });
 });

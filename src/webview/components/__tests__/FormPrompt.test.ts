@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { setActivePinia, createPinia } from 'pinia';
+import DockPrompts from '../DockPrompts.vue';
 import FormPrompt from '../FormPrompt.vue';
 import { useFormStore } from '@/stores/useFormStore';
 import { i18n } from '@/i18n';
@@ -13,7 +14,7 @@ function withForm(schema: FormSchema) {
 }
 
 function mountPrompt() {
-  return mount(FormPrompt, { props: { visible: true }, attachTo: document.body, global: { plugins: [i18n] } });
+  return mount(FormPrompt, { props: { visible: true, request: useFormStore().pendingForms[0]! }, attachTo: document.body, global: { plugins: [i18n] } });
 }
 
 const submitButton = (wrapper: ReturnType<typeof mountPrompt>) =>
@@ -24,6 +25,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 beforeEach(() => setActivePinia(createPinia()));
 afterEach(() => {
   document.body.innerHTML = '';
+  vi.restoreAllMocks();
 });
 
 describe('FormPrompt — submission', () => {
@@ -133,18 +135,15 @@ describe('FormPrompt — focus on appear', () => {
 });
 
 describe('FormPrompt with another form queued behind it', () => {
-  // the store shows the queued form at once and the page a flush later, so a second press in the tick is still on the first one's card
+  // the queue moves on at once and the page a flush later, so a second press in the tick is still on the first one's card
   it.each(['Submit', 'Cancel'])('is answered once by two presses of %s in one tick, and the next press answers the queued one', async (label) => {
     const store = useFormStore();
     store.setForm({ toolUseId: 't1', form: { fields: [{ id: 'name', label: 'Name', type: 'text', selector: '#name' }] } });
     store.setForm({ toolUseId: 't2', form: { fields: [{ id: 'city', label: 'City', type: 'text', selector: '#city' }] } });
-    const answered: Array<string | undefined> = [];
-    const settle = (): void => {
-      answered.push(store.pendingForm?.toolUseId);
-      store.clearForm();
-    };
-    const wrapper = mount(FormPrompt, { props: { visible: true, onSubmit: settle, onCancel: settle }, attachTo: document.body, global: { plugins: [i18n] } });
-    await flush();
+    const answered: unknown[] = [];
+    vi.spyOn(acquireVsCodeApi!(), 'postMessage').mockImplementation((message) => void answered.push((message as { toolUseId?: string }).toolUseId));
+    const wrapper = mount(DockPrompts, { attachTo: document.body, global: { plugins: [i18n] } });
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="form-card"]').exists()).toBe(true));
     const button = (): HTMLButtonElement => wrapper.findAll('button').find((candidate) => candidate.text() === label)!.element as HTMLButtonElement;
 
     const first = button();

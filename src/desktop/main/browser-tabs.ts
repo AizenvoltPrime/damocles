@@ -6,6 +6,7 @@ import { MAX_BROWSER_URL_LENGTH, typedAddress } from '../../shared/typed-address
 import type { BrowserAction, ShellBrowserPage, ShellEditorTab } from '../preload/shell-channels';
 import type { PersistedPages } from './panel-state-store';
 import { chatTabKey, parseChatTabKey } from './chat-tab-keys';
+import type { FocusAsk } from './open-focus';
 import { leavePageOnPartKeys, type PartStep } from './page-focus';
 import { isHttpUrl } from './security';
 import type { DesktopPanel, PagesHost } from './views';
@@ -54,8 +55,10 @@ export interface BrowserTabsEditor {
   leaveBrowserTab(): void;
   // the tab list changed; republished to the shell
   browserTabsChanged(): void;
-  // a user's action opened tabId: the shell focuses it
-  focusTab(tabId: string): void;
+  // the user asked for a tab this action first waits for (EditorPane.askFocus)
+  askFocus(): FocusAsk;
+  // a user's action opened tabId: the shell focuses it; ask: the one made before the wait, given up once the user moved on
+  focusTab(tabId: string, ask?: FocusAsk): void;
 }
 
 export interface BrowserTabsDeps {
@@ -383,9 +386,10 @@ export class BrowserTabs implements PagesHost {
   async newPage(from?: DesktopPanel): Promise<void> {
     const chat = this.selected;
     if (!chat || (from !== undefined && from !== chat) || !this.deps.browserEnabled()) return;
+    const ask = this.deps.editor.askFocus();
     await this.deps.newPage(chat);
     const page = this.activePage();
-    if (page && this.selected === chat) this.deps.editor.focusTab(page.panelId);
+    if (page && this.selected === chat) this.deps.editor.focusTab(page.panelId, ask);
   }
 
   pageAdded(page: DesktopPanel): void {

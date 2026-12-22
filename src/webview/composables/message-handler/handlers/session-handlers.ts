@@ -4,6 +4,7 @@ import { useBackgroundTaskStore } from "@/stores/useBackgroundTaskStore";
 import { useTeamStore } from "@/stores/useTeamStore";
 import { useConsolidationStore } from "@/stores/useConsolidationStore";
 import { useDesignStore } from "@/stores/useDesignStore";
+import { usePromptQueueStore } from "@/stores/usePromptQueueStore";
 import { useThemePromptStore } from "@/stores/useThemePromptStore";
 import { useForgeRefusalStore } from "@/stores/useForgeRefusalStore";
 import type { HandlerContext, HandlerRegistry, HandlerOutcome } from "../types";
@@ -92,7 +93,11 @@ export function createSessionHandlers(): Partial<HandlerRegistry> {
     // The panel owns one session and `running` can arrive before `sessionStarted`, so no session id filter here.
     sessionStateChanged: (msg, ctx) => {
       ctx.stores.sessionStore.setSessionState(msg.state, msg.pendingPrompts, msg.windDown ?? null);
-      ctx.stores.questionStore.dropClosed(new Set(msg.pendingPrompts.map((prompt) => prompt.id)));
+      const openIds = new Set(msg.pendingPrompts.map((prompt) => prompt.id));
+      usePromptQueueStore().dropClosed(openIds);
+      // the plan's overlay is no part of the queue
+      const { permissionStore } = ctx.stores;
+      if (permissionStore.pendingPlanApproval && !openIds.has(permissionStore.pendingPlanApproval.toolUseId)) permissionStore.clearPendingPlanApproval();
     },
 
     storedSessions: (msg, ctx) => {

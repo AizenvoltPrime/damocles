@@ -27,7 +27,7 @@ describe('requestPermission', () => {
     const msg: ExtensionToWebviewMessage = { type: 'requestPermission', toolUseId: 'r1', toolName: 'Read', toolInput: { file_path: 'notes/a.txt' }, owner: MAIN };
     createPermissionHandlers().requestPermission!(msg as never, ctx);
 
-    expect(usePermissionStore().currentPermission).toMatchObject({ toolUseId: 'r1', toolName: 'Read', toolInput: { file_path: 'notes/a.txt' } });
+    expect(Object.values(usePermissionStore().pendingPermissions)[0]).toMatchObject({ toolUseId: 'r1', toolName: 'Read', toolInput: { file_path: 'notes/a.txt' } });
   });
 });
 
@@ -63,7 +63,7 @@ describe('a prompt marks only the card of the agent core names as its owner', ()
 
     expect(subagentCard()?.status).toBe('awaiting_approval');
     expect(mainCard()).toBeUndefined();
-    expect(usePermissionStore().currentPermission).toMatchObject({ owner: SUBAGENT, agentDescription: 'Survey the repo' });
+    expect(Object.values(usePermissionStore().pendingPermissions)[0]).toMatchObject({ owner: SUBAGENT, agentDescription: 'Survey the repo' });
   });
 
   it("moves a subagent's call that pi already started to awaiting approval", () => {
@@ -82,7 +82,7 @@ describe('a prompt marks only the card of the agent core names as its owner', ()
 
     expect(mainCard()).toBeUndefined();
     expect(useSubagentStore().subagents).toEqual({});
-    expect(usePermissionStore().currentPermission).toMatchObject({ toolUseId: 'b1', owner: SUBAGENT });
+    expect(Object.values(usePermissionStore().pendingPermissions)[0]).toMatchObject({ toolUseId: 'b1', owner: SUBAGENT });
   });
 
   it("adds no transcript card for a team agent's call, whose card is in the team view", () => {
@@ -91,7 +91,7 @@ describe('a prompt marks only the card of the agent core names as its owner', ()
 
     expect(mainCard()).toBeUndefined();
     expect(useStreamingStore().toolStatusCache.size).toBe(0);
-    expect(usePermissionStore().currentPermission).toMatchObject({ toolUseId: 'b1', owner: TEAM });
+    expect(Object.values(usePermissionStore().pendingPermissions)[0]).toMatchObject({ toolUseId: 'b1', owner: TEAM });
   });
 
   it("leaves no status behind when a team agent's prompt is withdrawn", () => {
@@ -100,7 +100,7 @@ describe('a prompt marks only the card of the agent core names as its owner', ()
 
     withdraw();
 
-    expect(usePermissionStore().currentPermission).toBeNull();
+    expect(usePermissionStore().pendingPermissions).toEqual({});
     expect(useStreamingStore().toolStatusCache.size).toBe(0);
     useStreamingStore().addToolCall({ id: 'b1', name: 'Bash', input: { command: 'ls' } });
     expect(mainCard()?.status).toBe('pending');
@@ -150,7 +150,7 @@ describe('permissionAutoResolved', () => {
 
     handlers.permissionAutoResolved!({ type: 'permissionAutoResolved', toolUseId: 'r1', parentToolUseId: null }, ctx);
     expect(status()).not.toBe('approved');
-    expect(usePermissionStore().currentPermission).toBeNull();
+    expect(usePermissionStore().pendingPermissions).toEqual({});
 
     if (!abandonFirst) useStreamingStore().updateToolStatus('r1', 'abandoned');
     expect(status()).toBe('abandoned');
@@ -167,8 +167,8 @@ describe('permissionAutoResolved', () => {
     }
     handlers.permissionAutoResolved!({ type: 'permissionAutoResolved', toolUseId: 'answered', parentToolUseId: null, approvedBy: 'acceptEdits' }, ctx);
 
-    expect(usePermissionStore().currentPermission).toBeNull();
-    expect(usePermissionStore().pendingSkillApproval).toBeNull();
+    expect(usePermissionStore().pendingPermissions).toEqual({});
+    expect(usePermissionStore().pendingSkillApprovals).toEqual([]);
     expect(toast.info).toHaveBeenCalledTimes(3);
     expect(new Set(vi.mocked(toast.info).mock.calls.map(([, options]) => (options as { id: string }).id))).toEqual(new Set(['prompts-approved-yolo']));
     expect(toast.info).toHaveBeenCalledWith('YOLO approved the open prompts it no longer asks about', { id: 'prompts-approved-yolo' });

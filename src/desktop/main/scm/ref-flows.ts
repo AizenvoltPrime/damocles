@@ -18,6 +18,7 @@ import { fitsQuickPick, MAX_QUICK_PICK_BYTES, MAX_QUICK_PICK_ITEMS, quickPickIte
 import { isWorktreePath, type ScmRunRequest, type ScmRunResult, type ScmStashChoice, type ScmStashTarget } from '../../preload/scm-channels';
 import type { Project } from '../../local-services/confine';
 import { parseRootKey } from '../../preload/folder-root';
+import type { FocusAsk } from '../open-focus';
 import type { PathRules, ScmHostDeps, ScmQuickPickItem } from './scm-host';
 
 export const OK: ScmRunResult = { ok: true };
@@ -59,7 +60,8 @@ export interface RefFlowHost {
   setting<T>(key: string, fallback: T): T;
   // the stash's View Stash tabs, now that it left the stash list
   closeStashTabs(repoId: string, hash: string): Promise<void>;
-  openStash(repoId: string, stash: StashArtifact): Promise<ScmRunResult>;
+  // ask: the user's ask for focus made before the stash was looked up; absent, the open makes its own
+  openStash(repoId: string, stash: StashArtifact, ask?: FocusAsk): Promise<ScmRunResult>;
   openRefsChanges(repoId: string, left: { readonly hash: string; readonly label: string }, right: { readonly hash: string; readonly label: string }): Promise<ScmRunResult>;
   // the registered project whose folder the worktree holds
   worktreeProject(repoId: string, worktreePath: string): Project | undefined;
@@ -712,10 +714,12 @@ export class RefFlows {
   }
 
   async viewStash(repoId: string, target: 'pick' | ScmStashTarget): Promise<ScmRunResult> {
+    // the pick is the user's last word, so its open asks after it
+    const ask = target === 'pick' ? undefined : this.deps.editorPane.askFocus();
     const stash = await this.chooseStash(repoId, target, this.t('Pick a stash to view'));
     if (stash === undefined) return CANCELLED;
     if (stash === 'told') return TOLD;
-    return this.host.openStash(repoId, stash);
+    return this.host.openStash(repoId, stash, ask);
   }
 
   // VS Code's _createTag: a name, then a message; a message makes the tag annotated, and Escape on it a lightweight tag. At

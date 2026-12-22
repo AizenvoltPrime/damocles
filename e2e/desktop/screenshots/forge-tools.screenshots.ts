@@ -8,9 +8,10 @@ import { expect, test } from '../support/fixtures';
 import { git, initRepo } from '../support/git';
 import { seedStubModel } from '../support/hermetic';
 import { call, startOpenAIStub } from '../support/openai-stub';
-import { closeWindowAt, hideEditorPane, openProjectChat, saveScreenshot, setPageSize, settled, showTheme, THEMES } from '../support/screenshots';
+import { hideEditorPane, openProjectChat, saveScreenshot, setPageSize, settled, showTheme, THEMES } from '../support/screenshots';
 import { setContentSize } from '../support/settings';
 import { chatInput } from '../support/ui';
+import { closeWindowAt } from '../support/windows';
 
 // Visual parity captures of the approval card for a forge write, at the design's checked widths in both themes, beside the
 // same captures of the design's own screens/S9-agent.html. The stub's gitlab.com and alexios-s/damocles stand for

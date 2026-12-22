@@ -162,6 +162,8 @@ export function startMediaPage(doc: Document, viewer: DamoclesViewerApi): void {
     switch (command.kind) {
       case 'pause': element?.pause(); break;
       case 'reload': load(); break;
+      // a refusal means the page left fullscreen already, which is what main asked for
+      case 'exit-fullscreen': if (doc.fullscreenElement) doc.exitFullscreen().catch(() => undefined); break;
     }
   });
   load();

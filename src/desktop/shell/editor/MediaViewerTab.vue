@@ -131,6 +131,8 @@ onBeforeUnmount(() => {
   props.api.reportViewerBounds(null);
 });
 
+// The basis is the message's readable measure: with less room beside it, the button wraps below.
+const STRIP_MESSAGE = 'flex min-w-0 flex-[1_1_18rem] items-center gap-3';
 const STRIP_BUTTON = 'd-press h-6.5 shrink-0 gap-1.5 rounded-7 border-(--d-border2) bg-(--d-card) px-2.5 text-12 hover:border-(--d-accent-fill) hover:bg-(--d-card) aria-disabled:cursor-default aria-disabled:opacity-(--d-opacity-disabled) [&_svg]:size-3.25';
 const CARD_BUTTON = 'd-press h-7 gap-1.5 rounded-7 border-(--d-border2) bg-(--d-card) px-3 text-12 hover:border-(--d-accent-fill) hover:bg-(--d-card) aria-disabled:cursor-default aria-disabled:opacity-(--d-opacity-disabled) [&_svg]:size-3.5';
 </script>
@@ -138,7 +140,7 @@ const CARD_BUTTON = 'd-press h-7 gap-1.5 rounded-7 border-(--d-border2) bg-(--d-
 <template>
   <div
     data-testid="media-viewer-tab"
-    class="@container/pane absolute inset-0 flex flex-col"
+    class="absolute inset-0 flex flex-col"
   >
     <!-- One live region for the tab's life, since screen readers skip a region inserted with its text. -->
     <p
@@ -157,21 +159,23 @@ const CARD_BUTTON = 'd-press h-7 gap-1.5 rounded-7 border-(--d-border2) bg-(--d-
         data-testid="media-viewer-changed"
         class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[color-mix(in_srgb,var(--d-warning-fill)_35%,transparent)] bg-(--strip-warning) px-3.5 py-1.75"
       >
-        <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_srgb,var(--d-warning-fill)_18%,transparent)] text-(--d-warning-text)">
-          <FileWarning
-            aria-hidden="true"
-            class="size-3.5"
-          />
-        </span>
-        <!-- One line, so the space between the sentences survives the template's whitespace condensing. -->
-        <p class="min-w-48 flex-1 text-12 text-(--d-text) @max-[24rem]/pane:min-w-0">
-          <span class="font-semibold">{{ t('editor.conflict.title', { name }) }}</span> <span class="text-(--d-muted)">{{ t('editor.media.changed') }}</span>
-        </p>
+        <div :class="STRIP_MESSAGE">
+          <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_srgb,var(--d-warning-fill)_18%,transparent)] text-(--d-warning-text)">
+            <FileWarning
+              aria-hidden="true"
+              class="size-3.5"
+            />
+          </span>
+          <!-- One line, so the space between the sentences survives the template's whitespace condensing. -->
+          <p class="min-w-0 flex-1 text-12 wrap-anywhere text-(--d-text)">
+            <span class="font-semibold">{{ t('editor.conflict.title', { name }) }}</span> <span class="text-(--d-muted)">{{ t('editor.media.changed') }}</span>
+          </p>
+        </div>
         <Button
           size="sm"
           variant="outline"
           data-testid="media-viewer-reload"
-          :class="STRIP_BUTTON"
+          :class="[STRIP_BUTTON, 'ms-auto']"
           :aria-disabled="reloading || undefined"
           :aria-busy="reloading || undefined"
           @click="reload"
@@ -192,7 +196,7 @@ const CARD_BUTTON = 'd-press h-7 gap-1.5 rounded-7 border-(--d-border2) bg-(--d-
             class="size-3.5"
           />
         </span>
-        <p class="min-w-0 flex-1 text-12 text-(--d-text)">
+        <p class="min-w-0 flex-1 text-12 wrap-anywhere text-(--d-text)">
           <span class="font-semibold">{{ t('editor.media.deleted') }}</span> <span class="text-(--d-muted)">{{ t('editor.media.stopped') }}</span>
         </p>
       </div>

@@ -4,7 +4,6 @@
  */
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { log } from "../../logger";
-import type { McpElicitationHandler } from "./types";
 import { flattenServerText } from "./utils";
 
 /** The narrow UI surface the form renderer needs from the webview-bridged `ExtensionUIContext`. */
@@ -53,20 +52,25 @@ interface ParsedFormRequest {
 }
 
 /**
- * Build a form-only MCP `elicitation/create` handler bound to a single session's UI bridge.
- * The returned handler matches the parent's `McpElicitationHandler` contract: it receives the raw
- * request params plus the originating server name and resolves to the MCP elicitation result.
+ * Build a form-only MCP `elicitation/create` handler bound to a single session's UI bridge and to
+ * `signal`, whose abort withdraws the open dialog and answers `cancel`. The returned handler receives
+ * the raw request params plus the originating server name and resolves to the MCP elicitation result.
  * URL elicitation and sampling are unsupported in v1 and degrade with a clear notice.
  */
-export function createElicitationHandler(ui: ElicitationUI): McpElicitationHandler {
-  return async (params: unknown, serverName: string) => {
+export function createElicitationHandler(ui: ElicitationUI, signal: AbortSignal): (params: unknown, serverName: string) => Promise<ElicitationResult> {
+  const formUi: ElicitationUI = {
+    select: (title, options) => ui.select(title, options, { signal }),
+    input: (title, placeholder) => ui.input(title, placeholder, { signal }),
+    notify: (message, type) => ui.notify(message, type),
+  };
+  return async (params, serverName) => {
     const parsed = parseFormRequest(params);
     if (!parsed) {
       ui.notify(`MCP server "${serverName}" requested unsupported input (only form elicitation is supported).`, "warning");
       log("[Elicitation] %s requested an unsupported elicitation mode", serverName);
       return { action: "decline" };
     }
-    return runForm(ui, serverName, parsed);
+    return runForm(formUi, serverName, parsed);
   };
 }
 

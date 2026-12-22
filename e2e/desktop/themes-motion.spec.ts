@@ -284,7 +284,7 @@ test('a minimized or unfocused window, battery power, battery saver and reduce m
   const chatImage = shell.locator('[data-wallpaper-region="chat"] > div').first();
   await expect(chatImage).toHaveAttribute('data-wallpaper-playing', 'true');
 
-  const minimize = (down: boolean): Promise<void> => onMainWindow(app, (win, minimized) => (minimized ? win.minimize() : win.restore()), down);
+  const minimize = (down: boolean): Promise<void> => onMainWindow(app, ({ window: win }, minimized) => (minimized ? win.minimize() : win.restore()), down);
   const pin = themeHooks(app).pinMotion;
   const reduceMotion = (on: boolean): Promise<void> => Promise.resolve(writeUserSettings(home, { 'damocles.desktop.reduceMotion': on }));
   const pauses: Array<readonly [reason: string, start: () => Promise<void>, end: () => Promise<void>]> = [

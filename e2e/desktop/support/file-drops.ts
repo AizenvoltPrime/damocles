@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { expect, type ElectronApplication, type Locator, type Page } from '@playwright/test';
-import { filesRow } from './editor';
+import { focusFilesRow } from './editor';
 import { readyOverlay } from './overlay';
 import { SHELL_CHANNELS, type FilesTransferProgress } from '../../../src/desktop/preload/shell-channels';
 
@@ -52,14 +52,13 @@ export async function dropOnRow(shell: Page, treePath: string, paths: readonly s
 
 export async function pasteOnRow(shell: Page, treePath: string, paths: readonly string[]): Promise<void> {
   await stageFiles(shell, paths);
-  await filesRow(shell, treePath).focus();
-  await shell.evaluate(([id, rowPath]) => {
+  await focusFilesRow(shell, treePath);
+  await shell.evaluate((id) => {
     const files = (document.getElementById(id) as HTMLInputElement).files!;
     const data = new DataTransfer();
     for (const file of files) data.items.add(file);
-    const row = document.querySelector(`[data-testid="files-row"][data-tree-path="${rowPath}"]`)!;
-    row.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
-  }, [INPUT_ID, treePath] as const);
+    document.activeElement!.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+  }, INPUT_ID);
 }
 
 // A Files row dragged onto a folder row, as the tree's own drag: dragstart fills the DataTransfer the drop then reads.

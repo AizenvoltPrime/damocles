@@ -97,6 +97,7 @@ import { confineExisting, type Project } from '../../local-services/confine';
 import { parseRootKey } from '../../preload/folder-root';
 import type { Document, DocumentService, Location } from '../documents/document-service';
 import type { EditorPane, NotShownSide, OwnedTab, SavedRepo, SavedScmDiff, TabOpen } from '../editor-pane';
+import type { FocusAsk } from '../open-focus';
 import type { AskMessage } from '../message-dialog';
 import type { AuthorityMentionTarget } from '../mention-authority';
 import type { AskInput } from '../overlay';
@@ -390,8 +391,9 @@ const FLOWS: FlowRegistry = {
     return OK;
   },
   addToGitignore: async (host, request) => {
+    const ask = host.deps.editorPane.askFocus();
     const file = await host.deps.service.addToGitignore(request.repoId, request.paths);
-    await host.openRepoFile(host.repo(request.repoId), file);
+    await host.openRepoFile(host.repo(request.repoId), file, ask);
     return OK;
   },
   // a target's path is never shown in this computer's file manager
@@ -413,7 +415,8 @@ const FLOWS: FlowRegistry = {
   openChanges: (host, request) => host.openChanges(request.repoId, request.path, request.group),
   openFile: async (host, request) => {
     const repo = host.repo(request.repoId);
-    await host.openRepoFile(repo, await repo.confinedEntry(request.path));
+    const ask = host.deps.editorPane.askFocus();
+    await host.openRepoFile(repo, await repo.confinedEntry(request.path), ask);
     return OK;
   },
   openFileHead: (host, request) => host.openFileHead(request.repoId, request.path),
@@ -471,13 +474,25 @@ const FLOWS: FlowRegistry = {
   unstageRanges: (host, request) => host.stageRanges(request),
   refuseRanges: async (host, request) => host.refuseRanges(request.action, request.reason),
   completeMerge: (host, request) => host.completeMerge(request.repoId, request.path, request.documentId),
-  openCommit: (host, request) => host.withCommit(request.repoId, request.commit, () => host.openCommit(request.repoId, request.commit, request.path)),
+  openCommit: (host, request) => {
+    const ask = host.deps.editorPane.askFocus();
+    return host.withCommit(request.repoId, request.commit, () => host.openCommit(request.repoId, request.commit, request.path, undefined, ask));
+  },
   openTimeline: (host, request) => host.openTimeline(request.repoId, request.path),
   openMergeEditor: (host, request) => host.openMergeEditor(request.repoId, request.path),
-  compareCommits: (host, request) => host.withCommit(request.repoId, request.left.commit, () => host.withCommit(request.repoId, request.right.commit, () => host.compareCommits(request.repoId, request.left, request.right))),
+  compareCommits: (host, request) => {
+    const ask = host.deps.editorPane.askFocus();
+    return host.withCommit(request.repoId, request.left.commit, () => host.withCommit(request.repoId, request.right.commit, () => host.compareCommits(request.repoId, request.left, request.right, undefined, ask)));
+  },
   compareCommit: (host, request) => host.withCommit(request.repoId, request.commit, () => host.refs.compareCommit(request.repoId, request.commit)),
-  compareWithRemote: (host, request) => host.withCommit(request.repoId, request.commit, () => host.compareWithHeadRef(request.repoId, request.commit, 'upstream')),
-  compareWithMergeBase: (host, request) => host.withCommit(request.repoId, request.commit, () => host.compareWithHeadRef(request.repoId, request.commit, 'base')),
+  compareWithRemote: (host, request) => {
+    const ask = host.deps.editorPane.askFocus();
+    return host.withCommit(request.repoId, request.commit, () => host.compareWithHeadRef(request.repoId, request.commit, 'upstream', ask));
+  },
+  compareWithMergeBase: (host, request) => {
+    const ask = host.deps.editorPane.askFocus();
+    return host.withCommit(request.repoId, request.commit, () => host.compareWithHeadRef(request.repoId, request.commit, 'base', ask));
+  },
   cherryPick: (host, request) => host.cherryPick(request.repoId, request.commit),
   addCommitToChat: (host, request) => host.withCommit(request.repoId, request.commit, () => host.commitToChat(request.repoId, request.commit, false)),
   explainCommit: (host, request) => host.withCommit(request.repoId, request.commit, () => host.commitToChat(request.repoId, request.commit, true)),
@@ -528,7 +543,7 @@ export class ScmHost {
       pathsOf: (authority) => this.pathsOf(authority),
       setting: (key, fallback) => this.read(key, fallback),
       closeStashTabs: (repoId, hash) => this.closeStashTabs(repoId, hash),
-      openStash: (repoId, stash) => this.openStash(repoId, stash),
+      openStash: (repoId, stash, ask) => this.openStash(repoId, stash, undefined, ask),
       openRefsChanges: (repoId, left, right) => this.openRefsChanges(repoId, left, right),
       worktreeProject: (repoId, worktreePath) => this.worktreeProject(repoId, worktreePath),
       runRequest: (request) => this.runRequest(request),
@@ -1503,9 +1518,10 @@ export class ScmHost {
       });
       return;
     }
+    const ask = this.deps.editorPane.askFocus();
     await this.deps.service.move(repoId, from, to);
     await this.deps.editorPane.closeActive(source ?? { path: path.join(repo.root, ...from.split('/')) }, { cleanOnly: false });
-    await this.openRepoFile(repo, await repo.confinedEntry(to));
+    await this.openRepoFile(repo, await repo.confinedEntry(to), ask);
   }
 
   // VS Code's git.delete: a file with uncommitted changes is refused; otherwise git rm, and its tab closes unless it is dirty.
@@ -1579,10 +1595,11 @@ export class ScmHost {
     const change = repo.lastStatus?.groups[group].find((candidate) => candidate.path === relativePath);
     if (!change) return OK;
     const name = path.basename(change.path);
-    const opens: DiffOpen = { saved: { op: 'change', path: change.path, group }, ...(restore !== undefined ? { restore } : {}) };
     if (restore !== undefined && (group === 'merge' || !DIFF_STATUSES.has(change.status))) return OK;
+    const focus = this.focusOf(restore);
+    const opens: DiffOpen = { saved: { op: 'change', path: change.path, group }, focus, ...(restore !== undefined ? { restore } : {}) };
     if (group === 'merge') {
-      await this.openRepoFile(repo, await repo.confinedEntry(change.path));
+      await this.openRepoFile(repo, await repo.confinedEntry(change.path), focus);
       return OK;
     }
     const title = (fileName: string): string => titleOf(change.status, fileName, this.deps.t);
@@ -1607,14 +1624,14 @@ export class ScmHost {
       }
       case 'INDEX_ADDED':
       case 'INDEX_COPIED':
-        this.openSide(title(name), await this.gitSide(repo, 'index', change.path, name));
+        this.openSide(title(name), await this.gitSide(repo, 'index', change.path, name), focus);
         return OK;
       case 'INDEX_DELETED':
       case 'DELETED':
-        this.openSide(title(name), await this.gitSide(repo, 'HEAD', change.path, name));
+        this.openSide(title(name), await this.gitSide(repo, 'HEAD', change.path, name), focus);
         return OK;
       default:
-        await this.openRepoFile(repo, await repo.confinedEntry(change.path));
+        await this.openRepoFile(repo, await repo.confinedEntry(change.path), focus);
         return OK;
     }
   }
@@ -1730,16 +1747,17 @@ export class ScmHost {
     const repo = this.repo(repoId);
     const change = repo.lastStatus?.groups.merge.find((candidate) => candidate.path === relativePath);
     if (!change) return OK;
+    const focus = this.focusOf(restore);
     const absolute = await repo.confinedEntry(relativePath);
     if (change.status !== 'BOTH_MODIFIED' && change.status !== 'BOTH_ADDED') {
-      if (restore === undefined) await this.openRepoFile(repo, absolute);
+      if (restore === undefined) await this.openRepoFile(repo, absolute, focus);
       return OK;
     }
     // a remote Result is its host's project file, opened through that host's workspace
     const ref = repo.authority === 'local' ? this.fileRefOf(absolute) : this.remoteRef(repo, absolute);
     const document = ref ? await this.deps.documents.openProjectFile(ref.projectKey, ref.relativePath) : undefined;
     if (!document?.ok) throw this.notOpened(relativePath, document?.reason ?? 'outside');
-    this.deps.editorPane.showMerge({ repoId, path: relativePath }, document.document, this.deps.t('Merging: {0}', path.basename(relativePath)), this.tabOpen(repoId, { kind: 'merge', repoPath: relativePath }, restore));
+    this.deps.editorPane.showMerge({ repoId, path: relativePath }, document.document, this.deps.t('Merging: {0}', path.basename(relativePath)), this.tabOpen(repoId, { kind: 'merge', repoPath: relativePath }, restore, focus));
     return OK;
   }
 
@@ -1801,9 +1819,14 @@ export class ScmHost {
 
   // How an open path shows its tab: a user's open focuses it, a restore fills its saved place. The layout keeps the request by
   // the repository's place in its project, and nothing for a repository that has none.
-  private tabOpen(repoId: string, request: ScmSavedRequest, restore: string | undefined): TabOpen {
+  private tabOpen(repoId: string, request: ScmSavedRequest, restore: string | undefined, focus: false | FocusAsk = this.focusOf(restore)): TabOpen {
     const repo = this.savedRepo(repoId);
-    return { focus: restore === undefined, ...(restore !== undefined ? { restore } : {}), ...(repo ? { saved: { ...request, repo } } : {}) };
+    return { focus, ...(restore !== undefined ? { restore } : {}), ...(repo ? { saved: { ...request, repo } } : {}) };
+  }
+
+  // A user's open asks for focus before its first await (OpenFocus); a restore takes none.
+  private focusOf(restore: string | undefined): false | FocusAsk {
+    return restore === undefined && this.deps.editorPane.askFocus();
   }
 
   /** B40's Compare with Workspace: the project folder's copy of a changed file of a chat worktree against the worktree's. */
@@ -1854,7 +1877,7 @@ export class ScmHost {
    * rename in the commit names its source); without, every file the commit changed as one changes tab. A root commit is
    * compared with the empty tree.
    */
-  async openCommit(repoId: string, commit: string, relativePath: string | undefined, restore?: string): Promise<ScmRunResult> {
+  async openCommit(repoId: string, commit: string, relativePath: string | undefined, restore?: string, focus: false | FocusAsk = this.focusOf(restore)): Promise<ScmRunResult> {
     const repo = this.repo(repoId);
     const object = await repo.commitObject(commit);
     const parent = object.parents[0] ?? (await this.deps.service.emptyTree(repoId));
@@ -1868,15 +1891,15 @@ export class ScmHost {
       const source: ScmDiffSource = { kind: 'refs', left: parent, right: commit };
       this.keepPair(pairKey(repoId, source), diff);
       const changes = { repoId, source, entries: diff.entries.map((entry) => toScmChange(entry.change)) };
-      this.deps.editorPane.showChanges({ title: `${shortHash(commit)} - ${subject}`, changes }, this.tabOpen(repoId, { kind: 'changes', changes: { op: 'commit', commit } }, restore));
+      this.deps.editorPane.showChanges({ title: `${shortHash(commit)} - ${subject}`, changes }, this.tabOpen(repoId, { kind: 'changes', changes: { op: 'commit', commit } }, restore, focus));
       return OK;
     }
     const before = diff.entries.find((entry) => entry.change.path === relativePath)?.change.originalPath ?? relativePath;
-    return this.compareCommits(repoId, { commit: parent, path: before }, { commit, path: relativePath });
+    return this.compareCommits(repoId, { commit: parent, path: before }, { commit, path: relativePath }, undefined, focus);
   }
 
   /** One diff tab of two versions of a file, each at its own path; titled as VS Code's timeline titles a diff. */
-  async compareCommits(repoId: string, left: ScmCommitFile, right: ScmCommitFile, restore?: string): Promise<ScmRunResult> {
+  async compareCommits(repoId: string, left: ScmCommitFile, right: ScmCommitFile, restore?: string, focus: false | FocusAsk = this.focusOf(restore)): Promise<ScmRunResult> {
     const repo = this.repo(repoId);
     const [leftSide, rightSide] = await Promise.all([this.commitSide(repoId, left), this.commitSide(repoId, right)]);
     const t = this.deps.t;
@@ -1886,7 +1909,7 @@ export class ScmHost {
       ? t('{0} ({1}) ↔ {0} ({2})', fileName, shortHash(left.commit), shortHash(right.commit))
       : t('{0} ({1}) ↔ {2} ({3})', leftName, shortHash(left.commit), fileName, shortHash(right.commit)));
     const saved: SavedScmDiff = { op: 'commits', left: { commit: left.commit, path: left.path }, right: { commit: right.commit, path: right.path } };
-    await this.diff(repo, title, right.path, async () => path.join(repo.root, ...right.path.split('/')), leftSide, rightSide, { saved, ...(restore !== undefined ? { restore } : {}) });
+    await this.diff(repo, title, right.path, async () => path.join(repo.root, ...right.path.split('/')), leftSide, rightSide, { saved, focus, ...(restore !== undefined ? { restore } : {}) });
     return OK;
   }
 
@@ -1924,7 +1947,8 @@ export class ScmHost {
     const repo = this.repo(repoId);
     const change = [...(repo.lastStatus?.groups.index ?? []), ...(repo.lastStatus?.groups.workingTree ?? [])].find((candidate) => candidate.path === relativePath);
     const name = path.basename(relativePath);
-    this.openSide(this.deps.t('{0} (HEAD)', name), await this.gitSide(repo, 'HEAD', change?.originalPath ?? relativePath, name));
+    const ask = this.deps.editorPane.askFocus();
+    this.openSide(this.deps.t('{0} (HEAD)', name), await this.gitSide(repo, 'HEAD', change?.originalPath ?? relativePath, name), ask);
     return OK;
   }
 
@@ -1968,19 +1992,20 @@ export class ScmHost {
 
   // VS Code's git.graph.compareWithRemote and compareWithMergeBase: the upstream's or the base ref's tip on the left, the
   // commit on the right; refused without one.
-  async compareWithHeadRef(repoId: string, commit: string, which: 'upstream' | 'base'): Promise<ScmRunResult> {
+  async compareWithHeadRef(repoId: string, commit: string, which: 'upstream' | 'base', ask: FocusAsk): Promise<ScmRunResult> {
     const ref = (await this.deps.service.headRefs(repoId))?.[which];
     if (!ref) {
       const t = this.deps.t;
       void this.deps.notify.info(which === 'upstream' ? t('The current branch has no upstream to compare with.') : t('The current branch has no base to compare with.'));
       return TOLD;
     }
-    return this.openRefsChanges(repoId, { hash: ref.revision, label: ref.name }, { hash: commit, label: shortHash(commit) });
+    return this.openRefsChanges(repoId, { hash: ref.revision, label: ref.name }, { hash: commit, label: shortHash(commit) }, undefined, ask);
   }
 
   // The Graph's Incoming and Outgoing Changes: the merge base of HEAD and its upstream against the upstream or HEAD, all read now.
   async openGraphChanges(repoId: string, direction: 'incoming' | 'outgoing'): Promise<ScmRunResult> {
     const t = this.deps.t;
+    const ask = this.deps.editorPane.askFocus();
     const refs = await this.deps.service.headRefs(repoId);
     const base = refs?.upstream ? await this.deps.service.mergeBase(repoId, refs.head.revision, refs.upstream.revision) : undefined;
     if (!refs?.upstream || base === undefined) {
@@ -1988,7 +2013,7 @@ export class ScmHost {
       return TOLD;
     }
     const target = direction === 'incoming' ? refs.upstream : refs.head;
-    return this.openRefsChanges(repoId, { hash: base, label: shortHash(base) }, { hash: target.revision, label: target.name });
+    return this.openRefsChanges(repoId, { hash: base, label: shortHash(base) }, { hash: target.revision, label: target.name }, undefined, ask);
   }
 
   /**
@@ -2028,7 +2053,7 @@ export class ScmHost {
    * Compare with...'s tab: the files that differ between two commits, as one multi-file diff tab titled
    * "left ↔ right" (VS Code's _openChangesBetweenRefs); the labels name the refs the user picked.
    */
-  async openRefsChanges(repoId: string, left: { readonly hash: string; readonly label: string }, right: { readonly hash: string; readonly label: string }, restore?: string): Promise<ScmRunResult> {
+  async openRefsChanges(repoId: string, left: { readonly hash: string; readonly label: string }, right: { readonly hash: string; readonly label: string }, restore?: string, focus: false | FocusAsk = this.focusOf(restore)): Promise<ScmRunResult> {
     const diff = await this.deps.service.diffRefs(repoId, left.hash, right.hash);
     if (diff.entries.length === 0) {
       if (restore === undefined) void this.deps.notify.info(this.deps.t('There are no changes between "{0}" and "{1}".', visibleText(left.label), visibleText(right.label)));
@@ -2038,7 +2063,7 @@ export class ScmHost {
     this.keepPair(pairKey(repoId, source), diff);
     const saved = { op: 'refs', left: { hash: left.hash, label: left.label }, right: { hash: right.hash, label: right.label } } as const;
     const changes = { repoId, source, entries: diff.entries.map((entry) => toScmChange(entry.change)) };
-    this.deps.editorPane.showChanges({ title: `${left.label} \u2194 ${right.label}`, changes }, this.tabOpen(repoId, { kind: 'changes', changes: saved }, restore));
+    this.deps.editorPane.showChanges({ title: `${left.label} \u2194 ${right.label}`, changes }, this.tabOpen(repoId, { kind: 'changes', changes: saved }, restore, focus));
     return OK;
   }
 
@@ -2089,13 +2114,13 @@ export class ScmHost {
   }
 
   // VS Code's _viewStash: the stash's files against its base, titled as VS Code titles it.
-  private async openStash(repoId: string, stash: StashArtifact, restore?: string): Promise<ScmRunResult> {
+  private async openStash(repoId: string, stash: StashArtifact, restore?: string, focus: false | FocusAsk = this.focusOf(restore)): Promise<ScmRunResult> {
     const diff = await this.deps.service.diffStash(repoId, stash.hash);
     if (diff.entries.length === 0) return OK;
     const source: ScmDiffSource = { kind: 'stash', index: stash.index, hash: stash.hash };
     this.keepPair(pairKey(repoId, source), diff);
     const changes = { repoId, source, entries: diff.entries.map((entry) => toScmChange(entry.change)) };
-    this.deps.editorPane.showChanges({ title: this.deps.t('Git Stash #{0}: {1}', stash.index, stash.description), changes }, this.tabOpen(repoId, { kind: 'changes', changes: { op: 'stash', hash: stash.hash } }, restore));
+    this.deps.editorPane.showChanges({ title: this.deps.t('Git Stash #{0}: {1}', stash.index, stash.description), changes }, this.tabOpen(repoId, { kind: 'changes', changes: { op: 'stash', hash: stash.hash } }, restore, focus));
     return OK;
   }
 
@@ -2178,14 +2203,14 @@ export class ScmHost {
 
   // A repository's file in the editor: a local one as openAbsolute opens it, a remote one only as a file of its projects,
   // which the editor reads through that authority's workspace.
-  async openRepoFile(repo: ScmRepository, absolute: string): Promise<void> {
+  async openRepoFile(repo: ScmRepository, absolute: string, ask: false | FocusAsk): Promise<void> {
     if (repo.authority === 'local') {
-      await this.openAbsolute(absolute);
+      await this.openAbsolute(absolute, ask);
       return;
     }
     const ref = this.remoteRef(repo, absolute);
     // a refusal or failure is the user open's own notice
-    await this.deps.editorPane.openFromUser(ref.projectKey, ref.relativePath);
+    await this.deps.editorPane.openFromUser(ref.projectKey, ref.relativePath, { ask });
   }
 
   projectOfRepo(repoId: string): ScmView | undefined {
@@ -2207,13 +2232,13 @@ export class ScmHost {
 
   // A file inside a project opens editable through the document service; a parent repository's file outside every project
   // opens editable under the outside rule.
-  async openAbsolute(absolute: string): Promise<void> {
+  async openAbsolute(absolute: string, ask: false | FocusAsk): Promise<void> {
     const ref = this.fileRefOf(absolute);
     if (ref) {
-      await this.deps.editorPane.openFromUser(ref.projectKey, ref.relativePath);
+      await this.deps.editorPane.openFromUser(ref.projectKey, ref.relativePath, { ask });
       return;
     }
-    await this.deps.editorPane.openNamedPath('local', absolute, { focus: true });
+    await this.deps.editorPane.openNamedPath('local', absolute, { focus: ask });
   }
 
   // A diff of a repository's file. 'file' is the file on disk as the editable side: a local one at localPath, a remote one only as
@@ -2229,7 +2254,7 @@ export class ScmHost {
     opens: DiffOpen,
   ): Promise<void> {
     const { git, saved } = opens;
-    const opts = { ...this.tabOpen(repo.repoId, { kind: 'diff', diff: saved }, opens.restore), scm: { repoId: repo.repoId, ...(git ? { git } : {}) } };
+    const opts = { ...this.tabOpen(repo.repoId, { kind: 'diff', diff: saved }, opens.restore, opens.focus), scm: { repoId: repo.repoId, ...(git ? { git } : {}) } };
     if (repo.authority !== 'local') {
       const file = this.remotePathRef(repo, relativePath);
       await this.deps.editorPane.showRemoteDiff(title, file, left, right === 'file' ? { file } : right, opts);
@@ -2272,9 +2297,9 @@ export class ScmHost {
     return decoded ? { name, content: decoded.text } : { name, notDisplayed: 'binary', bytes: bytes.length };
   }
 
-  private openSide(title: string, side: GitSide): void {
-    if ('notDisplayed' in side) this.deps.editorPane.openPlaceholder(title, side);
-    else this.deps.editorPane.openReadOnly(title, side.content, side.name, true);
+  private openSide(title: string, side: GitSide, focus: false | FocusAsk): void {
+    if ('notDisplayed' in side) this.deps.editorPane.openPlaceholder(title, side, focus);
+    else this.deps.editorPane.openReadOnly(title, side.content, side.name, focus);
   }
 
   private setAmending(repoId: string | undefined): void {
@@ -2595,9 +2620,10 @@ type ScmSavedRequest =
   | Omit<Extract<OwnedTab, { kind: 'timeline' }>, 'repo'>
   | Omit<Extract<OwnedTab, { kind: 'merge' }>, 'repo'>;
 
-// A source control diff's request as the layout saves it, the awaiting entry a restore fills, and its git side's change.
+// A source control diff's request as the layout saves it, its focus, the awaiting entry a restore fills, and its git side's change.
 interface DiffOpen {
   readonly saved: SavedScmDiff;
+  readonly focus: false | FocusAsk;
   readonly restore?: string;
   readonly git?: { readonly path: string; readonly group: 'workingTree' | 'index' };
 }

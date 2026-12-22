@@ -20,7 +20,7 @@ export async function focusedMenuItem(overlay: Page): Promise<string | null> {
 
 /** Main's overlay view: its stacking position among the window's views, visibility, bounds and whether it has focus. */
 export async function overlayViewState(app: ElectronApplication): Promise<{ topmost: boolean; visible: boolean; bounds: Electron.Rectangle; content: Electron.Rectangle; focused: boolean }> {
-  return onMainWindow(app, (win, url) => {
+  return onMainWindow(app, ({ window: win }, url) => {
     const children = win.contentView.children as Electron.WebContentsView[];
     const overlay = children.find((view) => view.webContents?.getURL() === url);
     if (!overlay) throw new Error('no overlay view');

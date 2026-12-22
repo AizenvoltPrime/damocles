@@ -5,7 +5,7 @@ import { OVERLAY_CHANNELS, type ConnectFailure, type HostCardInfo, type HostOper
 import { activeChat, expect, test } from '../support/fixtures';
 import { REPO_ROOT } from '../support/hermetic';
 import { setReducedMotion, settled, showShellTheme, THEMES } from '../support/screenshots';
-import { NOTIFIER_URL, OVERLAY_URL, overlayPage, popupPage, popupToasts } from '../support/shell';
+import { evaluatePopupWindow, OVERLAY_URL, overlayPage, popupPage, popupToasts } from '../support/shell';
 import { chatInput, clickMenu } from '../support/ui';
 
 // Review captures of a dev container without Damocles' data volume (its toast, its card and the Rebuild confirmation), the
@@ -121,12 +121,7 @@ test('a dev container without the data volume, the Rebuild failures that stopped
     await popup.emulateMedia({ reducedMotion: motion === 'reduced' ? 'reduce' : null });
     const id = `u6-${motion}`;
     const toast: OverlayToast = { id, at: Date.now(), lifeMs: 60_000, remainingMs: 60_000, body: NOTICE };
-    await app.evaluate(({ BaseWindow }, [url, name, value]) => {
-      for (const window of BaseWindow.getAllWindows()) {
-        const view = (window.contentView.children as Electron.WebContentsView[]).find((child) => child.webContents?.getURL() === url);
-        view?.webContents.send(name as string, value);
-      }
-    }, [NOTIFIER_URL, OVERLAY_CHANNELS.toast, toast] as const);
+    await evaluatePopupWindow(app, ({ view }, [name, value]) => view?.webContents.send(name, value), [OVERLAY_CHANNELS.toast, toast] as const);
     const card = popupToasts(popup).filter({ hasText: NOTICE.title! });
     await expect(card).toHaveCount(1);
     await card.hover();

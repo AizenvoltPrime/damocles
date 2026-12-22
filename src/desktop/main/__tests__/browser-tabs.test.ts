@@ -8,6 +8,7 @@ import { AS_TYPED, HTTP_AT_ONCE, REFUSED, UPGRADED } from '../../../shared/__tes
 import { BrowserTabs, chatTabGone, isTypedAddress, type BrowserTabsEditor } from '../browser-tabs';
 import { chatTabKey, parseChatTabKey } from '../chat-tab-keys';
 import type { PanelStateStore, PersistedPages } from '../panel-state-store';
+import type { FocusAsk } from '../open-focus';
 import { PanelViews, type DesktopPanel } from '../views';
 import { contentsOf, fakeStates, fakeWindow, viewOf } from './fake-views-electron';
 
@@ -37,7 +38,7 @@ let restoreFailures: unknown[];
 let layoutDecided: boolean;
 
 // The editor pane as far as the browser tabs see it: one active tab, a file tab to fall back to, and the shell's focus requests.
-function fakeEditor(): BrowserTabsEditor & { active: string | null; focused: string[]; shown: number; republished: number; tabs: BrowserTabs | undefined; activateFile(): void; set(tabId: string | null): void } {
+function fakeEditor(): BrowserTabsEditor & { active: string | null; focused: string[]; shown: number; republished: number; tabs: BrowserTabs | undefined; activateFile(): void; set(tabId: string | null): void; asks: number } {
   const editor = {
     active: null as string | null,
     focused: [] as string[],
@@ -53,8 +54,10 @@ function fakeEditor(): BrowserTabsEditor & { active: string | null; focused: str
     browserTabsChanged: () => {
       editor.republished++;
     },
-    focusTab: (tabId: string) => {
-      editor.focused.push(tabId);
+    asks: 0,
+    askFocus: () => ({ serial: ++editor.asks }),
+    focusTab: (tabId: string, ask?: FocusAsk) => {
+      editor.focused.push(ask === undefined ? tabId : `${tabId} for ask ${ask.serial}`);
     },
     activateFile: () => editor.set(FILE_TAB),
     set: (tabId: string | null) => {
@@ -788,9 +791,12 @@ describe('focus', () => {
   it('focuses the tab of a blank page a user asked for, and only that one', async () => {
     const { tabs, editor, chat } = setup();
     const a = chat();
-    await tabs.newPage();
+    const opening = tabs.newPage();
+    // asked before core makes the page
+    expect(editor.asks).toBe(1);
+    await opening;
     expect(newPages).toEqual([a]);
-    expect(editor.focused).toEqual([editor.active]);
+    expect(editor.focused).toEqual([`${editor.active} for ask 1`]);
     browserEnabled = false;
     await tabs.newPage();
     expect(newPages).toEqual([a]);

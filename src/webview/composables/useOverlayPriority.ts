@@ -1,6 +1,7 @@
 import { computed, type ComputedRef } from "vue";
-import { useUIStore, usePermissionStore, useQuestionStore, useFormStore } from "@/stores";
+import { useUIStore } from "@/stores";
 import { usePromptNavigatorStore } from "@/stores/usePromptNavigatorStore";
+import { usePromptQueueStore } from "@/stores/usePromptQueueStore";
 import { openOverlayCount } from "@/composables/useOverlayEscape";
 
 /** Whether a foreground surface other than the prompt navigator is up, which the navigator's toggle must leave alone. */
@@ -11,13 +12,7 @@ export function isForegroundOverlayOpen(): boolean {
 
   // Foreground surfaces outside this page's stack: the prompts sit in the composer dock, and desktop renders the settings
   // modal in its own overlay page.
-  const uiStore = useUIStore();
-  const permissionStore = usePermissionStore();
-  return uiStore.showSettingsModal
-    || Boolean(permissionStore.currentPermission)
-    || Boolean(permissionStore.pendingSkillApproval)
-    || Boolean(useQuestionStore().pendingQuestion)
-    || Boolean(useFormStore().pendingForm);
+  return useUIStore().showSettingsModal || usePromptQueueStore().shown !== null;
 }
 
 export function useForegroundOverlayOpen(): ComputedRef<boolean> {

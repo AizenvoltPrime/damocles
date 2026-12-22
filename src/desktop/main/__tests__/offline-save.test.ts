@@ -7,6 +7,7 @@ import { folderKey } from '../../../core/workspace-folders/folder-key';
 import { projectKeyOf } from '../../../shared/project-location';
 import type { Project } from '../../local-services/confine';
 import { DocumentService, isDocumentDirty, type Backups, type TextDocument } from '../documents/document-service';
+import { BackupStore } from '../documents/backups';
 import { NotConnectedError } from '../workspace/workspaces';
 import { noSessionFiles, testRemote, testWorkspaces, unretainedSpellings, type TestRemote } from './test-workspaces';
 import { englishText } from '../../../shared/localized-text';
@@ -348,6 +349,34 @@ describe('offline saves', () => {
     expect(h.reopened).toEqual([document]);
     expect(h.documents.get(document.id)).toBe(document);
     expect(isDocumentDirty(document)).toBe(true);
+    h.end();
+  });
+
+  it.each([
+    ['in conflict with a target that changed meanwhile', 'host\n', true],
+    ['with no conflict over a target that still holds what it was saved over', 'base\n', false],
+  ] as const)('restores a save that never uploaded after a relaunch as unsaved text, %s', async (_ends, target, conflict) => {
+    onHost('src/a.ts', 'base\n');
+    const first = host();
+    const saved = await first.open('src/a.ts');
+    first.drop();
+    expect(await save(first.documents, saved, 'offline\n')).toEqual({ ok: true });
+    const store = new BackupStore(root, () => undefined);
+    await store.writeNow(saved);
+    const [record] = await store.list();
+    first.end();
+
+    onHost('src/a.ts', target);
+    const h = host();
+    h.drop();
+    const document = h.documents.openAwaitingHost(saved.location!.projectKey!, 'src/a.ts', record!) as TextDocument;
+    h.documents.restoreBuffer(document.id, record!.text, record!.backupId, record!.base);
+    h.reconnect('attach');
+    await vi.waitFor(() => expect(document.awaitingHost).toBeUndefined());
+    expect(document).toMatchObject({ text: 'offline\n', conflict });
+    expect(isDocumentDirty(document)).toBe(true);
+    expect(await save(h.documents, document, 'offline\n')).toEqual(conflict ? { ok: false, reason: 'conflict' } : { ok: true });
+    expect(onHost('src/a.ts')).toBe(conflict ? target : 'offline\n');
     h.end();
   });
 

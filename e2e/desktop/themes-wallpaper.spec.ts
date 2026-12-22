@@ -9,6 +9,7 @@ import { openProjectChat, settled } from './support/screenshots';
 import { setContentSize } from './support/settings';
 import { editorShows, openInEditor, toggleTerminal } from './support/editor';
 import { answerOpenDialog, clickMenu } from './support/ui';
+import { onPageView } from './support/windows';
 import { seedStoredChat } from './support/journeys';
 import { clickChat, clickRowAction, holdDraft, readyShell } from './support/shell-ui';
 import { activeTerminal, openTerminal, TEST_PROFILE } from './support/terminal';
@@ -186,33 +187,26 @@ test('the chat view is see-through only while the chat panel has a wallpaper, an
   const first = await openProjectChat(app, home.project);
   const shell = await shellPage(app);
   await expect.poll(() => regions(app)).toBe(1);
-  // a view has no background getter, so main records what each chat view is given from here on
-  await app.evaluate(({ BaseWindow }) => {
-    const given = new Map<string, string>();
-    (globalThis as unknown as { __viewBackground: typeof given }).__viewBackground = given;
-    for (const window of BaseWindow.getAllWindows()) {
-      for (const view of window.contentView.children as Electron.WebContentsView[]) {
-        const url = view.webContents?.getURL() ?? '';
-        if (!url.includes('/panel/')) continue;
-        const set = view.setBackgroundColor.bind(view);
-        view.setBackgroundColor = (color) => {
-          given.set(url, color.toLowerCase());
-          set(color);
-        };
-      }
-    }
+  // a view has no background getter, so main records what this chat's view is given from here on
+  await onPageView(app, first.url(), ({ view }) => {
+    if (!view) throw new Error('the chat has no view');
+    const set = view.setBackgroundColor.bind(view);
+    view.setBackgroundColor = (color) => {
+      (globalThis as unknown as { __viewBackground?: string }).__viewBackground = color.toLowerCase();
+      set(color);
+    };
   });
-  const viewBackground = (page: Page): Promise<string | undefined> => app.evaluate((_electron, url) => (globalThis as unknown as { __viewBackground: Map<string, string> }).__viewBackground.get(url), page.url());
+  const viewBackground = (): Promise<string | undefined> => app.evaluate(() => (globalThis as unknown as { __viewBackground?: string }).__viewBackground);
   // the page gets its palette in a message of its own, after main's state names the region
   await expect.poll(() => bodyAlpha(first)).toBe(0);
   // only the chat pane is see-through
   expect(alpha(await background(shell, '[data-wallpaper-panel="sidebar"]'))).toBe(1);
   await clickMenu(app, 'damocles.themes.toggleWallpapers');
-  await expect.poll(() => viewBackground(first)).toBe(COLORS.background);
+  await expect.poll(viewBackground).toBe(COLORS.background);
   await expect.poll(() => bodyAlpha(first)).toBe(1);
   expect(await regions(app)).toBe(0);
   await clickMenu(app, 'damocles.themes.toggleWallpapers');
-  await expect.poll(() => viewBackground(first)).toBe('#00000000');
+  await expect.poll(viewBackground).toBe('#00000000');
   await expect.poll(() => bodyAlpha(first)).toBe(0);
 
   // a new chat replaces this one while main records, by webContents id, how every view moves
@@ -240,7 +234,7 @@ test('the chat view is see-through only while the chat panel has a wallpaper, an
   const second = await nextChat(app, [first]);
   const secondId = await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find((contents) => contents.getURL() === url)!.id, second.url());
   await expect.poll(() => bodyAlpha(second)).toBe(0);
-  const content = await onMainWindow(app, (win) => win.getContentSize()[0]!);
+  const content = await onMainWindow(app, ({ window: win }) => win.getContentSize()[0]!);
   const viewLog = (): Promise<Array<{ id: number; call: string; x?: number; visible?: boolean }>> => app.evaluate(() => (globalThis as unknown as { __viewLog: Array<{ id: number; call: string; x?: number; visible?: boolean }> }).__viewLog);
   await expect.poll(async () => (await viewLog()).some((entry) => entry.id === firstId && entry.call === 'visible' && entry.visible === false)).toBe(true);
   const log = (await viewLog()).filter((entry) => entry.id === firstId || entry.id === secondId);

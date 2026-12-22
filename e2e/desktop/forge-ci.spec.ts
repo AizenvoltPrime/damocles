@@ -204,14 +204,14 @@ test('polling stops while the window is blurred, an unchanged log answers 304, a
   stub.gitlab.ci.freezeLog(false);
 
   // blur: neither the log nor the status is polled until the window has focus again
-  await onMainWindow(app, (win) => win.emit('blur'));
+  await onMainWindow(app, ({ window: win }) => win.emit('blur'));
   const traces = traceReads(stub);
   const pipelines = pipelineReads(stub);
   // longer than the 15 s status cadence of a running pipeline, so a status poll during the blur would show
   await new Promise((resolve) => setTimeout(resolve, 18_000));
   expect(traceReads(stub)).toBe(traces);
   expect(pipelineReads(stub)).toBe(pipelines);
-  await onMainWindow(app, (win) => win.emit('focus'));
+  await onMainWindow(app, ({ window: win }) => win.emit('focus'));
   await expect.poll(() => traceReads(stub), { timeout: 2 * LOG_TICK_MS + 10_000 }).toBeGreaterThan(traces);
 });
 

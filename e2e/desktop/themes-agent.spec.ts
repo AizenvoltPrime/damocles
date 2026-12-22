@@ -821,42 +821,50 @@ test('a design chat cannot load the theme group', async ({ home, launch }) => {
   for (const name of ['ThemeRead', 'ThemeSet', 'ThemeSchedule']) expect(offeredTools(run.openai)).not.toContain(name);
 });
 
-// A shadow reaching 220 px up from the card below, far past the gap between dock cards.
+// A shadow reaching 220 px up from the item below, far past the gap between dock items.
 const TALL_SHADOW = '0 -40px 120px 60px #ff0000ff';
 
 for (const [label, shadow] of [['the built-in shadow', undefined], ['a theme\'s 220 px shadow', TALL_SHADOW]] as const) {
-  test(`a permission card stacked above a theme card with ${label}: both report visible and the upper card answers`, async ({ home, launch }) => {
+  test(`a prompt card above the screenshot grant strip with ${label}: both report visible, and each waiting prompt answers`, async ({ home, launch }) => {
     test.setTimeout(240_000);
     if (shadow !== undefined) writeTheme(home, NIGHT, { schemaVersion: 1, id: NIGHT, name: 'Night', looks: { dark: { colors: NIGHT_COLORS, tokens: { '--d-shadow': shadow } } } });
     const run = await start(launch, home, shadow === undefined ? {} : { 'damocles.desktop.themes.dark': NIGHT });
     const { app, tab } = run;
     await setContentSize(app, 1280, 900);
     await loadThemeTools(run.openai, tab);
-    ask(run, 'ThemeSet', AMBER, 'Discarded under the permission card.');
+    ask(run, 'ThemeSet', AMBER, 'Discarded behind the permission card.');
     await send(tab, 'a warmer theme');
     const themeCard = previewCard(tab);
     await expect(themeCard).toBeVisible(CHECKED);
-    await hostMessage(app, tab, { type: 'requestPermission', toolUseId: 'e2e-stacked-permission', toolName: 'Bash', toolInput: { command: 'echo hi' }, command: 'echo hi', owner: { kind: 'main' } });
-    const permission = genericCard(tab);
-    await expect(permission).toBeVisible();
-    if (shadow !== undefined) expect(await permission.evaluate((card) => getComputedStyle(card).getPropertyValue('--d-shadow').trim())).toBe(shadow);
-    // the permission card enters 10 px low, over the gap
-    await settled(tab);
-    const [upper, lower] = await Promise.all([permission.boundingBox(), themeCard.boundingBox()]);
-    expect(upper!.y + upper!.height).toBeLessThan(lower!.y);
-    for (const card of [permission, themeCard]) expect(await card.evaluate((element) => getComputedStyle(element).backgroundColor)).toMatch(/^rgb\(/);
+    await hostMessage(app, tab, { type: 'themeScreenshotGrant', granted: true });
+    const strip = grantStrip(tab);
+    await expect(strip).toBeVisible();
+    await hostMessage(app, tab, { type: 'requestPermission', toolUseId: 'e2e-behind-permission', toolName: 'Bash', toolInput: { command: 'echo hi' }, command: 'echo hi', owner: { kind: 'main' } });
+    const bar = tab.getByTestId('prompt-queue');
+    await expect(bar).toContainText('1 of 2');
 
-    // the theme card's shadow reaches across the gap, and Chromium must not count it as covering the card above
-    await expect.poll(() => reportedVisible(permission)).toBe(true);
-    await expect.poll(() => reportedVisible(themeCard)).toBe(true);
-    await expect(permission.getByTestId('trusted-checking')).toHaveCount(0);
+    const permission = genericCard(tab);
+    for (const card of [themeCard, permission]) {
+      await expect(card).toBeVisible();
+      await settled(tab);
+      if (shadow !== undefined) expect(await card.evaluate((element) => getComputedStyle(element).getPropertyValue('--d-shadow').trim())).toBe(shadow);
+      const [above, upper, lower] = await Promise.all([bar.boundingBox(), card.boundingBox(), strip.boundingBox()]);
+      expect(above!.y + above!.height).toBeLessThan(upper!.y);
+      expect(upper!.y + upper!.height).toBeLessThan(lower!.y);
+      for (const item of [card, strip]) expect(await item.evaluate((element) => getComputedStyle(element).backgroundColor)).toMatch(/^rgb\(/);
+      // the strip's shadow reaches across the gap, and Chromium must not count it as covering the card above
+      await expect.poll(() => reportedVisible(card)).toBe(true);
+      await expect.poll(() => reportedVisible(strip)).toBe(true);
+      await expect(card.getByTestId('trusted-checking')).toHaveCount(0);
+      if (card === themeCard) await bar.getByRole('button', { name: 'Next prompt', exact: true }).click();
+    }
     const firstAnswer = permission.locator('[role="option"], button').first();
     await expect(firstAnswer).not.toHaveAttribute('aria-disabled', 'true');
     await firstAnswer.click();
     await expect(permission).toBeHidden();
 
     await clickAnswer(answers(tab).getByRole('option', { name: 'Discard', exact: true }));
-    await expect(tab.getByText('Discarded under the permission card.', { exact: true })).toBeVisible(CHECKED);
+    await expect(tab.getByText('Discarded behind the permission card.', { exact: true })).toBeVisible(CHECKED);
     await awaitTurnEnd(tab);
   });
 }
@@ -925,7 +933,7 @@ for (const [label, width] of [['1280 px', 1280], ['a 300 px chat column', 300]] 
     await expect(tab.getByLabel('What should change?', { exact: true })).toBeVisible();
     await tab.getByLabel('What should change?', { exact: true }).fill(NOTE);
     await expect(tab.getByLabel('What should change?', { exact: true })).toHaveValue(NOTE);
-    await tab.getByRole('button', { name: 'Send to agent', exact: true }).click();
+    await clickAnswer(tab.getByRole('button', { name: 'Send to agent', exact: true }));
     await expect(previewCard(tab)).toBeHidden();
     await expect(lastToolCard(tab)).toContainText(`Changes requested: “${NOTE}”`);
     await expect(tab.getByText('Got it: less orange, darker panels.', { exact: true })).toBeVisible(CHECKED);
@@ -1079,7 +1087,7 @@ test("a draft's screenshot: Allow once paints the draft on the window for the ca
   ask(run, 'ThemeRead', { screenshot: true, draft }, 'The draft reads well on the window.');
   await clickAnswer(tab.getByRole('option', { name: 'Change…', exact: true }));
   await tab.getByLabel('What should change?', { exact: true }).fill(NOTE);
-  await tab.getByRole('button', { name: 'Send to agent', exact: true }).click();
+  await clickAnswer(tab.getByRole('button', { name: 'Send to agent', exact: true }));
 
   // the card names the draft and shows no capture: nothing is painted or taken before the Allow
   await expect(shotCard(tab)).toBeHidden();

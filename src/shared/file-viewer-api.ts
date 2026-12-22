@@ -147,7 +147,8 @@ export function isViewerCopyRequestId(value: unknown): value is string {
   return typeof value === 'string' && COPY_REQUEST_ID.test(value);
 }
 
-export type MediaCommand = { readonly kind: 'pause' } | { readonly kind: 'reload' };
+// exit-fullscreen: the page leaves its fullscreen, since the window left without it, its view hid, or a chat or another part took over
+export type MediaCommand = { readonly kind: 'pause' } | { readonly kind: 'reload' } | { readonly kind: 'exit-fullscreen' };
 
 /**
  * Main's own commands to a PDF page for a copy it issued; the shell never sends one. copy: the filled PDF for Save a copy;
@@ -179,7 +180,7 @@ export const PDF_ZOOM_STEPS = ['fit-width', 'fit-page', 'actual', 'in', 'out'] a
 /** A main to page command; each kind belongs to one format (commandFormat). */
 export type ViewerCommand = MediaCommand | PdfCommand | PdfCopyCommand | PdfReadAgainCommand;
 
-const MEDIA_COMMAND_KINDS: ReadonlySet<string> = new Set<MediaCommand['kind']>(['pause', 'reload']);
+const MEDIA_COMMAND_KINDS: ReadonlySet<string> = new Set<MediaCommand['kind']>(['pause', 'reload', 'exit-fullscreen']);
 
 /** The format of the page a command is for. */
 export function commandFormat(command: ViewerCommand): ViewerFormat {

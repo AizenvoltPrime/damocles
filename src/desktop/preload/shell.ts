@@ -13,6 +13,7 @@ import {
   type EditorFlushRequest,
   type EditorFormatReply,
   type EditorOpenResult,
+  type EditorFocus,
   type EditorReveal,
   type EditorSaveResult,
   type FileRef,
@@ -519,7 +520,8 @@ const api: DamoclesShellApi = {
     ipcRenderer.send(SHELL_CHANNELS.editorFlushed, { requestId });
   },
   onEditorResync: (listener) => subscribe<{ documentId: string }>(SHELL_CHANNELS.editorResync, (message) => listener(message.documentId)),
-  onEditorFocus: (listener) => subscribe<{ tabId: string }>(SHELL_CHANNELS.editorFocus, (message) => listener(message.tabId)),
+  onEditorFocusAsk: (listener) => subscribe<{ ask: number }>(SHELL_CHANNELS.editorFocusAsk, (message) => listener(message.ask)),
+  onEditorFocus: (listener) => subscribe<EditorFocus>(SHELL_CHANNELS.editorFocus, listener),
   onEditorReveal: (listener) => subscribe<EditorReveal>(SHELL_CHANNELS.editorReveal, listener),
   browserAction: (request) => ipcRenderer.invoke(SHELL_CHANNELS.browserAction, { tabId: request.tabId, action: request.action }) as Promise<void>,
   navigateBrowser: (request) => ipcRenderer.invoke(SHELL_CHANNELS.browserNavigate, { tabId: request.tabId, url: request.url }) as Promise<boolean>,

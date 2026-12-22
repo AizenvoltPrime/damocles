@@ -247,11 +247,6 @@ watch(() => store.state.value?.activeTabId, (tabId) => void nextTick(() => {
   overflow.measure();
 }));
 
-async function select(tab: ShellEditorTab): Promise<void> {
-  await store.activate(tab.id);
-  store.requestFocus(tab.id);
-}
-
 function close(tab: ShellEditorTab): void {
   void props.api.editorTab({ action: 'close', tabId: tab.id });
 }
@@ -282,7 +277,7 @@ function onKeydown(event: KeyboardEvent, index: number, tab: ShellEditorTab): vo
     tabElement(store.tabs.value[(target + count) % count]?.id)?.focus();
   } else if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault();
-    void select(tab);
+    void store.switchTo(tab);
   } else if (tab.terminal && event.key === 'F2' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
     event.preventDefault();
     terminals.startRename(tab.terminal.id, 'tab');
@@ -559,7 +554,7 @@ function onContextMenu(event: MouseEvent, tab: ShellEditorTab): void {
             class="editor-tab group/tab relative flex shrink-0 cursor-pointer items-center gap-1.75 border-r border-(--d-border) pr-2 pl-3 focus-visible:outline-hidden select-none"
             :class="[tab.id === store.state.value?.activeTabId ? 'bg-(--surface-editor) text-(--d-text)' : 'text-(--d-muted) hover:text-(--d-text)', placeOf(tab, places) ? PLACE_TAB_WIDTH : TAB_WIDTH, { 't-gap-move': gapSliding }]"
             :style="shiftOf(tab.id) ? { transform: `translateX(${shiftOf(tab.id)}px)` } : undefined"
-            @click="select(tab)"
+            @click="store.switchTo(tab)"
             @mousedown="onMouseDown"
             @auxclick="onAuxClick($event, tab)"
             @keydown="onKeydown($event, index, tab)"

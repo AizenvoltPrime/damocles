@@ -17,8 +17,6 @@ import HeldMessageChips from "./components/composer/HeldMessageChips.vue";
 import ConnectionBanner from "./components/ConnectionBanner.vue";
 import DesignHeader from "./components/design/DesignHeader.vue";
 import DesignSupersededCard from "./components/design/DesignSupersededCard.vue";
-import DesignVersionPrompt from "./components/design/DesignVersionPrompt.vue";
-import DesignApprovalPrompt from "./components/design/DesignApprovalPrompt.vue";
 import { useDesignStore } from "./stores/useDesignStore";
 import { useThemePromptStore } from "./stores/useThemePromptStore";
 import { provideSendPrompt } from "./composables/useSendPrompt";
@@ -49,9 +47,7 @@ import ForgeRefusedNotice from "./components/ForgeRefusedNotice.vue";
 import AllowanceUnavailableBanner from "./components/AllowanceUnavailableBanner.vue";
 import McpRenamedRulesBanner from "./components/McpRenamedRulesBanner.vue";
 import RewindConfirmModal from "./components/RewindConfirmModal.vue";
-import PermissionPrompt from "./components/PermissionPrompt.vue";
-import ElicitationPrompt from "./components/ElicitationPrompt.vue";
-import SignInPrompt from "./components/SignInPrompt.vue";
+import DockPrompts from "./components/DockPrompts.vue";
 import { useJarvisLifecycle } from "./composables/useJarvisLifecycle";
 import { provideMessageListRef } from "./composables/useMessageListRef";
 import { providePageHeading } from "./composables/usePageHeading";
@@ -69,8 +65,6 @@ const McpResourcePicker = defineAsyncComponent(() => import("./components/McpRes
 const ToolOverlay = defineAsyncComponent(() => import("./components/ToolOverlay.vue"));
 const RewindBrowser = defineAsyncComponent(() => import("./components/RewindBrowser.vue"));
 const CompactionRewindConfirm = defineAsyncComponent(() => import("./components/CompactionRewindConfirm.vue"));
-const QuestionPrompt = defineAsyncComponent(() => import("./components/QuestionPrompt.vue"));
-const FormPrompt = defineAsyncComponent(() => import("./components/FormPrompt.vue"));
 const SettingsModal = defineAsyncComponent(() => import("./components/settings/SettingsModal.vue"));
 const PlanApprovalOverlay = defineAsyncComponent(() => import("./components/PlanApprovalOverlay.vue"));
 const PlanViewOverlay = defineAsyncComponent(() => import("./components/PlanViewOverlay.vue"));
@@ -79,11 +73,7 @@ const ContextInjectionOverlay = defineAsyncComponent(() => import("./components/
 const ContextUsageOverlay = defineAsyncComponent(() => import("./components/ContextUsageOverlay.vue"));
 const SubscriptionUsageOverlay = defineAsyncComponent(() => import("./components/SubscriptionUsageOverlay.vue"));
 const UsageStatsOverlay = defineAsyncComponent(() => import("./components/usage-stats/UsageStatsOverlay.vue"));
-const SkillApprovalPrompt = defineAsyncComponent(() => import("./components/SkillApprovalPrompt.vue"));
-// Desktop only: rendered while core holds a theme prompt, which VS Code never raises, so its webview never fetches them.
-const ThemeChangePrompt = defineAsyncComponent(() => import("./components/theme/ThemeChangePrompt.vue"));
-const ThemeScreenshotPrompt = defineAsyncComponent(() => import("./components/theme/ThemeScreenshotPrompt.vue"));
-const ThemeInstallPrompt = defineAsyncComponent(() => import("./components/theme/ThemeInstallPrompt.vue"));
+// Desktop only, like the theme prompts: VS Code never grants a screenshot, so its webview never fetches it.
 const ThemeScreenshotGrantStrip = defineAsyncComponent(() => import("./components/theme/ThemeScreenshotGrantStrip.vue"));
 const MemoryPanel = defineAsyncComponent(() => import("./components/MemoryPanel.vue"));
 const MemoryAuditOverlay = defineAsyncComponent(() => import("./components/memory-audit/MemoryAuditOverlay.vue"));
@@ -108,6 +98,7 @@ const EditorOverlayHost = defineAsyncComponent({
 import PromptNavigator from "./components/PromptNavigator.vue";
 import { openSettings, useOpenSettings } from "@/composables/useOpenSettings";
 import { usePlatformBridge } from "./composables/usePlatformBridge";
+import { useAnswerPermission } from "./composables/useAnswerPermission";
 import { remPx } from "./composables/useRemPx";
 import { useBtwAsk } from "./composables/useBtwAsk";
 import { useMessageHandler } from "./composables/message-handler";
@@ -123,8 +114,6 @@ import {
   usePermissionStore,
   useStreamingStore,
   useSubagentStore,
-  useQuestionStore,
-  useFormStore,
   useDiffStore,
   useMemoryStore,
 } from "./stores";
@@ -144,13 +133,12 @@ import { useCompassStore } from "./stores/useCompassStore";
 import { useBtwStore } from "./stores/useBtwStore";
 import { useVoiceJarvisStore } from "./stores/useVoiceJarvisStore";
 import { usePromptNavigatorStore } from "./stores/usePromptNavigatorStore";
-import { useElicitationStore } from "./stores/useElicitationStore";
 import { useExtensionUiStore } from "./stores/useExtensionUiStore";
+import { usePromptQueueStore } from "./stores/usePromptQueueStore";
 import type { PermissionMode } from "@shared/types/settings";
 import type { ChatMessage, RewindOption, RewindHistoryItem, RestorePoint } from "@shared/types/session";
 import type { UserContentBlock } from "@shared/types/content";
 import type { SteerRequest } from "@/utils/steer-command";
-import type { PermissionUpdate } from "@shared/types/permissions";
 import { isSwitchableToolGroup, type ToolGroup } from "@shared/types/tools";
 import type { WorktreeAction } from "@shared/types/messages";
 import type { SettingsAccountId } from "@shared/settings-sections";
@@ -235,12 +223,11 @@ const {
 
 
 const permissionStore = usePermissionStore();
+const answerPermission = useAnswerPermission();
 const {
-  currentPermission,
-  pendingCount: pendingPermissionCount,
+  pendingPermissions,
   pendingPlanApproval,
   isPlanOverlayVisible,
-  pendingSkillApproval,
   approvedStatus,
 } = storeToRefs(permissionStore);
 
@@ -257,11 +244,6 @@ const { tool: expandedTool, owner: expandedToolOwner } = useExpandedTool();
 const subagentStore = useSubagentStore();
 const { subagents, expandedSubagent } = storeToRefs(subagentStore);
 const runningTool = computed(() => runningToolName(messages.value, (id) => subagents.value[id]));
-
-const questionStore = useQuestionStore();
-const { pendingQuestion } = storeToRefs(questionStore);
-const formStore = useFormStore();
-const { pendingForm: pendingFormSchema } = storeToRefs(formStore);
 
 const diffStore = useDiffStore();
 const { expandedDiff } = storeToRefs(diffStore);
@@ -528,15 +510,10 @@ watch(chatInputRef, (composer) => {
 });
 // A remote chat main shows from its session mirror while its host is offline; no core answers it, so its composer is read-only.
 const offline = chatOffline();
-// A prompt waits for an answer the host cannot take while it is away.
-const elicitationStore = useElicitationStore();
+const promptQueue = usePromptQueueStore();
 const extensionUiStore = useExtensionUiStore();
-const hasPendingPrompt = computed(() => Boolean(
-  currentPermission.value || pendingQuestion.value || pendingFormSchema.value || pendingSkillApproval.value
-  || permissionStore.pendingSignIns.length > 0 || elicitationStore.pendingElicitations.length > 0 || extensionUiStore.current
-  || designStore.versionPrompts.length > 0 || designStore.approvalPrompts.length > 0
-  || themePromptStore.changePrompts.length > 0 || themePromptStore.screenshotPrompts.length > 0 || themePromptStore.installPrompts.length > 0,
-));
+// A prompt waits for an answer the host cannot take while it is away.
+const hasPendingPrompt = computed(() => promptQueue.shown !== null || extensionUiStore.current !== null);
 // On desktop a resuming chat's composer waits for core to say where the chat works, so the wrong one never shows.
 const composerAwaitsPlace = computed(() => uiStore.placePending && offline === undefined);
 // The empty composer's height in rem, kept in the page state so a restored page's placeholder has it before any composer mounts.
@@ -638,11 +615,6 @@ function handleSessionPickerOpen() {
   if (selectedSessionId.value) {
     postMessage({ type: "requestMoreSessions", offset: 0, selectedSessionId: selectedSessionId.value });
   }
-}
-
-function handleSetPermissionMode(mode: PermissionMode) {
-  postMessage({ type: "setPermissionMode", mode });
-  settingsStore.setPermissionMode(mode);
 }
 
 const handleOpenSettings = useOpenSettings();
@@ -792,77 +764,6 @@ function handleTypeSelected(option: RewindOption) {
   uiStore.closeRewindTypeModal();
 }
 
-function handlePermissionApproval(
-  toolUseId: string,
-  approved: boolean,
-  options?: { acceptAll?: boolean; customMessage?: string; updatedPermissions?: PermissionUpdate[] },
-) {
-  // Any agent's edit prompt switches the whole chat, so every agent's later edits auto-approve.
-  if (options?.acceptAll) {
-    handleSetPermissionMode("acceptEdits");
-  }
-
-  // JSON round-trip to strip Vue reactive proxies before postMessage. JSON.parse is `any` by
-  // definition, so the round-trip result is re-asserted as the type that went in.
-  const updatedPermissions: PermissionUpdate[] | undefined = options?.updatedPermissions
-    ? (JSON.parse(JSON.stringify(options.updatedPermissions)) as PermissionUpdate[])
-    : undefined;
-
-  postMessage({
-    type: "approveEdit",
-    toolUseId,
-    approved,
-    ...(options?.customMessage !== undefined && { customMessage: options.customMessage }),
-    ...(updatedPermissions ? { updatedPermissions } : {}),
-  });
-  permissionStore.settleAnswer(toolUseId, approved, updatedPermissions !== undefined);
-}
-
-function handleQuestionSubmit(answers: Record<string, string>, annotations?: import("@shared/types/permissions").QuestionAnnotations) {
-  if (pendingQuestion.value) {
-    postMessage({
-      type: "answerQuestion",
-      toolUseId: pendingQuestion.value.toolUseId,
-      answers,
-      ...(annotations && { annotations }),
-    });
-    questionStore.clearQuestion();
-  }
-}
-
-function handleQuestionCancel() {
-  if (pendingQuestion.value) {
-    postMessage({
-      type: "answerQuestion",
-      toolUseId: pendingQuestion.value.toolUseId,
-      answers: null,
-    });
-    questionStore.clearQuestion();
-  }
-}
-
-function handleFormSubmit(values: import("@shared/types/forms").FormValues) {
-  if (formStore.pendingForm) {
-    postMessage({
-      type: "answerForm",
-      toolUseId: formStore.pendingForm.toolUseId,
-      values,
-    });
-    formStore.clearForm();
-  }
-}
-
-function handleFormCancel() {
-  if (formStore.pendingForm) {
-    postMessage({
-      type: "answerForm",
-      toolUseId: formStore.pendingForm.toolUseId,
-      values: null,
-    });
-    formStore.clearForm();
-  }
-}
-
 function handleOpenMemoryPanel() {
   uiStore.openMemoryPanel();
 }
@@ -952,30 +853,6 @@ onKeyStroke(
   { target: document },
 );
 
-function handleSkillApprove(approved: boolean, options?: { approvalMode?: "acceptEdits" | "manual"; customMessage?: string }) {
-  if (!pendingSkillApproval.value) return;
-  const toolUseId = pendingSkillApproval.value.toolUseId;
-
-  if (approved) {
-    streamingStore.updateToolStatus(toolUseId, "completed");
-  } else {
-    streamingStore.updateToolStatus(toolUseId, "denied", options?.customMessage !== undefined ? { feedback: options.customMessage } : {});
-  }
-
-  if (options?.approvalMode === "acceptEdits" && settingsStore.currentSettings.permissionMode !== "plan") {
-    handleSetPermissionMode("acceptEdits");
-  }
-
-  postMessage({
-    type: "approveSkill",
-    toolUseId,
-    approved,
-    ...(options?.approvalMode !== undefined && { approvalMode: options.approvalMode }),
-    ...(options?.customMessage !== undefined && { customMessage: options.customMessage }),
-  });
-  permissionStore.clearPendingSkillApproval();
-}
-
 const rewindMessagePreview = computed(() => {
   return selectedRewindItem.value?.content.slice(0, 100) || "";
 });
@@ -1028,201 +905,176 @@ provideSendPrompt(handleSuggestion);
        Its scrollbar takes no room: the narrowest host panel (170px) has no width to give one. The panel marker takes the chat
        panel's adapted text over a desktop wallpaper (D124). -->
   <div
-    class="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-(--d-pane-chat) text-(--d-text) [scrollbar-width:none]"
+    class="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto bg-(--d-pane-chat) text-(--d-text) [overflow-anchor:none] [scrollbar-width:none]"
+    data-testid="chat-page"
     data-wallpaper-panel="chat"
   >
     <ArtifactBundleDrop
       v-if="bundleDrop"
       :bridge="bundleDrop"
     />
-    <ChatHeader
-      ref="chatHeaderRef"
-      :pinned-prompt="messageListRef?.hiddenPin ?? null"
-      @action="(action: HeaderAction) => HEADER_ACTIONS[action]()"
-      @restore-pin="messageListRef?.restorePin()"
-    >
-      <template
-        v-if="settingsStore.hostCapabilities.historyInPanel"
-        #history
-      >
-        <SessionHistoryDropdown
-          :sessions="storedSessions"
-          :selected-session-id="selectedSessionId"
-          :selected-session-name="selectedSessionDisplayName"
-          :has-more="hasMoreSessions"
-          :loading="loadingMoreSessions"
-          @select="handleSessionSelect"
-          @rename="handleSessionRename"
-          @delete="handleSessionDelete"
-          @tag="handleSessionTag"
-          @load-more="handleSessionLoadMore"
-          @search="handleSessionSearch"
-          @open="handleSessionPickerOpen"
-        />
-      </template>
-    </ChatHeader>
-    <DesignHeader
-      v-if="designStore.design"
-      :design="designStore.design"
-    />
-    <ConnectionBanner />
-
-    <!-- Positions and clips the scroll-to-bottom button and the toaster, shadows included: paint over a docked trusted card holds it. -->
+    <!-- The page's rows grow this box, never the page's own, which is how useKeepWholeInView sees them move the dock. -->
     <div
-      class="relative min-h-0 flex-1 overflow-clip"
-      data-testid="transcript-frame"
+      class="flex shrink-0 grow flex-col"
+      data-testid="chat-page-content"
     >
-      <Toaster
-        position="top-right"
-        :duration="4000"
-      />
-
-      <!-- Marked as the overlay return-focus region: a transcript row can be recycled away while an overlay opened from it is up. -->
-      <div
-        ref="messageContainerRef"
-        data-overlay-return-focus
-        tabindex="-1"
-        class="h-full overflow-y-auto message-container focus-visible:outline-hidden"
+      <ChatHeader
+        ref="chatHeaderRef"
+        :pinned-prompt="messageListRef?.hiddenPin ?? null"
+        @action="(action: HeaderAction) => HEADER_ACTIONS[action]()"
+        @restore-pin="messageListRef?.restorePin()"
       >
-        <EmptyState
-          v-if="isEmptyConversation"
-          @pick="handleSuggestion"
+        <template
+          v-if="settingsStore.hostCapabilities.historyInPanel"
+          #history
+        >
+          <SessionHistoryDropdown
+            :sessions="storedSessions"
+            :selected-session-id="selectedSessionId"
+            :selected-session-name="selectedSessionDisplayName"
+            :has-more="hasMoreSessions"
+            :loading="loadingMoreSessions"
+            @select="handleSessionSelect"
+            @rename="handleSessionRename"
+            @delete="handleSessionDelete"
+            @tag="handleSessionTag"
+            @load-more="handleSessionLoadMore"
+            @search="handleSessionSearch"
+            @open="handleSessionPickerOpen"
+          />
+        </template>
+      </ChatHeader>
+      <DesignHeader
+        v-if="designStore.design"
+        :design="designStore.design"
+      />
+      <ConnectionBanner />
+
+      <!-- Positions and clips the scroll-to-bottom button and the toaster, shadows included: paint over a docked trusted card holds it.
+           Keeps a quarter of the page while a prompt card is in the dock, its next sibling, and otherwise shrinks first. Basis
+           0px, never 0%, which against the content box falls back to the whole transcript's height. -->
+      <div
+        class="relative min-h-0 grow basis-0 overflow-clip has-[+div_[data-dock-prompt]]:min-h-[25dvh]"
+        data-testid="transcript-frame"
+      >
+        <Toaster
+          position="top-right"
+          :duration="4000"
         />
-        <VirtualizedMessageList
-          ref="messageListRef"
-          :messages="messages"
-          :streaming-message-id="streamingMessageId"
-          :compact-markers="compactMarkersList"
-          :cache-miss-notices="cacheMissNoticesList"
-          :compaction-aborted-notices="compactionAbortedNoticesList"
-          :thinking-dropped-notices="thinkingDroppedNoticesList"
-          :checkpoint-messages="checkpointMessages"
-          :subagents="subagents"
-          @rewind="handleBubbleRewind"
-          @rewind-to-compaction="handleCompactionRewind"
-          @expand-subagent="subagentStore.expandSubagent"
-          @view-context="handleViewContext"
-        />
+
+        <!-- Marked as the overlay return-focus region: a transcript row can be recycled away while an overlay opened from it is up. -->
+        <div
+          ref="messageContainerRef"
+          data-overlay-return-focus
+          tabindex="-1"
+          class="h-full overflow-y-auto message-container focus-visible:outline-hidden"
+        >
+          <EmptyState
+            v-if="isEmptyConversation"
+            @pick="handleSuggestion"
+          />
+          <VirtualizedMessageList
+            ref="messageListRef"
+            :messages="messages"
+            :streaming-message-id="streamingMessageId"
+            :compact-markers="compactMarkersList"
+            :cache-miss-notices="cacheMissNoticesList"
+            :compaction-aborted-notices="compactionAbortedNoticesList"
+            :thinking-dropped-notices="thinkingDroppedNoticesList"
+            :checkpoint-messages="checkpointMessages"
+            :subagents="subagents"
+            @rewind="handleBubbleRewind"
+            @rewind-to-compaction="handleCompactionRewind"
+            @expand-subagent="subagentStore.expandSubagent"
+            @view-context="handleViewContext"
+          />
+        </div>
+
+        <Transition name="t-pop">
+          <JumpToLatestButton
+            v-if="!isFollowingTranscript && !isEmptyConversation"
+            class="absolute bottom-3.5 inset-e-5 z-10"
+            @click="jumpToLatestInTranscript"
+          />
+        </Transition>
       </div>
 
-      <Transition name="t-pop">
-        <JumpToLatestButton
-          v-if="!isFollowingTranscript && !isEmptyConversation"
-          class="absolute bottom-3.5 inset-e-5 z-10"
-          @click="jumpToLatestInTranscript"
-        />
-      </Transition>
-    </div>
-
-    <!-- The bottom dock, top to bottom as in Chat Panel.dc.html: banners, prompts, plan banner, status row, status strip, composer. -->
-    <!-- Isolated: the stacking context that keeps every item's shadow (.d-dock-shadow) under every item's body. -->
-    <div
-      class="isolate shrink-0 pb-3.5 pt-2"
-      data-testid="chat-dock"
-    >
-      <div class="chat-column flex flex-col gap-2">
-        <TransitionGroup
-          name="t-up"
-          tag="div"
-          class="flex flex-col gap-2 empty:hidden"
-        >
-          <BudgetWarning
-            v-if="budgetWarning"
-            key="budget"
-            :current-spend="budgetWarning.currentSpend"
-            :limit="budgetWarning.limit"
-            :exceeded="budgetWarning.exceeded"
-            @dismiss="handleDismissBudgetWarning"
-          />
-          <ContextWarningBanner
-            v-if="contextWarning"
-            key="context"
-            :level="contextWarning.level"
-            :auto-compact-triggered="contextWarning.autoCompactTriggered"
-            @dismiss="handleDismissContextWarning"
-          />
-          <AllowanceUnavailableBanner
-            v-if="showAllowanceNotice"
-            key="allowance"
-            @dismiss="settingsStore.dismissAllowanceNotice()"
-          />
-          <AuthFailureBanner
-            v-if="authFailure"
-            key="auth"
-            :failure="authFailure"
-            @open-account="handleOpenAccount"
-            @dismiss="uiStore.dismissAuthFailure"
-          />
-          <ForgeRefusedNotice
-            v-for="docked in dockForgeRefusals"
-            :key="`forge-refused-${docked.refusal.refused.serverId}-${docked.refusal.refused.reason}`"
-            :refusal="docked.refusal"
-            dismissible
-            @dismiss="forgeRefusalStore.dismiss(docked.toolCallIds)"
-          />
-          <McpRenamedRulesBanner
-            v-if="mcpRenamedToolRules.length > 0"
-            key="mcp-renamed"
-            :notices="mcpRenamedToolRules"
-            @open-file="(path: string) => handleOpenMcpConfigFile(path, null)"
-            @open-setting="(key: string) => postMessage({ type: 'openSettings', query: key })"
-            @dismiss="settingsStore.dismissMcpRenamedToolRules()"
-          />
-        </TransitionGroup>
-
-        <Transition name="t-tuck">
-          <p
-            v-if="connectionStore.awayShown && hasPendingPrompt && chatHost"
-            role="status"
-            class="flex items-center gap-1.5 px-1 text-11.5 text-(--d-warning-text)"
-            data-testid="prompts-away-hint"
+      <!-- The bottom dock, top to bottom as in Chat Panel.dc.html: banners, prompts, plan banner, status row, status strip, composer. -->
+      <!-- Isolated: the stacking context that keeps every item's shadow (.d-dock-shadow) under every item's body. -->
+      <div
+        class="isolate shrink-0 pb-3.5 pt-2"
+        data-testid="chat-dock"
+      >
+        <!-- A reveal measures a card in its entrance slide (d-up, 10px), so each gated item keeps more than that clear of the page edge. -->
+        <div class="chat-column flex flex-col gap-2 **:data-trusted-ready:scroll-my-[0.75rem]">
+          <TransitionGroup
+            name="t-up"
+            tag="div"
+            class="flex flex-col gap-2 empty:hidden"
           >
-            <CloudOff
-              aria-hidden="true"
-              class="size-3 shrink-0"
+            <BudgetWarning
+              v-if="budgetWarning"
+              key="budget"
+              :current-spend="budgetWarning.currentSpend"
+              :limit="budgetWarning.limit"
+              :exceeded="budgetWarning.exceeded"
+              @dismiss="handleDismissBudgetWarning"
             />
-            <span class="min-w-0 text-pretty">{{ t('remote.queue.answerLater', { host: chatHost.name }) }}</span>
-          </p>
-        </Transition>
-        <!-- An answer could not reach core while the host is away: the prompts stay readable but take no input. -->
-        <div
-          class="d-dim-transition flex flex-col gap-2 empty:hidden"
-          :class="{ 'opacity-(--d-opacity-disabled)': connectionStore.awayShown }"
-          :inert="connectionStore.away"
-          data-testid="chat-prompts"
-        >
-          <!-- Permission Prompt (queue - shows one at a time) -->
-          <Transition name="t-up">
-            <PermissionPrompt
-              v-if="currentPermission"
-              :visible="true"
-              :tool-use-id="currentPermission.toolUseId"
-              :tool-name="currentPermission.toolName"
-              :tool-input="currentPermission.toolInput"
-              :file-path="currentPermission.filePath"
-              :prompt="currentPermission.prompt"
-              :image-model="currentPermission.imageModel"
-              :patch="currentPermission.patch"
-              :patch-omitted="currentPermission.patchOmitted"
-              :unsaved-changes="currentPermission.unsavedChanges"
-              :command="currentPermission.command"
-              :owner="currentPermission.owner"
-              :agent-description="currentPermission.agentDescription"
-              :suggestions="currentPermission.suggestions"
-              :title="currentPermission.title"
-              :subtitle="currentPermission.subtitle"
-              :facts="currentPermission.facts"
-              :content="currentPermission.content"
-              :always-allow-label="currentPermission.alwaysAllowLabel"
-              :control-file="currentPermission.controlFile"
-              :queue-position="1"
-              :queue-total="pendingPermissionCount"
-              @approve="(approved, options) => currentPermission && handlePermissionApproval(currentPermission.toolUseId, approved, options)"
+            <ContextWarningBanner
+              v-if="contextWarning"
+              key="context"
+              :level="contextWarning.level"
+              :auto-compact-triggered="contextWarning.autoCompactTriggered"
+              @dismiss="handleDismissContextWarning"
             />
-          </Transition>
+            <AllowanceUnavailableBanner
+              v-if="showAllowanceNotice"
+              key="allowance"
+              @dismiss="settingsStore.dismissAllowanceNotice()"
+            />
+            <AuthFailureBanner
+              v-if="authFailure"
+              key="auth"
+              :failure="authFailure"
+              @open-account="handleOpenAccount"
+              @dismiss="uiStore.dismissAuthFailure"
+            />
+            <ForgeRefusedNotice
+              v-for="docked in dockForgeRefusals"
+              :key="`forge-refused-${docked.refusal.refused.serverId}-${docked.refusal.refused.reason}`"
+              :refusal="docked.refusal"
+              dismissible
+              @dismiss="forgeRefusalStore.dismiss(docked.toolCallIds)"
+            />
+            <McpRenamedRulesBanner
+              v-if="mcpRenamedToolRules.length > 0"
+              key="mcp-renamed"
+              :notices="mcpRenamedToolRules"
+              @open-file="(path: string) => handleOpenMcpConfigFile(path, null)"
+              @open-setting="(key: string) => postMessage({ type: 'openSettings', query: key })"
+              @dismiss="settingsStore.dismissMcpRenamedToolRules()"
+            />
+          </TransitionGroup>
 
+          <Transition name="t-tuck">
+            <p
+              v-if="connectionStore.awayShown && hasPendingPrompt && chatHost"
+              role="status"
+              class="flex items-center gap-1.5 px-1 text-11.5 text-(--d-warning-text)"
+              data-testid="prompts-away-hint"
+            >
+              <CloudOff
+                aria-hidden="true"
+                class="size-3 shrink-0"
+              />
+              <span class="min-w-0 text-pretty">{{ t('remote.queue.answerLater', { host: chatHost.name }) }}</span>
+            </p>
+          </Transition>
+          <DockPrompts @release-focus="focusComposer" />
+
+          <!-- Under the prompts, where an answered card tucks away over it. -->
           <p
-            v-if="approvedStatus && !currentPermission"
+            v-if="approvedStatus && Object.keys(pendingPermissions).length === 0"
             role="status"
             class="d-swap-in rounded-10 border border-(--d-border) bg-(--d-card) px-3 py-2 text-xs text-(--d-muted)"
             data-testid="permission-approved-status"
@@ -1230,199 +1082,143 @@ provideSendPrompt(handleSuggestion);
             {{ vt(approvedStatus) }}
           </p>
 
-          <!-- Question Prompt for AskUserQuestion tool -->
-          <Transition name="t-up">
-            <QuestionPrompt
-              v-if="pendingQuestion"
-              :visible="true"
-              @submit="handleQuestionSubmit"
-              @cancel="handleQuestionCancel"
-            />
-          </Transition>
-
-          <!-- Input Form Prompt for BrowserRequestInput tool -->
-          <Transition name="t-up">
-            <FormPrompt
-              v-if="pendingFormSchema"
-              :visible="true"
-              @submit="handleFormSubmit"
-              @cancel="handleFormCancel"
-            />
-          </Transition>
-
           <!-- Webview-bridged dialogs for pi-extension ctx.ui.* (US-026) -->
           <ExtensionUiDialog />
 
-          <!-- Skill Approval Prompt for Skill tool -->
+          <!-- Outside the dimmed prompts: Revoke ends the grant whether or not the chat's host is connected. -->
           <Transition name="t-up">
-            <SkillApprovalPrompt
-              v-if="pendingSkillApproval"
-              :visible="true"
-              :request-id="pendingSkillApproval.toolUseId"
-              :skill-name="pendingSkillApproval.skillName"
-              :skill-description="pendingSkillApproval.skillDescription"
-              @approve="handleSkillApprove"
+            <ThemeScreenshotGrantStrip
+              v-if="themePromptStore.screenshotGrant"
+              @release-focus="focusComposer"
             />
           </Transition>
 
-          <!-- Elicitation Prompt for MCP server input requests -->
-          <ElicitationPrompt />
+          <PlanReadyBanner />
 
-          <SignInPrompt />
-
-          <DesignVersionPrompt />
-
-          <DesignApprovalPrompt @release-focus="focusComposer" />
-
-          <ThemeChangePrompt
-            v-if="themePromptStore.changePrompts.length > 0"
-            @release-focus="focusComposer"
-          />
-
-          <ThemeScreenshotPrompt
-            v-if="themePromptStore.screenshotPrompts.length > 0"
-            @release-focus="focusComposer"
-          />
-
-          <ThemeInstallPrompt
-            v-if="themePromptStore.installPrompts.length > 0"
-            @release-focus="focusComposer"
-          />
-        </div>
-
-        <!-- Outside the dimmed prompts: Revoke ends the grant whether or not the chat's host is connected. -->
-        <Transition name="t-up">
-          <ThemeScreenshotGrantStrip
-            v-if="themePromptStore.screenshotGrant"
-            @release-focus="focusComposer"
-          />
-        </Transition>
-
-        <PlanReadyBanner />
-
-        <StatusBar
-          :is-processing="isProcessing"
-          :awaiting-user-action="isAwaitingUserAction"
-          :current-tool-name="runningTool ?? undefined"
-          :turn-started-at="turnStartedAt ?? undefined"
-          :status-override="statusOverride"
-          :wind-down="windDownLine"
-          :active-hooks="uiStore.activeHooks"
-        />
-
-        <ComposerStatusStrip
-          :stats="sessionStats"
-          @open-log="handleOpenSessionLog"
-          @open-context-usage="handleOpenContextUsage"
-          @open-background-tasks="handleOpenBackgroundTasks"
-        />
-
-        <WorktreeComposerStatus
-          v-if="uiStore.worktree"
-          :state="uiStore.worktree"
-          @action="handleWorktreeAction"
-        />
-
-        <HeldMessageChips />
-
-        <!-- The empty composer's height and still, so the dock never jumps and nothing flashes while the place is unknown. -->
-        <div
-          v-if="composerAwaitsPlace"
-          aria-hidden="true"
-          class="shrink-0"
-          :style="placeholderStyle"
-          data-testid="composer-placeholder"
-        />
-        <!-- Rule 18 and PD-36: a read-only chat's card takes the composer's place. -->
-        <Transition
-          v-else
-          name="t-up"
-          mode="out-in"
-        >
-          <MirroredChatCard
-            v-if="offline"
-            :host-name="offline.hostName"
-            :outdated="chatHost?.update?.outdated"
-          />
-          <WorktreeDeletedCard
-            v-else-if="uiStore.worktree?.phase === 'deleted'"
-            @new-chat="postMessage({ type: 'worktreeAction', action: 'newChatInProject' })"
-          />
-          <DesignSupersededCard
-            v-else-if="designStore.design?.superseded"
-            :design-id="designStore.design.designId"
-          />
-          <ChatInput
-            v-else
-            ref="chatInputRef"
+          <StatusBar
             :is-processing="isProcessing"
-            :permission-mode="currentSettings.permissionMode"
-            :dangerously-skip-permissions="currentSettings.dangerouslySkipPermissions"
-            :settings-open="showSettingsModal"
-            :send-blocked="sendBlocked"
-            @send="handleSendMessage"
-            @queue="handleQueueMessage"
-            @steer="handleSteer"
-            @cancel="handleCancel"
-            @change-mode="handleModeChange"
-            @toggle-dangerously-skip-permissions="handleToggleDangerouslySkipPermissions"
+            :awaiting-user-action="isAwaitingUserAction"
+            :current-tool-name="runningTool ?? undefined"
+            :turn-started-at="turnStartedAt ?? undefined"
+            :status-override="statusOverride"
+            :wind-down="windDownLine"
+            :active-hooks="uiStore.activeHooks"
+          />
+
+          <ComposerStatusStrip
+            :stats="sessionStats"
+            @open-log="handleOpenSessionLog"
+            @open-context-usage="handleOpenContextUsage"
+            @open-background-tasks="handleOpenBackgroundTasks"
+          />
+
+          <WorktreeComposerStatus
+            v-if="uiStore.worktree"
+            :state="uiStore.worktree"
+            @action="handleWorktreeAction"
+          />
+
+          <HeldMessageChips />
+
+          <!-- The empty composer's height and still, so the dock never jumps and nothing flashes while the place is unknown. -->
+          <div
+            v-if="composerAwaitsPlace"
+            aria-hidden="true"
+            class="shrink-0"
+            :style="placeholderStyle"
+            data-testid="composer-placeholder"
+          />
+          <!-- Rule 18 and PD-36: a read-only chat's card takes the composer's place. -->
+          <Transition
+            v-else
+            name="t-up"
+            mode="out-in"
           >
-            <template #chips>
-              <Transition name="t-chip">
-                <WorktreePendingChip
-                  v-if="uiStore.worktree?.phase === 'pending' && uiStore.worktree.branch"
-                  :branch="uiStore.worktree.branch"
-                  :uncommitted="uiStore.worktree.uncommittedCount"
-                  @cancel="postMessage({ type: 'worktreeAction', action: 'cancelOptIn' })"
-                />
-              </Transition>
-              <Transition name="t-tuck">
-                <p
-                  v-if="sendBlocked"
-                  role="status"
-                  class="flex items-center gap-1.5 px-3.5 pt-2.5 text-11.5 text-(--d-warning-text)"
-                  data-testid="composer-worktree-finishing"
-                >
-                  <LoaderCircle
-                    aria-hidden="true"
-                    class="d-spinning size-3 shrink-0"
+            <MirroredChatCard
+              v-if="offline"
+              :host-name="offline.hostName"
+              :outdated="chatHost?.update?.outdated"
+            />
+            <WorktreeDeletedCard
+              v-else-if="uiStore.worktree?.phase === 'deleted'"
+              @new-chat="postMessage({ type: 'worktreeAction', action: 'newChatInProject' })"
+            />
+            <DesignSupersededCard
+              v-else-if="designStore.design?.superseded"
+              :design-id="designStore.design.designId"
+            />
+            <ChatInput
+              v-else
+              ref="chatInputRef"
+              :is-processing="isProcessing"
+              :permission-mode="currentSettings.permissionMode"
+              :dangerously-skip-permissions="currentSettings.dangerouslySkipPermissions"
+              :settings-open="showSettingsModal"
+              :send-blocked="sendBlocked"
+              @send="handleSendMessage"
+              @queue="handleQueueMessage"
+              @steer="handleSteer"
+              @cancel="handleCancel"
+              @change-mode="handleModeChange"
+              @toggle-dangerously-skip-permissions="handleToggleDangerouslySkipPermissions"
+            >
+              <template #chips>
+                <Transition name="t-chip">
+                  <WorktreePendingChip
+                    v-if="uiStore.worktree?.phase === 'pending' && uiStore.worktree.branch"
+                    :branch="uiStore.worktree.branch"
+                    :uncommitted="uiStore.worktree.uncommittedCount"
+                    @cancel="postMessage({ type: 'worktreeAction', action: 'cancelOptIn' })"
                   />
-                  <span class="min-w-0 text-pretty">{{ sendBlocked }}</span>
-                </p>
-              </Transition>
-              <Transition name="t-tuck">
-                <p
-                  v-if="sharedWorktree && !sendBlocked"
-                  class="flex min-w-0 items-center gap-1.5 px-3.5 pt-2.5 text-11.5 text-(--d-faint-text)"
-                  :title="t('worktree.branchTitle', { branch: sharedWorktree.branch })"
-                  data-testid="composer-worktree-shares"
-                >
-                  <Users
-                    aria-hidden="true"
-                    class="size-3 shrink-0"
-                  />
-                  <i18n-t
-                    keypath="worktree.shares"
-                    :plural="sharedWorktree.n"
-                    tag="span"
-                    class="min-w-0 truncate"
-                    scope="global"
+                </Transition>
+                <Transition name="t-tuck">
+                  <p
+                    v-if="sendBlocked"
+                    role="status"
+                    class="flex items-center gap-1.5 px-3.5 pt-2.5 text-11.5 text-(--d-warning-text)"
+                    data-testid="composer-worktree-finishing"
                   >
-                    <template #leaf>
-                      <span
-                        class="font-mono text-(--d-accent-text)"
-                        dir="ltr"
-                      >{{ sharedWorktree.leaf }}</span>
-                    </template>
-                    <template #n>
-                      {{ sharedWorktree.n }}
-                    </template>
-                  </i18n-t>
-                </p>
-              </Transition>
-            </template>
-          </ChatInput>
-        </Transition>
+                    <LoaderCircle
+                      aria-hidden="true"
+                      class="d-spinning size-3 shrink-0"
+                    />
+                    <span class="min-w-0 text-pretty">{{ sendBlocked }}</span>
+                  </p>
+                </Transition>
+                <Transition name="t-tuck">
+                  <p
+                    v-if="sharedWorktree && !sendBlocked"
+                    class="flex min-w-0 items-center gap-1.5 px-3.5 pt-2.5 text-11.5 text-(--d-faint-text)"
+                    :title="t('worktree.branchTitle', { branch: sharedWorktree.branch })"
+                    data-testid="composer-worktree-shares"
+                  >
+                    <Users
+                      aria-hidden="true"
+                      class="size-3 shrink-0"
+                    />
+                    <i18n-t
+                      keypath="worktree.shares"
+                      :plural="sharedWorktree.n"
+                      tag="span"
+                      class="min-w-0 truncate"
+                      scope="global"
+                    >
+                      <template #leaf>
+                        <span
+                          class="font-mono text-(--d-accent-text)"
+                          dir="ltr"
+                        >{{ sharedWorktree.leaf }}</span>
+                      </template>
+                      <template #n>
+                        {{ sharedWorktree.n }}
+                      </template>
+                    </i18n-t>
+                  </p>
+                </Transition>
+              </template>
+            </ChatInput>
+          </Transition>
+        </div>
       </div>
     </div>
 
@@ -1625,7 +1421,7 @@ provideSendPrompt(handleSuggestion);
     <!-- Monaco editor overlays (desktop) -->
     <EditorOverlayHost
       v-if="settingsStore.hostCapabilities.monaco && editorStore.hasOpenOverlay"
-      @decide="(toolUseId: string, approved: boolean) => handlePermissionApproval(toolUseId, approved)"
+      @decide="(toolUseId: string, approved: boolean) => answerPermission(toolUseId, approved)"
     />
 
     <!-- Plan Approval Overlay (full-screen) -->

@@ -1,27 +1,13 @@
-import { nextTick, onBeforeUnmount, onMounted, toValue, type MaybeRefOrGetter } from 'vue';
-import type { AttentionKind } from '@shared/types/messages';
+import { nextTick, toValue, watch, type MaybeRefOrGetter } from 'vue';
 import { focusDockPrompt } from '@/composables/useDockPrompt';
+import { revealDockItem } from '@/composables/useKeepWholeInView';
 
-/** What a mounted dock card answers; `input` (a form or an MCP elicitation) answers a question's attention. */
-export type AttentionCardKind = 'approval' | 'question' | 'input';
-
-type CardAttentionKind = Exclude<AttentionKind, 'plan'>;
-
-const CARDS_FOR: Record<CardAttentionKind, readonly AttentionCardKind[]> = {
-  approval: ['approval'],
-  question: ['question', 'input'],
-};
-
-// A prompt's card that mounts later than this (an async prompt component still loading) belongs to a newer prompt.
+// A card drawn later than this, such as an async card slow to load, takes no focus: the user has moved on by then.
 const ATTENTION_WAIT_MS = 2000;
 
-interface AttentionCard {
-  kind: AttentionCardKind;
-  element: () => HTMLElement | null | undefined;
-}
-
-const cards: AttentionCard[] = [];
-let waiting: { kind: CardAttentionKind; until: number } | null = null;
+// The card of the prompt the dock shows, while it is in the page.
+let card: HTMLElement | null = null;
+let waiting: { readonly shows: () => boolean; readonly until: number } | null = null;
 
 /** Plays the attention ring (`d-attention` in motion.css) on `element` from its start. */
 export function playAttention(element: HTMLElement): void {
@@ -37,49 +23,35 @@ export function playAttention(element: HTMLElement): void {
   element.addEventListener('animationend', done);
 }
 
-function attend(card: AttentionCard): boolean {
-  const element = card.element();
-  if (!element?.isConnected) return false;
-  focusDockPrompt(element);
-  playAttention(element);
-  return true;
+function attend(): void {
+  if (!waiting || !card?.isConnected) return;
+  const { shows, until } = waiting;
+  waiting = null;
+  if (!shows() || performance.now() > until) return;
+  // before the focus, which would scroll only the focused control into view
+  revealDockItem(card);
+  focusDockPrompt(card);
+  playAttention(card);
 }
 
-/** Registers a dock card for `requestAttention`; a request made while it was still mounting reaches it. */
-export function useAttentionCard(kind: AttentionCardKind, element: MaybeRefOrGetter<HTMLElement | null | undefined>): void {
-  const card: AttentionCard = { kind, element: () => toValue(element) };
-  onMounted(() => {
-    cards.push(card);
-    if (!waiting || !CARDS_FOR[waiting.kind].includes(kind) || performance.now() > waiting.until) return;
-    waiting = null;
-    void nextTick(() => attend(card));
-  });
-  onBeforeUnmount(() => {
-    const index = cards.indexOf(card);
-    if (index !== -1) cards.splice(index, 1);
-  });
+/** Registers a prompt's card for `requestAttention` while it is shown; a request made before it was drawn reaches it. */
+export function useAttentionCard(element: MaybeRefOrGetter<HTMLElement | null | undefined>): void {
+  watch(() => toValue(element) ?? null, (shown, _previous, onCleanup) => {
+    if (!shown) return;
+    card = shown;
+    onCleanup(() => {
+      if (card === shown) card = null;
+    });
+    // a tick later the card's own focus as it mounts is over
+    if (waiting) void nextTick(attend);
+  }, { immediate: true, flush: 'post' });
 }
 
 /**
- * The user chose a notification's action for this chat: focus the card of `kind` (a question's falls back to an
- * input) and play its ring. `pending` says the stores hold such a prompt, whose card may still be mounting; a
- * request that finds no card and no prompt does nothing.
+ * The user chose a notification's action for the prompt the dock now shows: brings its card whole into view, focuses it and
+ * plays its ring, once it is drawn. `shows` says whether the dock still shows that prompt.
  */
-export function requestAttention(kind: CardAttentionKind, pending: boolean): void {
-  waiting = null;
-  if (attendFirst(kind) || !pending) return;
-  const request = { kind, until: performance.now() + ATTENTION_WAIT_MS };
-  waiting = request;
-  // A prompt that arrived just before the request renders its card on the next tick.
-  void nextTick(() => {
-    if (waiting === request && attendFirst(kind)) waiting = null;
-  });
-}
-
-function attendFirst(kind: CardAttentionKind): boolean {
-  for (const cardKind of CARDS_FOR[kind]) {
-    const card = cards.find((candidate) => candidate.kind === cardKind && candidate.element()?.isConnected);
-    if (card && attend(card)) return true;
-  }
-  return false;
+export function requestAttention(shows: () => boolean): void {
+  waiting = { shows, until: performance.now() + ATTENTION_WAIT_MS };
+  void nextTick(attend);
 }

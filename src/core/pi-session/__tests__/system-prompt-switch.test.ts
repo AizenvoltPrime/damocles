@@ -196,6 +196,19 @@ describe('what the provider receives across a model switch or a folder move, thr
     expect(rendered(requests[2]![0]!)).toBe(rendered(requests[1]![0]!));
   });
 
+  // Anthropic drops signed thinking once the leading prompt changes under it.
+  it('a chat on a model the user added sends the same leading message at every prompt', async () => {
+    const env = opusEnv();
+    const { requests, session } = await bootRecording(env, 3);
+    await switchTo(session, env, 'claude-opus-4-8');
+    env.model = 'anthropic/claude-opus-4-8';
+    env.userModels = [{ value: env.model, displayName: 'My Opus', description: '' }];
+    for (const prompt of ['first', 'second', 'third']) await session.prompt(prompt);
+
+    expect(requests[0]![0]!.sections?.['model']).toBe(`<model>\n${buildModelSection(env.model, [], env.userModels)}\n</model>`);
+    for (const request of requests) expect(request.map(rendered)).toEqual([rendered(requests[0]![0]!)]);
+  });
+
   it('a resumed file whose replies came from Sonnet, continued on Haiku, names Sonnet', async () => {
     const env = opusEnv();
     const first = await bootRecording(env, 1, { sessionManager: (cwd) => SessionManager.create(cwd, path.join(cwd, 'sessions')) });

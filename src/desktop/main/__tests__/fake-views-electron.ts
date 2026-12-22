@@ -26,11 +26,15 @@ export function fakeViewsElectron(webPreferences: unknown[] = []): Record<string
     readonly mainFrame = { url: '', parent: null };
     focused = false;
     readonly focus = vi.fn(() => {
+      if (this.focused) return;
       this.focused = true;
+      this.emit('focus');
     });
     readonly send = vi.fn();
     readonly close = vi.fn();
     readonly setZoomFactor = vi.fn();
+    readonly setZoomLevel = vi.fn();
+    readonly getZoomLevel = (): number => 0;
     // a design view's (design-previews.ts): its sheets, isolated world, WebRTC policy, reload and frame capture
     private cssCount = 0;
     readonly insertCSS = vi.fn(async () => `css-${++this.cssCount}`);
@@ -148,8 +152,9 @@ export function fakeViewsElectron(webPreferences: unknown[] = []): Record<string
     isLoadingMainFrame(): boolean {
       return this.loading;
     }
+    destroyed = false;
     isDestroyed(): boolean {
-      return false;
+      return this.destroyed;
     }
     isCrashed(): boolean {
       return false;
@@ -159,7 +164,22 @@ export function fakeViewsElectron(webPreferences: unknown[] = []): Record<string
     }
   }
   class WebContentsView {
-    readonly webContents = new FakeWebContents();
+    private contents: FakeWebContents | undefined = new FakeWebContents();
+    // undefined once its page closed itself, as Electron's
+    get webContents(): FakeWebContents | undefined {
+      return this.contents;
+    }
+    // a page's window.close(), in Electron's order: the view lets its contents go, they blur, then they are destroyed
+    closePage(): void {
+      const contents = this.contents!;
+      this.contents = undefined;
+      if (contents.focused) {
+        contents.focused = false;
+        contents.emit('blur');
+      }
+      contents.destroyed = true;
+      contents.emit('destroyed');
+    }
     private visible = true;
     bounds = { x: 0, y: 0, width: 0, height: 0 };
     readonly setBackgroundColor = vi.fn();
@@ -213,6 +233,7 @@ export type FakeContents = DesktopPanel['webContents'] & {
   loading: boolean;
   executeJavaScriptInIsolatedWorld: ReturnType<typeof vi.fn>;
   zoom: number;
+  setZoomLevel: ReturnType<typeof vi.fn>;
   loadURL: ReturnType<typeof vi.fn>;
   mainFrame: { url: string; parent: null };
   followLink(url: string, status?: number): void;
@@ -222,6 +243,7 @@ export type FakeContents = DesktopPanel['webContents'] & {
 
 export type FakeView = {
   webContents: FakeContents;
+  closePage(): void;
   setBackgroundColor: ReturnType<typeof vi.fn>;
   setBounds: ReturnType<typeof vi.fn>;
   setBorderRadius: ReturnType<typeof vi.fn>;
@@ -238,10 +260,70 @@ export function viewOf(panel: DesktopPanel): FakeView {
   return panel.view as unknown as FakeView;
 }
 
-export function fakeWindow(width = 1200) {
+// AppKit's notification that a window starts to enter fullscreen, which a macOS fakeWindow emits as an event of its own.
+export const WILL_ENTER_FULL_SCREEN = 'NSWindowWillEnterFullScreenNotification';
+
+export function fakeWindow(width = 1200, platform: NodeJS.Platform = 'win32') {
   const children: unknown[] = [];
-  return Object.assign(new EventEmitter(), {
+  // transition: the state a macOS window animates into, undefined while none runs
+  const screen = { full: false, fullScreenable: true, transition: undefined as boolean | undefined, visible: true };
+  const emitter = new EventEmitter();
+  const queue: boolean[] = [];
+  const animate = (full: boolean): void => {
+    screen.transition = full;
+    if (full) emitter.emit(WILL_ENTER_FULL_SCREEN);
+  };
+  // NativeWindowMac::SetFullScreen: a change asked during a transition waits for its end, and the state the window is in changes nothing
+  const setOnMac = (full: boolean): void => {
+    if (screen.transition !== undefined) {
+      if (queue.at(-1) !== full) queue.push(full);
+      return;
+    }
+    if (screen.fullScreenable && full !== screen.full) animate(full);
+  };
+  // Windows' order: the window is in the new state and has said so before setFullScreen returns; a window that is not
+  // fullscreenable ignores the call and says nothing
+  const setOnWindows = (full: boolean): void => {
+    if (!screen.fullScreenable) return;
+    screen.full = full;
+    emitter.emit(full ? 'enter-full-screen' : 'leave-full-screen');
+  };
+  // NativeWindowViews::SetFullScreen on Linux: a hidden window ignores a leave and says nothing, and an enter shows it; the state
+  // the window is in already changes nothing
+  const setOnLinux = (full: boolean): void => {
+    if (!screen.fullScreenable || full === screen.full || (!full && !screen.visible)) return;
+    screen.visible = true;
+    screen.full = full;
+    emitter.emit(full ? 'enter-full-screen' : 'leave-full-screen');
+  };
+  return Object.assign(emitter, {
     children,
+    screen,
+    hide: (): void => {
+      screen.visible = false;
+      emitter.emit('hide');
+    },
+    // the window is visible, in the fullscreen state it was hidden in, once it says so
+    show: (): void => {
+      screen.visible = true;
+      emitter.emit('show');
+    },
+    isFullScreen: (): boolean => screen.full,
+    isFullScreenable: (): boolean => screen.fullScreenable,
+    // a resizable window; macOS says it is not while it is fullscreen or animates
+    isResizable: (): boolean => platform !== 'darwin' || (!screen.full && screen.transition === undefined),
+    setFullScreen: vi.fn(platform === 'darwin' ? setOnMac : platform === 'linux' ? setOnLinux : setOnWindows),
+    // macOS: the green button and the Window menu
+    toggleFullScreen: (): void => animate(!screen.full),
+    // macOS: the running transition ends. A failed enter sends no event, or leave-full-screen where AppKit says the window left
+    endTransition(outcome: 'done' | 'failed' | 'failed as left' = 'done'): void {
+      const to = screen.transition!;
+      screen.transition = undefined;
+      if (outcome === 'done') screen.full = to;
+      if (outcome !== 'failed') emitter.emit(screen.full ? 'enter-full-screen' : 'leave-full-screen');
+      const next = queue.shift();
+      if (next !== undefined) setOnMac(next);
+    },
     contentView: {
       addChildView: vi.fn((view: unknown) => {
         const at = children.indexOf(view);

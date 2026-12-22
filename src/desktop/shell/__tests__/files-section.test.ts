@@ -6,9 +6,12 @@ import FilesSection from '../components/FilesSection.vue';
 import { shellI18n } from '../i18n';
 import { createEditorStore, EDITOR_STORE } from '../editor/editor-store';
 import { createScmStore, SCM_STORE } from '../scm/scm-store';
-import type { FileEntry, FilesListResult, FilesViewState, ShownFolder } from '../../preload/shell-channels';
+import EditorPane from '../editor/EditorPane.vue';
+import { editorTabElement } from '../editor/page-focus';
+import { createTerminalStore, TERMINAL_STORE } from '../terminal/terminal-store';
+import type { FileEntry, FilesListResult, FilesViewState, ShellEditorTab, ShownFolder } from '../../preload/shell-channels';
 import { FILE_DRAG_MIME, FILES_ROW_DRAG_MIME } from '@shared/file-drag';
-import { EDITOR_STATE, FakeResizeObserver, fakeShellApi, type FakeShellApi } from './fakes';
+import { EDITOR_STATE, FakeResizeObserver, fakeShellApi, STATE, type FakeShellApi } from './fakes';
 
 const mounted: VueWrapper[] = [];
 
@@ -42,10 +45,30 @@ const row = (wrapper: VueWrapper, path: string) => wrapper.find(`[data-tree-path
 const input = (wrapper: VueWrapper) => wrapper.find<HTMLInputElement>('[data-testid="files-edit-input"]');
 const message = (wrapper: VueWrapper) => wrapper.find('[data-testid="files-edit-message"]');
 
-async function startRename(wrapper: VueWrapper, path: string): Promise<void> {
-  (row(wrapper, path).element as HTMLElement).focus();
-  await row(wrapper, path).trigger('keydown', { key: 'F2' });
+const treeOf = (wrapper: VueWrapper) => wrapper.get<HTMLElement>('[data-testid="files-tree"]');
+// The row a screen reader hears as current: the tree's aria-activedescendant, which must name a row that is there.
+const currentRow = (wrapper: VueWrapper): string | undefined => {
+  const id = treeOf(wrapper).attributes('aria-activedescendant');
+  return id === undefined ? undefined : wrapper.get(`[id="${id}"]`).attributes('data-tree-path');
+};
+// A button pressed on a row or on the tree's empty space; the browser's own default action then focuses the tree.
+async function press(wrapper: VueWrapper, target: Element): Promise<void> {
+  // happy-dom lays nothing out, and a press past the tree's client width is one on its scrollbar
+  Object.defineProperty(treeOf(wrapper).element, 'clientWidth', { configurable: true, get: () => 100 });
+  target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  treeOf(wrapper).element.focus();
+  await nextTick();
+}
+const pressRow = (wrapper: VueWrapper, path: string): Promise<void> => press(wrapper, row(wrapper, path).element);
+async function key(wrapper: VueWrapper, name: string, init: KeyboardEventInit = {}): Promise<void> {
+  expect(document.activeElement).toBe(treeOf(wrapper).element);
+  await treeOf(wrapper).trigger('keydown', { key: name, ...init });
   await flushPromises();
+}
+
+async function startRename(wrapper: VueWrapper, path: string): Promise<void> {
+  await pressRow(wrapper, path);
+  await key(wrapper, 'F2');
 }
 
 // The user moves focus out of the box, as a click elsewhere does; the box decides a tick later.
@@ -144,10 +167,9 @@ describe('Files inline name box', () => {
   it('opens no box in a folder whose listing fails, asks main to report it, and the tree takes keys again', async () => {
     const { wrapper, api } = await mountFiles();
     vi.mocked(api.listFiles).mockResolvedValueOnce({ ok: false, reason: 'failed' });
-    (row(wrapper, 'src').element as HTMLElement).focus();
+    await pressRow(wrapper, 'src');
     vi.mocked(api.requestOverlay).mockResolvedValueOnce({ kind: 'menu', itemId: 'newFile' });
-    await row(wrapper, 'src').trigger('keydown', { key: 'ContextMenu' });
-    await flushPromises();
+    await key(wrapper, 'ContextMenu');
     expect(api.listFiles).toHaveBeenLastCalledWith({ projectKey: 'home', relativeDir: 'src', report: true });
     expect(input(wrapper).exists()).toBe(false);
     await startRename(wrapper, 'notes.txt');
@@ -165,9 +187,8 @@ describe('Files folder expand', () => {
     expect(api.listFiles).toHaveBeenCalledTimes(1);
     expect(api.listFiles).toHaveBeenLastCalledWith({ projectKey: 'home', relativeDir: 'src', report: true });
     expect(row(wrapper, 'src').attributes('aria-expanded')).toBe('false');
-    (row(wrapper, 'src').element as HTMLElement).focus();
-    for (const key of ['ArrowRight', 'Enter']) await row(wrapper, 'src').trigger('keydown', { key });
-    await flushPromises();
+    await pressRow(wrapper, 'src');
+    for (const name of ['ArrowRight', 'Enter']) await key(wrapper, name);
     expect(vi.mocked(api.listFiles).mock.calls).toEqual([0, 1, 2].map(() => [{ projectKey: 'home', relativeDir: 'src', report: true }]));
     expect(row(wrapper, 'src').attributes('aria-expanded')).toBe('false');
   });
@@ -301,7 +322,8 @@ describe('Files menu and Reveal in Files', () => {
     await reveal({ projectKey: 'p1', relativePath: 'notes.txt' });
     await flushPromises();
     expect(api.showFolder).toHaveBeenLastCalledWith({ projectKey: 'p1', show: 'project' });
-    expect(document.activeElement).toBe(row(wrapper, 'notes.txt').element);
+    expect(document.activeElement).toBe(treeOf(wrapper).element);
+    expect(currentRow(wrapper)).toBe('notes.txt');
 
     await reveal({ projectKey: worktreeKey, relativePath: 'notes.txt' });
     await flushPromises();
@@ -421,7 +443,7 @@ function clipboard(target: Element, type: 'cut' | 'copy' | 'paste', files: File[
   return event;
 }
 
-const tree = (wrapper: VueWrapper) => wrapper.get('[data-testid="files-tree"]').element;
+const tree = (wrapper: VueWrapper) => treeOf(wrapper).element;
 const rowElement = (wrapper: VueWrapper, path: string) => row(wrapper, path).element;
 const highlighted = (wrapper: VueWrapper): string | null => {
   if (wrapper.find('[data-testid="files-drop-root"]').exists()) return '';
@@ -767,8 +789,10 @@ describe('Files drag auto-scroll', () => {
 describe('Files cut, copy and paste', () => {
   it('puts the focused row in the Files clipboard on Ctrl+X and Ctrl+C, leaving the OS clipboard empty', async () => {
     const { wrapper, api } = await mountFiles();
-    expect(clipboard(rowElement(wrapper, 'notes.txt'), 'cut').defaultPrevented).toBe(true);
-    expect(clipboard(rowElement(wrapper, 'src'), 'copy').defaultPrevented).toBe(true);
+    await pressRow(wrapper, 'notes.txt');
+    expect(clipboard(tree(wrapper), 'cut').defaultPrevented).toBe(true);
+    await pressRow(wrapper, 'src');
+    expect(clipboard(tree(wrapper), 'copy').defaultPrevented).toBe(true);
     expect(vi.mocked(api.setFilesClipboard).mock.calls).toEqual([
       [{ op: 'cut', ref: { projectKey: 'home', relativePath: 'notes.txt' } }],
       [{ op: 'copy', ref: { projectKey: 'home', relativePath: 'src' } }],
@@ -777,21 +801,24 @@ describe('Files cut, copy and paste', () => {
 
   it('pastes into the focused folder or the folder of the focused file: OS files through main\'s confirm, else the Files clipboard', async () => {
     const { wrapper, api } = await mountFiles();
-    clipboard(rowElement(wrapper, 'src'), 'paste');
-    clipboard(rowElement(wrapper, 'notes.txt'), 'paste');
-    clipboard(tree(wrapper), 'paste');
-    await flushPromises();
+    for (const place of [rowElement(wrapper, 'src'), rowElement(wrapper, 'notes.txt'), rowElement(wrapper, 'src'), tree(wrapper)]) {
+      await press(wrapper, place);
+      clipboard(tree(wrapper), 'paste');
+      await flushPromises();
+    }
     expect(vi.mocked(api.pasteFiles).mock.calls).toEqual([
       [{ toDir: { projectKey: 'home', relativePath: 'src' } }],
       [{ toDir: { projectKey: 'home', relativePath: '' } }],
+      [{ toDir: { projectKey: 'home', relativePath: 'src' } }],
       [{ toDir: { projectKey: 'home', relativePath: '' } }],
     ]);
     const copied = [new File(['x'], 'report.pdf')];
     vi.mocked(api.pathsForFiles).mockReturnValueOnce(['C:\\Users\\me\\report.pdf']);
-    expect(clipboard(rowElement(wrapper, 'src'), 'paste', copied).defaultPrevented).toBe(true);
+    await pressRow(wrapper, 'src');
+    expect(clipboard(tree(wrapper), 'paste', copied).defaultPrevented).toBe(true);
     await flushPromises();
     expect(api.copyFilesIn).toHaveBeenCalledWith({ projectKey: 'home', relativeDir: 'src', paths: ['C:\\Users\\me\\report.pdf'], withoutPath: 0, origin: 'paste' });
-    expect(api.pasteFiles).toHaveBeenCalledTimes(3);
+    expect(api.pasteFiles).toHaveBeenCalledTimes(4);
   });
 
   it('leaves cut, copy and paste in the name box to the box', async () => {
@@ -804,8 +831,8 @@ describe('Files cut, copy and paste', () => {
 
   it('dims the cut row until main says the cut is over, and Escape on the tree clears it', async () => {
     const { wrapper, api } = await mountFiles();
-    (rowElement(wrapper, 'todo.md') as HTMLElement).focus();
-    await row(wrapper, 'todo.md').trigger('keydown', { key: 'Escape' });
+    await pressRow(wrapper, 'todo.md');
+    await key(wrapper, 'Escape');
     expect(api.clearFilesClipboard).not.toHaveBeenCalled();
 
     api.filesClipboardChanged({ cut: { projectKey: 'home', relativePath: 'notes.txt' } });
@@ -818,7 +845,7 @@ describe('Files cut, copy and paste', () => {
     expect(row(wrapper, 'notes.txt').attributes('data-cut')).toBeUndefined();
 
     api.filesClipboardChanged({ cut: { projectKey: 'home', relativePath: 'notes.txt' } });
-    await row(wrapper, 'todo.md').trigger('keydown', { key: 'Escape' });
+    await key(wrapper, 'Escape');
     expect(api.clearFilesClipboard).toHaveBeenCalledOnce();
     api.filesClipboardChanged({});
     await wrapper.vm.$nextTick();
@@ -907,9 +934,8 @@ describe('Files transfer menu items', () => {
     vi.mocked(api.listFiles).mockResolvedValue({ ok: true, entries: [] });
     api.filesChanged({ projectKey: 'home', relativeDirs: [''] });
     await flushPromises();
-    (tree(wrapper) as HTMLElement).focus();
-    await wrapper.get('[data-testid="files-tree"]').trigger('keydown', { key: 'F10', shiftKey: true });
-    await flushPromises();
+    tree(wrapper).focus();
+    await key(wrapper, 'F10', { shiftKey: true });
     const request = api.overlayRequests.at(-1);
     expect(request?.kind === 'menu' && request.items.flatMap((item) => (item.kind === 'item' ? [item.id] : []))).toEqual(['newFile', 'newFolder', 'copyHere', 'paste']);
   });
@@ -929,7 +955,7 @@ describe('Files transfer row in the section', () => {
     await flushPromises();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      (rowElement(wrapper, 'todo.md') as HTMLElement).focus();
+      await pressRow(wrapper, 'todo.md');
       const base = { transferId: 3, projectKey: 'home', op: 'copy' as const, filesDone: 0, filesTotal: 2, bytesDone: 0, bytesTotal: 10 };
       api.filesTransferProgress({ ...base, state: 'running' });
       vi.advanceTimersByTime(150);
@@ -937,7 +963,8 @@ describe('Files transfer row in the section', () => {
       (wrapper.get('[data-testid="files-transfer-cancel"]').element as HTMLElement).focus();
       api.filesTransferProgress({ ...base, state: 'cancelled' });
       await flushPromises();
-      expect(document.activeElement).toBe(rowElement(wrapper, 'todo.md'));
+      expect(document.activeElement).toBe(tree(wrapper));
+      expect(currentRow(wrapper)).toBe('todo.md');
     } finally {
       vi.useRealTimers();
     }
@@ -945,7 +972,7 @@ describe('Files transfer row in the section', () => {
 });
 
 describe('Files auto-reveal of the active editor', () => {
-  it('leaves keyboard focus on the row the user moved to across a push of the same active tab', async () => {
+  it('leaves the row the user moved to current across a push of the same active tab', async () => {
     const shown = { id: 't', kind: 'code' as const, documentId: 'd-t', title: 'notes.txt', projectKey: 'home', relativePath: 'notes.txt', displayPath: 'C:\\home\\notes.txt', dirty: false, readOnly: false, conflict: false };
     const api = fakeShellApi([], {
       listFiles: vi.fn(async () => ({ ok: true as const, entries: [{ name: 'notes.txt', kind: 'file' as const }, { name: 'todo.md', kind: 'file' as const }] })),
@@ -960,14 +987,148 @@ describe('Files auto-reveal of the active editor', () => {
     });
     mounted.push(wrapper);
     await flushPromises();
-    (row(wrapper, 'notes.txt').element as HTMLElement).focus();
-    await row(wrapper, 'notes.txt').trigger('keydown', { key: 'ArrowDown' });
-    await flushPromises();
-    expect(document.activeElement).toBe(row(wrapper, 'todo.md').element);
+    await pressRow(wrapper, 'notes.txt');
+    await key(wrapper, 'ArrowDown');
+    expect(currentRow(wrapper)).toBe('todo.md');
 
     api.pushEditorState({ ...EDITOR_STATE, tabs: [{ ...shown }], activeTabId: 't' });
     await flushPromises();
-    expect(document.activeElement).toBe(row(wrapper, 'todo.md').element);
+    expect(document.activeElement).toBe(tree(wrapper));
+    expect(currentRow(wrapper)).toBe('todo.md');
+  });
+
+  const notes = { id: 't1', kind: 'code' as const, documentId: 'd-1', title: 'notes.txt', projectKey: 'home', relativePath: 'notes.txt', displayPath: 'C:\\home\\notes.txt', dirty: false, readOnly: false, conflict: false };
+  const todo = { ...notes, id: 't2', documentId: 'd-2', title: 'todo.md', relativePath: 'todo.md', displayPath: 'C:\\home\\todo.md' };
+  const app = { ...notes, id: 't3', documentId: 'd-3', title: 'app.ts', relativePath: 'src/app.ts', displayPath: 'C:\\home\\src\\app.ts' };
+
+  async function mountWithEditor(listFiles: FakeShellApi['listFiles']) {
+    const api = fakeShellApi([], { listFiles, getEditorState: vi.fn(async () => ({ ...EDITOR_STATE, tabs: [notes], activeTabId: 't1' })) });
+    const editor = createEditorStore(api);
+    await editor.start();
+    const wrapper = mount(FilesSection, {
+      props: { api, projectKey: 'home', projectName: 'Home', platform: 'win32', projectPlatform: 'win32', trash: true, collapsed: false },
+      global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: editor, [SCM_STORE]: createScmStore(api.scm) } },
+      attachTo: document.body,
+    });
+    mounted.push(wrapper);
+    await flushPromises();
+    return { api, editor, wrapper };
+  }
+  const flatListing = vi.fn(async () => ({ ok: true as const, entries: [{ name: 'notes.txt', kind: 'file' as const }, { name: 'todo.md', kind: 'file' as const }] }));
+
+  // main's order for an open: the focus request, then the state with the opened tab active; ask: the one main told of first
+  async function open(api: FakeShellApi, tab: ShellEditorTab, ask?: number): Promise<void> {
+    api.editorFocus(tab.id, ask);
+    api.pushEditorState({ ...EDITOR_STATE, tabs: [notes, tab], activeTabId: tab.id });
+    await flushPromises();
+  }
+
+  it('makes a Quick Open\'s file in a collapsed folder the current row, which the keys then act on, and leaves focus on the tree for the editor to take', async () => {
+    let listSrc!: () => void;
+    const srcListed = new Promise<void>((resolve) => { listSrc = resolve; });
+    const { api, editor, wrapper } = await mountWithEditor(vi.fn(async ({ relativeDir }: { relativeDir: string }): Promise<FilesListResult> => {
+      if (relativeDir !== 'src') return { ok: true, entries: [{ name: 'src', kind: 'dir' }, { name: 'notes.txt', kind: 'file' }] };
+      await srcListed;
+      return { ok: true, entries: [{ name: 'app.ts', kind: 'file' }] };
+    }));
+    await pressRow(wrapper, 'notes.txt');
+    await open(api, app);
+    // a letter while src is listed: Files has no type-ahead, so nothing moves
+    await key(wrapper, 'a');
+    expect(currentRow(wrapper)).toBe('notes.txt');
+    listSrc();
+    await flushPromises();
+    expect(document.activeElement).toBe(tree(wrapper));
+    expect(currentRow(wrapper)).toBe('src/app.ts');
+    await key(wrapper, 'Delete');
+    expect(vi.mocked(api.deleteFile).mock.calls).toEqual([[{ projectKey: 'home', relativePath: 'src/app.ts' }]]);
+    expect(editor.takeFocus('t3')).toBe(true);
+  });
+
+  it('makes the active file the current row when no open asked for the editor, leaving focus on the tree', async () => {
+    const { api, wrapper } = await mountWithEditor(flatListing);
+    await pressRow(wrapper, 'notes.txt');
+    api.pushEditorState({ ...EDITOR_STATE, tabs: [notes, todo], activeTabId: 't2' });
+    await flushPromises();
+    expect(document.activeElement).toBe(tree(wrapper));
+    expect(currentRow(wrapper)).toBe('todo.md');
+  });
+
+  it('keeps focus on the tree whose Enter opened the file until the file\'s editor takes it', async () => {
+    const { api, editor, wrapper } = await mountWithEditor(flatListing);
+    await pressRow(wrapper, 'todo.md');
+    await key(wrapper, 'Enter');
+    expect(api.openEditor).toHaveBeenCalledWith({ projectKey: 'home', relativePath: 'todo.md', as: 'preview' });
+    await open(api, todo);
+    expect(document.activeElement).toBe(tree(wrapper));
+    expect(editor.takeFocus('t2')).toBe(true);
+  });
+
+  describe('while the open\'s editor loads', () => {
+    const twoFolders = vi.fn(async ({ relativeDir }: { relativeDir: string }) => ({
+      ok: true as const,
+      entries: relativeDir === '' ? [{ name: 'lib', kind: 'dir' as const }, { name: 'src', kind: 'dir' as const }, { name: 'notes.txt', kind: 'file' as const }, { name: 'todo.md', kind: 'file' as const }] : [],
+    }));
+
+    it.each<[string, (wrapper: VueWrapper) => Promise<void>, string]>([
+      ['Up onto another row', (wrapper) => key(wrapper, 'ArrowUp'), 'notes.txt'],
+      ['Home onto another row', (wrapper) => key(wrapper, 'Home'), 'lib'],
+      ['a press on another row', (wrapper) => pressRow(wrapper, 'src'), 'src'],
+      ['a press on the tree\'s empty space', (wrapper) => press(wrapper, tree(wrapper)), ''],
+    ])('keeps focus in the tree after %s: the user\'s later choice wins', async (_name, move, landed) => {
+      const { api, editor, wrapper } = await mountWithEditor(twoFolders);
+      await pressRow(wrapper, 'todo.md');
+      await open(api, todo);
+      await move(wrapper);
+      expect(currentRow(wrapper) ?? '').toBe(landed);
+      expect(editor.focusRequest.value).toBeNull();
+      expect(editor.takeFocus('t2')).toBe(false);
+
+      // the same while main still reads the file
+      await pressRow(wrapper, 'todo.md');
+      api.editorFocusAsk(1);
+      await move(wrapper);
+      await open(api, todo, 1);
+      expect(editor.takeFocus('t2')).toBe(false);
+    });
+
+    it.each<[string, (wrapper: VueWrapper) => Promise<void>]>([
+      ['Down at the last row', (wrapper) => key(wrapper, 'ArrowDown')],
+      ['a double-click\'s second press', (wrapper) => pressRow(wrapper, 'todo.md')],
+      ['a letter', (wrapper) => key(wrapper, 'a')],
+    ])('still gives the editor focus after %s, which moves no row', async (_name, stay) => {
+      const { api, editor, wrapper } = await mountWithEditor(twoFolders);
+      await pressRow(wrapper, 'todo.md');
+      await open(api, todo);
+      await stay(wrapper);
+      expect(currentRow(wrapper)).toBe('todo.md');
+      expect(editor.takeFocus('t2')).toBe(true);
+
+      // the same while main still reads the file
+      api.editorFocusAsk(1);
+      await stay(wrapper);
+      await open(api, todo, 1);
+      expect(editor.takeFocus('t2')).toBe(true);
+    });
+  });
+
+  it('makes the file of a Quick Open that lands on a viewer tab the current row, while its tab in the strip takes focus', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+    const clip: ShellEditorTab = {
+      id: 't4', kind: 'media', title: 'clip.mp4', projectKey: 'home', relativePath: 'clip.mp4', displayPath: 'C:\\home\\clip.mp4', dirty: false, readOnly: false, conflict: false,
+      viewer: { kind: 'media', status: 'ready', disk: 'current', media: 'video', width: 1920, height: 1080, durationMs: 141_000, sizeBytes: 1_000 },
+    };
+    const { api, editor, wrapper } = await mountWithEditor(vi.fn(async () => ({ ok: true as const, entries: [{ name: 'clip.mp4', kind: 'file' as const }, { name: 'notes.txt', kind: 'file' as const }] })));
+    const pane = mount(EditorPane, { props: { api, state: STATE }, global: { plugins: [shellI18n], provide: { [EDITOR_STORE]: editor, [SCM_STORE]: createScmStore(api.scm), [TERMINAL_STORE as symbol]: createTerminalStore(api) }, stubs: { PaneGrip: true } }, attachTo: document.body });
+    mounted.push(pane);
+    await flushPromises();
+    await pressRow(wrapper, 'notes.txt');
+    await open(api, clip);
+    expect(currentRow(wrapper)).toBe('clip.mp4');
+    expect(document.activeElement).toBe(editorTabElement('t4'));
+    expect(pane.element.contains(document.activeElement)).toBe(true);
+    expect(wrapper.element.contains(document.activeElement)).toBe(false);
+    expect(editor.focusRequest.value).toBeNull();
   });
 });
 
@@ -1147,8 +1308,6 @@ async function settle(): Promise<void> {
   await flushPromises();
 }
 
-const focusedRow = (wrapper: VueWrapper): string | undefined => wrapper.find('[role="treeitem"][tabindex="0"]').attributes('data-tree-path');
-
 describe('Files keeps each root\'s place', () => {
   const trees: Trees = {
     a: { '': ['docs/', 'src/', 'a.txt'], src: ['lib/', 'x.ts'], 'src/lib': ['y.ts'], docs: ['guide.md'] },
@@ -1173,14 +1332,14 @@ describe('Files keeps each root\'s place', () => {
     await show('a');
     expect(row(wrapper, 'src/lib/y.ts').exists()).toBe(true);
     expect(row(wrapper, 'docs/guide.md').exists()).toBe(false);
-    expect(focusedRow(wrapper)).toBe('src/x.ts');
+    expect(currentRow(wrapper)).toBe('src/x.ts');
     expect(scroll.top).toBe(48);
 
     // a restart mounts the section afresh with the saved place
     wrapper.unmount();
     const again = await mountRoots(trees, { saved });
     expect(row(again.wrapper, 'src/lib/y.ts').exists()).toBe(true);
-    expect(focusedRow(again.wrapper)).toBe('src/x.ts');
+    expect(currentRow(again.wrapper)).toBe('src/x.ts');
     expect(again.scroll.top).toBe(48);
   });
 
@@ -1216,7 +1375,7 @@ describe('Files keeps each root\'s place', () => {
     await settle();
     await wrapper.setProps({ presence: undefined });
     await settle();
-    expect(focusedRow(wrapper)).toBe('src/x.ts');
+    expect(currentRow(wrapper)).toBe('src/x.ts');
     expect(scroll.top).toBe(24);
     expect(after['a']).toBe(saved.a);
   });
@@ -1231,7 +1390,7 @@ describe('Files keeps each root\'s place', () => {
     vi.mocked(api.listFiles).mockImplementation(async (request) => listingOf(trees, request.projectKey, request.relativeDir));
     await wrapper.findAll('button').find((button) => button.text() === 'Try again')!.trigger('click');
     await settle();
-    expect(focusedRow(wrapper)).toBe('src/x.ts');
+    expect(currentRow(wrapper)).toBe('src/x.ts');
     expect(scroll.top).toBe(24);
     expect(after['a']).toBe(saved.a);
   });
@@ -1339,7 +1498,7 @@ describe('Files keeps each root\'s place', () => {
     const saved = { a: { expanded: ['docs', 'src', 'src/lib'], focused: 'f.txt', scrollRows: 8 } };
     const { wrapper, scroll } = await mountRoots(deep, { saved, api, editor, projectKey: 'a' });
     expect(row(wrapper, 'docs/g0.md').exists()).toBe(true);
-    expect(focusedRow(wrapper)).toBe('src/lib/y.ts');
+    expect(currentRow(wrapper)).toBe('src/lib/y.ts');
     expect(scroll.top).toBe(8 * 24);
   });
 
@@ -1355,7 +1514,7 @@ describe('Files keeps each root\'s place', () => {
     await show('b');
     expect(vi.mocked(api.listFiles).mock.calls.filter(([request]) => request.relativeDir === '')).toHaveLength(1);
     expect(row(wrapper, 'docs/guide.md').exists()).toBe(true);
-    expect(focusedRow(wrapper)).toBe('src/x.ts');
+    expect(currentRow(wrapper)).toBe('src/x.ts');
   });
 
   it('a reveal into the other folder lands after that folder\'s restore, on the revealed row', async () => {
@@ -1382,6 +1541,227 @@ describe('Files keeps each root\'s place', () => {
     tree(wrapper).dispatchEvent(new Event('scroll'));
     await settle();
     expect(row(wrapper, 'docs/g19.md').exists()).toBe(true);
-    expect(focusedRow(wrapper)).toBe('src/x.ts');
+    expect(currentRow(wrapper)).toBe('src/x.ts');
+  });
+});
+
+describe('Files keeps keyboard focus on the tree, which marks its current row', () => {
+  const trees: Trees = {
+    a: { '': ['docs/', 'src/', 'a.txt', 'z.txt'], src: ['lib/', 'x.ts'], 'src/lib': ['y.ts'], docs: ['guide.md'] },
+    many: { '': Array.from({ length: 60 }, (_, index) => `f${String(index).padStart(2, '0')}.txt`) },
+  };
+  // main deleted or added entries: what the folders hold now, and its change event for the folder
+  async function change(api: FakeShellApi, projectKey: string, now: Trees[string], dir = ''): Promise<void> {
+    vi.mocked(api.listFiles).mockImplementation(async (request) => listingOf({ [projectKey]: now }, request.projectKey, request.relativeDir));
+    api.filesChanged({ projectKey, relativeDirs: [dir] });
+    await settle();
+  }
+
+  it('is the only tab stop, naming the first row until one is chosen; its rows take no focus and keep their level, position and state', async () => {
+    const { wrapper } = await mountRoots(trees);
+    await row(wrapper, 'src').trigger('click');
+    await settle();
+    expect(treeOf(wrapper).attributes('tabindex')).toBe('0');
+    const rows = wrapper.findAll('[role="treeitem"]');
+    expect(rows.map((each) => each.attributes('tabindex'))).toEqual(rows.map(() => undefined));
+    const fresh = await mountRoots(trees);
+    expect(currentRow(fresh.wrapper)).toBe('docs');
+    tree(fresh.wrapper).focus();
+    await nextTick();
+    expect(currentRow(fresh.wrapper)).toBe('docs');
+    const { id: _id, ...said } = Object.fromEntries(['aria-level', 'aria-posinset', 'aria-setsize', 'aria-expanded', 'aria-selected', 'id'].map((name) => [name, row(wrapper, 'src/lib').attributes(name)]));
+    expect(said).toEqual({ 'aria-level': '2', 'aria-posinset': '1', 'aria-setsize': '2', 'aria-expanded': 'false', 'aria-selected': 'false' });
+  });
+
+  it('draws the ring on the current row alone, as an outline forced colors paint, and around the tree while the project folder is current', async () => {
+    const { wrapper } = await mountRoots(trees);
+    const RING = 'group-focus-visible/tree:outline';
+    const ringed = () => wrapper.findAll('[data-tree-path]').filter((each) => each.classes().includes(RING)).map((each) => each.attributes('data-tree-path'));
+    await pressRow(wrapper, 'a.txt');
+    expect(ringed()).toEqual(['a.txt']);
+    expect(treeOf(wrapper).classes()).toEqual(expect.arrayContaining(['group/tree', 'focus-visible:outline-hidden']));
+    await key(wrapper, 'ArrowDown');
+    expect(ringed()).toEqual(['z.txt']);
+    await press(wrapper, tree(wrapper));
+    expect(ringed()).toEqual([]);
+    expect(treeOf(wrapper).classes()).toContain('focus-visible:outline');
+    expect(treeOf(wrapper).classes()).not.toContain('focus-visible:outline-hidden');
+  });
+
+  it('moves with the keys, focus staying on the tree', async () => {
+    const { wrapper } = await mountRoots(trees);
+    await pressRow(wrapper, 'src');
+    const walk: Array<[string, string]> = [['ArrowRight', 'src'], ['ArrowRight', 'src/lib'], ['ArrowDown', 'src/x.ts'], ['ArrowLeft', 'src'], ['ArrowUp', 'docs'], ['End', 'z.txt'], ['Home', 'docs']];
+    for (const [name, landed] of walk) {
+      await key(wrapper, name);
+      expect(currentRow(wrapper), name).toBe(landed);
+    }
+  });
+
+  it('names no row while the current one is scrolled out of the list, and the next key brings it into view', async () => {
+    const { wrapper, api, scroll } = await mountRoots(trees, { projectKey: 'many' });
+    const scrollTo = async (top: number) => {
+      scroll.top = top;
+      tree(wrapper).dispatchEvent(new Event('scroll'));
+      await settle();
+    };
+    const inView = (index: number) => scroll.top <= index * 24 && (index + 1) * 24 <= scroll.top + 200;
+    await pressRow(wrapper, 'f02.txt');
+    await scrollTo(50 * 24);
+    expect(row(wrapper, 'f02.txt').exists()).toBe(false);
+    expect(treeOf(wrapper).attributes('aria-activedescendant')).toBeUndefined();
+    expect(document.activeElement).toBe(tree(wrapper));
+    await key(wrapper, 'ArrowDown');
+    expect(inView(3)).toBe(true);
+    expect(currentRow(wrapper)).toBe('f03.txt');
+
+    for (const [name, init] of [['F2', {}], ['Delete', {}], ['Enter', {}], ['F10', { shiftKey: true }]] as const) {
+      await scrollTo(50 * 24);
+      await key(wrapper, name, init);
+      expect(inView(3), name).toBe(true);
+      if (name === 'F2') {
+        expect(document.activeElement).toBe(input(wrapper).element);
+        await input(wrapper).trigger('keydown', { key: 'Escape' });
+      }
+      expect(currentRow(wrapper), name).toBe('f03.txt');
+    }
+    expect(api.overlayRequests.at(-1)).toMatchObject({ kind: 'menu', caption: 'f03.txt' });
+  });
+
+  it('takes the project folder for its place after a press on its empty space, and keeps the row on a press on its scrollbar', async () => {
+    const { wrapper, api } = await mountRoots(trees);
+    await pressRow(wrapper, 'src');
+    tree(wrapper).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 105 }));
+    await nextTick();
+    expect(currentRow(wrapper)).toBe('src');
+    await press(wrapper, tree(wrapper));
+    expect(currentRow(wrapper)).toBeUndefined();
+    await key(wrapper, 'Delete');
+    await key(wrapper, 'F2');
+    expect(api.deleteFile).not.toHaveBeenCalled();
+    expect(input(wrapper).exists()).toBe(false);
+    await key(wrapper, 'F10', { shiftKey: true });
+    const menu = api.overlayRequests.at(-1);
+    expect(menu?.kind === 'menu' && menu.items.flatMap((item) => (item.kind === 'item' ? [item.id] : []))).toEqual(['newFile', 'newFolder', 'copyHere', 'paste']);
+    await wrapper.get('[data-testid="files-new-file"]').trigger('click');
+    await flushPromises();
+    await input(wrapper).setValue('new.txt');
+    await input(wrapper).trigger('keydown', { key: 'Enter' });
+    expect(api.createFile).toHaveBeenCalledWith({ projectKey: 'a', relativeDir: '', name: 'new.txt', kind: 'file' });
+    await press(wrapper, tree(wrapper));
+    await key(wrapper, 'ArrowDown');
+    expect(currentRow(wrapper)).toBe('docs');
+  });
+
+  it('gives a deleted current row\'s place to the next row, or to the one before the last, focus staying on the tree', async () => {
+    const { wrapper, api } = await mountRoots(trees);
+    await row(wrapper, 'src').trigger('click');
+    await settle();
+    await pressRow(wrapper, 'src/lib');
+    await key(wrapper, 'ArrowRight');
+    await pressRow(wrapper, 'src/lib/y.ts');
+    // its folder went, with it and the row between
+    await change(api, 'a', { '': ['docs/', 'src/', 'a.txt', 'z.txt'], src: ['x.ts'] }, 'src');
+    expect(currentRow(wrapper)).toBe('src/x.ts');
+    await change(api, 'a', { '': ['docs/', 'a.txt', 'z.txt'] });
+    expect(currentRow(wrapper)).toBe('a.txt');
+    await key(wrapper, 'End');
+    await change(api, 'a', { '': ['docs/', 'a.txt'] });
+    expect(currentRow(wrapper)).toBe('a.txt');
+    await key(wrapper, 'Delete');
+    expect(api.deleteFile).toHaveBeenCalledExactlyOnceWith({ projectKey: 'a', relativePath: 'a.txt' });
+    await change(api, 'a', { '': [] });
+    expect(currentRow(wrapper)).toBeUndefined();
+    expect(document.activeElement).toBe(tree(wrapper));
+  });
+
+  it('makes the folder that hides the current row current, for the keys and for New file', async () => {
+    const { wrapper, api } = await mountRoots(trees);
+    await row(wrapper, 'src').trigger('click');
+    await settle();
+    await row(wrapper, 'src/lib').trigger('click');
+    await settle();
+    await pressRow(wrapper, 'src/lib/y.ts');
+    await wrapper.get('[data-testid="files-collapse-all"]').trigger('click');
+    expect(currentRow(wrapper)).toBe('src');
+    await key(wrapper, 'Delete');
+    expect(api.deleteFile).toHaveBeenCalledExactlyOnceWith({ projectKey: 'a', relativePath: 'src' });
+  });
+
+  it('gives focus back to the tree as soon as Enter or Escape closes the name box, and marks the row it named once it is listed', async () => {
+    const { wrapper, api } = await mountRoots(trees);
+    let answer!: (result: { ok: true; relativePath: string }) => void;
+    vi.mocked(api.renameFile).mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    await startRename(wrapper, 'a.txt');
+    await input(wrapper).trigger('keydown', { key: 'Escape' });
+    expect(document.activeElement).toBe(tree(wrapper));
+    expect(currentRow(wrapper)).toBe('a.txt');
+
+    await startRename(wrapper, 'a.txt');
+    await input(wrapper).setValue('b.txt');
+    await input(wrapper).trigger('keydown', { key: 'Enter' });
+    expect(document.activeElement).toBe(tree(wrapper));
+    vi.mocked(api.listFiles).mockImplementation(async (request) => listingOf({ a: { '': ['docs/', 'src/', 'b.txt', 'z.txt'] } }, request.projectKey, request.relativeDir));
+    answer({ ok: true, relativePath: 'b.txt' });
+    await settle();
+    expect(currentRow(wrapper)).toBe('b.txt');
+  });
+
+  it('leaves a row the user pressed current when leaving the name box commits a rename or a new file', async () => {
+    const { wrapper, api } = await mountRoots(trees);
+    vi.mocked(api.renameFile).mockResolvedValue({ ok: true, relativePath: 'b.txt' });
+    vi.mocked(api.createFile).mockResolvedValue({ ok: true, relativePath: 'new.txt' });
+    vi.mocked(api.listFiles).mockImplementation(async (request) => listingOf({ a: { '': ['docs/', 'src/', 'b.txt', 'new.txt', 'z.txt'] } }, request.projectKey, request.relativeDir));
+    for (const start of [() => startRename(wrapper, 'a.txt'), () => wrapper.get('[data-testid="files-new-file"]').trigger('click')]) {
+      await start();
+      await flushPromises();
+      await input(wrapper).setValue('b2.txt');
+      await pressRow(wrapper, 'z.txt');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await settle();
+      expect(input(wrapper).exists()).toBe(false);
+      expect(currentRow(wrapper)).toBe('z.txt');
+    }
+    expect(api.renameFile).toHaveBeenCalledOnce();
+    expect(api.createFile).toHaveBeenCalledOnce();
+  });
+
+  it('creates in the project folder again after Escape closed a new file\'s box there with no row chosen', async () => {
+    const { wrapper, api } = await mountRoots(trees);
+    for (const name of ['Escape', 'Enter']) {
+      await wrapper.get('[data-testid="files-new-file"]').trigger('click');
+      await flushPromises();
+      await input(wrapper).setValue('new.txt');
+      await input(wrapper).trigger('keydown', { key: name });
+      await flushPromises();
+    }
+    expect(api.createFile).toHaveBeenCalledExactlyOnceWith({ projectKey: 'a', relativeDir: '', name: 'new.txt', kind: 'file' });
+  });
+
+  it('takes focus with no row current when the project folder itself is revealed', async () => {
+    const { wrapper, api } = await mountRoots(trees);
+    await pressRow(wrapper, 'src');
+    (document.activeElement as HTMLElement).blur();
+    await (wrapper.vm as unknown as { reveal: (file: { projectKey: string; relativePath: string }) => Promise<void> }).reveal({ projectKey: 'a', relativePath: '' });
+    await settle();
+    expect(document.activeElement).toBe(tree(wrapper));
+    expect(currentRow(wrapper)).toBeUndefined();
+    clipboard(tree(wrapper), 'paste');
+    expect(api.pasteFiles).toHaveBeenCalledExactlyOnceWith({ toDir: { projectKey: 'a', relativePath: '' } });
+  });
+
+  it('opens the row\'s own menu once for a menu key, whose release the browser turns into a contextmenu event unless it is handled', async () => {
+    const { wrapper } = await mountRoots(trees);
+    await pressRow(wrapper, 'src');
+    for (const init of [{ key: 'ContextMenu' }, { key: 'F10', shiftKey: true }]) {
+      const release = new KeyboardEvent('keyup', { bubbles: true, cancelable: true, ...init });
+      tree(wrapper).dispatchEvent(release);
+      expect(release.defaultPrevented, init.key).toBe(true);
+    }
+    // the name box keeps its own menu
+    await key(wrapper, 'F2');
+    const release = new KeyboardEvent('keyup', { bubbles: true, cancelable: true, key: 'ContextMenu' });
+    input(wrapper).element.dispatchEvent(release);
+    expect(release.defaultPrevented).toBe(false);
   });
 });

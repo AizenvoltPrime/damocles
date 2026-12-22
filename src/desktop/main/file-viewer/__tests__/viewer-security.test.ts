@@ -96,7 +96,7 @@ const lastView = (): FakeView => H.views[H.views.length - 1] as unknown as FakeV
 
 describe('view preferences', () => {
   it('builds a sandboxed, isolated view on the in-memory viewer partition with the viewer preload only', () => {
-    buildViewerView({ token: TOKEN, focusPart: () => undefined });
+    buildViewerView({ token: TOKEN, format: 'media', focusPart: () => undefined });
     const { webPreferences } = H.views[H.views.length - 1]!.options;
     expect(webPreferences).toEqual({
       partition: VIEWER_PARTITION,
@@ -113,13 +113,14 @@ describe('view preferences', () => {
       webviewTag: false,
       navigateOnDragDrop: false,
       focusOnNavigation: false,
+      disableHtmlFullscreenWindowResize: true,
     });
     expect(VIEWER_PARTITION.startsWith('persist:')).toBe(false);
     expect(lastView().webContents.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith('disable_non_proxied_udp');
   });
 
   it('keeps the view in its own origin: no navigation or popup leaves it, a reload within it passes', () => {
-    buildViewerView({ token: TOKEN, focusPart: () => undefined });
+    buildViewerView({ token: TOKEN, format: 'media', focusPart: () => undefined });
     const contents = lastView().webContents;
     const openExternal = vi.fn(async () => true);
     hardenWebContents(contents, openExternal, log);
@@ -266,7 +267,7 @@ describe('the viewer session', () => {
   });
 
   it('grants fullscreen through both handlers to a viewer view\'s own main frame only, and denies every device', () => {
-    buildViewerView({ token: TOKEN, focusPart: () => undefined });
+    buildViewerView({ token: TOKEN, format: 'media', focusPart: () => undefined });
     const viewer = lastView().webContents;
     const answers: boolean[] = [];
     const ask = (contents: unknown, permission: string, requestingUrl: string, isMainFrame: boolean): void => {
@@ -283,10 +284,19 @@ describe('the viewer session', () => {
     const device = session.setDevicePermissionHandler.mock.calls[0]?.[0] as (() => boolean) | undefined;
     expect(device?.()).toBe(false);
   });
+
+  it('refuses fullscreen to a PDF view, whose page never asks for it', () => {
+    buildViewerView({ token: TOKEN, format: 'pdf', focusPart: () => undefined });
+    const pdf = lastView().webContents;
+    const answers: boolean[] = [];
+    session.permissionRequest!(pdf, 'fullscreen', (granted) => answers.push(granted), { requestingUrl: `${ORIGIN}/`, isMainFrame: true });
+    expect(answers).toEqual([false]);
+    expect(session.permissionCheck!(pdf, 'fullscreen', ORIGIN, { isMainFrame: true })).toBe(false);
+  });
 });
 
 describe('permissions', () => {
-  buildViewerView({ token: TOKEN, focusPart: () => undefined });
+  buildViewerView({ token: TOKEN, format: 'media', focusPart: () => undefined });
   const viewer = lastView().webContents;
   // a locked page view that is not a viewer: a design or HTML preview
   buildPageView({ partition: 'design-preview', origin: `damocles-design://${TOKEN}`, focusPart: () => undefined });

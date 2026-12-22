@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module';
 import type { ElectronApplication } from '@playwright/test';
 import type * as Koffi from 'koffi';
-import { SHELL_URL } from './shell';
+import { onMainWindow, SHELL_URL } from './shell';
+import { liveWindows } from './windows';
 
 export interface Point {
   readonly x: number;
@@ -152,17 +153,23 @@ export async function parkPointer(app: ElectronApplication): Promise<void> {
   // a launch resolves before main shows its window; an app that exits first (a second instance handing off) has none
   const proc = app.process();
   const exited = (): boolean => proc.exitCode !== null || proc.signalCode !== null;
-  const layout = () => app.evaluate(({ BrowserWindow, screen }, url) => {
-    const all = BrowserWindow.getAllWindows().filter((window) => window.isVisible());
-    const main = all.find((window) => window.webContents.getURL() === url);
-    if (!main) return undefined;
-    const mainBounds = main.getBounds();
-    const { bounds, workArea } = screen.getDisplayMatching(mainBounds);
-    return { main: mainBounds, windows: all.map((window) => window.getBounds()), display: { bounds, workArea } };
-  }, SHELL_URL).catch((err: unknown) => {
-    if (exited()) return undefined;
-    throw err;
-  });
+  const layout = async () => {
+    // onMainWindow waits for the shell's page, which an app that exits first never opens
+    if (!app.windows().some((page) => page.url() === SHELL_URL)) return undefined;
+    try {
+      const main = await onMainWindow(app, ({ electron: { screen }, window }) => {
+        if (!window.isVisible()) return undefined;
+        const mainBounds = window.getBounds();
+        const { bounds, workArea } = screen.getDisplayMatching(mainBounds);
+        return { main: mainBounds, display: { bounds, workArea } };
+      });
+      if (!main) return undefined;
+      return { ...main, windows: (await liveWindows(app)).filter((window) => window.visible).map((window) => window.bounds) };
+    } catch (err) {
+      if (exited()) return undefined;
+      throw err;
+    }
+  };
   const deadline = Date.now() + MAIN_WINDOW_WAIT_MS;
   let spot = exited() ? undefined : await layout();
   while (!spot) {

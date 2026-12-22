@@ -2,8 +2,9 @@ import type { ElectronApplication, Page } from '@playwright/test';
 import type { ShellPdfViewer } from '../../../src/desktop/preload/shell-channels';
 import { activeTab, openInEditor } from './editor';
 import { expect } from './fixtures';
-import { inViewer, VIEWER_SCHEME } from './media';
-import { OVERLAY_URL, overlayPage, selectedProjectKey, SHELL_URL } from './shell';
+import { macKeySequence } from './mac-key-event';
+import { inViewer, VIEWER_SCHEME, viewerViews } from './media';
+import { onMainWindow, OVERLAY_URL, overlayPage, pressKeys, selectedProjectKey } from './shell';
 
 // The PDF tab from the specs' side: the shell's state of it, and real input to its isolated view. Main grants a link its
 // gesture only for input it saw (before-mouse-event, before-input-event), which Playwright's own clicks and keys never are.
@@ -37,11 +38,10 @@ export async function annotationsShown(app: ElectronApplication, page: number): 
  * redraw of the annotation layer moves or replaces its links.
  */
 export async function clickInView(app: ElectronApplication, selector: string): Promise<void> {
-  await app.evaluate(({ BrowserWindow, WebContentsView }, [scheme, shellUrl]) => {
-    const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!;
-    const view = win.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView;
+  await onMainWindow(app, ({ electron: { WebContentsView }, window }, scheme) => {
+    const view = window.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView;
     view.webContents.focus();
-  }, [VIEWER_SCHEME, SHELL_URL] as const);
+  }, VIEWER_SCHEME);
   await expect.poll(() => app.evaluate(({ webContents }, scheme) => webContents.getFocusedWebContents()?.getURL().startsWith(scheme) === true, VIEWER_SCHEME)).toBe(true);
   const point = await inViewer<{ x: number; y: number } | null>(app, `(async () => {
     const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
@@ -61,24 +61,34 @@ export async function clickInView(app: ElectronApplication, selector: string): P
     }
   })()`);
   if (!point) throw new Error(`no ${selector} in the view`);
-  await app.evaluate(({ BrowserWindow, WebContentsView }, [scheme, shellUrl, at]) => {
-    const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!;
-    const view = win.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView;
+  await onMainWindow(app, ({ electron: { WebContentsView }, window }, [scheme, at]) => {
+    const view = window.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView;
     view.webContents.sendInputEvent({ type: 'mouseDown', x: at.x, y: at.y, button: 'left', clickCount: 1 });
     view.webContents.sendInputEvent({ type: 'mouseUp', x: at.x, y: at.y, button: 'left', clickCount: 1 });
-  }, [VIEWER_SCHEME, SHELL_URL, point] as const);
+  }, [VIEWER_SCHEME, point] as const);
 }
 
-/** Sends a key to the shown view as a user's key, after focusing it. */
+/**
+ * Sends a key to the shown view as a user's key, after focusing it. On macOS it goes through the window server (pressKeys),
+ * since an application menu accelerator such as Cmd+0 never runs for sendInputEvent's keys there; elsewhere sendInputEvent
+ * also sends Enter's char, which activates a focused link.
+ */
 export async function keyInView(app: ElectronApplication, keyCode: string, modifiers: Array<'control' | 'shift' | 'alt' | 'meta'> = []): Promise<void> {
-  await app.evaluate(({ BrowserWindow, WebContentsView }, [scheme, shellUrl, key, mods]) => {
-    const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!;
-    const view = win.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView;
+  // throws on every platform for a key the macOS table lacks, so a run elsewhere catches it before macOS CI does
+  macKeySequence(keyCode, modifiers);
+  if (process.platform === 'darwin') {
+    const url = (await viewerViews(app)).find((view) => view.visible)?.url;
+    if (url === undefined) throw new Error('no viewer view shows');
+    await pressKeys(app, url, keyCode, modifiers);
+    return;
+  }
+  await onMainWindow(app, ({ electron: { WebContentsView }, window }, [scheme, key, mods]) => {
+    const view = window.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView;
     view.webContents.focus();
     view.webContents.sendInputEvent({ type: 'keyDown', keyCode: key, modifiers: mods });
     if (key === 'Enter') view.webContents.sendInputEvent({ type: 'char', keyCode: '\r', modifiers: mods });
     view.webContents.sendInputEvent({ type: 'keyUp', keyCode: key, modifiers: mods });
-  }, [VIEWER_SCHEME, SHELL_URL, keyCode, modifiers] as const);
+  }, [VIEWER_SCHEME, keyCode, modifiers] as const);
 }
 
 /** Records shell.openExternal in main, which http, https and mailto addresses open through, instead of opening anything. */
@@ -103,11 +113,8 @@ export const opened = (app: ElectronApplication): Promise<string[]> => app.evalu
  */
 export async function questionClosed(app: ElectronApplication, overlay: Page): Promise<void> {
   await expect(overlay.getByRole('alertdialog')).toHaveCount(0);
-  await expect.poll(() => app.evaluate(({ BrowserWindow, WebContentsView }, [shellUrl, url]) => {
-    // a window Electron is closing stays listed for a moment, and reading it throws
-    const win = BrowserWindow.getAllWindows().find((each) => !each.isDestroyed() && each.webContents.getURL().startsWith(shellUrl));
-    return win?.contentView.children.some((child) => child instanceof WebContentsView && !child.webContents.isDestroyed() && child.getVisible() && child.webContents.getURL() === url) ?? true;
-  }, [SHELL_URL, OVERLAY_URL] as const), { message: 'main took the answer and hid the overlay' }).toBe(false);
+  await expect.poll(() => onMainWindow(app, ({ electron: { WebContentsView }, window }, url) => window.contentView.children
+    .some((child) => child instanceof WebContentsView && !child.webContents.isDestroyed() && child.getVisible() && child.webContents.getURL() === url), OVERLAY_URL), { message: 'main took the answer and hid the overlay' }).toBe(false);
   await expect.poll(() => app.evaluate(({ webContents }, url) => webContents.getFocusedWebContents()?.getURL() === url, OVERLAY_URL)).toBe(false);
 }
 

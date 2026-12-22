@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
-import DesignVersionPrompt from '@/components/design/DesignVersionPrompt.vue';
+import DockPrompts from '@/components/DockPrompts.vue';
 import { i18n, loadLocale } from '@/i18n';
 import { useDesignStore } from '@/stores/useDesignStore';
 import { createDesignHandlers } from '@/composables/message-handler/handlers/design-handlers';
@@ -44,7 +44,7 @@ function deliver(message: ExtensionToWebviewMessage): void {
 }
 
 async function mountCard(): Promise<VueWrapper> {
-  wrapper = mount(DesignVersionPrompt, { global: { plugins: [i18n] }, attachTo: document.body });
+  wrapper = mount(DockPrompts, { global: { plugins: [i18n] }, attachTo: document.body });
   await flushPromises();
   return wrapper;
 }

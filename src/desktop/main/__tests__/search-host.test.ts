@@ -11,6 +11,7 @@ import type { SearchCommandMessage, SearchDone, SearchEditorHighlights, SearchFo
 import type { Project } from '../../local-services/confine';
 import { DocumentService, type TextDocument } from '../documents/document-service';
 import { EditorPane } from '../editor-pane';
+import { OpenFocus } from '../open-focus';
 import { SEARCH_MODE_SETTING, SEARCH_EDITOR_CONTEXT_LINES_SETTING } from '../../local-services/desktop-configuration';
 import { SearchHost, searchBuffers } from '../search/search-host';
 import { englishText } from '../../../shared/localized-text';
@@ -93,6 +94,7 @@ beforeEach(() => {
     sendDocument: () => undefined,
     sendCommand: () => undefined,
     sendFlush: () => false,
+    openFocus: new OpenFocus(() => undefined),
     focusTab: () => undefined,
     revealLine: (tabId, line, range) => reveals.push(`${tabId}:${line}:${range ? range.startColumn : '-'}`),
     showPane: () => undefined,

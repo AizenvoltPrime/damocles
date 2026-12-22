@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import SignInPrompt from '@/components/SignInPrompt.vue';
+import DockPrompts from '@/components/DockPrompts.vue';
 import { i18n } from '@/i18n';
 import { usePermissionStore } from '@/stores/usePermissionStore';
 import { createPermissionHandlers } from '@/composables/message-handler/handlers/permission-handlers';
@@ -56,7 +56,7 @@ function deliver(message: ExtensionToWebviewMessage): void {
 }
 
 async function mountCard(): Promise<VueWrapper> {
-  wrapper = mount(SignInPrompt, { global: { plugins: [i18n] }, attachTo: document.body });
+  wrapper = mount(DockPrompts, { global: { plugins: [i18n] }, attachTo: document.body });
   await flushPromises();
   return wrapper;
 }

@@ -5,7 +5,11 @@ import { createPinia, setActivePinia } from 'pinia';
 import PermissionPrompt from '../PermissionPrompt.vue';
 import QuestionPrompt from '../QuestionPrompt.vue';
 import SkillApprovalPrompt from '../SkillApprovalPrompt.vue';
+import DockPrompts from '../DockPrompts.vue';
+import FormPrompt from '../FormPrompt.vue';
+import { usePermissionStore } from '@/stores/usePermissionStore';
 import { useQuestionStore } from '@/stores/useQuestionStore';
+import type { PendingQuestionInfo } from '@shared/types/permissions';
 import { i18n } from '@/i18n';
 
 /** A docked prompt's options take focus as it appears, so arrow keys and Enter answer it without a click. */
@@ -24,16 +28,23 @@ const permissionCard = (): Promise<VueWrapper> => show(mount(PermissionPrompt, {
   attachTo: document.body,
 }));
 
-function questionCard(visible = true): Promise<VueWrapper> {
-  useQuestionStore().setQuestion({
-    toolUseId: 'q-1',
-    questions: [{ question: 'Which branch?', header: 'Branch', multiSelect: false, options: [{ label: 'main', description: '' }, { label: 'dev', description: '' }] }],
-  });
-  return show(mount(QuestionPrompt, { props: { visible }, global: { plugins: [i18n] }, attachTo: document.body }));
+const BRANCH: PendingQuestionInfo = {
+  toolUseId: 'q-1',
+  questions: [{ question: 'Which branch?', header: 'Branch', multiSelect: false, options: [{ label: 'main', description: '' }, { label: 'dev', description: '' }] }],
+};
+function questionCard(visible = true, request = BRANCH): Promise<VueWrapper> {
+  useQuestionStore().setQuestion(request);
+  return show(mount(QuestionPrompt, { props: { visible, request }, global: { plugins: [i18n] }, attachTo: document.body }));
 }
 
+const formCard = (visible = true): Promise<VueWrapper> => show(mount(FormPrompt, {
+  props: { visible, request: { toolUseId: 'f-1', form: { fields: [{ id: 'user', label: 'User', type: 'text', selector: '#user' }] } } },
+  global: { plugins: [i18n] },
+  attachTo: document.body,
+}));
+
 const skillCard = (): Promise<VueWrapper> => show(mount(SkillApprovalPrompt, {
-  props: { visible: true, skillName: 'deploy' },
+  props: { visible: true, requestId: 's-1', skillName: 'deploy' },
   global: { plugins: [i18n] },
   attachTo: document.body,
 }));
@@ -83,27 +94,33 @@ describe('a docked prompt as it appears', () => {
 
     await questionCard();
     await skillCard();
+    await formCard();
 
     expect(document.activeElement).toBe(textarea);
   });
 
-  it('leaves focus with the dock prompt the user is answering', async () => {
-    const permission = await permissionCard();
+  it('leaves focus on the bar that brought it up', async () => {
+    const bar = document.createElement('div');
+    bar.dataset['promptQueue'] = '';
+    const next = document.createElement('button');
+    bar.append(next);
+    document.body.append(bar);
+    next.focus();
 
     await questionCard();
+    await formCard();
 
-    expect(permission.element.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(next);
   });
 
   it('focuses the next question\'s options when the user picks its tab', async () => {
-    useQuestionStore().setQuestion({
+    const card = await questionCard(true, {
       toolUseId: 'q-2',
       questions: [
         { question: 'Which branch?', header: 'Branch', multiSelect: false, options: [{ label: 'main', description: '' }] },
         { question: 'Which remote?', header: 'Remote', multiSelect: false, options: [{ label: 'origin', description: '' }] },
       ],
     });
-    const card = await show(mount(QuestionPrompt, { props: { visible: true }, global: { plugins: [i18n] }, attachTo: document.body }));
 
     const tab = card.findAll('[data-question-tab]')[1]!;
     (tab.element as HTMLElement).focus();
@@ -114,19 +131,21 @@ describe('a docked prompt as it appears', () => {
   });
 
   // reka's listbox focuses its selected option whenever the selection changes in code; the next request is a new listbox, which mounts under the rule above
-  it('leaves focus in the composer when the next request resets a selection the user moved', async () => {
-    const card = await show(mount(PermissionPrompt, {
-      props: { visible: true, toolUseId: 'p-1', toolName: 'Bash', command: 'ls', suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Bash', ruleContent: 'ls' }] }] },
-      global: { plugins: [i18n], stubs: { PermissionDestinationPicker: true } },
-      attachTo: document.body,
-    }));
+  it('leaves focus in the composer when the next request takes the place of one whose selection the user moved', async () => {
+    const permissions = usePermissionStore();
+    const raise = (id: string): void => permissions.addPermission(id, {
+      owner: { kind: 'main' }, toolName: 'Bash', command: 'ls', suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Bash', ruleContent: 'ls' }] }],
+    });
+    raise('p-1');
+    raise('p-2');
+    const card = await show(mount(DockPrompts, { global: { plugins: [i18n], stubs: { PermissionDestinationPicker: true } }, attachTo: document.body }));
     await card.get('[data-testid="permission-option-always-allow"]').trigger('click');
     card.getComponent({ name: 'PermissionDestinationPicker' }).vm.$emit('cancel');
     await flushPromises();
     expect(card.get('[data-testid="permission-option-always-allow"]').attributes('data-state')).toBe('checked');
     const textarea = composer();
 
-    await card.setProps({ toolUseId: 'p-2' });
+    permissions.removePermission('p-1');
     await flushPromises();
 
     expect(card.get('[data-testid="permission-option-yes"]').attributes('data-state')).toBe('checked');
@@ -139,6 +158,7 @@ describe('a docked prompt as it appears', () => {
     button.focus();
 
     await questionCard(false);
+    await formCard(false);
 
     expect(document.activeElement).toBe(button);
   });

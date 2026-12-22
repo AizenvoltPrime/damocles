@@ -1,15 +1,18 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication } from '@playwright/test';
+import { openInEditor } from './support/editor';
 import { activeChat, expect, test } from './support/fixtures';
+import { enterVideoFullScreen, fixture, mediaEvent } from './support/media';
+import { openProjectChat } from './support/screenshots';
 import { openSettingsModal, settingsRow } from './support/settings';
-import { onMainWindow, SHELL_URL, shellPage, shellState } from './support/shell';
+import { onMainWindow, selectedProjectKey, shellPage, shellState } from './support/shell';
 import { shownTabs, toolPane, toolTab, unsplitButton } from './support/dock';
 import { DEFAULT_GRID_LAYOUT, MAX_PANE_SIZE } from '../../src/desktop/preload/shell-channels';
 
 // Position and content size, which Electron reads exactly; getBounds reads a DIP large at 150% on Windows, but must not drift.
 function placement(app: ElectronApplication) {
-  return onMainWindow(app, (win) => {
+  return onMainWindow(app, ({ window: win }) => {
     const [x, y] = win.getPosition();
     const [width, height] = win.getContentSize();
     return { bounds: { x, y, width, height }, outer: win.getBounds(), maximized: win.isMaximized(), minimum: win.getMinimumSize() };
@@ -21,7 +24,7 @@ test('window bounds survive restarts without drifting', async ({ launch }) => {
   const bounds = { x: 40, y: 50, width: 960, height: 640 };
   let desktop = await launch();
   await activeChat(desktop.app);
-  await onMainWindow(desktop.app, (win, b) => win.setBounds(b), bounds);
+  await onMainWindow(desktop.app, ({ window: win }, b) => win.setBounds(b), bounds);
   const left = await placement(desktop.app);
   expect(left).toMatchObject({ bounds, maximized: false, minimum: [900, 600] });
   await desktop.close();
@@ -34,23 +37,47 @@ test('window bounds survive restarts without drifting', async ({ launch }) => {
   }
 });
 
+test('closing the window while a video is fullscreen keeps the placement from just before it', async ({ foreground: _foreground, home, launch }) => {
+  const file = path.join(home.userData, 'window-layout.json');
+  const saved = (): unknown => (fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as { window?: unknown }).window : undefined);
+  fs.writeFileSync(path.join(home.project, 'clip.mp4'), fixture('landscape.mp4'));
+  const desktop = await launch();
+  const { app } = desktop;
+  await openProjectChat(app, home.project);
+  expect(await openInEditor(app, { projectKey: await selectedProjectKey(app), relativePath: 'clip.mp4' })).toMatchObject({ ok: true });
+  // the video plays, so its page can go fullscreen
+  await mediaEvent(app, 'playing', 'await document.querySelector("video").play();');
+  await onMainWindow(app, ({ window: win }) => win.setBounds({ x: 60, y: 70, width: 1010, height: 690 }));
+  const { bounds } = await placement(app);
+  const windowed = { ...bounds, maximized: false, fullScreen: false };
+  // Windows says moved and resized only for a drag, and Linux never does, so nothing saved this placement yet.
+  if (process.platform !== 'darwin') expect(saved()).not.toEqual(windowed);
+
+  await enterVideoFullScreen(app);
+  const proc = app.process();
+  await onMainWindow(app, ({ window: win }) => win.close());
+  // the last window closing quits the app, except on macOS
+  if (process.platform !== 'darwin') await expect.poll(() => proc.exitCode !== null || proc.signalCode !== null).toBe(true);
+  await desktop.close();
+  expect(saved()).toEqual(windowed);
+});
+
 // Whether the window lies wholly on the work area of the display it is on.
 function onWorkArea(app: ElectronApplication) {
-  return app.evaluate(({ BrowserWindow, screen }, shellUrl) => {
-    const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!;
+  return onMainWindow(app, ({ electron: { screen }, window: win }) => {
     const [x = 0, y = 0] = win.getPosition();
     const [width = 0, height = 0] = win.getContentSize();
     const area = screen.getDisplayMatching({ x, y, width, height }).workArea;
     return x >= area.x && y >= area.y && x + width <= area.x + area.width && y + height <= area.y + area.height;
-  }, SHELL_URL);
+  });
 }
 
 // The default content size, 1280 by 820, fit to the work area of the window's display, which on a CI runner is smaller.
 function defaultSize(app: ElectronApplication) {
-  return app.evaluate(({ BrowserWindow, screen }, shellUrl) => {
-    const { workArea } = screen.getDisplayMatching(BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!.getBounds());
+  return onMainWindow(app, ({ electron: { screen }, window }) => {
+    const { workArea } = screen.getDisplayMatching(window.getBounds());
     return { width: Math.min(1280, workArea.width), height: Math.min(820, workArea.height) };
-  }, SHELL_URL);
+  });
 }
 
 test('a first launch and Restore default layout give the window exactly the default content size on the work area', async ({ launch }) => {
@@ -59,7 +86,7 @@ test('a first launch and Restore default layout give the window exactly the defa
   expect((await placement(app)).bounds).toMatchObject(await defaultSize(app));
   expect(await onWorkArea(app)).toBe(true);
 
-  await onMainWindow(app, (win) => win.setBounds({ x: 40, y: 50, width: 960, height: 640 }));
+  await onMainWindow(app, ({ window: win }) => win.setBounds({ x: 40, y: 50, width: 960, height: 640 }));
   const overlay = await openSettingsModal(app, 'appearance');
   await settingsRow(overlay, 'restore-default-layout').getByRole('button', { name: 'Restore defaults' }).click();
   const expected = await defaultSize(app);

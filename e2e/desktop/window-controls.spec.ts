@@ -12,7 +12,7 @@ test('the title bar draws the window controls off macOS, and maximize toggles to
 
   await maximize.click();
   await expect.poll(async () => (await shellState(app)).windowState).toBe('maximized');
-  expect(await onMainWindow(app, (win) => win.isMaximized())).toBe(true);
+  expect(await onMainWindow(app, ({ window: win }) => win.isMaximized())).toBe(true);
   await expect(maximize).toHaveAttribute('aria-label', 'Restore');
 
   await maximize.click();

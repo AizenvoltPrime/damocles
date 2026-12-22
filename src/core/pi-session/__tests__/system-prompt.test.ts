@@ -962,7 +962,7 @@ describe('buildModelSection over the catalog', () => {
   });
 
   it('names earlier replies of a retired Copilot Gemini model, which has no cutoff', () => {
-    // `earlierModelRuns` gives a reply outside the catalog as pi's bare model id.
+    // `earlierModelRuns` gives a reply outside the catalog and the user's models as pi's bare model id.
     expect(buildModelSection('github-copilot/gemini-4-carbon', ['gemini-4-argon', 'gemini-3.8-flash']).split('\n')).toEqual([
       'You are powered by the model named Gemini 4 Carbon. The exact model ID is gemini-4-carbon.',
       "The user can switch this chat's model at any time. Before the latest switch, replies in this conversation came from Gemini 4 Argon (gemini-4-argon), then Gemini 3.8 Flash (gemini-3.8-flash); replies since then are yours.",

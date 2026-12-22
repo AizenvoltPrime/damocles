@@ -17,7 +17,7 @@ import { focusDockPrompt } from '@/composables/useDockPrompt';
 import { applyLocale, i18n } from '@/i18n';
 
 /**
- * Keys 1..n answer the lone permission card from anywhere in the panel, but a digit typed into the composer
+ * Keys 1..n answer the shown permission card from anywhere in the panel, but a digit typed into the composer
  * or the card's own feedback box is text, never a decision.
  */
 
@@ -29,6 +29,10 @@ const PATCH = '--- src/a.ts\n+++ src/a.ts\n@@ -1,1 +1,3 @@\n a\n+b\n+c\n';
 const SUGGESTION: PermissionUpdate = { type: 'addRules', behavior: 'allow', destination: 'localSettings', rules: [{ toolName: 'Bash', ruleContent: 'ls:*' }] };
 
 function card(props: Record<string, unknown> = {}): VueWrapper {
+  // its gate takes an answer only for the request the queue shows
+  const store = usePermissionStore();
+  for (const id of Object.keys(store.pendingPermissions)) store.removePermission(id);
+  store.addPermission(String(props['toolUseId'] ?? 'p-1'), { owner: { kind: 'main' }, toolName: 'Edit' });
   const wrapper = mount(PermissionPrompt, {
     props: { visible: true, toolUseId: 'p-1', toolName: 'Edit', filePath: 'src/a.ts', patch: PATCH, ...props },
     global: { plugins: [i18n], stubs: { PermissionDestinationPicker: true } },
@@ -52,21 +56,17 @@ afterEach(() => {
 });
 
 describe('the numbered permission card', () => {
-  it('answers Yes, Yes and accept all, and No with 1, 2 and 3 from anywhere outside an editable field', async () => {
+  it.each([['1', [true]], ['2', [true, { acceptAll: true }]], ['3', [false]]] as const)('answers with %s from anywhere outside an editable field: Yes, Yes and accept all, and No', (key, answer) => {
     const wrapper = card();
 
-    // each press answers its request, and the page then shows the next one
-    press('1');
-    await wrapper.setProps({ toolUseId: 'p-2' });
-    press('2');
-    await wrapper.setProps({ toolUseId: 'p-3' });
-    press('3');
+    press(key);
 
-    expect(wrapper.emitted('approve')).toEqual([[true], [true, { acceptAll: true }], [false]]);
+    expect(wrapper.emitted('approve')).toEqual([answer]);
   });
 
   it('answers a request once, so a second press before the page shows the next request answers nothing', async () => {
-    const wrapper = card();
+    // the dock settles an answer at once and draws the next prompt a flush later
+    const wrapper = card({ onApprove: (approved: boolean) => usePermissionStore().settleAnswer('p-1', approved, false) });
 
     press('1');
     press('3');
@@ -467,11 +467,6 @@ describe('a control-file prompt', () => {
     expect(wrapper.emitted('approve')).toEqual([[false, { customMessage: 'only add the ask rule' }]]);
   });
 
-  it('tucks away when answered', () => {
-    expect(card({ controlFile: SETTINGS }).classes()).toContain('d-leave-tuck');
-    expect(card().classes()).not.toContain('d-leave-tuck');
-  });
-
   it('opens the diff as any card does and also scrolls the waiting tool card into view and rings it once', async () => {
     const toolCard = document.createElement('div');
     toolCard.dataset['toolCallId'] = 'p-1';
@@ -484,7 +479,8 @@ describe('a control-file prompt', () => {
 
     expect(useDiffStore().expandedDiff).toEqual({ filePath: 'src/a.ts', tool: 'Edit', source: { kind: 'patch', patch: PATCH } });
     expect(scrolled).toHaveLength(1);
-    expect(scrolled[0]).toMatchObject({ block: 'center' });
+    // only the transcript scrolls: the page under the card stays put, so the card stays whole in view
+    expect(scrolled[0]).toMatchObject({ block: 'center', container: 'nearest' });
     expect(toolCard.classList.contains('d-attention')).toBe(true);
   });
 

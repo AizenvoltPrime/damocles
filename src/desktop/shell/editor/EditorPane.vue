@@ -7,6 +7,8 @@ import { useOverlayEscape } from '@/composables/useOverlayEscape';
 import type { DamoclesShellApi, FileRef, ShellEditorTab, ShellMediaViewer, ShellPdfViewer, ShellState } from '../../preload/shell-channels';
 import PaneGrip from '../layout/PaneGrip.vue';
 import { EDITOR_STORE } from './editor-store';
+import { editorTabElement } from './page-focus';
+import { tabFocusTarget, TEXT_KINDS } from './tab-focus';
 import EditorTabs from './EditorTabs.vue';
 import Breadcrumbs from './Breadcrumbs.vue';
 import { placeOf, tabFileName, tabPlaces } from './editor-place';
@@ -46,7 +48,6 @@ const terminals = inject(TERMINAL_STORE)!;
 
 const root = ref<HTMLElement | null>(null);
 const tab = computed(() => store.activeTab.value);
-const TEXT_KINDS: ReadonlySet<ShellEditorTab['kind']> = new Set(['code', 'untitled', 'settings', 'log']);
 // A tab's key is its root's (D31); its breadcrumb names the place first, then the project.
 const projectName = computed(() => props.state.projects.find((project) => project.key === parseRootKey(tab.value?.projectKey)?.projectKey)?.name);
 const outsideHostName = computed(() => (tab.value?.host === undefined ? undefined : tabHostName(tab.value, props.state.projects, props.state.hosts)));
@@ -72,6 +73,15 @@ const offline = computed(() => {
   const content = documentId === undefined ? undefined : store.contents.value.get(documentId);
   return content?.kind === 'offline' ? content : undefined;
 });
+
+// The shown tab's text editor; unavailable once its attempt to show the tab ended with nothing to show, until its next one.
+const shownEditor = ref<{ readonly unavailable: boolean } | null>(null);
+// Focus asked for the shown tab goes to the tab in the strip unless its editor takes it; after the render, so the tab is there.
+const focusesItself = computed(() => openedAnyway.value || (tab.value !== null && tabFocusTarget(tab.value) === 'editor' && shownEditor.value?.unavailable !== true));
+watch([store.focusRequest, tab, focusesItself], ([request, current, own]) => {
+  if (own || !current || request?.tabId !== current.id) return;
+  if (store.takeFocus(current.id)) editorTabElement(current.id)?.focus();
+}, { flush: 'post' });
 
 const diffTab = computed(() => (tab.value?.diff ? (tab.value as ShellEditorTab & { diff: NonNullable<ShellEditorTab['diff']> }) : undefined));
 const searchEditorTab = computed(() => (tab.value?.searchEditor && tab.value.documentId !== undefined ? (tab.value as ShellEditorTab & { searchEditor: NonNullable<ShellEditorTab['searchEditor']> }) : undefined));
@@ -336,6 +346,7 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
         <CodeEditor
           v-if="TEXT_KINDS.has(tab.kind)"
           v-show="!offline && !loadFailure"
+          ref="shownEditor"
           :api="api"
           :tab="tab"
           :menu-shortcuts="state.shortcuts.editorMenu"
@@ -343,6 +354,7 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
         />
         <SearchEditorTab
           v-else-if="searchEditorTab"
+          ref="shownEditor"
           :api="api"
           :tab="searchEditorTab"
           :platform="state.platform"
@@ -353,6 +365,7 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
         <DiffEditor
           v-else-if="diffTab"
           :key="diffTab.id"
+          ref="shownEditor"
           :api="api"
           :tab="diffTab"
           :menu-shortcuts="state.shortcuts.editorMenu"
@@ -401,6 +414,7 @@ const focusTitle = computed(() => (store.focusOverlay.value ? t('editor.focus.ba
         <MergeEditor
           v-else-if="mergeTab"
           :key="mergeTab.id"
+          ref="shownEditor"
           :api="api"
           :tab="mergeTab"
         />

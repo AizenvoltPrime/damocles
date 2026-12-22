@@ -177,7 +177,7 @@ test('sidebar edits: rename, tag and delete change the session files for loaded 
     await overlay.keyboard.press('Escape');
     await expect(overlayMenu(overlay)).toHaveCount(0);
     await expect.poll(async () => (await overlayViewState(app)).visible).toBe(false);
-    await expect.poll(() => onMainWindow(app, (win) => win.webContents.isFocused())).toBe(true);
+    await expect.poll(() => onMainWindow(app, ({ window: win }) => win.webContents.isFocused())).toBe(true);
     await expect(chatList(shell)).toBeFocused();
 
     // Rename a loaded chat inline and an unloaded one from the menu.

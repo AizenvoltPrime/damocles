@@ -90,7 +90,7 @@ describe('createViewerSession', () => {
 
 describe('buildViewerView', () => {
   it('builds a page view on the viewer partition with the viewer preload, whose main frame alone may go fullscreen', () => {
-    const view = buildViewerView({ token: TOKEN, focusPart: () => undefined });
+    const view = buildViewerView({ token: TOKEN, format: 'media', focusPart: () => undefined });
     const { webPreferences } = H.views.at(-1)!.options;
     expect(webPreferences).toMatchObject({ partition: VIEWER_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true, devTools: false });
     expect(String(webPreferences.preload)).toMatch(/[\\/]preload-file-viewer\.js$/);

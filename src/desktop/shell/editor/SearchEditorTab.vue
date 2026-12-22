@@ -325,6 +325,8 @@ onBeforeUnmount(() => {
   for (const disposable of disposables.splice(0)) disposable.dispose();
 });
 
+defineExpose({ unavailable: computed(() => code.value?.unavailable === true) });
+
 const messageText = computed(() => {
   const current = message.value;
   if (!current || current.kind === 'stale') return '';

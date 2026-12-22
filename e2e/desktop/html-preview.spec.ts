@@ -11,6 +11,7 @@ import { openProjectChat } from './support/screenshots';
 import { pressKeys, SHELL_URL, shellPage, shellState } from './support/shell';
 import { holdDraft } from './support/shell-ui';
 import { addProject, answerDialogs, chatInput, clickMenu, TRUST_PROMPT } from './support/ui';
+import { liveWindows } from './support/windows';
 
 // An HTML file of a project previews in a chat-less editor tab served on main's damocles-preview scheme, and Open in browser
 // serves it from main's loopback server behind a one-time token traded for a cookie. Node fetches the served URLs; no browser opens.
@@ -225,8 +226,8 @@ test('Open preview on index.html shows the page in a chat-less tab, with its fil
   expect(await previewTitle(app)).toMatch(/^report:/);
 
   // A target=_blank link's click reaches main's window-open handler, which opens it in the system browser and no window.
-  // the theme renderer's offscreen window comes and goes on its own, so only on-screen windows count
-  const onScreenWindows = (): Promise<number> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((win) => !win.webContents.isOffscreen()).length);
+  // the theme renderer's offscreen window comes and goes on its own
+  const onScreenWindows = async (): Promise<number> => (await liveWindows(app)).filter((window) => !window.offscreen).length;
   const windows = await onScreenWindows();
   await app.evaluate(({ webContents }, scheme) => {
     const view = webContents.getAllWebContents().find((contents) => !contents.isDestroyed() && contents.getURL().startsWith(scheme))!;

@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { expect, test } from '../support/fixtures';
 import { setWindowContentSize } from '../support/browser';
-import { filesRow, filesTree } from '../support/editor';
+import { filesTree, focusFilesRow } from '../support/editor';
 import { openProjectChat, saveScreenshot, settled, showTheme, THEMES } from '../support/screenshots';
 import { popupPage, popupToasts, shellPage } from '../support/shell';
 import { clickSectionAction } from '../support/shell-ui';
@@ -23,7 +23,7 @@ test('New file in an unlistable folder is one toast', async ({ foreground: _fore
 
   for (const theme of THEMES) {
     await showTheme(app, shell, theme);
-    await filesRow(shell, 'linked').focus();
+    await focusFilesRow(shell, 'linked');
     await clickSectionAction(shell, 'files-new-file');
     const popup = await popupPage(app);
     const toast = popupToasts(popup).filter({ hasText: 'Damocles could not open the folder linked' }).last();

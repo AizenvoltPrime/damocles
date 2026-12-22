@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, getActivePinia, setActivePinia } from 'pinia';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
 import { VSCODE_HOST_CAPABILITIES } from '@shared/types/messages';
-import ThemeInstallPrompt from '@/components/theme/ThemeInstallPrompt.vue';
+import DockPrompts from '@/components/DockPrompts.vue';
 import ThemeInstallCard from '@/components/theme/ThemeInstallCard.vue';
 import { focusDockPrompt } from '@/composables/useDockPrompt';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -16,12 +16,16 @@ import { useSettingsStore } from '@/stores/useSettingsStore';
 import { createThemeHandlers } from '@/composables/message-handler/handlers/theme-handlers';
 import type { HandlerContext } from '@/composables/message-handler/types';
 import { installVisibilityObserver } from '@/__tests__/visibility-observer';
+import { installResizeObserver } from '@/__tests__/resize-observer';
 import { CLASH, installPreview } from './install-preview';
 
 const posted = vi.hoisted(() => [] as unknown[]);
 vi.mock('@/composables/usePlatformBridge', () => ({ usePlatformBridge: () => ({ postMessage: (message: unknown) => void posted.push(message) }) }));
 
 const request = (preview = installPreview()): ExtensionToWebviewMessage => ({ type: 'requestThemeInstall', promptId: 'ti-1', toolUseId: 'call_1', preview, owner: { kind: 'main' } });
+
+// the dock loads this card on its first use, which would land inside a test's waits
+beforeAll(async () => void await import('@/components/theme/ThemeInstallPrompt.vue'));
 
 let wrapper: VueWrapper | null = null;
 
@@ -38,6 +42,7 @@ afterEach(() => {
   useThemePromptStore().$reset();
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 // The prompt's messages arrive through the chat page's theme handlers, as core posts them.
@@ -48,7 +53,7 @@ function deliver(message: ExtensionToWebviewMessage): void {
 
 async function raised(message = request()): Promise<VueWrapper> {
   deliver(message);
-  wrapper = mount(ThemeInstallPrompt, { global: { plugins: [i18n] }, attachTo: document.body });
+  wrapper = mount(DockPrompts, { global: { plugins: [i18n] }, attachTo: document.body });
   await flushPromises();
   return wrapper;
 }
@@ -405,5 +410,20 @@ describe('the theme install card\'s first focus and its Settings dialog form', (
     shownCard.querySelector<HTMLElement>('[data-testid="theme-install-go"]')!.click();
     expect(answers).toEqual([]);
     expect(shownCard.classList.contains('max-h-[70dvh]')).toBe(false);
+  });
+
+  // The dialog scrolls inside itself: a reveal there would move the Settings page under it.
+  it('as the Settings dialog never scrolls anything into view, and watches no height', async () => {
+    const resizes = installResizeObserver();
+    const reveal = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
+    const Host = defineComponent({
+      render: () => h(Dialog, { open: true }, () => h(DialogContent, null, () => h(ThemeInstallCard, { preview: installPreview(), variant: 'dialog', gated: false }))),
+    });
+    wrapper = mount(Host, { global: { plugins: [i18n] }, attachTo: document.body });
+    await flushPromises();
+    const shownCard = document.querySelector<HTMLElement>('[data-testid="theme-install-card"]')!;
+    resizes.resize(shownCard);
+    expect(reveal.mock.contexts.filter((element) => element === shownCard)).toEqual([]);
+    expect(resizes.observed()).not.toContain(shownCard);
   });
 });

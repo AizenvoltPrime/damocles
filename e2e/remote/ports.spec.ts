@@ -14,6 +14,7 @@ import { expectPortsSectionAccessible, portMapping, portRow, portsSection } from
 import { dockLayout, toolPane, toolTab } from '../desktop/support/dock';
 import { reachTool } from '../desktop/support/journeys';
 import { openProjectChat } from '../desktop/support/screenshots';
+import { clickSectionAction } from '../desktop/support/shell-ui';
 import { addHost, expect, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import type { SshdFixture } from './support/sshd';
 import { newRemoteChat } from './support/target-agent';
@@ -172,8 +173,7 @@ test('Forward a Port 9000 with a label, Change local port to 9100 and a taken on
   await listenOnTarget(fixture, [9000]);
 
   // Forward a Port from the section's header: the target's port, then its label
-  await shell.getByTestId('ports-section').hover();
-  await shell.getByTestId('ports-forward').click();
+  await clickSectionAction(shell, 'ports-forward');
   let overlay = await overlayPage(first.app);
   // an answered box plays its exit while the next one enters, so each box is found by its prompt
   const box = (prompt: string) => overlay.getByTestId('quick-input').filter({ hasText: prompt }).getByTestId('quick-input-field');

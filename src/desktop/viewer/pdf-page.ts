@@ -227,15 +227,17 @@ export function startPdfPage(doc: Document, viewer: DamoclesViewerApi): void {
   });
 
   // Main shows the view, at its card's size, only once it reports ready, so the pages are laid out at no size first; a fit
-  // zoom fits again whenever the card's size changes, and the first size shows page 1.
+  // zoom fits again whenever the card's size changes, and the first size shows page 1. The border box is the card's size: a
+  // classic scrollbar the fit adds or removes narrows only the content box, and fitting to that would fit again forever.
   let sized = false;
-  new ResizeObserver(() => {
-    if (report.state !== 'ready' || container.clientWidth === 0 || container.clientHeight === 0) return;
+  new ResizeObserver(([entry]) => {
+    const box = entry?.borderBoxSize[0];
+    if (report.state !== 'ready' || box === undefined || box.inlineSize === 0 || box.blockSize === 0) return;
     const fit = zoomMode();
     if (fit !== 'percent') pdfViewer.currentScaleValue = FIT_VALUES[fit];
     if (!sized) pdfViewer.currentPageNumber = 1;
     sized = true;
-  }).observe(container);
+  }).observe(container, { box: 'border-box' });
   for (const name of ['pagechanging', 'scalechanging', 'rotationchanging']) eventBus.on(name, () => { if (report.state === 'ready') update(viewState()); });
 
   let find: FindQuery | undefined;
@@ -469,7 +471,7 @@ export function startPdfPage(doc: Document, viewer: DamoclesViewerApi): void {
   }
 
   viewer.onCommand((command) => {
-    if (command.kind === 'pause' || command.kind === 'reload') return;
+    if (command.kind === 'pause' || command.kind === 'reload' || command.kind === 'exit-fullscreen') return;
     if (command.kind === 'copy') startCopy(command.requestId);
     else if (command.kind === 'print') startPrint(command.requestId);
     else if (command.kind === 'copy-cancel') {

@@ -2,7 +2,7 @@ import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { logBeforeQuit } from '../desktop/support/app';
 import { readyOverlay } from '../desktop/support/overlay';
 import { shellPage } from '../desktop/support/shell';
-import { listChats } from '../desktop/support/shell-ui';
+import { clickRevealed, listChats } from '../desktop/support/shell-ui';
 import { deleteDialog, groupHeader } from '../desktop/support/worktree-chat';
 import { shutdownHostDaemon } from './support/daemon-teardown';
 import { CURRENT_PACKAGE, daemonFeatures, daemonVersions, installOlderServer, OLD } from './support/older-server';
@@ -122,7 +122,7 @@ test('a remote worktree squash-merged into main on the host, with no Git hosting
   }
 });
 
-test('a daemon without worktrees.merged shows no merged line for a worktree merged on the host, and main logs no failed merged check', { tag: SSH_TAG }, async ({ home, launch, mirror, ssh, sshd }) => {
+test('a daemon without worktrees.merged shows no merged line for a worktree merged on the host, and main logs no failed merged check', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
   test.setTimeout(900_000);
   const fixture = await sshd('prod-1');
   await targetRepo(fixture, REPO);
@@ -150,8 +150,8 @@ test('a daemon without worktrees.merged shows no merged line for a worktree merg
     await factsReachedMain(app, fixture, key, record.id, beforeMerge, 'after-merge');
 
     // the delete dialog reads the host's git when it opens: the branch is in main, with no merged line from that daemon
-    await groupHeader(shell, record.id).hover();
-    await groupHeader(shell, record.id).getByTestId('chat-group-delete').click();
+    const group = groupHeader(shell, record.id);
+    await clickRevealed(group, group.getByTestId('chat-group-delete'));
     const dialog = deleteDialog(await readyOverlay(app));
     await expect(dialog.getByTestId('worktree-dialog-delete-branch')).toHaveAttribute('aria-checked', 'true');
     await expect(dialog.getByTestId('worktree-dialog-merged')).toHaveCount(0);

@@ -1,14 +1,14 @@
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 vi.mock('electron', async () => (await import('../../__tests__/fake-views-electron')).fakeViewsElectron());
 
 import { WebContentsView, type WebContents } from 'electron';
-import { MAX_FILE_READS_IN_FLIGHT, VIEWER_COMMAND_CHANNEL, type PdfReport, type ViewerReport } from '../../../../shared/file-viewer-api';
+import { MAX_FILE_READS_IN_FLIGHT, VIEWER_COMMAND_CHANNEL, type PdfReport, type ViewerFormat, type ViewerReport } from '../../../../shared/file-viewer-api';
 import { authorityKeyOfProject, projectKeyOf } from '../../../../shared/project-location';
-import { fakeWindow, type FakeView } from '../../__tests__/fake-views-electron';
+import { fakeWindow, WILL_ENTER_FULL_SCREEN, type FakeView } from '../../__tests__/fake-views-electron';
 import type { Document, DocumentChange, Location, ViewerDocument, ViewerRangeRead } from '../../documents/document-service';
 import type { MessageQuestion } from '../../message-dialog';
 import type { MainToPrintHost, PrintHostToMain } from '../../print/print-host-protocol';
@@ -35,12 +35,16 @@ interface Harness {
   readonly window: ReturnType<typeof fakeWindow>;
   readonly documents: Map<string, Document>;
   readonly built: string[];
+  // the format each view was built with
+  readonly formats: ViewerFormat[];
   readonly logs: string[];
   readonly repinned: string[];
   readonly warnings: string[];
   readonly errors: string[];
   readonly joined: Array<Promise<unknown>>;
   readonly snapshotDir: string;
+  readonly focusAway: Mock<() => void>;
+  readonly savePlacement: Mock<() => void>;
   // the path the Save dialog answers, and each path it was opened at
   saveTo: string | undefined;
   readonly dialogs: string[];
@@ -70,9 +74,9 @@ interface Harness {
 }
 
 function setUp(platform?: NodeJS.Platform): Harness {
-  const window = fakeWindow(1600);
+  const window = fakeWindow(1600, platform);
   const listeners: Array<(change: DocumentChange) => void> = [];
-  const h = { window, documents: new Map<string, Document>(), built: [] as string[], logs: [] as string[], repinned: [] as string[], warnings: [] as string[], errors: [] as string[], joined: [] as Array<Promise<unknown>>, hosts: [], questions: [] as MessageQuestion[], answer: undefined, dialogs: [] as string[], notified: [] as Array<readonly [string, string, readonly string[]]>, listeners, snapshotDir: path.join(os.tmpdir(), `fv-originals-${process.pid}-${Math.random().toString(16).slice(2)}`), session: undefined, changes: 0, offline: false, read: { ok: false, reason: 'unreadable' }, css: ':root { --d-bg: #000; }' } as Partial<Harness> as Harness;
+  const h = { window, documents: new Map<string, Document>(), built: [] as string[], formats: [] as ViewerFormat[], logs: [] as string[], repinned: [] as string[], warnings: [] as string[], errors: [] as string[], joined: [] as Array<Promise<unknown>>, hosts: [], questions: [] as MessageQuestion[], answer: undefined, dialogs: [] as string[], focusAway: vi.fn<() => void>(), savePlacement: vi.fn<() => void>(), notified: [] as Array<readonly [string, string, readonly string[]]>, listeners, snapshotDir: path.join(os.tmpdir(), `fv-originals-${process.pid}-${Math.random().toString(16).slice(2)}`), session: undefined, changes: 0, offline: false, read: { ok: false, reason: 'unreadable' }, css: ':root { --d-bg: #000; }' } as Partial<Harness> as Harness;
   const deps: FileViewersDeps = {
     documents: {
       get: (id) => h.documents.get(id),
@@ -98,8 +102,9 @@ function setUp(platform?: NodeJS.Platform): Harness {
     language: () => ({ lang: 'en', dir: 'ltr' }),
     labels: (fileName) => ({ video: `Video: ${fileName}`, audio: `Audio: ${fileName}` }),
     themeCss: async () => h.css,
-    buildView: (token) => {
+    buildView: (token, format) => {
       h.built.push(token);
+      h.formats.push(format);
       return new WebContentsView({ webPreferences: {} });
     },
     createSession: async (session) => {
@@ -112,7 +117,12 @@ function setUp(platform?: NodeJS.Platform): Harness {
       h.changes++;
       h.onChanged?.();
     },
-    focusAway: vi.fn(),
+    focusAway: h.focusAway,
+    savePlacement: h.savePlacement,
+    onWillEnterFullScreen: (listener) => {
+      window.on(WILL_ENTER_FULL_SCREEN, listener);
+      return { dispose: () => void window.removeListener(WILL_ENTER_FULL_SCREEN, listener) };
+    },
     localPath: (location) => (h.localPathOf ? h.localPathOf(location) : location.path),
     copies: {
       chooseFile: async (options) => {
@@ -175,6 +185,17 @@ const views = (h: Harness): FakeView[] => h.window.children as FakeView[];
 const contentsOf = (view: FakeView): WebContents => view.webContents as unknown as WebContents;
 const report = (h: Harness, view: FakeView, value: Partial<ViewerReport> = {}): void => h.viewers.report(h.viewers.viewOf(contentsOf(view))!, { ...REPORT, ...value });
 
+/** Tab t1's media view, shown ready over CARD. */
+async function shownMedia(h: Harness): Promise<FakeView> {
+  h.documents.set('d1', media('d1'));
+  h.viewers.viewerTabsChanged([{ tabId: 't1', documentId: 'd1', format: 'media' }], 't1');
+  h.viewers.setBounds({ tabId: 't1', bounds: CARD, radius: 8 });
+  await flush();
+  const [view] = views(h);
+  report(h, view!);
+  return view!;
+}
+
 let h: Harness;
 
 afterEach(async () => {
@@ -208,6 +229,15 @@ describe('a viewer tab\'s view', () => {
     expect(h.viewers.state('t1')).not.toHaveProperty('media');
   });
 
+  it('is built for its tab\'s format, which alone gives a media page its fullscreen permission', async () => {
+    h.documents.set('d1', media('d1'));
+    h.documents.set('a', pdf('a'));
+    const tabs = [{ tabId: 't1', documentId: 'd1', format: 'media' as const }, { tabId: 't2', documentId: 'a', format: 'pdf' as const }];
+    h.viewers.viewerTabsChanged(tabs, 't1');
+    h.viewers.viewerTabsChanged(tabs, 't2');
+    expect(h.formats).toEqual(['media', 'pdf']);
+  });
+
   it('serves the page of a live token with the file\'s name, language and labels', async () => {
     h.documents.set('d1', media('d1', 'talk.webm'));
     h.viewers.viewerTabsChanged([{ tabId: 't1', documentId: 'd1', format: 'media' }], 't1');
@@ -217,18 +247,32 @@ describe('a viewer tab\'s view', () => {
     expect((await h.viewers.handle(new Request('damocles-viewer://ffffffffffffffffffffffffffffffff/'))).status).toBe(404);
   });
 
-  it('covers the window\'s content during HTML fullscreen and the card again after it', async () => {
-    h.documents.set('d1', media('d1'));
-    h.viewers.viewerTabsChanged([{ tabId: 't1', documentId: 'd1', format: 'media' }], 't1');
-    h.viewers.setBounds({ tabId: 't1', bounds: CARD, radius: 8 });
-    await flush();
-    const [view] = views(h);
-    report(h, view!);
-    view!.webContents.emit('enter-html-full-screen');
-    expect(view!.bounds).toEqual({ x: 0, y: 0, width: 1600, height: h.window.getContentBounds().height });
-    expect(view!.setBorderRadius).toHaveBeenLastCalledWith(0);
-    view!.webContents.emit('leave-html-full-screen');
-    expect(view!.bounds).toEqual(CARD);
+  it('fails as for a crash when its page closes itself, leaving nothing of it in the window', async () => {
+    const view = await shownMedia(h);
+    const contents = view.webContents;
+    view.closePage();
+    expect(h.viewers.state('t1').status).toBe('readError');
+    expect(views(h)).toEqual([]);
+    expect(h.viewers.viewOf(contents as unknown as WebContents)).toBeUndefined();
+    expect(contents.close).not.toHaveBeenCalled();
+    expect(h.focusAway).not.toHaveBeenCalled();
+  });
+
+  it('hands keyboard focus on when its page closes itself while it has it', async () => {
+    const view = await shownMedia(h);
+    expect(h.viewers.focusPage('t1')).toBe(true);
+    view.closePage();
+    expect(h.focusAway).toHaveBeenCalledOnce();
+  });
+
+  it('leaves keyboard focus where the user moved it when its page closes itself afterwards', async () => {
+    const view = await shownMedia(h);
+    expect(h.viewers.focusPage('t1')).toBe(true);
+    view.webContents.focused = false;
+    view.webContents.emit('blur');
+    view.closePage();
+    expect(h.viewers.state('t1').status).toBe('readError');
+    expect(h.focusAway).not.toHaveBeenCalled();
   });
 
   it('turns read error on a crash or a hang, and Retry pins the file again and builds a new view', async () => {
@@ -512,6 +556,456 @@ async function threeTabs(): Promise<{ a: FakeView; b: FakeView; m: FakeView }> {
   const byToken = (documentId: string): FakeView => views(h).find((view) => h.viewers.viewOf(contentsOf(view))?.fileName === h.documents.get(documentId)!.name)!;
   return { a: byToken('a'), b: byToken('b'), m: byToken('m') };
 }
+
+describe('a viewer page\'s fullscreen', () => {
+  const WHOLE = { x: 0, y: 0, width: 1600, height: 800 };
+  const EXIT = [VIEWER_COMMAND_CHANNEL, { kind: 'exit-fullscreen' }];
+
+  // What Electron tells a page that left each time main has it told: fullscreen while a transition runs (IsFullscreenForTabOrPending).
+  const tellings = (view: FakeView): boolean[] => {
+    const told: boolean[] = [];
+    view.webContents.setZoomLevel.mockImplementation(() => void told.push(h.window.screen.transition !== undefined));
+    return told;
+  };
+  const moveMouse = (view: FakeView): void => void view.webContents.emit('before-mouse-event', {}, { type: 'mouseMove', button: 'left', modifiers: [] });
+  const pressKey = (view: FakeView): void => void view.webContents.emit('before-input-event', {}, { type: 'keyDown', code: 'KeyF' });
+
+  it('takes the window into fullscreen with the page and out again with it', async () => {
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true]]);
+    expect(view.bounds).toEqual(WHOLE);
+    expect(view.setBorderRadius).toHaveBeenLastCalledWith(0);
+    view.webContents.emit('leave-html-full-screen');
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true], [false]]);
+    expect(view.bounds).toEqual(CARD);
+    expect(view.setBorderRadius).toHaveBeenLastCalledWith(8);
+    expect(vi.mocked(view.webContents.send).mock.calls).not.toContainEqual(EXIT);
+  });
+
+  it('leaves a fullscreen window the user chose as it is when the page leaves its own fullscreen', async () => {
+    h.window.setFullScreen(true);
+    h.window.setFullScreen.mockClear();
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    expect(view.bounds).toEqual(WHOLE);
+    view.webContents.emit('leave-html-full-screen');
+    expect(view.bounds).toEqual(CARD);
+    expect(h.window.setFullScreen).not.toHaveBeenCalled();
+  });
+
+  it('ends the page\'s fullscreen and lays the view on its card once the window leaves fullscreen without the page', async () => {
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    // the green button, the Window menu or any other setFullScreen(false)
+    h.window.screen.full = false;
+    h.window.emit('leave-full-screen');
+    expect(view.bounds).toEqual(CARD);
+    expect(vi.mocked(view.webContents.send).mock.calls).toContainEqual(EXIT);
+    view.webContents.emit('leave-html-full-screen');
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true]]);
+    expect(view.bounds).toEqual(CARD);
+  });
+
+  it('on macOS puts the view of a page that left during the window\'s enter on its card at once, tells the page once the window entered, and the window leaves', async () => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    expect(view.bounds).toEqual(WHOLE);
+    // Esc or exitFullscreen() mid-animation: Electron still tells the page it is fullscreen
+    view.webContents.emit('leave-html-full-screen');
+    expect(view.bounds).toEqual(CARD);
+    expect(view.setBorderRadius).toHaveBeenLastCalledWith(8);
+    // a leave asked now would run as an HTML transition, which tells the page it is fullscreen again
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true]]);
+    expect(h.viewers.ownsFullScreen()).toBe(true);
+    const told = tellings(view);
+    h.window.endTransition();
+    expect(told).toEqual([false]);
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true], [false]]);
+    expect(h.viewers.ownsFullScreen()).toBe(true);
+    h.window.endTransition();
+    expect(h.window.isFullScreen()).toBe(false);
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+    expect(view.bounds).toEqual(CARD);
+    expect(told.at(-1)).toBe(false);
+    expect(vi.mocked(view.webContents.send).mock.calls).not.toContainEqual(EXIT);
+  });
+
+  it('on macOS gives the window back to a page that went fullscreen again while the window was leaving', async () => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    h.window.endTransition();
+    view.webContents.emit('leave-html-full-screen');
+    view.webContents.emit('enter-html-full-screen');
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true], [false]]);
+    h.window.endTransition();
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true], [false], [true]]);
+    expect(view.bounds).toEqual(WHOLE);
+    h.window.endTransition();
+    expect(h.viewers.ownsFullScreen()).toBe(true);
+    expect(vi.mocked(view.webContents.send).mock.calls).not.toContainEqual(EXIT);
+    view.webContents.emit('leave-html-full-screen');
+    h.window.endTransition();
+    expect(h.window.isFullScreen()).toBe(false);
+  });
+
+  it.each([['the mouse moves over it', moveMouse], ['it gets a key', pressKey]])('on macOS tells a page that left during an enter macOS failed once %s', async (_name, input) => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    view.webContents.emit('leave-html-full-screen');
+    const told = tellings(view);
+    input(view);
+    expect(told).toEqual([]);
+    h.window.endTransition('failed');
+    expect(view.bounds).toEqual(CARD);
+    input(view);
+    input(view);
+    expect(told).toEqual([false]);
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true]]);
+  });
+
+  it('on macOS tells a page that left during a failed enter at once when AppKit says the window left', async () => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    view.webContents.emit('leave-html-full-screen');
+    const told = tellings(view);
+    h.window.endTransition('failed as left');
+    expect(told).toEqual([false]);
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+    h.window.toggleFullScreen();
+    h.window.endTransition();
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true]]);
+  });
+
+  it('on macOS lets the window\'s placement be saved again once an enter failed', async () => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    expect(h.viewers.ownsFullScreen()).toBe(true);
+    h.window.endTransition('failed');
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+    view.webContents.emit('leave-html-full-screen');
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+  });
+
+  it('on macOS lets a page still fullscreen when the enter failed leave, and asks the window again for the next page fullscreen', async () => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    h.window.endTransition('failed');
+    moveMouse(view);
+    expect(view.bounds).toEqual(WHOLE);
+    view.webContents.emit('leave-html-full-screen');
+    expect(view.bounds).toEqual(CARD);
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true]]);
+    view.webContents.emit('enter-html-full-screen');
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true], [true]]);
+    expect(view.bounds).toEqual(WHOLE);
+    h.window.endTransition();
+    expect(h.viewers.ownsFullScreen()).toBe(true);
+    view.webContents.emit('leave-html-full-screen');
+    h.window.endTransition();
+    expect(h.window.isFullScreen()).toBe(false);
+    expect(view.bounds).toEqual(CARD);
+  });
+
+  it.each([
+    ['its page left during the enter', (view: FakeView) => view.webContents.emit('leave-html-full-screen'), () => undefined],
+    ['its tab closed during the enter', () => h.viewers.viewerTabsChanged([], null), () => undefined],
+    ['its page left once the user\'s fullscreen was entered', () => undefined, (view: FakeView) => view.webContents.emit('leave-html-full-screen')],
+  ])('on macOS never undoes a fullscreen the user chose after an enter failed when %s', async (_name, during, after) => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    during(view);
+    h.window.endTransition('failed');
+    // the green button, with no input in the view before it
+    h.window.toggleFullScreen();
+    const told = tellings(view);
+    h.window.endTransition();
+    after(view);
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true]]);
+    expect(h.window.isFullScreen()).toBe(true);
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+    expect(told).toEqual(h.viewers.viewOf(contentsOf(view)) ? [false] : []);
+  });
+
+  it('on macOS asks the window for the next page fullscreen once an enter of the user\'s own failed', async () => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    h.window.toggleFullScreen();
+    view.webContents.emit('enter-html-full-screen');
+    h.window.endTransition('failed');
+    view.webContents.emit('leave-html-full-screen');
+    expect(view.bounds).toEqual(CARD);
+    expect(h.window.setFullScreen).not.toHaveBeenCalled();
+    view.webContents.emit('enter-html-full-screen');
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true]]);
+    h.window.endTransition();
+    expect(h.viewers.ownsFullScreen()).toBe(true);
+    view.webContents.emit('leave-html-full-screen');
+    h.window.endTransition();
+    expect(h.window.isFullScreen()).toBe(false);
+  });
+
+  it('on macOS tells a page that left during a failed enter at its next input when the user\'s own enter failed after it', async () => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    view.webContents.emit('leave-html-full-screen');
+    h.window.endTransition('failed');
+    h.window.toggleFullScreen();
+    h.window.endTransition('failed');
+    const told = tellings(view);
+    moveMouse(view);
+    moveMouse(view);
+    expect(told).toEqual([false]);
+  });
+
+  it('takes the window out of the fullscreen a page held when its tab closes', async () => {
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    h.viewers.viewerTabsChanged([], null);
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it.each([
+    ['crashes', (view: FakeView) => view.webContents.emit('render-process-gone', {}, { reason: 'crashed' })],
+    ['hangs', (view: FakeView) => view.webContents.emit('unresponsive')],
+    ['closes itself', (view: FakeView) => view.closePage()],
+  ])('takes the window out of the fullscreen a page held when the page %s', async (_name, end) => {
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    end(view);
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true], [false]]);
+    expect(h.window.isFullScreen()).toBe(false);
+  });
+
+  const TABS = [{ tabId: 't1', documentId: 'd1', format: 'media' as const }, { tabId: 't2', documentId: 'd2', format: 'media' as const }];
+  const exits = (view: FakeView): number => sent(view).filter(([channel, command]) => channel === VIEWER_COMMAND_CHANNEL && (command as { kind: string }).kind === 'exit-fullscreen').length;
+  const UNPLAYED = { media: 'unknown', width: 0, height: 0, durationMs: 0 } as const;
+
+  it.each<[string, (view: FakeView) => void | Promise<unknown>]>([
+    ['another tab shows', () => h.viewers.viewerTabsChanged(TABS, 't2')],
+    ['its page cannot play the format', (view) => report(h, view, { state: 'unsupported', ...UNPLAYED })],
+    ['its page cannot read the file', (view) => report(h, view, { state: 'readError', ...UNPLAYED })],
+    ['a read of its file fails', () => fileOf(h.built[0]!)],
+    ['its host goes offline', () => {
+      h.offline = true;
+      h.viewers.connectionsChanged();
+    }],
+    ['its pane closes', () => h.viewers.setBounds(undefined)],
+  ])('ends a page\'s fullscreen once when its view hides because %s, and the window leaves with it', async (_name, hide) => {
+    h.documents.set('d1', media('d1', 'd1.mp4', { projectKey: REMOTE_KEY }));
+    h.documents.set('d2', media('d2'));
+    h.viewers.viewerTabsChanged(TABS, 't1');
+    h.viewers.setBounds({ tabId: 't1', bounds: CARD, radius: 8 });
+    await flush();
+    const [view] = views(h);
+    report(h, view!);
+    view!.webContents.emit('enter-html-full-screen');
+    await hide(view!);
+    expect(view!.getVisible()).toBe(false);
+    // nothing shows it again
+    h.viewers.setBounds(undefined);
+    h.viewers.themeChanged();
+    expect(exits(view!)).toBe(1);
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true]]);
+    view!.webContents.emit('leave-html-full-screen');
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true], [false]]);
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+    expect(exits(view!)).toBe(1);
+  });
+
+  it('never takes the window into fullscreen for a page whose view hid before it entered its own, and ends that page\'s fullscreen', async () => {
+    const view = await shownMedia(h);
+    h.documents.set('d2', media('d2'));
+    h.viewers.viewerTabsChanged(TABS, 't2');
+    expect(exits(view)).toBe(0);
+    view.webContents.emit('enter-html-full-screen');
+    expect(exits(view)).toBe(1);
+    view.webContents.emit('leave-html-full-screen');
+    expect(h.window.setFullScreen).not.toHaveBeenCalled();
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+  });
+
+  it('on macOS never gives the window back to a page whose view hid while the window was leaving', async () => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    h.window.endTransition();
+    view.webContents.emit('leave-html-full-screen');
+    view.webContents.emit('enter-html-full-screen');
+    report(h, view, { state: 'unsupported', ...UNPLAYED });
+    expect(exits(view)).toBe(1);
+    h.window.endTransition();
+    view.webContents.emit('leave-html-full-screen');
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true], [false]]);
+    expect(h.window.isFullScreen()).toBe(false);
+  });
+
+  it('ends the shown page\'s fullscreen when main moves keyboard focus elsewhere, its view back on its card and showing', async () => {
+    const view = await shownMedia(h);
+    h.viewers.exitFullScreen();
+    expect(exits(view)).toBe(0);
+    view.webContents.emit('enter-html-full-screen');
+    h.viewers.exitFullScreen();
+    expect(exits(view)).toBe(1);
+    view.webContents.emit('leave-html-full-screen');
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true], [false]]);
+    expect(view.getVisible()).toBe(true);
+    expect(view.bounds).toEqual(CARD);
+    expect(h.focusAway).not.toHaveBeenCalled();
+  });
+
+  it('saves the window\'s placement just before each page\'s fullscreen takes the window, while it still counts as the user\'s', async () => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    const seen: Array<{ owned: boolean; asked: number }> = [];
+    h.savePlacement.mockImplementation(() => void seen.push({ owned: h.viewers.ownsFullScreen(), asked: h.window.setFullScreen.mock.calls.length }));
+    view.webContents.emit('enter-html-full-screen');
+    expect(seen).toEqual([{ owned: false, asked: 0 }]);
+    h.window.endTransition();
+    view.webContents.emit('leave-html-full-screen');
+    view.webContents.emit('enter-html-full-screen');
+    expect(seen).toHaveLength(1);
+    h.window.endTransition();
+    expect(seen).toEqual([{ owned: false, asked: 0 }, { owned: false, asked: 2 }]);
+  });
+
+  it('on Linux takes the window out of the fullscreen of a page that ended while the window was hidden once it shows', async () => {
+    h = setUp('linux');
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    h.window.hide();
+    view.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(h.window.isFullScreen()).toBe(true);
+    expect(h.viewers.ownsFullScreen()).toBe(true);
+    h.window.show();
+    expect(h.window.isFullScreen()).toBe(false);
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+    // a later show leaves the user's own fullscreen alone
+    h.window.setFullScreen(true);
+    h.window.hide();
+    h.window.show();
+    expect(h.window.isFullScreen()).toBe(true);
+  });
+
+  it('on Linux keeps the window in the fullscreen of a page that still holds it after the window was hidden', async () => {
+    h = setUp('linux');
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    h.window.hide();
+    h.window.show();
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true]]);
+    view.webContents.emit('leave-html-full-screen');
+    expect(h.window.isFullScreen()).toBe(false);
+  });
+
+  it('takes the window out of the fullscreen a hidden page held when its view is destroyed to make room', async () => {
+    const tabs = Array.from({ length: MAX_LIVE_VIEWER_VIEWS + 1 }, (_, index) => ({ tabId: `t${index}`, documentId: `d${index}`, format: 'media' as const }));
+    for (const { documentId } of tabs) h.documents.set(documentId, media(documentId));
+    h.viewers.viewerTabsChanged(tabs, 't0');
+    h.viewers.setBounds({ tabId: 't0', bounds: CARD, radius: 8 });
+    await flush();
+    const [owner] = views(h);
+    report(h, owner!);
+    owner!.webContents.emit('enter-html-full-screen');
+    // the page has not left the fullscreen the tab switch ended yet
+    for (const { tabId } of tabs.slice(1)) {
+      h.viewers.viewerTabsChanged(tabs, tabId);
+      await flush();
+    }
+    expect(h.viewers.viewOf(contentsOf(owner!))).toBeUndefined();
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it.each(['detach', 'dispose'] as const)('builds no view and leaves the window\'s fullscreen as it is at %s, and stops watching the window', async (end) => {
+    h.documents.set('d1', media('d1'));
+    h.documents.set('d2', media('d2'));
+    const tabs = [{ tabId: 't2', documentId: 'd2', format: 'media' as const }, { tabId: 't1', documentId: 'd1', format: 'media' as const }];
+    h.viewers.viewerTabsChanged(tabs, 't1');
+    h.viewers.setBounds({ tabId: 't1', bounds: CARD, radius: 8 });
+    await flush();
+    const [owner] = views(h);
+    report(h, owner!);
+    owner!.webContents.emit('enter-html-full-screen');
+    // t2 shows before t1's page left the fullscreen the switch ended
+    h.viewers.viewerTabsChanged(tabs, 't2');
+    await flush();
+    const built = h.built.length;
+    h.viewers[end]();
+    await flush();
+    expect(h.built).toHaveLength(built);
+    expect(h.window.setFullScreen.mock.calls).toEqual([[true]]);
+    expect(h.window.listenerCount('enter-full-screen')).toBe(0);
+    expect(h.window.listenerCount('leave-full-screen')).toBe(0);
+    expect(h.window.listenerCount('show')).toBe(0);
+    expect(h.window.listenerCount(WILL_ENTER_FULL_SCREEN)).toBe(end === 'dispose' ? 0 : 1);
+  });
+
+  it('watches the window once however often it is attached', () => {
+    h.viewers.attach(h.window as never, vi.fn());
+    expect(h.window.listenerCount('enter-full-screen')).toBe(1);
+    expect(h.window.listenerCount('leave-full-screen')).toBe(1);
+  });
+
+  it('takes a fullscreen the window was in when attached as the user\'s', async () => {
+    h.viewers.detach();
+    h.window.screen.full = true;
+    h.viewers.attach(h.window as never, vi.fn());
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    expect(view.bounds).toEqual(WHOLE);
+    view.webContents.emit('leave-html-full-screen');
+    expect(view.bounds).toEqual(CARD);
+    expect(h.window.setFullScreen).not.toHaveBeenCalled();
+    expect(h.window.isFullScreen()).toBe(true);
+  });
+
+  it('owns only a fullscreen a page drove, never one the user chose', async () => {
+    const view = await shownMedia(h);
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+    view.webContents.emit('enter-html-full-screen');
+    expect(h.viewers.ownsFullScreen()).toBe(true);
+    view.webContents.emit('leave-html-full-screen');
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+    h.window.setFullScreen(true);
+    view.webContents.emit('enter-html-full-screen');
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+  });
+
+  it('keeps a page\'s fullscreen inside its card when the window cannot go fullscreen, and a later fullscreen stays the user\'s', async () => {
+    h.window.screen.fullScreenable = false;
+    const view = await shownMedia(h);
+    view.webContents.emit('enter-html-full-screen');
+    expect(view.bounds).toEqual(CARD);
+    view.webContents.emit('leave-html-full-screen');
+    expect(view.bounds).toEqual(CARD);
+    h.window.screen.fullScreenable = true;
+    h.window.setFullScreen(true);
+    expect(h.window.isFullScreen()).toBe(true);
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+  });
+
+  it.each([['before', false], ['once', true]])('on macOS never takes as the page\'s a fullscreen the user started, still animating when the page entered its own, %s the window reads fullscreen', async (_name, full) => {
+    h = setUp('darwin');
+    const view = await shownMedia(h);
+    h.window.toggleFullScreen();
+    h.window.screen.full = full;
+    view.webContents.emit('enter-html-full-screen');
+    expect(view.bounds).toEqual(WHOLE);
+    h.window.endTransition();
+    view.webContents.emit('leave-html-full-screen');
+    expect(view.bounds).toEqual(CARD);
+    expect(h.window.setFullScreen).not.toHaveBeenCalled();
+    expect(h.viewers.ownsFullScreen()).toBe(false);
+  });
+});
 
 describe('a PDF tab\'s view', () => {
   it('starts as a PDF at page 0 of 0, fit width, and then shows what its page reports', async () => {

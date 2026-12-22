@@ -2,7 +2,8 @@ import type { Locator, Page } from '@playwright/test';
 import { activeChat, expect, test } from './support/fixtures';
 import { seedStubModel } from './support/hermetic';
 import { startOpenAIStub, type OpenAIStub } from './support/openai-stub';
-import { chatInput } from './support/ui';
+import { setPageSize } from './support/screenshots';
+import { chatInput, clickAnswer } from './support/ui';
 
 /**
  * A streaming view stays on its newest line, stops for a reader who scrolls up by wheel or keyboard,
@@ -120,6 +121,49 @@ test('the transcript and the side-question overlay follow their output until the
     await expect.poll(() => gapBelow(body)).toBeLessThanOrEqual(2);
     await expect(asideJump).toBeHidden();
     await expect(body).toBeFocused();
+  } finally {
+    await stub.close();
+  }
+});
+
+test('an answer that changes the question card\'s height leaves the transcript at its bottom, or where the reader scrolled to', async ({ home, launch }) => {
+  const stub = await startOpenAIStub();
+  try {
+    seedStubModel(home, stub.baseUrl);
+    const { app } = await launch();
+    const tab = await activeChat(app);
+    await expect(chatInput(tab)).toBeVisible();
+    // Tall enough that the transcript stands above its least height beside a card, so the card's height moves its bottom.
+    await setPageSize(tab, 700, 910);
+    const transcript = tab.locator('.message-container');
+    const transcriptJump = tab.getByTestId('scroll-to-bottom');
+    const card = tab.getByTestId('question-card');
+    const answer = card.getByRole('option', { name: 'Redis' });
+    const review = card.getByText('Review your answers');
+
+    const options = [{ label: 'In memory', description: 'Lost on a restart' }, { label: 'Redis', description: 'Shared by every process' }];
+    stub.replies.push({
+      chunks: [paragraphs(1, 60)],
+      toolCalls: [{ name: 'AskUserQuestion', arguments: { questions: [{ header: 'Store', question: 'Where should the limiter keep its counters?', multiSelect: false, options }] } }],
+    });
+    await chatInput(tab).fill('Write a long answer, then ask');
+    await chatInput(tab).press('Enter');
+    await expect(card).toBeVisible();
+    await expect.poll(() => gapBelow(transcript)).toBeLessThanOrEqual(2);
+
+    await clickAnswer(answer);
+    await expect(review).toBeVisible();
+    await expect.poll(() => gapBelow(transcript)).toBeLessThanOrEqual(2);
+    await expect(transcriptJump).toBeHidden();
+
+    // A reader who scrolled up before answering stays where they stopped.
+    await card.getByRole('button', { name: 'Store' }).click();
+    await expect(answer).toBeVisible();
+    const readerTop = await wheelUp(tab, transcript);
+    await clickAnswer(answer);
+    await expect(review).toBeVisible();
+    await expect(transcriptJump).toBeVisible();
+    expect(Math.abs((await scrollTopOf(transcript)) - readerTop)).toBeLessThanOrEqual(1);
   } finally {
     await stub.close();
   }

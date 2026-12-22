@@ -26,6 +26,7 @@ interface Card {
   quiet: Ref<boolean>;
   request: Ref<string | null>;
   refuse: () => boolean;
+  restartHold: () => void;
 }
 
 // A card with an answer button, a typed note, a form and a view-only control, as the trusted cards build them; `request` keys
@@ -36,11 +37,13 @@ function card(gated: boolean, first: string | null = 'r1'): Card {
   const quiet = ref(false);
   const request = ref(first);
   let refuse: () => boolean = () => true;
+  let restartHold: () => void = () => undefined;
   const Card = defineComponent({
     setup() {
       const root = ref<HTMLElement | null>(null);
       const gateOf = useTrustedVisibility(root, gate, { quiet });
       refuse = gateOf.refuse;
+      restartHold = gateOf.restartHold;
       return () => h('div', { 'data-explain': String(gateOf.explain.value), 'data-visible': String(gateOf.isVisible.value) }, request.value === null ? [] : [
         h('section', { ref: root, key: request.value, 'data-trusted': '', 'data-request': request.value, onKeydown: (event: KeyboardEvent) => answered.push(`root-key:${event.key}`) }, [
           h('button', { 'data-testid': 'allow', onClick: () => answered.push(`allow:${request.value}`) }),
@@ -53,7 +56,7 @@ function card(gated: boolean, first: string | null = 'r1'): Card {
   });
   const wrapper = mount(Card, { attachTo: document.body });
   mounted.push(wrapper);
-  return { wrapper, answered, gate, quiet, request, refuse: () => refuse() };
+  return { wrapper, answered, gate, quiet, request, refuse: () => refuse(), restartHold: () => restartHold() };
 }
 
 const section = (wrapper: VueWrapper): HTMLElement => wrapper.get('section').element as HTMLElement;
@@ -345,6 +348,29 @@ describe('the hold of a card just shown', () => {
     await shownFor(500);
     expect(ready(wrapper)).toBe('true');
     expect(refuse()).toBe(false);
+  });
+
+  // A reveal that scrolls the card moves it under a pointer that has not moved.
+  it('starts again when the card restarts it, as when the card was shown', async () => {
+    const { wrapper, answered, restartHold } = card(false);
+    await shownFor(SHOWN_HOLD_MS);
+    expect(ready(wrapper)).toBe('true');
+
+    restartHold();
+    expect(ready(wrapper)).toBe('false');
+    await wrapper.get('[data-testid="allow"]').trigger('click');
+    expect(answered).toEqual([]);
+    await shownFor(SHOWN_HOLD_MS - 1);
+    expect(ready(wrapper)).toBe('false');
+    await shownFor(1);
+    expect(ready(wrapper)).toBe('true');
+  });
+
+  it('restarts nothing while no card is shown', async () => {
+    const { refuse, restartHold } = card(false, null);
+    restartHold();
+    await shownFor(1000);
+    expect(refuse()).toBe(true);
   });
 
   it('refuses while no card is shown', async () => {

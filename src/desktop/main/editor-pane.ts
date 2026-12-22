@@ -67,6 +67,7 @@ import { DEFAULT_SEARCH_EDITOR_CONFIG, resultLocation } from './search/search-ed
 import { projectOfPath, type Project } from '../local-services/confine';
 import { languageIdForName } from './platform/editor-document';
 import type { BrowserTabsEditor } from './browser-tabs';
+import type { FocusAsk, OpenFocus, TabFocus } from './open-focus';
 import { chatTabKey, parseChatTabKey } from './chat-tab-keys';
 import type { AskMessage } from './message-dialog';
 import type { AuthorityMentionTarget } from './mention-authority';
@@ -322,7 +323,7 @@ export function isOwnedTab(persisted: PersistedTab): persisted is OwnedTab {
  * saved: what the layout keeps of it; a tab without it is not reopened.
  */
 export interface TabOpen {
-  readonly focus: boolean;
+  readonly focus: TabFocus;
   readonly restore?: string;
   readonly saved?: OwnedTab;
 }
@@ -490,6 +491,8 @@ interface UserOpenOptions {
   readonly column?: number;
   readonly as?: 'preview' | 'source';
   readonly preserveFocus?: boolean;
+  // the ask of an action that read something before it opens this file; false: it takes no focus
+  readonly ask?: false | FocusAsk;
   readonly toSide?: boolean;
 }
 
@@ -573,8 +576,9 @@ export interface EditorPaneDeps {
   readonly sendCommand: (command: EditorCommand) => void;
   // format: documents the shell formats first, as Ctrl+S would
   readonly sendFlush: (requestId: string, format: readonly string[]) => boolean;
-  // a user action opened tabId: main focuses the shell page and tells it to focus that tab
-  readonly focusTab: (tabId: string) => void;
+  readonly openFocus: Pick<OpenFocus, 'ask' | 'show' | 'tabChosen'>;
+  // a user action opened tabId: main focuses the shell page and tells it to focus that tab; ask: the one the open answers
+  readonly focusTab: (tabId: string, ask?: FocusAsk) => void;
   // range: selected (a Search Editor result's position)
   readonly revealLine: (tabId: string, line: number, range?: SearchRange) => void;
   // shows the editor pane in the grid when it is hidden, without moving focus
@@ -983,13 +987,23 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
   /** The terminal's tab activates and the pane shows; focus: its terminal takes keyboard focus, as a user's activation does. */
   showTerminalTab(tabId: string, opts: { readonly focus: boolean }): void {
     if (!this.isTerminalTab(tabId)) return;
-    if (opts.focus) this.activate(tabId);
+    if (opts.focus) this.choose(tabId);
     else this.setActive(tabId);
     this.deps.showPane();
   }
 
-  focusTab(tabId: string): void {
-    this.deps.focusTab(tabId);
+  focusTab(tabId: string, ask?: FocusAsk): void {
+    if (!ask || this.deps.openFocus.show(ask) === 'focused') this.deps.focusTab(tabId, ask);
+  }
+
+  /** The user's ask for the focus of what this action opens, for an action that reads before it calls the pane: made first. */
+  askFocus(): FocusAsk {
+    return this.deps.openFocus.ask();
+  }
+
+  // An open that reads first calls this before its first await.
+  private asked(focus: TabFocus): FocusAsk | false {
+    return focus === true ? this.askFocus() : focus;
   }
 
   /** Keyboard focus into the page a page or HTML preview tab shows; false, moving nothing, while no live view of it shows. */
@@ -1037,12 +1051,13 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
       this.afterOpen(preview, { focus: opts.preserveFocus !== true });
       return { ok: true, tabId: preview.id };
     }
+    const focus = this.asked(opts.preserveFocus !== true && (opts.ask ?? true));
     const opened = await this.deps.documents.openProjectFile(projectKey, relativePath);
     if (!opened.ok) return opened;
     const tab = this.showDocument(opened.document, opts.as === 'preview' && isMarkdown(opened.document) ? 'markdownPreview' : undefined);
     if (opts.toSide === true) this.deps.showPaneBeside();
     this.afterOpen(tab, {
-      focus: opts.preserveFocus !== true,
+      focus,
       ...(opts.line !== undefined ? { line: opts.line } : {}),
       ...(opts.column !== undefined ? { column: opts.column } : {}),
     });
@@ -1151,7 +1166,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
    * Two files' read-only patch (the damocles command's --diff) in a new changes tab titled with both names; whenClosed(tabId)
    * settles once it goes.
    */
-  showPatch(diff: PatchDiff, opts: { readonly focus: boolean }): string {
+  showPatch(diff: PatchDiff, opts: { readonly focus: TabFocus }): string {
     const content: ShellPatchTab['content'] = diff.content.kind === 'patch'
       ? { kind: 'patch', documentId: this.deps.documents.openMemory(`${diff.right.name}.diff`, diff.content.patch, { untitled: false, languageId: 'diff' }).id }
       : { kind: diff.content.kind };
@@ -1383,10 +1398,11 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
    * A path someone named on authority (a core's link or tool card, Source control, the damocles command): shown in the pane,
    * focused only for a user's click; resolves its tab's id. Throws as DocumentService.openNamedPath does.
    */
-  async openNamedPath(authority: string, filePath: string, opts: { readonly line?: number; readonly column?: number; readonly focus: boolean; readonly preview?: boolean }): Promise<string> {
+  async openNamedPath(authority: string, filePath: string, opts: { readonly line?: number; readonly column?: number; readonly focus: TabFocus; readonly preview?: boolean }): Promise<string> {
+    const focus = this.asked(opts.focus);
     const document = await this.deps.documents.openNamedPath(authority, filePath);
     const tab = this.showDocument(document, opts.preview === true && isMarkdown(document) ? 'markdownPreview' : undefined);
-    this.afterOpen(tab, { focus: opts.focus, ...(opts.line !== undefined ? { line: opts.line } : {}), ...(opts.column !== undefined ? { column: opts.column } : {}) });
+    this.afterOpen(tab, { focus, ...(opts.line !== undefined ? { line: opts.line } : {}), ...(opts.column !== undefined ? { column: opts.column } : {}) });
     return tab.id;
   }
 
@@ -1396,21 +1412,22 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
    * the row the user chose; activated and focused with the caret at line and column. Resolves whether it opened.
    */
   async openPathFromUser(authority: string, targetPath: string, opts: { readonly line?: number; readonly column?: number }): Promise<boolean> {
+    const focus = this.askFocus();
     const document = await this.deps.documents.openResolvedPath(authority, targetPath);
     if (!document) return false;
-    this.afterOpen(this.showDocument(document), { focus: true, ...opts });
+    this.afterOpen(this.showDocument(document), { focus, ...opts });
     return true;
   }
 
   /** A core-originated side the editor does not show as text, in its own tab titled title. */
-  openPlaceholder(title: string, side: NotShownSide): void {
+  openPlaceholder(title: string, side: NotShownSide, focus: TabFocus): void {
     const document = this.deps.documents.openPlaceholder(title, side.notDisplayed, side.bytes);
     const tab = this.addTab({ id: randomUUID(), kind: 'notDisplayed', documentId: document.id });
-    this.afterOpen(tab, { focus: true });
+    this.afterOpen(tab, { focus });
   }
 
   /** A core-originated read-only text (a git side such as HEAD:path) in its own tab, titled title, coloured as fileName. */
-  openReadOnly(title: string, content: string, fileName: string, focus: boolean): void {
+  openReadOnly(title: string, content: string, fileName: string, focus: TabFocus): void {
     const document = this.deps.documents.openMemory(title, content, { untitled: false, languageId: languageIdForName(fileName) });
     const tab = this.addTab({ id: randomUUID(), kind: 'code', documentId: document.id });
     this.afterOpen(tab, { focus });
@@ -1450,11 +1467,12 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     right: DiffSide | NotShownSide,
     opts: TabOpen & { readonly scm?: ScmDiffOrigin },
   ): Promise<{ close(): void; readonly closed: Promise<void> }> {
+    const focus = this.asked(opts.focus);
     const [original, modified] = await Promise.all([this.sideDocument(left), this.sideDocument(right)]);
     const fileSide = 'path' in right ? modified : 'path' in left ? original : undefined;
     const subject: DiffSubject = fileSide ? { documentId: fileSide.id } : { place: await this.placeOfPath(filePath) };
     // Edits the user made to the file in this tab are asked about, as VS Code's tabGroups.close asks before closing a dirty editor.
-    return this.diffView(this.showOwned(undefined, () => diffTab(title, original, modified, subject, scmFlags(opts.scm)), opts)?.tab, [original, modified]);
+    return this.diffView(this.showOwned(undefined, () => diffTab(title, original, modified, subject, scmFlags(opts.scm)), { ...opts, focus })?.tab, [original, modified]);
   }
 
   // A diff's close and closed for its caller; sides the tab does not show (a reused tab, or none taken) go again.
@@ -1492,10 +1510,11 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
       if (opened.reason !== 'missing') throw new Error(`${diffSide.file.relativePath} cannot be shown: ${opened.reason}`);
       return this.deps.documents.openMemory(path.posix.basename(diffSide.file.relativePath), '', { untitled: false });
     };
+    const focus = this.asked(opts.focus);
     const [original, modified] = await Promise.all([side(left), side(right)]);
     const fileSide = 'file' in right ? modified : 'file' in left ? original : undefined;
     const subject: DiffSubject = fileSide ? { documentId: fileSide.id } : { place: 'projectKey' in file ? this.placeOfFile(file) : { path: file.path, host: file.authority } };
-    return this.diffView(this.showOwned(undefined, () => diffTab(title, original, modified, subject, scmFlags(opts.scm)), opts)?.tab, [original, modified]);
+    return this.diffView(this.showOwned(undefined, () => diffTab(title, original, modified, subject, scmFlags(opts.scm)), { ...opts, focus })?.tab, [original, modified]);
   }
 
   /**
@@ -1716,25 +1735,28 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
 
   /** Edit settings.json: a settings tab, at key's line when the file holds it, else at the end of its object. */
   async openSettingsFile(scope: SettingsFileScope, key?: string): Promise<void> {
+    const ask = this.askFocus();
     const document = await this.deps.documents.openSettingsFile(scope);
     if (!document) throw new Error(this.deps.t('This settings file does not apply now.'));
-    this.showSettings(document, key);
+    this.showSettings(document, key, ask);
   }
 
   /** Edit settings.json for a host's machine scope: its own ~/.damocles/settings.json as a settings tab titled title. */
   async openHostSettingsFile(authority: string, title: string, key?: string): Promise<void> {
-    this.showSettings(await this.deps.documents.openHostSettings(authority, title), key);
+    const ask = this.askFocus();
+    this.showSettings(await this.deps.documents.openHostSettings(authority, title), key, ask);
   }
 
-  private showSettings(document: Document, key: string | undefined): void {
+  private showSettings(document: Document, key: string | undefined, focus: FocusAsk): void {
     const existing = this.tabs.find((tab) => tab.documentId === document.id && tab.kind === 'settings');
     const tab = existing ?? this.addTab({ id: randomUUID(), kind: 'settings', documentId: document.id });
     const line = key !== undefined && document.kind === 'text' ? settingLine(document.text, key) : undefined;
-    this.afterOpen(tab, { focus: true, ...(line !== undefined ? { line } : {}) });
+    this.afterOpen(tab, { focus, ...(line !== undefined ? { line } : {}) });
   }
 
   /** D36: a log sink's file as a read-only tab that reloads in place while it grows. */
-  async openLog(filePath: string, focus: boolean): Promise<void> {
+  async openLog(filePath: string, takeFocus: boolean): Promise<void> {
+    const focus = this.asked(takeFocus);
     const document = await this.deps.documents.openLog(filePath);
     const existing = this.tabs.find((tab) => tab.documentId === document.id && tab.kind === 'log');
     const tab = existing ?? this.addTab({ id: randomUUID(), kind: 'log', documentId: document.id });
@@ -1754,7 +1776,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     const document = this.actionDocument(tab);
     switch (action) {
       case 'activate':
-        this.activate(tab.id);
+        this.choose(tab.id);
         return;
       case 'close':
         await this.closeTabs([tab.id], { ask: true });
@@ -1790,11 +1812,12 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
         return;
       case 'openAnyway': {
         if (document?.kind !== 'notDisplayed') return;
+        const focus = this.askFocus();
         await this.deps.documents.openAnyway(document.id);
         const opened = this.deps.documents.get(document.id);
         if (!opened || !this.tabs.includes(tab)) return;
         for (const shown of this.tabs) if (shown.documentId === opened.id) shown.kind = this.kindFor(opened, shown.kind);
-        this.afterOpen(tab, { focus: true });
+        this.afterOpen(tab, { focus });
         return;
       }
       case 'openChanges':
@@ -1842,14 +1865,15 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
 
   async conflict(documentId: string, action: 'compare' | 'overwrite' | 'revert'): Promise<EditorConflictResult> {
     if (!this.holds(documentId)) return { ok: false, reason: 'failed' };
+    const focus = this.askFocus();
     if (action === 'overwrite') {
       const result = await this.deps.documents.overwrite(documentId);
-      if (result.ok) await this.showResolved(documentId);
+      if (result.ok) await this.showResolved(documentId, focus);
       return result;
     }
     if (action === 'revert') {
       const result = await this.deps.documents.revert(documentId);
-      if (result.ok) await this.showResolved(documentId);
+      if (result.ok) await this.showResolved(documentId, focus);
       return result;
     }
     const document = this.deps.documents.get(documentId);
@@ -1864,7 +1888,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     }
     const disk = this.deps.documents.openMemory(document.name, diskText, { untitled: false, languageId: document.languageId });
     const tab = this.openDiffTab((fileName) => this.deps.t('{0} (On disk ↔ Yours)', fileName), disk, document, { documentId: document.id }, { conflictCompare: true });
-    this.afterOpen(tab, { focus: true });
+    this.afterOpen(tab, { focus });
     return { ok: true };
   }
 
@@ -1974,7 +1998,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     if (ids.length === 0) return;
     const index = ids.indexOf(this.activeId ?? '');
     const next = ids[(index + delta + ids.length) % ids.length]!;
-    this.activate(next);
+    this.choose(next);
     if (!this.isTerminalTab(next)) this.deps.focusTab(next);
   }
 
@@ -2454,7 +2478,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     if (document.kind !== 'text' || document.readOnlyReason !== undefined) return this.refuseBackup(document, this.deps.t('The editor cannot change it as it is on disk now.'));
     // A second backup of one file (a crash between two sessions) never overwrites the text the first restored.
     if (isDocumentDirty(document)) return this.refuseBackup(document, this.deps.t('Another backup of it was restored first.'));
-    this.deps.documents.restoreBuffer(document.id, backup.text, backup.backupId);
+    this.deps.documents.restoreBuffer(document.id, backup.text, backup.backupId, backup.base);
     const kind = target.kind === 'settings' || target.kind === 'hostSettings' ? 'settings' : this.kindFor(document, preferred === 'markdownPreview' ? preferred : undefined);
     // a backup no saved tab names (a host file's tab carries no backup id) goes into a tab its document already shows
     const shown = preferred === undefined && kind !== 'settings' ? this.tabs.find((tab) => tab.documentId === document.id && (tab.kind === 'code' || tab.kind === 'markdownPreview')) : undefined;
@@ -2567,14 +2591,14 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
 
   // Overwrite or Revert resolved the conflict: its compare tabs close and the file's own tab shows with focus, as VS Code's
   // resolve actions reopen the file's editor and close the compare editor (textFileSaveErrorHandler.ts).
-  private async showResolved(documentId: string): Promise<void> {
+  private async showResolved(documentId: string, focus: FocusAsk): Promise<void> {
     const compares = this.tabs.filter((tab) => tab.diff?.conflictCompare === true && tab.diff.modifiedId === documentId).map((tab) => tab.id);
     const document = this.deps.documents.get(documentId);
     if (compares.length === 0 || !document) return;
     // The file's tab holds the document before the compare tabs go, which would release it otherwise.
     const fileTab = this.tabs.find((tab) => tab.documentId === documentId) ?? this.showDocument(document);
     await this.closeTabs(compares, { ask: false });
-    this.afterOpen(fileTab, { focus: true });
+    this.afterOpen(fileTab, { focus });
   }
 
   private kindFor(document: Document, preferred?: FileTabKind): FileTabKind {
@@ -2620,14 +2644,23 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     return tab;
   }
 
-  private afterOpen(tab: Tab, opts: { readonly focus: boolean; readonly line?: number; readonly column?: number }): void {
-    this.activate(tab.id);
+  private afterOpen(tab: Tab, opts: { readonly focus: TabFocus; readonly line?: number; readonly column?: number }): void {
+    const ask = this.asked(opts.focus);
+    const shows = ask ? this.deps.openFocus.show(ask) : 'unfocused';
+    if (shows === 'behind' && this.activeId !== null) this.stateChanged();
+    else this.activate(tab.id);
     if (tab.documentId !== undefined) this.noteRecent(tab.documentId);
     this.deps.showPane();
-    if (opts.focus) this.deps.focusTab(tab.id);
+    if (ask && shows === 'focused') this.deps.focusTab(tab.id, ask);
     if (opts.line === undefined) return;
     if (opts.column === undefined) this.deps.revealLine(tab.id, opts.line);
     else this.deps.revealLine(tab.id, opts.line, { startLine: opts.line, startColumn: opts.column, endLine: opts.line, endColumn: opts.column });
+  }
+
+  // The user's own choice of a tab.
+  private choose(tabId: string): void {
+    this.deps.openFocus.tabChosen();
+    this.activate(tabId);
   }
 
   // A terminal tab's activation focuses its terminal, which a file tab's leaves to the caller.
@@ -2749,7 +2782,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
 
   // A browser page has no file and a design preview's is on its chat's machine: Reveal and the markdown views do nothing there.
   private async browserTabAction(action: EditorTabAction, tabId: string): Promise<void> {
-    if (action === 'activate') this.activate(tabId);
+    if (action === 'activate') this.choose(tabId);
     else if (action === 'close') this.deps.browser()?.close(tabId);
     else if (action === 'copyPath') await this.deps.browser()?.copyPath(tabId);
     else if (action === 'closeOthers' || action === 'closeRight' || action === 'closeAll') await this.closeAround(action, tabId);
@@ -2757,7 +2790,7 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
 
   // A terminal has no file: its tab activates, closes (a kill) and closes others; the file actions do nothing there.
   private async terminalTabAction(action: EditorTabAction, tabId: string): Promise<void> {
-    if (action === 'activate') this.activate(tabId);
+    if (action === 'activate') this.choose(tabId);
     else if (action === 'close') await this.closeTabs([tabId], { ask: true });
     else if (action === 'closeOthers' || action === 'closeRight' || action === 'closeAll') await this.closeAround(action, tabId);
   }

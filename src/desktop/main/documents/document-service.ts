@@ -169,6 +169,7 @@ export interface TextDocument {
   // the text on disk and in the buffer, both with eol line endings
   diskText: string;
   text: string;
+  // the version the buffer's edits are based on, never a conflict's other version: a save writes only over it, and a hot-exit backup records it
   disk: DiskState;
   version: number;
   // the seq of the last shell edit applied (EditorEditReport)
@@ -194,8 +195,8 @@ export interface TextDocument {
   // a Search Editor: its text is the results body, its header lives here
   searchEditor: SearchEditorState | undefined;
   // a hot-exit backup of a remote file restored while its host was not connected: no disk text is known yet, and the location
-  // is the project's folder joined with the relative path until the host connects and confines it
-  awaitingHost?: true;
+  // is the project's folder joined with the relative path until the host connects and confines it. base: the backup's
+  awaitingHost?: { readonly base: DiskState | undefined };
   // the connected host could not confine or read the awaiting file; the user was told once, and a save retries
   hostReadFailed?: true;
   // a remote file saved while its host was not connected: text is the buffer saved, kept in the backup until it uploads on
@@ -616,7 +617,7 @@ export class DocumentService {
       backupId: randomUUID(),
       watcher: undefined,
       searchEditor: searchEditor ? { config: DEFAULT_SEARCH_EDITOR_CONFIG, dirty: false, projectKey, running: false, message: undefined } : undefined,
-      awaitingHost: true,
+      awaitingHost: { base: undefined },
     };
     this.documents.set(document.id, document);
     if (existing) {
@@ -1201,8 +1202,13 @@ export class DocumentService {
     document.editSeq = edit.seq;
     delete document.resyncAsked;
     // Typed over a reload that replaced the text before main saw them: the buffer keeps them, in conflict with the disk.
-    const conflict = edit.overReload && !document.untitled && edit.text !== document.diskText && !document.conflict;
-    if (conflict) document.conflict = true;
+    const typedOver = edit.overReload && !document.untitled && edit.text !== document.diskText;
+    const conflict = typedOver && !document.conflict;
+    if (typedOver) {
+      document.conflict = true;
+      // the version they were typed into is gone, so their base equals no file
+      document.disk = { ...document.disk, sha256: '' };
+    }
     if (this.takeText(document, edit.text) || conflict) this.emit(id, false);
     return false;
   }
@@ -1348,8 +1354,7 @@ export class DocumentService {
     } else {
       const current = await this.readDiskState(document.location!);
       if (!current.ok) return current;
-      document.disk = current.disk;
-      result = await this.write(document, document.location!, document);
+      result = await this.write(document, document.location!, document, document.text, current.disk);
     }
     return result.ok ? { ok: true } : { ok: false, reason: 'failed', ...(result.message !== undefined ? { message: result.message } : {}) };
   }
@@ -1485,8 +1490,11 @@ export class DocumentService {
     }
   }
 
-  /** A hot-exit backup's text as the buffer of an opened document; it is dirty unless it equals the disk. */
-  restoreBuffer(id: string, text: string, backupId: string): void {
+  /**
+   * A hot-exit backup's text as the buffer of an opened document; it is dirty unless it equals the disk. base: the disk version
+   * the text was edited from (BackupRecord.base).
+   */
+  restoreBuffer(id: string, text: string, backupId: string, base?: DiskState): void {
     const document = this.text(id);
     if (!document || document.readOnlyReason !== undefined) return;
     this.deps.backups.remove(document.backupId);
@@ -1496,14 +1504,23 @@ export class DocumentService {
       document.searchEditor.config = parsed.config;
       document.searchEditor.dirty = true;
       document.text = parsed.body;
-      this.deps.backups.changed(document);
-      this.emit(id, true);
-      return;
+    } else {
+      document.text = withEol(text, document.eol);
     }
-    document.text = withEol(text, document.eol);
-    if (isDirty(document)) this.deps.backups.changed(document);
-    else this.deps.backups.remove(backupId);
+    if (document.awaitingHost) document.awaitingHost = { base };
+    this.meetDisk(document, base);
     this.emit(id, true);
+  }
+
+  // Every restored backup meets its file's disk here, by the watcher's rule (reload): another version than its text was edited
+  // from, holding another text, is a conflict. A file that is gone is an orphan instead.
+  private meetDisk(document: TextDocument, base: DiskState | undefined): void {
+    if (base && document.disk.exists && !sameDisk(document.disk, base) && document.text !== document.diskText) {
+      document.disk = base;
+      document.conflict = true;
+    }
+    if (isDirty(document)) this.deps.backups.changed(document);
+    else this.deps.backups.remove(document.backupId);
   }
 
   /** A log tab's timer: the clean-buffer reload path, without a watcher event per logged line. */
@@ -2106,6 +2123,7 @@ export class DocumentService {
       return;
     }
     const { decoded } = content;
+    const { base } = document.awaitingHost;
     delete document.awaitingHost;
     delete document.hostReadFailed;
     document.location = { ...location, path: confined.path };
@@ -2114,7 +2132,7 @@ export class DocumentService {
     document.diskText = document.searchEditor ? parseSearchEditor(decoded.text).body : withEol(decoded.text, document.eol);
     document.encoding = decoded.encoding;
     document.bom = decoded.bom;
-    if (!isDirty(document)) this.deps.backups.remove(document.backupId);
+    this.meetDisk(document, base);
     this.watch(document);
     this.emit(document.id, false);
   }
@@ -2136,7 +2154,7 @@ export class DocumentService {
       this.keepAsUntitled(document, this.deps.t('It is already open with unsaved changes.'));
       return true;
     }
-    this.restoreBuffer(other.id, savedText(document), document.backupId);
+    this.restoreBuffer(other.id, savedText(document), document.backupId, document.awaitingHost?.base);
     this.documents.delete(document.id);
     document.watcher?.dispose();
     this.deps.log(`[documents] ${location.path} took its backup into the open document of ${filePath}`);
@@ -2274,7 +2292,8 @@ export class DocumentService {
   // VS Code's doSave, handleSaveSuccess and handleSaveError (textFileEditorModel.ts:769, :959, :973), the buffer stays dirty
   // when it changed while the write ran, and after a failed write, which may have torn the file.
   // buffer: the text written, the buffer unless an upload writes the text saved offline.
-  private async write(document: TextDocument, location: Location, format: { readonly encoding: TextEncoding; readonly bom: boolean }, buffer: string = document.text): Promise<EditorSaveResult> {
+  // over: the disk version written over, the edits' base unless an Overwrite takes the other version.
+  private async write(document: TextDocument, location: Location, format: { readonly encoding: TextEncoding; readonly bom: boolean }, buffer: string = document.text, over: DiskState = document.disk): Promise<EditorSaveResult> {
     const unparsed = location.outside === 'settings' ? settingsParseError(savedText(document), location.path) : undefined;
     if (unparsed !== undefined) return { ok: false, reason: 'failed', message: this.deps.t('Not saved: the text is not valid JSON. {0}', unparsed) };
     if (isDirty(document)) await this.deps.backups.writeNow(document);
@@ -2285,7 +2304,7 @@ export class DocumentService {
     this.writing.add(document);
     try {
       // a Save As names a new location, which the workspace refuses when it is a session file
-      written = location === document.location && document.sessionFile ? await this.writeSessionFile(document, location, bytes) : await this.writeConfined(location, bytes);
+      written = location === document.location && document.sessionFile ? await this.writeSessionFile(document, location, bytes, over) : await this.writeConfined(location, bytes);
     } catch (err) {
       this.writing.delete(document);
       document.saveFailed = true;
@@ -2321,11 +2340,11 @@ export class DocumentService {
 
   // A session file, of a project or outside every one, is written by its machine's engine alone, under the file's lease or its
   // run's ownership and only while its bytes are the ones last read. Resolves the written file's mtime, or the refusal.
-  private async writeSessionFile(document: TextDocument, location: Location, bytes: Buffer): Promise<number | EditorSaveResult> {
+  private async writeSessionFile(document: TextDocument, location: Location, bytes: Buffer, over: DiskState): Promise<number | EditorSaveResult> {
     const authority = this.authorityOf(location);
     let written: SessionFileWrite;
     try {
-      written = await this.deps.sessionFiles.write(authority, location.path, bytes, document.disk.exists ? document.disk.sha256 : null);
+      written = await this.deps.sessionFiles.write(authority, location.path, bytes, over.exists ? over.sha256 : null);
     } catch (err) {
       if (!(err instanceof EngineUnavailableError)) throw err;
       this.deps.log(`[documents] not saving ${location.path}: ${err.message}`);

@@ -250,7 +250,7 @@ export const PI_CWD_SECTION = 'cwd';
 /** The model section's last line while no other model wrote a reply. The fold (`identity-prompt-fold.ts`) drops pi's record of a switch, so the prompt itself speaks about earlier replies. */
 export const MODEL_SWITCH_NOTE = "The user can switch this chat's model at any time, so earlier replies in this conversation may have come from another model.";
 
-/** How the prompt names any model, the current one and earlier ones alike. Without a catalog entry, only a retired id gets a name. */
+/** How the prompt names any model, the current one and earlier ones alike. Without a catalog or user model entry, only a retired id gets a name. */
 function modelIdentity(model: string, userModels: readonly ModelInfo[]): { name: string | null; id: string } {
   const entry = modelCatalogEntry(model, userModels);
   return {

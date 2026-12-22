@@ -58,7 +58,7 @@ export function registerLocalFontsContents(contents: WebContents): void {
   localFontsContents.add(contents);
 }
 
-// A file viewer view's own origin, `damocles-viewer://<token>`; only its main frame there may go fullscreen.
+// A media viewer view's own origin, `damocles-viewer://<token>`; only its main frame there may go fullscreen.
 const viewerContents = new WeakMap<WebContents, string>();
 
 export function registerViewerContents(contents: WebContents, origin: string): void {
@@ -67,7 +67,7 @@ export function registerViewerContents(contents: WebContents, origin: string): v
 
 // The three exceptions to deny-all: the chat's copy buttons use navigator.clipboard.writeText, which Chromium gates behind
 // clipboard-sanitized-write; the theme editor dock and the overlay read installed fonts through queryLocalFonts(), gated
-// behind local-fonts; a file viewer view's main frame on its own origin goes fullscreen for its native media controls.
+// behind local-fonts; a media viewer view's main frame on its own origin goes fullscreen for its native media controls.
 export function isPermissionAllowed(query: PermissionQuery): boolean {
   if (query.permission === 'fullscreen') {
     const origin = query.contents === null ? undefined : viewerContents.get(query.contents);

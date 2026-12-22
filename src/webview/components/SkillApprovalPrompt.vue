@@ -12,10 +12,10 @@ import TrustedCheckingNote from './TrustedCheckingNote.vue';
 
 const { t } = useI18n();
 
-defineProps<{
+const props = defineProps<{
+  /** The dock shows this request now; false draws nothing and keeps what the user typed. */
   visible: boolean;
-  /** The request this card answers; the card's element is keyed by it. */
-  requestId?: string | undefined;
+  requestId: string;
   skillName: string;
   skillDescription?: string | undefined;
 }>();
@@ -28,8 +28,8 @@ const showCustomInput = ref(false);
 const customMessage = ref('');
 const selectedValue = ref<string>('yes');
 const cardRef = ref<HTMLElement | null>(null);
-useAttentionCard('approval', cardRef);
-const { isVisible, explain, refuse } = useDockCardVisibility(cardRef);
+useAttentionCard(cardRef);
+const { isVisible, explain, refuse } = useDockCardVisibility(cardRef, 'skill', () => props.requestId);
 const textareaRef = ref<{ $el?: HTMLElement } | null>(null);
 
 const choices = computed(() => [
@@ -42,15 +42,12 @@ function handleSelect(value: string) {
   switch (value) {
     case 'yes':
       emit('approve', true, { approvalMode: 'manual' });
-      resetState();
       break;
     case 'yes-always':
       emit('approve', true, { approvalMode: 'acceptEdits' });
-      resetState();
       break;
     case 'no':
       emit('approve', false);
-      resetState();
       break;
     case 'custom':
       showCustomInput.value = true;
@@ -64,19 +61,12 @@ function handleSelect(value: string) {
 function handleCustomSubmit() {
   if (customMessage.value.trim()) {
     emit('approve', false, { customMessage: customMessage.value.trim() });
-    resetState();
   }
 }
 
 function handleCustomBack() {
   showCustomInput.value = false;
   customMessage.value = '';
-}
-
-function resetState() {
-  showCustomInput.value = false;
-  customMessage.value = '';
-  selectedValue.value = 'yes';
 }
 
 useDockPromptDigits(cardRef, (digit) => {
@@ -94,10 +84,8 @@ useDockPromptDigits(cardRef, (digit) => {
     data-trusted
   >
     <!-- One bounded element that scrolls inside itself under its answers, so the whole card always fits the page. -->
-    <!-- Keyed by the request: the next request is a new element, which starts held (useTrustedVisibility). -->
     <div
       ref="cardRef"
-      :key="requestId"
       class="max-h-[70dvh] overflow-x-hidden overflow-y-auto rounded-14 border border-[color-mix(in_srgb,var(--d-warning-fill)_45%,transparent)] bg-(--d-card) text-(--d-text) [--attention-ring:var(--d-warning-fill)]"
       role="region"
       :aria-label="t('skill.ariaLabel')"
@@ -189,7 +177,7 @@ useDockPromptDigits(cardRef, (digit) => {
           @keydown.escape="handleCustomBack"
         />
         <div
-          class="flex justify-end gap-2"
+          class="flex flex-wrap justify-end gap-2"
           role="group"
           :aria-label="t('skill.options.custom')"
           :aria-disabled="!isVisible || undefined"
@@ -203,7 +191,7 @@ useDockPromptDigits(cardRef, (digit) => {
           </button>
           <button
             type="button"
-            class="d-press flex h-7.5 items-center gap-1.5 rounded-9 bg-(--d-accent-fill) px-3.5 text-12.5 font-semibold text-(--d-on-accent) transition-[filter] hover:brightness-110 disabled:cursor-default disabled:opacity-40 disabled:hover:brightness-100"
+            class="d-press flex min-h-7.5 items-center gap-1.5 rounded-9 bg-(--d-accent-fill) px-3.5 py-1 text-12.5 font-semibold text-(--d-on-accent) transition-[filter] hover:brightness-110 disabled:cursor-default disabled:opacity-40 disabled:hover:brightness-100"
             :disabled="!customMessage.trim()"
             @click="handleCustomSubmit"
           >

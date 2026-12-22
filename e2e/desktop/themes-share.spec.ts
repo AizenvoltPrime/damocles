@@ -9,9 +9,10 @@ import { seedStubModel, writeUserSettings, type HermeticHome } from './support/h
 import { call, startOpenAIStub, type OpenAIStub } from './support/openai-stub';
 import { setPageSize } from './support/screenshots';
 import { setContentSize, settingsModal } from './support/settings';
-import { overlayPage, shellPage, shellState } from './support/shell';
+import { OVERLAY_URL, overlayPage, shellPage, shellState } from './support/shell';
 import { controlReady, cssToken, loadThemeTools, openAppearance, readTheme, themeHooks, windowShowsWallpapers, writeTheme } from './support/themes';
 import { answerOpenDialog, answerSaveDialog, chatInput, saveDialogDefaults } from './support/ui';
+import { onPageView } from './support/windows';
 
 // Sharing themes (docs/desktop-app.md "Appearance", docs/invariants.md "Desktop themes"): Import and Install from link end at
 // the install card as a Settings dialog, Export writes one .damocles-theme file, the agent's ThemeSet install docks the same
@@ -465,8 +466,7 @@ test('a damocles:// link from a second launch opens the install card in Settings
     });
     return () => app.evaluate(() => (globalThis as unknown as { __e2eSecond: Promise<number> }).__e2eSecond);
   };
-  const overlayOpen = (): Promise<boolean> => app.evaluate(({ BaseWindow }, url) => BaseWindow.getAllWindows().some((window) =>
-    (window.contentView.children as Electron.WebContentsView[]).some((child) => child.webContents?.getURL() === url && child.getVisible())), 'app://damocles/overlay/index.html');
+  const overlayOpen = (): Promise<boolean> => onPageView(app, OVERLAY_URL, ({ view }) => view?.getVisible() ?? false);
 
   const httpArrived = await listenForSecond();
   expect(await open(`damocles://theme/install?url=${encodeURIComponent(`http://e2e.test/${FILE_NAME}`)}`)).toBe(0);

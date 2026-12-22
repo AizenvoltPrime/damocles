@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
-import ThemeScreenshotPrompt from '@/components/theme/ThemeScreenshotPrompt.vue';
+import DockPrompts from '@/components/DockPrompts.vue';
 import { i18n, loadLocale } from '@/i18n';
 import { useThemePromptStore } from '@/stores/useThemePromptStore';
 import { createThemeHandlers } from '@/composables/message-handler/handlers/theme-handlers';
@@ -26,6 +26,9 @@ const REQUEST = {
   height: 800,
   owner: { kind: 'main' },
 } as const satisfies ExtensionToWebviewMessage;
+
+// the dock loads this card on its first use, which would land inside a test's waits
+beforeAll(async () => void await import('@/components/theme/ThemeScreenshotPrompt.vue'));
 
 let wrapper: VueWrapper | null = null;
 
@@ -50,7 +53,7 @@ function deliver(message: ExtensionToWebviewMessage): void {
 
 async function raised(request: ExtensionToWebviewMessage = REQUEST): Promise<VueWrapper> {
   deliver(request);
-  wrapper = mount(ThemeScreenshotPrompt, { global: { plugins: [i18n] }, attachTo: document.body });
+  wrapper = mount(DockPrompts, { global: { plugins: [i18n] }, attachTo: document.body });
   await flushPromises();
   return wrapper;
 }

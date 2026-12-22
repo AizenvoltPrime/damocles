@@ -172,8 +172,9 @@ export interface ModelInfo {
    *  default. Must be a member of `supportedEffortLevels`. */
   defaultEffort?: EffortLevel;
   /** pi thinks on this model whatever level is requested, so the disable-thinking control is a no-op.
-   *  True exactly when pi's metadata has `thinkingLevelMap.off: null` in every catalog serving the model
-   *  (drift-guarded by pi-models.test.ts); every StepFun, MiniMax, xAI, Kimi Code and Meta entry has it. GitHub Copilot's
+   *  For a catalog model, true exactly when pi's metadata has `thinkingLevelMap.off: null` in every catalog serving it
+   *  (drift-guarded by pi-models.test.ts); for a user model, when the model runtime's model has it, which a Claude model's
+   *  entry may leave to `withClaudeDefaults`. Every StepFun, MiniMax, xAI, Kimi Code and Meta entry has it. GitHub Copilot's
    *  GPT-6 Luna has it although pi maps its `off` to `none`, because pi sends GitHub Copilot no reasoning parameter for
    *  `off` (`api/openai-responses.js:295` in pi-ai 1.10.0) and the model reasons at its own default. */
   thinkingAlwaysOn?: boolean;

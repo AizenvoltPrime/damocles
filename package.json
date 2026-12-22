@@ -1327,7 +1327,7 @@
     "pretest": "npm run fetch:assets",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint --max-warnings 0 \"src/**/*.{ts,vue}\" \"scripts/**/*.ts\" scripts/migrate-design-folders.mjs esbuild.config.ts && stylelint --max-warnings 0 \"src/webview/**/*.{css,vue}\" \"src/desktop/shell/**/*.{css,vue}\" \"src/desktop/viewer/**/*.css\"",
+    "lint": "eslint --max-warnings 0 \"src/**/*.{ts,vue}\" \"scripts/**/*.ts\" scripts/migrate-design-folders.mjs esbuild.config.ts \"e2e/**/*.{ts,cjs,mjs}\" && stylelint --max-warnings 0 \"src/webview/**/*.{css,vue}\" \"src/desktop/shell/**/*.{css,vue}\" \"src/desktop/viewer/**/*.css\"",
     "smoke:pi": "node scripts/pi-smoke.ts",
     "generate:file-icons": "node scripts/generate-file-icons.ts",
     "generate:icons": "node scripts/generate-icons.ts",

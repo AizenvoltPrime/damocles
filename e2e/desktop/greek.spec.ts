@@ -4,7 +4,7 @@ import type { ElectronApplication, Page } from '@playwright/test';
 import { activeChat, expect, test } from './support/fixtures';
 import { readUserSettings, REPO_ROOT, writeUserSettings } from './support/hermetic';
 import { addProject, chatInput, type TrustLabels } from './support/ui';
-import { SHELL_URL, shellPage, shellState } from './support/shell';
+import { onMainWindow, shellPage, shellState } from './support/shell';
 import { menuLabels, projectRow, readyShell } from './support/shell-ui';
 import { chooseSegment, closeSettingsModal, openSettingsModal, settingsRow } from './support/settings';
 
@@ -90,9 +90,9 @@ test('a project whose folder is gone shows its card in Greek in the chat list\'s
   await projectRow(shell, kept).click();
   await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(kept);
   fs.rmSync(doomed, { recursive: true, force: true, maxRetries: 10 });
-  await app.evaluate(({ app: electronApp, BrowserWindow }, shellUrl) => {
-    electronApp.emit('browser-window-focus', {}, BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().startsWith(shellUrl)));
-  }, SHELL_URL);
+  await onMainWindow(app, ({ electron: { app: electronApp }, window }) => {
+    electronApp.emit('browser-window-focus', {}, window);
+  });
   await expect.poll(async () => (await shellState(app)).projects.find((project) => project.key === key)?.presence).toBe('missing');
   await projectRow(shell, key).click();
   await expect.poll(async () => (await shellState(app)).selected.projectKey).toBe(key);

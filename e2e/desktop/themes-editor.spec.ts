@@ -215,7 +215,7 @@ test('covers a narrow window, peeks at it until Escape, and a relaunch restores 
   const tab = await activeChat(app);
   const page = await openEditor(app, 900);
   // a zoomed shell makes the 900 px window narrower than 48rem, where the dock covers it
-  await onMainWindow(app, (win) => win.webContents.setZoomFactor(1.4));
+  await onMainWindow(app, ({ window: win }) => win.webContents.setZoomFactor(1.4));
   await expect.poll(async () => (await themeDockView(app))?.bounds.x).toBe(0);
   const peek = page.getByRole('button', { name: 'Peek at the window', exact: true });
   await expect(peek).toBeVisible();
@@ -232,7 +232,7 @@ test('covers a narrow window, peeks at it until Escape, and a relaunch restores 
   await peek.click();
   await back.click();
   await expect.poll(async () => (await themeDockView(app))?.visible).toBe(true);
-  await onMainWindow(app, (win) => win.webContents.setZoomFactor(1));
+  await onMainWindow(app, ({ window: win }) => win.webContents.setZoomFactor(1));
 
   await page.getByLabel('Background hex', { exact: true }).fill('#202020');
   await expect.poll(() => cssToken(tab, '--d-bg')).toBe('#202020');

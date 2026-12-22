@@ -312,6 +312,8 @@ onBeforeUnmount(() => {
   props.api.reportViewerBounds(null);
 });
 
+// The basis is the message's readable measure: with less room beside it, the buttons wrap below.
+const STRIP_MESSAGE = 'flex min-w-0 flex-[1_1_18rem] items-center gap-3';
 const STRIP_BUTTON = 'd-press h-6.5 shrink-0 gap-1.5 rounded-7 border-(--d-border2) bg-(--d-card) px-2.5 text-12 hover:border-(--d-accent-fill) hover:bg-(--d-card) aria-disabled:cursor-default aria-disabled:opacity-(--d-opacity-disabled) [&_svg]:size-3.25';
 const FILL_BUTTON = 'd-press h-6.5 shrink-0 gap-1.5 rounded-7 border border-transparent bg-(--d-accent-fill) px-2.5 text-12 font-semibold text-(--d-on-accent) hover:bg-(--d-accent-fill) hover:brightness-110 aria-disabled:cursor-default aria-disabled:opacity-(--d-opacity-disabled) aria-disabled:hover:brightness-100 [&_svg]:size-3.25';
 const CARD_BUTTON = 'd-press h-7 gap-1.5 rounded-7 border-(--d-border2) bg-(--d-card) px-3 text-12 hover:border-(--d-accent-fill) hover:bg-(--d-card) aria-disabled:cursor-default aria-disabled:opacity-(--d-opacity-disabled) [&_svg]:size-3.5';
@@ -338,63 +340,69 @@ const CARD_BUTTON = 'd-press h-7 gap-1.5 rounded-7 border-(--d-border2) bg-(--d-
         data-testid="pdf-viewer-changed"
         class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[color-mix(in_srgb,var(--d-warning-fill)_35%,transparent)] bg-(--strip-warning) px-3.5 py-1.75"
       >
-        <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_srgb,var(--d-warning-fill)_18%,transparent)] text-(--d-warning-text)">
-          <FileWarning
-            aria-hidden="true"
-            class="size-3.5"
-          />
-        </span>
-        <!-- One line, so the space between the sentences survives the template's whitespace condensing. -->
-        <p class="min-w-48 flex-1 text-12 text-(--d-text) @max-[24rem]/pane:min-w-0">
-          <span class="font-semibold">{{ t('editor.conflict.title', { name }) }}</span> <span class="text-(--d-muted)">{{ t(viewer.original === 'lost' ? 'editor.pdf.lost' : viewer.filled ? 'editor.pdf.changedFilled' : 'editor.pdf.changed') }}</span>
-        </p>
-        <Button
-          v-if="viewer.filled"
-          size="sm"
-          variant="outline"
-          data-testid="pdf-viewer-changed-save"
-          :class="STRIP_BUTTON"
-          :aria-keyshortcuts="saveKeys"
-          :aria-disabled="saveOff || undefined"
-          :aria-busy="copying || undefined"
-          @click="saveCopy"
-        >
-          <Save aria-hidden="true" />{{ t('editor.pdf.saveACopy') }}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          data-testid="pdf-viewer-reload"
-          :class="STRIP_BUTTON"
-          :aria-disabled="reloading || undefined"
-          :aria-busy="reloading || undefined"
-          @click="reload"
-        >
-          <RotateCw aria-hidden="true" />{{ t('editor.pdf.reload') }}
-        </Button>
+        <div :class="STRIP_MESSAGE">
+          <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_srgb,var(--d-warning-fill)_18%,transparent)] text-(--d-warning-text)">
+            <FileWarning
+              aria-hidden="true"
+              class="size-3.5"
+            />
+          </span>
+          <!-- One line, so the space between the sentences survives the template's whitespace condensing. -->
+          <p class="min-w-0 flex-1 text-12 wrap-anywhere text-(--d-text)">
+            <span class="font-semibold">{{ t('editor.conflict.title', { name }) }}</span> <span class="text-(--d-muted)">{{ t(viewer.original === 'lost' ? 'editor.pdf.lost' : viewer.filled ? 'editor.pdf.changedFilled' : 'editor.pdf.changed') }}</span>
+          </p>
+        </div>
+        <div class="ms-auto flex flex-wrap items-center justify-end gap-1.5">
+          <Button
+            v-if="viewer.filled"
+            size="sm"
+            variant="outline"
+            data-testid="pdf-viewer-changed-save"
+            :class="STRIP_BUTTON"
+            :aria-keyshortcuts="saveKeys"
+            :aria-disabled="saveOff || undefined"
+            :aria-busy="copying || undefined"
+            @click="saveCopy"
+          >
+            <Save aria-hidden="true" />{{ t('editor.pdf.saveACopy') }}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            data-testid="pdf-viewer-reload"
+            :class="STRIP_BUTTON"
+            :aria-disabled="reloading || undefined"
+            :aria-busy="reloading || undefined"
+            @click="reload"
+          >
+            <RotateCw aria-hidden="true" />{{ t('editor.pdf.reload') }}
+          </Button>
+        </div>
       </div>
       <div
         v-else-if="viewer.disk === 'deleted'"
         ref="diskStrip"
         role="alert"
         data-testid="pdf-viewer-deleted"
-        class="flex shrink-0 items-center gap-3 border-b border-[color-mix(in_srgb,var(--d-danger-fill)_35%,transparent)] bg-(--strip-danger) px-3.5 py-1.75"
+        class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[color-mix(in_srgb,var(--d-danger-fill)_35%,transparent)] bg-(--strip-danger) px-3.5 py-1.75"
       >
-        <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_srgb,var(--d-danger-fill)_18%,transparent)] text-(--d-danger-text)">
-          <FileX2
-            aria-hidden="true"
-            class="size-3.5"
-          />
-        </span>
-        <p class="min-w-0 flex-1 text-12 text-(--d-text)">
-          <span class="font-semibold">{{ t('editor.pdf.deleted', { name }) }}</span> <span class="text-(--d-muted)">{{ t(viewer.original === 'lost' ? 'editor.pdf.lost' : 'editor.pdf.deletedDetail') }}</span>
-        </p>
+        <div :class="STRIP_MESSAGE">
+          <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_srgb,var(--d-danger-fill)_18%,transparent)] text-(--d-danger-text)">
+            <FileX2
+              aria-hidden="true"
+              class="size-3.5"
+            />
+          </span>
+          <p class="min-w-0 flex-1 text-12 wrap-anywhere text-(--d-text)">
+            <span class="font-semibold">{{ t('editor.pdf.deleted', { name }) }}</span> <span class="text-(--d-muted)">{{ t(viewer.original === 'lost' ? 'editor.pdf.lost' : 'editor.pdf.deletedDetail') }}</span>
+          </p>
+        </div>
         <Button
           v-if="viewer.filled"
           size="sm"
           variant="outline"
           data-testid="pdf-viewer-deleted-save"
-          :class="STRIP_BUTTON"
+          :class="[STRIP_BUTTON, 'ms-auto']"
           :aria-keyshortcuts="saveKeys"
           :aria-disabled="saveOff || undefined"
           :aria-busy="copying || undefined"
@@ -438,20 +446,22 @@ const CARD_BUTTON = 'd-press h-7 gap-1.5 rounded-7 border-(--d-border2) bg-(--d-
           data-testid="pdf-viewer-filled"
           class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-(--d-info-fill)/28 bg-(--strip-info) px-3.5 py-1.75"
         >
-          <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-(--d-info-fill)/18 text-(--d-info-text)">
-            <PenLine
-              aria-hidden="true"
-              class="size-3.5"
-            />
-          </span>
-          <!-- One line, so the space between the sentences survives the template's whitespace condensing. -->
-          <p class="min-w-48 flex-1 text-12 text-(--d-text) @max-[24rem]/pane:min-w-0">
-            <strong class="font-semibold">{{ t('editor.pdf.filled') }}</strong> <span class="text-(--d-muted)">{{ viewer.hostName === undefined ? t('editor.pdf.filledLocal') : t('editor.pdf.filledRemote', { host: viewer.hostName }) }}</span>
-          </p>
+          <div :class="STRIP_MESSAGE">
+            <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-(--d-info-fill)/18 text-(--d-info-text)">
+              <PenLine
+                aria-hidden="true"
+                class="size-3.5"
+              />
+            </span>
+            <!-- One line, so the space between the sentences survives the template's whitespace condensing. -->
+            <p class="min-w-0 flex-1 text-12 wrap-anywhere text-(--d-text)">
+              <strong class="font-semibold">{{ t('editor.pdf.filled') }}</strong> <span class="text-(--d-muted)">{{ viewer.hostName === undefined ? t('editor.pdf.filledLocal') : t('editor.pdf.filledRemote', { host: viewer.hostName }) }}</span>
+            </p>
+          </div>
           <Button
             size="sm"
             data-testid="pdf-viewer-filled-save"
-            :class="FILL_BUTTON"
+            :class="[FILL_BUTTON, 'ms-auto']"
             :aria-keyshortcuts="saveKeys"
             :aria-disabled="saveOff || undefined"
             :aria-busy="copying || undefined"
@@ -471,36 +481,38 @@ const CARD_BUTTON = 'd-press h-7 gap-1.5 rounded-7 border-(--d-border2) bg-(--d-
           :data-phase="(viewer.print ?? viewer.copy)?.phase"
           class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-(--d-info-fill)/28 bg-(--strip-info) px-3.5 py-1.75"
         >
-          <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-(--d-info-fill)/18 text-(--d-info-text)">
-            <LoaderCircle
-              aria-hidden="true"
-              class="d-spinning size-3.5"
-            />
-          </span>
-          <div class="flex min-w-48 flex-1 flex-col gap-1.5 @max-[24rem]/pane:min-w-0">
-            <p class="text-12 text-(--d-text)">
-              <strong
-                :id="bandTitleId"
-                class="font-semibold"
-              >{{ viewer.print === undefined ? t('editor.pdf.band') : t('editor.pdf.bandPrint') }}</strong> <span
-                data-testid="pdf-viewer-band-count"
-                class="text-(--d-muted) tabular-nums"
-              >{{ bandCount }}</span>
-            </p>
-            <!-- Named by the band's title, not by reka's percent label. -->
-            <Progress
-              :model-value="bandPercent ?? null"
-              :get-value-label="() => undefined"
-              :get-value-text="() => bandCount"
-              :aria-labelledby="bandTitleId"
-              class="h-1 bg-(--d-border)"
-            />
+          <div :class="STRIP_MESSAGE">
+            <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-(--d-info-fill)/18 text-(--d-info-text)">
+              <LoaderCircle
+                aria-hidden="true"
+                class="d-spinning size-3.5"
+              />
+            </span>
+            <div class="flex min-w-0 flex-1 flex-col gap-1.5">
+              <p class="text-12 wrap-anywhere text-(--d-text)">
+                <strong
+                  :id="bandTitleId"
+                  class="font-semibold"
+                >{{ viewer.print === undefined ? t('editor.pdf.band') : t('editor.pdf.bandPrint') }}</strong> <span
+                  data-testid="pdf-viewer-band-count"
+                  class="text-(--d-muted) tabular-nums"
+                >{{ bandCount }}</span>
+              </p>
+              <!-- Named by the band's title, not by reka's percent label. -->
+              <Progress
+                :model-value="bandPercent ?? null"
+                :get-value-label="() => undefined"
+                :get-value-text="() => bandCount"
+                :aria-labelledby="bandTitleId"
+                class="h-1 bg-(--d-border)"
+              />
+            </div>
           </div>
           <Button
             size="sm"
             variant="outline"
             data-testid="pdf-viewer-band-cancel"
-            :class="STRIP_BUTTON"
+            :class="[STRIP_BUTTON, 'ms-auto']"
             @click="viewer.print === undefined ? cancelCopy() : cancelPrint()"
           >
             {{ t('editor.pdf.bandCancel') }}

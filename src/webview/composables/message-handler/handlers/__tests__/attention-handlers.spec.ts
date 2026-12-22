@@ -1,12 +1,10 @@
 // @vitest-environment happy-dom
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { defineAsyncComponent, defineComponent, h, nextTick, ref } from 'vue';
 import SkillApprovalPrompt from '@/components/SkillApprovalPrompt.vue';
-import FormPrompt from '@/components/FormPrompt.vue';
-import DesignVersionPrompt from '@/components/design/DesignVersionPrompt.vue';
-import DesignApprovalPrompt from '@/components/design/DesignApprovalPrompt.vue';
+import DockPrompts from '@/components/DockPrompts.vue';
 import { useDesignStore } from '@/stores/useDesignStore';
 import { createAttentionHandlers } from '../attention-handlers';
 import { usePermissionStore } from '@/stores/usePermissionStore';
@@ -61,9 +59,11 @@ function composer(): HTMLTextAreaElement {
   return textarea;
 }
 
-async function skillCard(): Promise<VueWrapper> {
-  usePermissionStore().setPendingSkillApproval({ toolUseId: 's-1', skillName: 'deploy' });
-  const wrapper = mount(SkillApprovalPrompt, { props: { visible: true, skillName: 'deploy' }, global: { plugins: [i18n] }, attachTo: document.body });
+// the dock loads the form's card on its first use, which would land inside a test's waits
+beforeAll(async () => void await import('@/components/FormPrompt.vue'));
+
+async function dock(): Promise<VueWrapper> {
+  const wrapper = mount(DockPrompts, { global: { plugins: [i18n] }, attachTo: document.body });
   mounted.push(wrapper);
   await flushPromises();
   return wrapper;
@@ -85,7 +85,8 @@ afterEach(() => {
 describe('focusAttention', () => {
   it('focuses an approval card\'s options although the composer held focus as it mounted, and rings the card', async () => {
     const textarea = composer();
-    const card = await skillCard();
+    usePermissionStore().addSkillApproval({ toolUseId: 's-1', skillName: 'deploy' });
+    const card = await dock();
     expect(document.activeElement).toBe(textarea);
 
     dispatch({ type: 'focusAttention', kind: 'approval' });
@@ -100,10 +101,7 @@ describe('focusAttention', () => {
   it('focuses an input form for a question when no question card is up', async () => {
     composer();
     useFormStore().setForm(FORM);
-    const card = mount(FormPrompt, { props: { visible: true }, global: { plugins: [i18n] }, attachTo: document.body });
-    mounted.push(card);
-    await flushPromises();
-    (document.body.querySelector('textarea') as HTMLElement).focus();
+    const card = await dock();
 
     dispatch({ type: 'focusAttention', kind: 'question' });
     await flushPromises();
@@ -116,9 +114,7 @@ describe('focusAttention', () => {
   it('focuses the design version prompt\'s options for a question, and rings it', async () => {
     composer();
     useDesignStore().addVersionPrompt({ promptId: 'dv-1', designId: 'd-1', fromVersion: 1, toVersion: 2, changes: [{ kind: 'screenChanged', screen: 'S1' }] });
-    const card = mount(DesignVersionPrompt, { global: { plugins: [i18n] }, attachTo: document.body });
-    mounted.push(card);
-    await flushPromises();
+    const card = await dock();
 
     dispatch({ type: 'focusAttention', kind: 'question' });
     await flushPromises();
@@ -134,9 +130,7 @@ describe('focusAttention', () => {
     useDesignStore().addApprovalPrompt({
       promptId: 'da-1', designId: 'd-1', summary: 'Contacts', previousVersion: null, changes: [], warnings: [], decisions: [], screens: [], hasParent: true,
     });
-    const card = mount(DesignApprovalPrompt, { global: { plugins: [i18n] }, attachTo: document.body });
-    mounted.push(card);
-    await flushPromises();
+    const card = await dock();
 
     dispatch({ type: 'focusAttention', kind: 'approval' });
     await flushPromises();
@@ -149,10 +143,10 @@ describe('focusAttention', () => {
 
   it('reaches a card that was still mounting when the request came, while its prompt is pending', async () => {
     composer();
-    usePermissionStore().setPendingSkillApproval({ toolUseId: 's-1', skillName: 'deploy' });
+    usePermissionStore().addSkillApproval({ toolUseId: 's-1', skillName: 'deploy' });
     let release: () => void = () => {};
     const Loading = defineAsyncComponent(() => new Promise<typeof SkillApprovalPrompt>((resolve) => { release = () => resolve(SkillApprovalPrompt); }));
-    const host = mount(defineComponent({ render: () => h(Loading, { visible: true, skillName: 'deploy' }) }), { global: { plugins: [i18n] }, attachTo: document.body });
+    const host = mount(defineComponent({ render: () => h(Loading, { visible: true, requestId: 's-1', skillName: 'deploy' }) }), { global: { plugins: [i18n] }, attachTo: document.body });
     mounted.push(host);
 
     dispatch({ type: 'focusAttention', kind: 'approval' });

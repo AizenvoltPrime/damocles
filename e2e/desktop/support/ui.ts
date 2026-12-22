@@ -3,7 +3,7 @@ import { ARTIFACT_CHECK_WAIT_MS } from '../../../src/shared/artifact-check';
 import { homeOf } from './app';
 import { writeUserSettings } from './hermetic';
 import { readyOverlay } from './overlay';
-import { SHELL_URL, shellState } from './shell';
+import { shellState } from './shell';
 
 // Leading text of the desktop trust prompt (src/desktop/main/trust-store.ts).
 export const TRUST_PROMPT = 'Do you trust the authors of the files in';
@@ -226,12 +226,12 @@ export function hostPromptAnswer(app: ElectronApplication): Promise<string | und
 
 /** Clicks an application menu item by id, as a user choosing it would. */
 export async function clickMenu(app: ElectronApplication, id: string): Promise<void> {
-  await app.evaluate(({ Menu, BrowserWindow }, [itemId, shellUrl]) => {
+  await app.evaluate(({ Menu }, itemId) => {
     const item = Menu.getApplicationMenu()?.getMenuItemById(itemId);
     if (!item) throw new Error(`no menu item ${itemId}`);
-    const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl));
-    item.click(undefined, win, undefined as never);
-  }, [id, SHELL_URL] as const);
+    // main's commands ignore the window (runFrom in main/menu.ts), so a click needs none alive
+    item.click(undefined, undefined, undefined as never);
+  }, id);
 }
 
 /** An application menu item as main has it now, or undefined when the menu has none of that id. */

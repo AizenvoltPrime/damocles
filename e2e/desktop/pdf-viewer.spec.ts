@@ -9,7 +9,7 @@ import { coreLog, quitLog } from './support/app';
 import { expect, test } from './support/fixtures';
 import { activeTab, quickPick } from './support/editor';
 import { fitViewport, JOURNEY_VIEWPORTS, seedViewport } from './support/journeys';
-import { inViewer, VIEWER_SCHEME, viewerPage, viewerViews } from './support/media';
+import { buttonsBelowMessage, inViewer, VIEWER_SCHEME, viewerPage, viewerViews } from './support/media';
 import {
   CONTROL_URL,
   damagedPdf,
@@ -58,7 +58,7 @@ async function goToPage(shell: Page, page: number): Promise<void> {
   await field.press('Enter');
 }
 
-test('a PDF opens at page 1, fit width, and the toolbar pages, finds 3, 4 and 5 of 17, zooms and rotates; Ctrl+F, Ctrl+0 and Ctrl+P work from the view', async ({ home, launch }) => {
+test('a PDF opens at page 1, fit width, and the toolbar pages, finds 3, 4 and 5 of 17, zooms and rotates; Ctrl+F, Ctrl+0 and Ctrl+P work from the view', async ({ foreground: _foreground, home, launch }) => {
   writeFiles(home.project, { 'docs/lease-agreement.pdf': await leaseAgreement() });
   const { app } = await launch();
   await openProjectChat(app, home.project);
@@ -135,7 +135,7 @@ test('a PDF opens at page 1, fit width, and the toolbar pages, finds 3, 4 and 5 
   expect(await inViewer(app, 'window.__printed')).toBe(false);
 });
 
-test('in the narrowest window at the largest text size, More actions holds Rotate, Find, Print… and Save a copy', async ({ home, launch }) => {
+test('in the narrowest window at the largest text size, More actions holds Rotate, Find, Print… and Save a copy, and a change on disk wraps Reload below its message', async ({ home, launch }) => {
   writeFiles(home.project, { 'docs/lease-agreement.pdf': await leaseAgreement() });
   const narrow = JOURNEY_VIEWPORTS[1]!;
   seedViewport(home, narrow);
@@ -154,6 +154,12 @@ test('in the narrowest window at the largest text size, More actions holds Rotat
   await expect(menu.getByRole('menuitem', { name: 'Print…' })).not.toHaveAttribute('aria-disabled', 'true');
   await menu.getByRole('menuitem', { name: 'Rotate' }).click();
   await untilPdf(app, { rotation: 90 });
+
+  fs.writeFileSync(path.join(home.project, 'docs', 'lease-agreement.pdf'), await formPdf());
+  // the narrow pane wraps Reload below the message rather than squeezing the message to a word per line
+  await expect.poll(() => buttonsBelowMessage(shell.getByTestId('pdf-viewer-changed'))).toBe(true);
+  await shell.getByRole('button', { name: 'Reload', exact: true }).click();
+  await untilPdf(app, { status: 'ready', pages: 1, disk: 'current' });
 });
 
 test('a protected PDF asks in the shell: a wrong password shows wrong-password with the field empty, the right one opens it, and neither is kept anywhere', async ({ home, launch }) => {
@@ -198,7 +204,7 @@ async function dialogShows(overlay: Page, address: string): Promise<void> {
   await expect(overlay.getByTestId('overlay-message-address')).toHaveText(address, { useInnerText: true });
 }
 
-test('links ask first: a web link clicked or reached by Tab and Enter, and a mail link without attach, open only after Open; file:, javascript: and a call with no click do nothing; a page link scrolls', async ({ home, launch }) => {
+test('links ask first: a web link clicked or reached by Tab and Enter, and a mail link without attach, open only after Open; file:, javascript: and a call with no click do nothing; a page link scrolls', async ({ foreground: _foreground, home, launch }) => {
   writeFiles(home.project, { 'docs/links.pdf': await linksPdf() });
   const desktop = await launch();
   const { app } = desktop;

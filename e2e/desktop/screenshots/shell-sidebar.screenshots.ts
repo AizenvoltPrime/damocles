@@ -43,7 +43,7 @@ async function captureOverlay(app: ElectronApplication, overlay: Page, testInfo:
   await saveScreenshot(overlay, testInfo, name);
   await overlay.keyboard.press('Escape');
   await expect(popup(overlay)).toHaveCount(0);
-  await expect.poll(() => onMainWindow(app, (win) => win.webContents.isFocused())).toBe(true);
+  await expect.poll(() => onMainWindow(app, ({ window: win }) => win.webContents.isFocused())).toBe(true);
 }
 
 test('the sidebar in Dark and Light, its row actions, chat menus and delete warnings', async ({ foreground: _foreground, home, launch }, testInfo) => {

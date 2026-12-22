@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
 import type { DesktopApp } from '../desktop/support/app';
-import { activeTab, filesRow } from '../desktop/support/editor';
+import { activeTab, filesRow, focusFilesRow } from '../desktop/support/editor';
 import { CLI_SCRIPT } from '../desktop/support/cli';
 import { REPO_ROOT, type HermeticHome } from '../desktop/support/hermetic';
 import { clickMenu } from '../desktop/support/ui';
@@ -275,10 +275,10 @@ test.describe('WSL', () => {
       expect((await hostLogs(app, hostId)).daemon).toContain(`[watcher] ${folder} is polled every 5000 ms`);
 
       // a folder Files lists open, renamed from Files
-      await filesRow(shell, 'lib').focus();
+      await focusFilesRow(shell, 'lib');
       await shell.keyboard.press('ArrowRight');
       await expect(filesRow(shell, 'lib/a')).toBeVisible();
-      await filesRow(shell, 'lib').focus();
+      await focusFilesRow(shell, 'lib');
       await shell.keyboard.press('F2');
       await shell.getByTestId('files-edit-input').fill('lib-renamed');
       await shell.getByTestId('files-edit-input').press('Enter');

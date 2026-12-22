@@ -60,6 +60,7 @@ import {
   type EditorConflictRequest,
   type EditorConflictResult,
   type EditorBuiltinFormatFailure,
+  type EditorFocus,
   type EditorFormatReply,
   type EditorFormatRequest,
   type EditorOpenRequest,
@@ -357,6 +358,8 @@ export interface ShellActions {
   // one key of the view state, parsed whole; main checks its key and revision
   saveViewState(save: ShellViewStateSave): void;
   setFocusedPart(part: ShellFocusPart | null): void;
+  // the user's action moves keyboard focus into the shell page, to no tab an open asked for
+  userFocused(): void;
   update(): UpdateSnapshot;
   runUpdateAction(action: UpdateAction): Promise<void>;
   // the layout grid; main applies the shared rules (moveGridPane) and publishes the layout in ShellState
@@ -2695,10 +2698,16 @@ export class ShellHost {
     this.send(SCM_CHANNELS.artifactsChanged, changed);
   }
 
+  // A user's action that puts keyboard focus in this page, so an open main still reads no longer takes it.
+  private takeUserFocus(): void {
+    this.actions.userFocused();
+    this.window.webContents.focus();
+  }
+
   // Palette Commit, a user's action: keyboard focus moves to the window's own page, whose commit box holds the draft.
   scmCommand(command: ScmShellCommand): void {
     if (this.disposed || this.window.isDestroyed()) return;
-    this.window.webContents.focus();
+    this.takeUserFocus();
     this.send(SCM_CHANNELS.command, command);
   }
 
@@ -2732,7 +2741,7 @@ export class ShellHost {
   // so the shell already shows the pane main just opened.
   focusTerminal(id: string): void {
     if (this.disposed || this.window.isDestroyed()) return;
-    this.window.webContents.focus();
+    this.takeUserFocus();
     this.sendState();
     this.send(TERMINAL_CHANNELS.focus, { id });
   }
@@ -2740,7 +2749,7 @@ export class ShellHost {
   // The palette's Rename..., a user's action: keyboard focus moves to the window's own page, which starts the inline rename.
   startTerminalRename(id: string): void {
     if (this.disposed || this.window.isDestroyed()) return;
-    this.window.webContents.focus();
+    this.takeUserFocus();
     this.sendState();
     this.send(TERMINAL_CHANNELS.startRename, { id });
   }
@@ -2753,7 +2762,7 @@ export class ShellHost {
   // A palette command on that terminal's buffer, a user's action: keyboard focus moves to the window's own page.
   runTerminalAction(id: string, action: TerminalAction): void {
     if (this.disposed || this.window.isDestroyed()) return;
-    this.window.webContents.focus();
+    this.takeUserFocus();
     this.sendState();
     this.send(TERMINAL_CHANNELS.runAction, { id, action });
   }
@@ -2763,7 +2772,7 @@ export class ShellHost {
   revealInFiles(file: FileRef): void {
     if (this.disposed || this.window.isDestroyed()) return;
     this.actions.showSidebar();
-    this.window.webContents.focus();
+    this.takeUserFocus();
     this.sendState();
     this.send(TERMINAL_CHANNELS.revealInFiles, { projectKey: file.projectKey, relativePath: file.relativePath });
   }
@@ -2787,7 +2796,7 @@ export class ShellHost {
   // A registry command for the Search view or a Search Editor, a user's action: keyboard focus moves to the window's own page.
   searchCommand(message: SearchCommandMessage): void {
     if (this.disposed || this.window.isDestroyed()) return;
-    this.window.webContents.focus();
+    this.takeUserFocus();
     this.sendState();
     this.send(SHELL_CHANNELS.searchCommand, message);
   }
@@ -2796,7 +2805,7 @@ export class ShellHost {
   // The state goes first, so the shell already shows the sidebar main just opened.
   focusSearch(focus: SearchFocus): void {
     if (this.disposed || this.window.isDestroyed()) return;
-    this.window.webContents.focus();
+    this.takeUserFocus();
     this.sendState();
     this.send(SHELL_CHANNELS.searchFocus, focus);
   }
@@ -2866,11 +2875,18 @@ export class ShellHost {
     return true;
   }
 
-  // A user's open: keyboard focus moves to the window's own page, which focuses the tab's editor.
-  focusEditorTab(tabId: string): void {
+  // A user's open: keyboard focus moves to the window's own page, which focuses the tab's editor or the tab itself. The state
+  // goes first, so the shell already shows the pane main just opened: focus() does nothing in a hidden one.
+  focusEditorTab(tabId: string, ask?: number): void {
     if (this.disposed || this.window.isDestroyed()) return;
     this.window.webContents.focus();
-    this.send(SHELL_CHANNELS.editorFocus, { tabId });
+    this.sendState();
+    this.send(SHELL_CHANNELS.editorFocus, { tabId, ...(ask !== undefined ? { ask } : {}) } satisfies EditorFocus);
+  }
+
+  // The user asked for an open: the page judges its own keys and presses until that ask's focusEditorTab.
+  editorFocusAsked(ask: number): void {
+    this.send(SHELL_CHANNELS.editorFocusAsk, { ask });
   }
 
   revealEditorLine(tabId: string, line: number, range?: SearchRange): void {

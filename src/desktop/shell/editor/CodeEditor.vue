@@ -37,6 +37,9 @@ const SELECTION_THROTTLE_MS = 150;
 const container = ref<HTMLElement | null>(null);
 const editor = shallowRef<MonacoEditor.IStandaloneCodeEditor | null>(null);
 const shownTabId = ref<string | null>(null);
+// set once the shown tab's document came without text: its load failed, or its host is offline
+const textMissing = ref(false);
+const unavailable = computed(() => textMissing.value || store.monacoFailed.value);
 const failed = computed(() => props.tab.documentId !== undefined && store.loadFailed(props.tab.documentId));
 const disposables: IDisposable[] = [];
 let unmounted = false;
@@ -119,16 +122,25 @@ function reportSelection(): void {
   }, SELECTION_THROTTLE_MS);
 }
 
+// numbers the shows, so one a later show replaced while its document or model loaded changes nothing
+let latestShow = 0;
+
 async function show(tab: ShellEditorTab): Promise<void> {
+  const own = ++latestShow;
   const current = editor.value;
   const documentId = tab.documentId;
   if (!current || documentId === undefined) return;
+  textMissing.value = false;
   if (shownTabId.value !== null) store.rememberViewState(shownTabId.value, current.saveViewState());
   // A remote file whose host is offline has no text yet; the pane shows its placeholder instead of this editor.
-  if ((await store.loadShown(documentId))?.kind !== 'text') return;
+  if ((await store.loadShown(documentId))?.kind !== 'text') {
+    if (own === latestShow) textMissing.value = true;
+    return;
+  }
   const model = await store.model(documentId);
-  // While the model loaded, another tab's show started (it wins) or this editor unmounted.
-  if (unmounted || props.tab.id !== tab.id || model.isDisposed()) return;
+  if (unmounted || own !== latestShow || model.isDisposed()) return;
+  // The pane hides this editor while its tab has no text, and Monaco's own measuring comes too late for the reveal below.
+  current.layout(undefined, true);
   modelListener?.dispose();
   current.setModel(model);
   current.updateOptions({ readOnly: tab.readOnly, readOnlyMessage: { value: t(readOnlyMessageKey[tab.readOnlyReason ?? 'log']) } });
@@ -193,9 +205,9 @@ function takeModel(previous: MonacoEditor.ITextModel, next: MonacoEditor.ITextMo
 }
 
 onMounted(async () => {
-  const module = await store.monaco();
+  const module = await store.monacoShown();
   const host = container.value;
-  if (!host) return;
+  if (!module || !host) return;
   const monaco = module.useMonaco();
   const created = monaco.editor.create(host, {
     ...module.baseEditorOptions(),
@@ -249,6 +261,10 @@ onMounted(async () => {
 });
 
 watch([() => props.tab.id, () => props.tab.documentId, () => props.tab.readOnly], () => void show(props.tab));
+// the text this editor found missing came: a later load by any view, or main's push
+watch(() => textMissing.value && props.tab.documentId !== undefined && store.hasText(props.tab.documentId), (came) => {
+  if (came) void show(props.tab);
+});
 // main gives or drops the tab's git resource as repositories open, close or trust changes
 watch([() => props.tab.git?.repoId, () => props.tab.git?.path], () => {
   if (shownTabId.value === props.tab.id) bindGit(props.tab, editor.value?.getModel() ?? null);
@@ -260,7 +276,7 @@ watch(store.revealRequest, () => {
   if (request !== undefined) reveal(request);
 });
 watch(store.focusRequest, () => {
-  if (shownTabId.value === props.tab.id && store.takeFocus(props.tab.id)) editor.value?.focus();
+  if (!unavailable.value && shownTabId.value === props.tab.id && store.takeFocus(props.tab.id)) editor.value?.focus();
 });
 
 onBeforeUnmount(() => {
@@ -274,7 +290,7 @@ onBeforeUnmount(() => {
   disposables.length = 0;
 });
 
-defineExpose({ focus: () => editor.value?.focus(), isLog, editor, shownTabId, gitState: () => git?.state() ?? null });
+defineExpose({ focus: () => editor.value?.focus(), isLog, editor, shownTabId, unavailable, gitState: () => git?.state() ?? null });
 </script>
 
 <template>

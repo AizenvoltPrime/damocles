@@ -526,6 +526,15 @@ const WATCH_FRESH_VALUE = [
   `${WATCH_GETTER} > BlockStatement > ReturnStatement > TSAsExpression > :matches(ArrayExpression, ObjectExpression)`,
 ].map((selector) => ({ selector, message: WATCH_FRESH_VALUE_MESSAGE }));
 
+// The name as an identifier or a literal covers a member or optional call, bracket access, destructuring and a bare reference.
+export const E2E_WINDOWS_MODULE = 'e2e/desktop/support/windows.ts';
+const NO_WINDOW_LIST = `List the app's windows through ${E2E_WINDOWS_MODULE}, or take the shell's own with onMainWindow (docs/invariants.md "Tests").`;
+const WINDOW_LIST_BAN = ["Identifier[name='getAllWindows']", "Literal[value='getAllWindows']", "TemplateElement[value.cooked='getAllWindows']"]
+  .map((selector) => ({ selector, message: NO_WINDOW_LIST }));
+// e2e is linted for WINDOW_LIST_BAN alone, so every config that would match its files leaves them out.
+const E2E = 'e2e/**';
+const outsideE2e = (config) => ({ ...config, ignores: [...(config.ignores ?? []), E2E] });
+
 // The rem rules for one renderer tree; `entryPoint` is the stylesheet whose Tailwind theme its classes resolve against, and
 // `syntax` the tree's own no-restricted-syntax entries, which this block's rule replaces.
 function remSizing(files, entryPoint, syntax) {
@@ -586,9 +595,7 @@ export default [
       'scripts/demo-video/**',
     ],
   },
-  js.configs.recommended,
-  ...tseslint.configs.recommended,
-  ...vue.configs['flat/recommended'],
+  ...[js.configs.recommended, ...tseslint.configs.recommended, ...vue.configs['flat/recommended']].map(outsideE2e),
   {
     files: ['**/*.vue'],
     languageOptions: {
@@ -603,6 +610,7 @@ export default [
   },
   {
     files: ['**/*.{ts,tsx,vue}'],
+    ignores: [E2E],
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',
@@ -956,8 +964,20 @@ export default [
   },
   {
     files: ['**/*.{ts,tsx,vue,mjs}'],
+    ignores: [E2E],
     plugins: { damocles: damoclesPlugin },
     rules: { 'damocles/json-import-attributes': 'error' },
+  },
+  {
+    files: ['e2e/**/*.{ts,cjs,mjs}'],
+    languageOptions: { parser: tseslint.parser },
+    // its disable comments name rules that are off here
+    linterOptions: { reportUnusedDisableDirectives: 'off' },
+  },
+  {
+    files: ['e2e/**/*.{ts,cjs,mjs}', 'scripts/smoke-desktop/**/*.ts'],
+    ignores: [E2E_WINDOWS_MODULE],
+    rules: { 'no-restricted-syntax': ['error', ...WINDOW_LIST_BAN] },
   },
   remSizing(['src/webview/**/*.{ts,vue}'], 'src/webview/style.css', [...VSCODE_SYNTAX, ...OUTSIDE_DESKTOP.syntax, ...PROCESS_BAN.syntax]),
   // The shell, overlay and popup pages all import this stylesheet, which carries the webview theme.

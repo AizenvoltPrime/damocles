@@ -5,7 +5,7 @@ import { activeChat, expect, test } from './support/fixtures';
 import { seedStubModel } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
 import { openSettingsModal } from './support/settings';
-import { selectedProjectKey, shellState } from './support/shell';
+import { onMainWindow, selectedProjectKey, shellState } from './support/shell';
 import { listChats } from './support/shell-ui';
 import { chatInput, sendAndAwaitEcho } from './support/ui';
 
@@ -17,7 +17,7 @@ const TEARDOWNS = [
   ['a quit', async (desktop: DesktopApp) => desktop.close()],
   ['closing the window', async (desktop: DesktopApp) => {
     const proc = desktop.app.process();
-    await desktop.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.isVisible())?.close());
+    await onMainWindow(desktop.app, ({ window }) => window.close());
     if (process.platform === 'darwin') await desktop.close();
     else await expect.poll(() => proc.exitCode !== null || proc.signalCode !== null, { timeout: QUIT_BUDGET_MS }).toBe(true);
   }],
@@ -62,8 +62,7 @@ test('a placement the window reports as it closes leaves the saved layout as it 
   await expect(chatInput(await activeChat(desktop.app))).toBeVisible();
   const layoutFile = path.join(home.userData, 'window-layout.json');
   const savedWindow = (): unknown => (fs.existsSync(layoutFile) ? (JSON.parse(fs.readFileSync(layoutFile, 'utf8')) as { window?: unknown }).window : undefined);
-  const placed = await desktop.app.evaluate(({ BrowserWindow }) => {
-    const window = BrowserWindow.getAllWindows().find((candidate) => candidate.isVisible())!;
+  const placed = await onMainWindow(desktop.app, ({ window }) => {
     window.setBounds({ x: 40, y: 40, width: 1100, height: 760 });
     window.emit('resized');
     // After the app's own close handler, on the close it lets through: as a window leaving full screen as it closes does.

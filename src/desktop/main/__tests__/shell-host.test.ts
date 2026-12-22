@@ -1034,6 +1034,7 @@ describe('editor, Files, layout and Quick Open channels', () => {
     isDestroyed: () => false,
     isCrashed: () => false,
     send: vi.fn(),
+    focus: vi.fn(),
   });
   const window = { webContents: contents, isDestroyed: () => false } as never;
   const own = { sender: contents, senderFrame: contents.mainFrame };
@@ -1042,6 +1043,7 @@ describe('editor, Files, layout and Quick Open channels', () => {
   let files: Record<string, ReturnType<typeof vi.fn>>;
   let actions: ShellActions;
   let lines: string[];
+  let shell: ShellHost;
 
   beforeEach(() => {
     ipc.handlers.clear();
@@ -1056,8 +1058,11 @@ describe('editor, Files, layout and Quick Open channels', () => {
       layoutMove: vi.fn(),
       toggleMaximize: vi.fn(),
       dropZonesPointer: vi.fn(),
+      state: vi.fn(() => ({ projects: [], selected: {} })),
+      terminal: { setInputFocused: vi.fn(), shellLoaded: vi.fn() },
+      design: { shellLoaded: vi.fn() },
     } as unknown as ShellActions;
-    new ShellHost(window, actions, (line) => lines.push(line), () => undefined);
+    shell = new ShellHost(window, actions, (line) => lines.push(line), () => undefined);
   });
 
   const call = (channel: string, payload?: unknown, sender: unknown = own): Promise<unknown> => Promise.resolve(ipc.handlers.get(channel)!(sender, payload));
@@ -1211,6 +1216,26 @@ describe('editor, Files, layout and Quick Open channels', () => {
     expect(lines).toContain('[shell] ignoring a malformed editor link');
   });
 
+  it('sends the shell state, which shows an editor pane main just opened, before it asks for a tab\'s focus', () => {
+    contents.emit('did-finish-load');
+    contents.focus.mockClear();
+    contents.send.mockClear();
+    shell.focusEditorTab('tab-1');
+    expect(contents.focus).toHaveBeenCalledOnce();
+    expect(contents.send.mock.calls.map(([channel]) => channel)).toEqual([SHELL_CHANNELS.state, SHELL_CHANNELS.editorFocus]);
+    expect(contents.send).toHaveBeenLastCalledWith(SHELL_CHANNELS.editorFocus, { tabId: 'tab-1' });
+  });
+
+  it('tells the page of an ask for focus without moving it, and names the ask as its tab shows', () => {
+    contents.emit('did-finish-load');
+    contents.focus.mockClear();
+    shell.editorFocusAsked(3);
+    expect(contents.focus).not.toHaveBeenCalled();
+    expect(contents.send).toHaveBeenLastCalledWith(SHELL_CHANNELS.editorFocusAsk, { ask: 3 });
+    shell.focusEditorTab('tab-1', 3);
+    expect(contents.send).toHaveBeenLastCalledWith(SHELL_CHANNELS.editorFocus, { tabId: 'tab-1', ask: 3 });
+  });
+
   it('has no channel through which the page could run cut, copy or paste itself', () => {
     expect([...ipc.handlers.keys(), ...ipc.listeners.keys()].filter((channel) => /clipboard/i.test(channel))).toEqual([]);
   });
@@ -1258,6 +1283,7 @@ describe('terminal channels', () => {
   let gestures: Record<string, ReturnType<typeof vi.fn>>;
   let openAppMenu: ReturnType<typeof vi.fn>;
   let showSidebar: ReturnType<typeof vi.fn>;
+  let userFocused: ReturnType<typeof vi.fn>;
   let lines: string[];
   let shell: ShellHost;
 
@@ -1277,7 +1303,8 @@ describe('terminal channels', () => {
     gestures = Object.fromEntries(['pasteKey', 'middleClick', 'contextMenu', 'blurred'].map((name) => [name, vi.fn()]));
     openAppMenu = vi.fn();
     showSidebar = vi.fn();
-    const actions = { terminal, gestures, openAppMenu, showSidebar, state: vi.fn(() => ({ projects: [], selected: {} })), setFocusedPart: vi.fn(), documentGone: vi.fn(), editor: { setFocusOverlay: vi.fn() }, design: { shellLoaded: vi.fn() } } as unknown as ShellActions;
+    userFocused = vi.fn();
+    const actions = { terminal, gestures, openAppMenu, showSidebar, userFocused, state: vi.fn(() => ({ projects: [], selected: {} })), setFocusedPart: vi.fn(), documentGone: vi.fn(), editor: { setFocusOverlay: vi.fn() }, design: { shellLoaded: vi.fn() } } as unknown as ShellActions;
     shell = new ShellHost(window, actions, (line) => lines.push(line), () => undefined);
   });
 
@@ -1711,6 +1738,25 @@ describe('terminal channels', () => {
     shell.focusTerminal('term-1');
     expect(contents.send.mock.calls.map(([channel]) => channel)).toEqual([SHELL_CHANNELS.state, TERMINAL_CHANNELS.focus]);
     expect(contents.send).toHaveBeenLastCalledWith(TERMINAL_CHANNELS.focus, { id: 'term-1' });
+  });
+
+  it('reports each focus a user\'s action gives the page, and none that an open or a part\'s return gives', () => {
+    const given: Array<() => void> = [
+      () => shell.focusTerminal('term-1'),
+      () => shell.startTerminalRename('term-1'),
+      () => shell.runTerminalAction('term-1', 'copyLastCommandOutput'),
+      () => shell.revealInFiles({ projectKey: 'p', relativePath: 'src' }),
+      () => shell.searchCommand({ command: 'focusNextResult' } as unknown as Parameters<ShellHost['searchCommand']>[0]),
+      () => shell.focusSearch({ replace: false }),
+      () => shell.scmCommand({ command: 'chooseAccount', repoId: 'r' }),
+    ];
+    for (const [index, give] of given.entries()) {
+      give();
+      expect(userFocused).toHaveBeenCalledTimes(index + 1);
+    }
+    shell.focusEditorTab('tab-1');
+    shell.focusPart('editor');
+    expect(userFocused).toHaveBeenCalledTimes(given.length);
   });
 });
 

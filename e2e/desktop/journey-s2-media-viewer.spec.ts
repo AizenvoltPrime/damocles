@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import { expect, test } from './support/fixtures';
 import { activeTab, openInEditor } from './support/editor';
 import { fitViewport, JOURNEY_VIEWPORTS, seedViewport } from './support/journeys';
-import { fixture, padMp4, viewerPage } from './support/media';
+import { buttonsBelowMessage, fixture, padMp4, viewerPage } from './support/media';
 import { openProjectChat } from './support/screenshots';
 import { selectedProjectKey, shellPage } from './support/shell';
 
@@ -34,6 +34,8 @@ for (const viewport of JOURNEY_VIEWPORTS) {
 
     await expect((await viewerPage(app)).getByLabel('Video: demo-walkthrough.mp4', { exact: true })).toBeVisible();
     await expect(shell.getByText('Reload to play the new version.', { exact: false })).toBeVisible();
+    // a narrow pane wraps Reload below the message rather than squeezing the message to a word per line
+    await expect.poll(() => buttonsBelowMessage(shell.getByTestId('media-viewer-changed'))).toBe(viewport.width === 'minimum');
     await shell.getByRole('button', { name: 'Reload', exact: true }).click();
     await expect(shell.getByText('Reload to play the new version.', { exact: false })).toBeHidden();
     await expect((await viewerPage(app)).getByLabel('Video: demo-walkthrough.mp4', { exact: true })).toBeVisible();

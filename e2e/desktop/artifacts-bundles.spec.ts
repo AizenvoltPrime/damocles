@@ -6,6 +6,7 @@ import { strToU8, unzipSync, zipSync } from 'fflate';
 import { mainLog, type DesktopApp, type LaunchOptions } from './support/app';
 import { readManifest, versionsOnDisk } from './support/artifact-versions';
 import { artifactTabs, chatWithSession, inArtifactView, paneWidth, send, tabStatus } from './support/artifacts';
+import { focusedPage } from './support/browser';
 import { recordOpenExternal } from './support/design';
 import { expectModulesRan, MODULE_FILES, moduleScript, openFileWindow } from './support/exported-pages';
 import { quickPick } from './support/editor';
@@ -273,9 +274,14 @@ for (const width of WIDTHS) {
       await target.getByRole('button', { name: /^Artifacts/ }).click();
       await expect(target.getByTestId('artifact-gallery-imported')).toHaveCount(1);
       await target.getByLabel('Search artifacts', { exact: true }).press('Escape');
+      // Open shows the target chat first when another one is selected; focus lands on the artifact's tab in the strip.
+      if (width !== 390) expect(await shell.evaluate((id) => window.damoclesShell!.selectChat(id), s.sourceId)).toEqual({ ok: true });
       await toast.first().getByRole('button', { name: 'Open', exact: true }).click();
+      await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(s.targetId);
       await expect(shell.getByTestId('artifact-imported')).toBeVisible({ timeout: 30_000 });
       await expect(shell.getByTestId('artifact-imported')).toHaveText('Imported');
+      await expect(shell.locator('[data-testid="editor-tab"][data-kind="artifact"][aria-selected="true"]', { hasText: TITLE })).toBeFocused();
+      await expect.poll(() => focusedPage(app)).toBe('shell');
     } finally {
       await stub.close();
     }

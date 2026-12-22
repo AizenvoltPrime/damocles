@@ -15,8 +15,10 @@ import { EDITOR_CONFIRM_DOCUMENT_BYTES, EDITOR_HARD_MAX_DOCUMENT_BYTES } from '.
 import { settingsFileVersion } from '../../../core/config/settings-file';
 import type { SettingsFileSaveOutcome } from '../../../core/chat-panel/settings-file-editor';
 import { DEFAULT_SEARCH_EDITOR_CONFIG } from '../search/search-editor-format';
+import { BackupStore, type BackupRecord } from '../documents/backups';
 import type { MessageQuestion } from '../message-dialog';
 import type { Confined, LinkRule, Project } from '../../local-services/confine';
+import type { DiskState } from '../../workspace/search/types';
 import { DocumentService, isDocumentDirty, pinnedReadRefusal, RefusedPathError, type Backups, type DocumentChange, type TextDocument, type ViewerDocument } from '../documents/document-service';
 import { RootSpellings } from '../workspace/root-spellings';
 import { englishText, LocalizedError } from '../../../shared/localized-text';
@@ -2158,6 +2160,187 @@ describe('a save that fails partway (textFileEditorModel.ts handleSaveError)', (
   });
 });
 
+/** The record a real backup of the document reads back as, which the next launch restores from. */
+async function backupOf(document: TextDocument): Promise<BackupRecord> {
+  const store = new BackupStore(root, (line) => logged.push(line));
+  expect(await store.writeNow(document)).toBe(true);
+  const [record, ...others] = await store.list();
+  expect(others).toEqual([]);
+  return record!;
+}
+
+// VS Code restores a backup with the etag it was made with (textFileEditorModel.ts resolveFromBackup), so a later save is
+// checked against the version the edits were based on.
+describe('a hot-exit backup of a file and the disk version its text was edited from', () => {
+  const edit = (document: TextDocument, text: string): void => {
+    service.edit(document.id, { version: document.version, seq: document.editSeq + 1, text, overReload: false });
+  };
+
+  // The document goes with the app, and its record is what the next launch finds.
+  async function quit(document: TextDocument): Promise<BackupRecord> {
+    const record = await backupOf(document);
+    service.release(document.id, false);
+    return record;
+  }
+
+  async function relaunch(record: BackupRecord): Promise<TextDocument> {
+    if (record.target.kind !== 'project') throw new Error('not a project file');
+    const opened = await service.openProjectFile(record.target.projectKey, record.target.relativePath, { missing: record });
+    if (!opened.ok || opened.document.kind !== 'text') throw new Error('not reopened');
+    service.restoreBuffer(opened.document.id, record.text, record.backupId, record.base);
+    return opened.document;
+  }
+
+  it('puts a file changed while the app was closed in conflict, which a save refuses and only Overwrite writes over', async () => {
+    const file = write('a.ts', 'base');
+    const before = await open('a.ts');
+    edit(before, 'mine');
+    const record = await quit(before);
+    fs.writeFileSync(file, 'theirs');
+
+    const document = await relaunch(record);
+    expect(document).toMatchObject({ text: 'mine', conflict: true, backupId: record.backupId });
+    expect(isDocumentDirty(document)).toBe(true);
+    expect(await saveText(document, 'mine')).toEqual({ ok: false, reason: 'conflict' });
+    expect(fs.readFileSync(file, 'utf8')).toBe('theirs');
+    expect(await service.diskText(document.id)).toBe('theirs');
+    expect(await service.overwrite(document.id)).toEqual({ ok: true });
+    expect(fs.readFileSync(file, 'utf8')).toBe('mine');
+    expect(document.conflict).toBe(false);
+  });
+
+  it('brings a conflict from before the quit back at every relaunch until the user resolves it', async () => {
+    const file = write('a.ts', 'base');
+    const before = await open('a.ts');
+    edit(before, 'mine');
+    fs.writeFileSync(file, 'theirs');
+    platform.fileWatchers.watcher(path.dirname(file), '*').fireChange(file);
+    await waitFor(() => before.conflict);
+
+    const once = await relaunch(await quit(before));
+    expect(once).toMatchObject({ text: 'mine', conflict: true });
+    const again = await relaunch(await quit(once));
+    expect(again).toMatchObject({ text: 'mine', conflict: true });
+    expect(await service.revert(again.id)).toEqual({ ok: true });
+    expect(again).toMatchObject({ text: 'theirs', conflict: false });
+    expect(isDocumentDirty(again)).toBe(false);
+  });
+
+  it('restores over the version its text was edited from with no conflict, though the file was touched, and saves', async () => {
+    const file = write('a.ts', 'base');
+    const before = await open('a.ts');
+    edit(before, 'mine');
+    const record = await quit(before);
+    fs.utimesSync(file, new Date(), new Date(Date.now() + 5000));
+    const document = await relaunch(record);
+    expect(document).toMatchObject({ text: 'mine', conflict: false });
+    expect(await saveText(document, 'mine')).toEqual({ ok: true });
+    expect(fs.readFileSync(file, 'utf8')).toBe('mine');
+  });
+
+  it('restores clean, and drops its backup, once the changed file holds the buffer\'s own text', async () => {
+    const file = write('a.ts', 'base');
+    const before = await open('a.ts');
+    edit(before, 'mine');
+    const record = await quit(before);
+    fs.writeFileSync(file, 'mine');
+    const document = await relaunch(record);
+    expect(document.conflict).toBe(false);
+    expect(isDocumentDirty(document)).toBe(false);
+    expect(backups.removed).toContain(record.backupId);
+  });
+
+  it('takes the file as it is now for the version of a record that names none, as an older build wrote it', async () => {
+    const file = write('a.ts', 'base');
+    const before = await open('a.ts');
+    edit(before, 'mine');
+    const { base: _base, ...record } = await quit(before);
+    fs.writeFileSync(file, 'theirs');
+    const document = await relaunch(record);
+    expect(document).toMatchObject({ text: 'mine', conflict: false });
+    expect(await saveText(document, 'mine')).toEqual({ ok: true });
+  });
+
+  it.each(['before', 'after'] as const)('restores a file deleted %s the quit as an orphan a save writes back, and as a conflict once it is there again with other text', async (deleted) => {
+    const file = write('gone.ts', 'base');
+    const before = await open('gone.ts');
+    edit(before, 'mine');
+    if (deleted === 'before') {
+      fs.rmSync(file);
+      platform.fileWatchers.watcher(path.dirname(file), '*').fireDelete(file);
+      await waitFor(() => before.orphaned);
+    }
+    const record = await quit(before);
+    fs.rmSync(file, { force: true });
+    const orphan = await relaunch(record);
+    expect(orphan).toMatchObject({ text: 'mine', orphaned: true, conflict: false });
+    service.release(orphan.id, false);
+
+    fs.writeFileSync(file, 'theirs');
+    const document = await relaunch(record);
+    expect(document).toMatchObject({ text: 'mine', orphaned: false, conflict: true });
+    expect(await saveText(document, 'mine')).toEqual({ ok: false, reason: 'conflict' });
+    expect(fs.readFileSync(file, 'utf8')).toBe('theirs');
+    service.release(document.id, false);
+
+    fs.rmSync(file);
+    const again = await relaunch(record);
+    expect(await saveText(again, 'mine')).toEqual({ ok: true });
+    expect(fs.readFileSync(file, 'utf8')).toBe('mine');
+  });
+
+  it('brings back the conflict of text typed over a reload, whose own version the disk no longer tells', async () => {
+    const file = write('a.ts', 'base');
+    const before = await open('a.ts');
+    fs.writeFileSync(file, 'theirs');
+    platform.fileWatchers.watcher(path.dirname(file), '*').fireChange(file);
+    await waitFor(() => before.text === 'theirs');
+    // the shell saved the replaced version before it sent the text it kept over the reload
+    expect(await service.save(before.id, 1, 'base!')).toEqual({ ok: false, reason: 'conflict' });
+    service.edit(before.id, { version: 2, seq: 1, text: 'base!', overReload: true });
+    expect(before).toMatchObject({ text: 'base!', conflict: true });
+    expect(await relaunch(await quit(before))).toMatchObject({ text: 'base!', conflict: true });
+  });
+
+  it('brings back the conflict an Overwrite left when its write failed', async () => {
+    const file = write('a.ts', 'base');
+    const before = await open('a.ts');
+    edit(before, 'mine');
+    fs.writeFileSync(file, 'theirs');
+    expect(await saveText(before, 'mine')).toEqual({ ok: false, reason: 'conflict' });
+    failWrite(file, 'EACCES', 'none');
+    expect(await service.overwrite(before.id)).toMatchObject({ ok: false, reason: 'failed' });
+    expect(before.conflict).toBe(true);
+    vi.restoreAllMocks();
+    expect(await relaunch(await quit(before))).toMatchObject({ text: 'mine', conflict: true });
+    expect(fs.readFileSync(file, 'utf8')).toBe('theirs');
+  });
+
+  it('restores a failed save\'s buffer in conflict with the file its write tore, and with no conflict when the file is whole', async () => {
+    const torn = write('torn.ts', 'base text');
+    const before = await open('torn.ts');
+    failWrite(torn, 'ENOSPC', 'half');
+    expect(await saveText(before, 'mine')).toMatchObject({ ok: false, reason: 'failed' });
+    vi.restoreAllMocks();
+    expect(fs.readFileSync(torn, 'utf8')).toBe('mise text');
+    const document = await relaunch(await quit(before));
+    expect(document).toMatchObject({ text: 'mine', conflict: true });
+    expect(await saveText(document, 'mine')).toEqual({ ok: false, reason: 'conflict' });
+    expect(await service.overwrite(document.id)).toEqual({ ok: true });
+    expect(fs.readFileSync(torn, 'utf8')).toBe('mine');
+    fs.rmSync(path.join(root, 'backups'), { recursive: true });
+
+    const whole = write('whole.ts', 'base');
+    const refused = await open('whole.ts');
+    failWrite(whole, 'EACCES', 'none');
+    expect(await saveText(refused, 'mine')).toMatchObject({ ok: false, reason: 'failed' });
+    vi.restoreAllMocks();
+    const kept = await relaunch(await quit(refused));
+    expect(kept).toMatchObject({ text: 'mine', conflict: false });
+    expect(await saveText(kept, 'mine')).toEqual({ ok: true });
+  });
+});
+
 describe('Revert of a file deleted on disk (textFileEditorModel.ts revert ignores FILE_NOT_FOUND)', () => {
   it('keeps the text, clears the dirty state and the conflict, and leaves the document deleted until a save writes it back', async () => {
     const file = write('gone.ts', 'base');
@@ -2656,6 +2839,36 @@ describe('documents of a host that is not connected', () => {
     host.end();
   });
 
+  // the state of a file holding text, as a backup made of it earlier records it
+  const diskOf = (text: string): DiskState => ({ exists: true, mtimeMs: 1, size: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
+  const NO_FILE: DiskState = { exists: false, mtimeMs: 0, size: 0, sha256: '' };
+
+  it.each<[string, { onHost: string | undefined; base: DiskState | undefined; ends: { conflict: boolean; orphaned: boolean; dirty: boolean } }]>([
+    ['in conflict with a file that changed since its text was edited', { onHost: 'theirs', base: diskOf('saved'), ends: { conflict: true, orphaned: false, dirty: true } }],
+    ['in conflict with a file created since', { onHost: 'theirs', base: NO_FILE, ends: { conflict: true, orphaned: false, dirty: true } }],
+    ['with no conflict over the version its text was edited from', { onHost: 'saved', base: diskOf('saved'), ends: { conflict: false, orphaned: false, dirty: true } }],
+    ['with no conflict when its record names no version', { onHost: 'theirs', base: undefined, ends: { conflict: false, orphaned: false, dirty: true } }],
+    ['clean when the changed file holds its text', { onHost: 'unsaved', base: diskOf('saved'), ends: { conflict: false, orphaned: false, dirty: false } }],
+    ['orphaned when the file is gone', { onHost: undefined, base: diskOf('saved'), ends: { conflict: false, orphaned: true, dirty: true } }],
+  ])('adopts a backup restored while its host was away %s', async (_ends, { onHost, base, ends }) => {
+    if (onHost !== undefined) write('src/b.ts', onHost);
+    const host = offlineHost();
+    const document = host.documents.openAwaitingHost(host.away.key, 'src/b.ts', { encoding: 'utf8', bom: false, eol: '\n' }) as TextDocument;
+    host.documents.restoreBuffer(document.id, 'unsaved', document.backupId, base);
+    // a backup made while the host is still away keeps the version its text was edited from
+    expect((await backupOf(document)).base).toEqual(base);
+    host.connect();
+    await waitFor(() => document.awaitingHost === undefined);
+    expect({ conflict: document.conflict, orphaned: document.orphaned, dirty: isDocumentDirty(document) }).toEqual(ends);
+    if (ends.conflict) {
+      expect(await host.documents.save(document.id, document.version, 'unsaved')).toEqual({ ok: false, reason: 'conflict' });
+      expect(fs.readFileSync(path.join(projectDir, 'src', 'b.ts'), 'utf8')).toBe(onHost);
+      expect((await backupOf(document)).base).toEqual(base);
+    }
+    host.documents.dispose();
+    host.end();
+  });
+
   it('keeps one document per file while the host is away: a second backup finds the first, and a backup takes a placeholder\'s tabs', async () => {
     write('src/b.ts', 'saved');
     const host = offlineHost();
@@ -2731,6 +2944,20 @@ describe('documents of a host that is not connected', () => {
       expect(host.documents.all()).toEqual([opened.document]);
       expect(host.warned).toEqual([]);
       expect(removed).not.toContain(backupId);
+      host.documents.dispose();
+      host.end();
+    });
+
+    it('puts that document in conflict when the file changed since the backup\'s text was edited', async () => {
+      const host = gatedHost();
+      const document = host.documents.openAwaitingHost(host.away.key, 'out/elsewhere.ts', { encoding: 'utf8', bom: false, eol: '\n' }) as TextDocument;
+      host.documents.restoreBuffer(document.id, 'unsaved', backupId, diskOf('an older version'));
+      host.connect();
+      const opened = await host.documents.openProjectFile(host.away.key, 'other/elsewhere.ts');
+      if (!opened.ok) throw new Error('not opened');
+      release();
+      await waitFor(() => host.replaced.length === 1);
+      expect(opened.document).toMatchObject({ text: 'unsaved', conflict: true, backupId });
       host.documents.dispose();
       host.end();
     });
@@ -2923,7 +3150,7 @@ describe('documents of a host that is not connected', () => {
     host.connect();
     await waitFor(() => host.warned.length === 1);
     expect(host.warned).toEqual(['b.ts could not be read on prod-1, so its unsaved changes stay in the editor. Saving it tries again.']);
-    expect(document.awaitingHost).toBe(true);
+    expect(document.awaitingHost).toBeDefined();
     host.documents.connectionsChanged();
     expect(await host.documents.save(document.id, document.version, 'unsaved')).toEqual({ ok: false, reason: 'failed', message: 'b.ts could not be read on prod-1, so it was not saved. Its changes stay in the editor.' });
     expect(host.warned).toHaveLength(1);

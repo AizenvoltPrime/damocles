@@ -113,6 +113,8 @@ The status panel shows per-server tool counts with expandable details and annota
 
 ## Elicitation
 
-MCP servers can request user input during tool execution. Form mode renders JSON Schema-driven fields for structured input, and URL mode opens an external browser for OAuth flows. Prompts appear above the chat input with Accept/Decline actions.
+MCP servers can ask you for input during a tool call or a resource read. Damocles supports form mode: the request opens as a modal dialog that names the server and shows its message, asks for each field of the server's JSON Schema in turn, then shows the values to submit, edit or decline. Dismissing any step answers the server `cancel`. URL mode is not supported: such a request is declined with a notice.
 
-A prompt raised during a **subagent's or team agent's** call renders in the spawning panel, labelled with the agent that asked; concurrent agents queue one at a time, and an agent that ends withdraws its own prompt. With two calls in flight on one server the dialog names only the server, because MCP cannot say which call elicited.
+A form lives only as long as the call it serves. When that call ends, by Stop, a timeout, a lost connection or an answer that did not wait for the input, the form closes and a server still connected is answered `cancel`. It also closes when the server cancels its own request.
+
+A prompt raised during a **subagent's or team agent's** call renders in the spawning panel, labelled with the agent that asked; concurrent agents queue one at a time, and an agent that ends withdraws the prompt shown for it. With several calls in flight on one server the dialog names only the server, because MCP cannot say which call elicited, and the form stays open until every call that was in flight when it opened has ended.

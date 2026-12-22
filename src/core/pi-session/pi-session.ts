@@ -7143,7 +7143,7 @@ export class PiSession implements ChatSession {
         contextFiles,
         skills,
         skillFileReadTool,
-        earlierModels: earlierModelRuns(session.sessionManager.getBranch(), env.model),
+        earlierModels: earlierModelRuns(session.sessionManager.getBranch(), env.model, env.userModels),
         ...this.design.promptInputs(),
         ...await this.artifacts.promptInputs(session.sessionManager.getBranch()).then((artifacts) => (artifacts ? { artifacts } : {})),
       });

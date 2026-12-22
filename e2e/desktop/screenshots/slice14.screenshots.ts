@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import type { ElectronApplication, Page, TestInfo } from '@playwright/test';
 import { expect, test } from '../support/fixtures';
 import { setWindowContentSize } from '../support/browser';
-import { filesRow } from '../support/editor';
+import { filesRow, filesTree, focusFilesRow } from '../support/editor';
 import { confirmDialog } from '../support/overlay';
 import { growDock } from '../support/dock';
 import { openProjectChat, saveScreenshot, setReducedMotion, settled, showShellTheme, THEMES, windowShot } from '../support/screenshots';
@@ -109,12 +109,12 @@ test('slice 14 captures', async ({ clipboard: _clipboard, home, launch }, testIn
     await filesShot(shell, testInfo, `files-progress-done-${variant}`);
     await expect(shell.getByTestId('files-transfer')).toHaveCount(0);
 
-    // a cut row, through the real Ctrl+X: main's Edit menu sends the cut event to the focused row
-    await filesRow(shell, 'src/app.ts').focus();
+    // a cut row, through the real Ctrl+X: main's Edit menu sends the cut event to the focused tree
+    await focusFilesRow(shell, 'src/app.ts');
     await pressKeys(app, '/shell/', 'X', [PRIMARY]);
     await expect(filesRow(shell, 'src/app.ts')).toHaveAttribute('data-cut', 'true');
     await filesShot(shell, testInfo, `files-cut-${variant}`);
-    await filesRow(shell, 'src/app.ts').press('Escape');
+    await filesTree(shell).press('Escape');
     await expect(filesRow(shell, 'src/app.ts')).not.toHaveAttribute('data-cut', 'true');
 
     // the move confirm

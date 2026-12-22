@@ -174,11 +174,12 @@ describe('artifact views', () => {
     expect(views(h)).toHaveLength(MAX_LIVE_PAGE_VIEWS);
   });
 
-  it('opens at most MAX_ARTIFACT_TABS tabs in a chat, and focuses the open tab of an artifact again', async () => {
-    for (let index = 0; index < MAX_ARTIFACT_TABS + 1; index++) h.tabs.open(local, `${CHAT_ID}.page-${index}`);
+  it('opens at most MAX_ARTIFACT_TABS tabs in a chat, activates the open tab of an artifact again, and answers the tab\'s id', async () => {
+    const ids = Array.from({ length: MAX_ARTIFACT_TABS + 1 }, (_, index) => h.tabs.open(local, `${CHAT_ID}.page-${index}`));
     expect(h.tabs.tabs()).toHaveLength(MAX_ARTIFACT_TABS);
+    expect(ids).toEqual([...h.tabs.tabs().map((tab) => tab.id), undefined]);
     const first = h.tabs.tabs()[0]!.id;
-    h.tabs.open(local, `${CHAT_ID}.page-0`);
+    expect(h.tabs.open(local, `${CHAT_ID}.page-0`)).toBe(first);
     expect(h.tabs.tabs()).toHaveLength(MAX_ARTIFACT_TABS);
     expect(h.active).toBe(first);
   });

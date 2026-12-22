@@ -518,25 +518,46 @@ describe('opening', () => {
     expect(container.getAttribute('aria-label')).toBe('lease-agreement.pdf');
   });
 
-  it('fits again when the view gets its size, back at page 1, and on every later size in a fit zoom only', async () => {
-    const observers: Array<() => void> = [];
+  // As a browser's: an observation fires only when the box it observes changed size. A classic scrollbar narrows the content
+  // box and the client width, never the border box.
+  function sizeObservers(): (width: number, height: number, scrollbar?: number) => void {
+    const observed: Array<{ callback: ResizeObserverCallback; box: ResizeObserverBoxOptions; target: Element; last: string }> = [];
     vi.stubGlobal('ResizeObserver', class {
-      constructor(callback: () => void) { observers.push(callback); }
-      observe(): void {}
+      readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+      observe(target: Element, options?: ResizeObserverOptions): void {
+        observed.push({ callback: this.callback, box: options?.box ?? 'content-box', target, last: '0x0' });
+      }
       disconnect(): void {}
     });
-    await opened();
-    const container = document.getElementById('viewerContainer')!;
-    const size = (width: number, height: number): void => {
-      Object.defineProperty(container, 'clientWidth', { configurable: true, value: width });
+    return (width, height, scrollbar = 0) => {
+      const container = document.getElementById('viewerContainer')!;
+      Object.defineProperty(container, 'clientWidth', { configurable: true, value: width - scrollbar });
       Object.defineProperty(container, 'clientHeight', { configurable: true, value: height });
-      for (const callback of observers) callback();
+      for (const observation of observed.filter((each) => each.target === container)) {
+        const size = observation.box === 'border-box' ? `${width}x${height}` : `${width - scrollbar}x${height}`;
+        if (size === observation.last) continue;
+        observation.last = size;
+        const entry = {
+          target: container,
+          borderBoxSize: [{ inlineSize: width, blockSize: height }],
+          contentBoxSize: [{ inlineSize: width - scrollbar, blockSize: height }],
+          devicePixelContentBoxSize: [{ inlineSize: (width - scrollbar) * 2, blockSize: height * 2 }],
+          contentRect: new DOMRectReadOnly(0, 0, width - scrollbar, height),
+        } as ResizeObserverEntry;
+        observation.callback([entry], {} as ResizeObserver);
+      }
     };
+  }
+
+  it('fits again when the view gets its size, back at page 1, and on every later size in a fit zoom only', async () => {
+    const size = sizeObservers();
+    await opened();
     // pdf.js laid the pages out at no size and placed itself on page 2
     pdfViewer().currentPageNumber = 2;
     const sets = pdfViewer().scaleValues;
     expect(sets).toEqual(['page-width']);
-    size(0, 0);
+    size(800, 0);
     expect(sets).toEqual(['page-width']);
     expect(pdfViewer().currentPageNumber).toBe(2);
     size(800, 500);
@@ -551,6 +572,20 @@ describe('opening', () => {
     pdfViewer().currentScaleValue = '1.5';
     size(700, 500);
     expect(sets).toHaveLength(5);
+  });
+
+  it('never fits again when a scrollbar comes or goes, which the fit itself causes when the pages end near the view\'s height', async () => {
+    const size = sizeObservers();
+    await opened(1);
+    size(360, 425);
+    const sets = pdfViewer().scaleValues;
+    expect(sets).toEqual(['page-width', 'page-width']);
+    size(360, 425, 10);
+    size(360, 425);
+    size(360, 425, 10);
+    expect(sets).toEqual(['page-width', 'page-width']);
+    size(500, 425, 10);
+    expect(sets).toEqual(['page-width', 'page-width', 'page-width']);
   });
 
   it('reports a file pdf.js cannot parse as damaged, logging only the error\'s kind', async () => {

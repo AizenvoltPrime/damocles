@@ -7,8 +7,10 @@ import { seedStubModel, writeUserSettings, type HermeticHome } from './support/h
 import { replaceText } from './support/editor';
 import { agentRequests, startOpenAIStub } from './support/openai-stub';
 import { backToAccounts, closeSettingsModal, openBuiltinAccount, openSettingsModal, settingsModal, settingsRow } from './support/settings';
+import { onMainWindow } from './support/shell';
 import { answerOpenDialog, answerSaveDialog, awaitTurnEnd, chatInput, clickMenu, hostMessages, recordHostMessages } from './support/ui';
 import { modelsJsonPath, moreAction, openRawEditor, QWEN, readModelsFile, snapshotPath } from './support/user-models';
+import { liveWindows } from './support/windows';
 
 // The raw models.json editor, import and export, and a built-in provider's extra models, changed models and gateway route.
 
@@ -381,10 +383,8 @@ test('closing the window over unsaved models.json text asks first: Keep editing 
     await replaceText(overlay.getByTestId('models-json-editor'), `${onDisk.trimEnd()}\n\n`);
     // Save takes the checked edit: the page has told main it holds unsaved text
     await expect(overlay.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
-    const closeWindow = (): Promise<void> => app.evaluate(({ BrowserWindow }) => {
-      BrowserWindow.getAllWindows().find((window) => window.isVisible())?.close();
-    });
-    const windows = (): Promise<number> => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length);
+    const closeWindow = (): Promise<void> => onMainWindow(app, ({ window }) => window.close());
+    const windows = async (): Promise<number> => (await liveWindows(app)).filter((window) => window.visible).length;
     const question = overlay.getByRole('alertdialog');
 
     await closeWindow();

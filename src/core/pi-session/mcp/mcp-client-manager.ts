@@ -86,6 +86,12 @@ export interface McpClientManagerOptions {
   reservedToolNames?: () => ReadonlySet<string>;
 }
 
+/** One request in flight on a server: its caller's panel UI, if it has one, and a signal aborted once it has ended. */
+interface ActiveCall {
+  ui: ElicitationUI | undefined;
+  ended: AbortSignal;
+}
+
 export interface McpCallResult {
   content: McpContent[];
   isError: boolean;
@@ -156,9 +162,9 @@ export class McpClientManager implements McpToolSource {
    *  the interactive flow's single-slot PKCE verifier/state (M4). */
   private authInFlight = new Set<string>();
 
-  /** Per-server stack of each in-flight tool call's panel UI, so a server's elicitation renders in the
-   *  panel whose call triggered it (H2). Top of stack wins for the rare concurrent same-server case. */
-  private activeCallUis = new Map<string, ElicitationUI[]>();
+  /** Per server, its requests in flight, oldest first, so an elicitation renders in the panel whose call
+   *  triggered it (H2) and ends with it. A call without a UI counts too: it may be the one that elicited. */
+  private activeCalls = new Map<string, readonly ActiveCall[]>();
   /** Signature of the last-applied enabled-server set; lets redundant per-panel reconciles no-op (M8). */
   private serversSignature = '';
   /** In-memory metadata for non-connected servers so descriptor rebuilds don't re-read+re-hash disk (M2).
@@ -215,20 +221,20 @@ export class McpClientManager implements McpToolSource {
    * server, so a server prompt renders in the panel that triggered it (H2). With no active call (a
    * server eliciting unsolicited) it declines.
    */
-  private readonly routeElicitation: McpElicitationHandler = (params, serverName) => {
-    const stack = this.activeCallUis.get(serverName) ?? [];
-    const top = stack.at(-1);
+  private readonly routeElicitation: McpElicitationHandler = (params, serverName, signal) => {
+    const calls = this.activeCalls.get(serverName) ?? [];
+    const top = calls.flatMap((call) => call.ui ?? []).at(-1);
     if (!top) {
       log('[McpClientManager] elicitation from %s outside an active tool call; declining', serverName);
       return Promise.resolve({ action: 'decline' as const });
     }
     // MCP's `elicitation/create` carries NO tool-call correlation — the only thing tying it to a caller
-    // is the server name. With one in-flight call, top-of-stack IS the caller. With several (N agents
+    // is the server name. With one in-flight call, its UI IS the caller's. With several (N agents
     // sharing a server), it is a GUESS, and a confidently wrong agent name is worse than none: the user
     // would grant input believing a different agent asked for it. Drop the attribution instead — the
     // dialog still names the server, which is the part we actually know.
-    const ui = stack.length > 1 ? (top.unattributed?.() ?? top) : top;
-    return createElicitationHandler(ui)(params, serverName);
+    const ui = calls.length > 1 ? (top.unattributed?.() ?? top) : top;
+    return createElicitationHandler(ui, AbortSignal.any([signal, allEnded(calls)]))(params, serverName);
   };
 
   /** Eager-connect enabled servers (background). Cached tools get descriptors once pi-mcp has loaded, before any connect settles. */
@@ -839,11 +845,11 @@ export class McpClientManager implements McpToolSource {
       timeoutMs: opts.timeoutMs ?? this.callTimeoutMs ?? timeoutMsOf(def ?? {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     };
-    const releaseUi = opts.elicitationUi ? this.pushCallUi(server, opts.elicitationUi) : undefined;
+    const endCall = this.trackCall(server, opts.elicitationUi);
     try {
       return await send(callOpts);
     } finally {
-      releaseUi?.();
+      endCall();
       if (serverManager.getConnection(server)?.status !== 'connected') {
         this.rebuildDescriptors();
         this.emitToolsChanged();
@@ -958,15 +964,14 @@ export class McpClientManager implements McpToolSource {
       timeoutMs: opts.timeoutMs ?? this.callTimeoutMs ?? timeoutMsOf(def ?? {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     };
-    // Bind the calling panel's UI for the duration of the call so a mid-call elicitation renders here (H2).
-    const releaseUi = opts.elicitationUi ? this.pushCallUi(descriptor.serverName, opts.elicitationUi) : undefined;
+    const endCall = this.trackCall(descriptor.serverName, opts.elicitationUi);
 
     try {
       const result = await this.serverManager.callTool(descriptor.serverName, descriptor.rawToolName, args, callOpts);
       this.throwRelayedRefusal(descriptor.serverName, result);
       return { content: (result.content ?? []) as McpContent[], isError: result.isError === true };
     } finally {
-      releaseUi?.();
+      endCall();
       // A call can leave the server at needs-auth or closed; the status rows follow.
       if (this.serverManager.getConnection(descriptor.serverName)?.status !== 'connected') {
         this.rebuildDescriptors();
@@ -975,17 +980,16 @@ export class McpClientManager implements McpToolSource {
     }
   }
 
-  /** Push a call's UI onto the per-server elicitation stack; returns a release that pops exactly it. */
-  private pushCallUi(serverName: string, ui: ElicitationUI): () => void {
-    const stack = this.activeCallUis.get(serverName) ?? [];
-    stack.push(ui);
-    this.activeCallUis.set(serverName, stack);
+  /** Count a request as in flight on its server, where an elicitation finds its UI (H2); the returned function ends it. */
+  private trackCall(serverName: string, ui: ElicitationUI | undefined): () => void {
+    const controller = new AbortController();
+    const call: ActiveCall = { ui, ended: controller.signal };
+    this.activeCalls.set(serverName, [...(this.activeCalls.get(serverName) ?? []), call]);
     return () => {
-      const current = this.activeCallUis.get(serverName);
-      if (!current) return;
-      const index = current.lastIndexOf(ui);
-      if (index >= 0) current.splice(index, 1);
-      if (current.length === 0) this.activeCallUis.delete(serverName);
+      const others = (this.activeCalls.get(serverName) ?? []).filter((other) => other !== call);
+      if (others.length > 0) this.activeCalls.set(serverName, others);
+      else this.activeCalls.delete(serverName);
+      controller.abort();
     };
   }
 
@@ -1104,6 +1108,19 @@ export class McpClientManager implements McpToolSource {
 function relayTransportOption(): Pick<McpServerManagerOptions, 'relayTransport'> {
   const remote = installedPlatform()?.remote;
   return remote ? { relayTransport: (name, server) => new RelayedMcpTransport(server, clientRelayCalls(remote, name)) } : {};
+}
+
+/** Aborts once every one of `calls` has ended: MCP does not say which of them elicited. */
+function allEnded(calls: readonly ActiveCall[]): AbortSignal {
+  const controller = new AbortController();
+  let running = calls.length;
+  for (const { ended } of calls) {
+    ended.addEventListener('abort', () => {
+      running -= 1;
+      if (running === 0) controller.abort();
+    }, { once: true });
+  }
+  return controller.signal;
 }
 
 /** A stable signature of an enabled-server set so identical reconcile feeds can be skipped (M8). Uses a

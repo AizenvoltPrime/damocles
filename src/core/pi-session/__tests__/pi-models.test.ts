@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getSupportedThinkingLevels, type Model, type Api } from '@earendil-works/pi-ai';
+import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all';
 import {
   mapPiToolName,
   piModelToModelInfo,
@@ -23,6 +24,8 @@ import {
   effortBadgeApplies,
   withoutServerSideFallback,
   stripServerSideFallbacks,
+  withClaudeDefaults,
+  applyClaudeDefaults,
   type ModelLookup,
 } from '../pi-models';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
@@ -553,6 +556,199 @@ describe('no model Damocles offers is sent with a server-side fallback list', ()
     const model = { id: 'claude-fable-5-2', provider: 'anthropic', compat: { allowedFallbackModels: [{ provider: 'anthropic', model: 'claude-opus-5' }] } } as unknown as Model<Api>;
     expect([runtime.stream(model), runtime.streamSimple(model)]).toEqual(['stream', 'streamSimple']);
     expect(seen).toEqual([{}, {}]);
+  });
+});
+
+const claude = (id: string, extra: Record<string, unknown> = {}): Model<Api> =>
+  ({ id, provider: 'anthropic', api: 'anthropic-messages', reasoning: true, ...extra }) as unknown as Model<Api>;
+const LATER_CHANGES = { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true };
+const LATER_CHANGES_AND_EFFORT = { ...LATER_CHANGES, supportsMidConvoEffort: true };
+
+describe('a Claude model whose entry leaves it out gets adaptive thinking, and no thinking switch when it cannot turn thinking off', () => {
+  it.each([
+    'claude-opus-5-6', 'claude-opus-5.6', 'anthropic/claude-opus-5.6', 'anthropic/claude-opus-5.6-batch', '~anthropic/claude-opus-latest',
+    'us.anthropic.claude-opus-4-6-v1', 'claude-opus-5-6-20270115', 'claude-opus-4-6', 'claude-sonnet-4.6', 'claude-opus-4-10', 'claude-haiku-5-5', 'claude-newfamily-1',
+    'claude-opus-46', 'claude-opus4-6', 'claude-opus-10', 'claude-opus-10-1', 'claude-5-fable', 'claude-5.1-mythos',
+    'databricks-claude-opus-5-6', 'anthropic--claude-5.6-opus', 'anthropic:claude-opus-5-6', 'litellm/anthropic:claude-opus-5-6', 'Claude-Opus-5-6',
+  ])('gives %s adaptive thinking', (id) => {
+    expect(withClaudeDefaults(claude(id)).compat).toHaveProperty('forceAdaptiveThinking', true);
+  });
+
+  it.each([
+    'claude-3-opus-20240229', 'claude-3-5-sonnet-20241022', 'anthropic/claude-3.7-sonnet', 'claude-opus-4-20250514', 'claude-opus-4-0', 'claude-opus-4-1-20250805',
+    'anthropic/claude-opus-4.5-batch', 'claude-sonnet-4', 'claude-sonnet-4-5-20250929', 'anthropic/claude-4-sonnet', 'claude-haiku-4-5-20251001', 'claude-haiku-4.5',
+    'claude-opus-45', 'claude-sonnet-45', 'claude-sonnet-45-20250929', 'claude-opus4-5', 'claude-opus4.5', 'claude-sonnet-37', 'claude-35-sonnet', 'claude-opus-40', 'claude-opus-4-1m', 'claude-opus-4-64k',
+    'databricks-claude-sonnet-4-5', 'anthropic--claude-4.5-opus', 'anthropic:claude-haiku-4-5', 'Claude-Opus-4-5',
+  ])('leaves the budget-only %s, which can turn thinking off, as it is', (id) => {
+    const model = claude(id);
+    expect(withClaudeDefaults(model)).toBe(model);
+  });
+
+  it.each([
+    'claude-fable-5', 'claude-fable-5-1', 'anthropic/claude-fable-5.2-fast', '~anthropic/claude-fable-latest', 'claude-mythos-preview', 'claude-mythos-5', 'anthropic/claude-mythos-5.2',
+    'claude-opus-5-5', 'anthropic/claude-opus-5.5-fast', 'claude-opus-5-6', 'claude-opus-5.6', 'us.anthropic.claude-opus-5-6-v1', 'claude-opus-5-6-20270115', 'anthropic/claude-opus-5.6-batch',
+    'claude-sonnet-5-5', 'claude-sonnet-5.6', 'claude-sonnet-5-6-20270115', '~anthropic/claude-opus-latest', 'claude-sonnet-latest',
+    'claude-opus-5-10', 'claude-opus-6', 'claude-haiku-5-6', 'claude-haiku-6', 'claude-newfamily-1',
+    'claude-opus-55', 'claude-opus5-6', 'claude-opus-10', 'claude-5-fable', 'claude-5-mythos', 'claude-fable-5-0', 'claude-fable-5-1m',
+    'databricks-claude-opus-5-6', 'anthropic--claude-5.6-opus', 'anthropic:claude-opus-5-6', 'Claude-Opus-5-6',
+  ])('marks %s as unable to turn thinking off', (id) => {
+    expect(withClaudeDefaults(claude(id)).thinkingLevelMap).toEqual({ off: null });
+  });
+
+  it.each([
+    'claude-3-opus-20240229', 'anthropic/claude-3.7-sonnet', 'claude-3-5-haiku-latest', 'anthropic/claude-4-sonnet', 'anthropic/claude-4.6-opus',
+    'claude-opus-4-20250514', 'claude-opus-4-8', 'anthropic/claude-opus-4.8-fast', 'claude-opus-4-10', 'claude-sonnet-4', 'us.anthropic.claude-sonnet-4-6-v1', 'claude-haiku-4-5-20251001', 'anthropic/claude-haiku-4.5-batch',
+    'claude-opus-5', 'anthropic/claude-opus-5-fast', 'claude-opus-5-20260601', 'claude-sonnet-5', 'anthropic/claude-sonnet-5-batch', 'claude-sonnet-5-20260601',
+    'claude-haiku-5-5', 'claude-haiku-5.5', 'claude-haiku-5-5-20260901', 'anthropic/claude-haiku-5.5-batch', '~anthropic/claude-haiku-latest',
+    'claude-opus-5-0', 'claude-opus-5.0', 'claude-opus-5-1m', 'claude-opus-5-64k', 'claude-5-opus-1m', 'claude-opus-50', 'claude-sonnet-5-0', 'claude-sonnet-5.0', 'claude-sonnet-5-1m', 'claude-5-sonnet-1m',
+    'claude-opus-45', 'claude-sonnet-45', 'claude-opus4-5', 'claude-haiku-55', 'databricks-claude-opus-5', 'anthropic--claude-5-sonnet', 'Claude-Sonnet-5',
+  ])('leaves %s its thinking switch', (id) => {
+    expect(withClaudeDefaults(claude(id)).thinkingLevelMap).toBeUndefined();
+  });
+
+  it.each([
+    ['an entry that says all, thinking always on', claude('claude-opus-5-6', { compat: { forceAdaptiveThinking: true, ...LATER_CHANGES_AND_EFFORT }, thinkingLevelMap: { off: null } })],
+    ['an entry that says all, thinking switchable', claude('claude-opus-5-6', { compat: { forceAdaptiveThinking: false, ...LATER_CHANGES }, thinkingLevelMap: { off: 'off' } })],
+    ['a model that does not think, on an endpoint of the user\'s', claude('claude-opus-5-6', { provider: 'lab', reasoning: false })],
+    ['another API', claude('anthropic/claude-opus-5.6', { api: 'openai-completions' })],
+    ['another vendor\'s model', claude('MiniMax-M4')],
+    ['another vendor\'s model named after Claude', claude('qwen3.5-27b-claude-4.6-opus-distilled')],
+    ['another vendor\'s model named after Claude, in upper case under a path', claude('Qwen/Qwen3.5-27B-Claude-4.6-Opus-Distilled')],
+  ])('returns %s as the same object', (_what, model) => {
+    expect(withClaudeDefaults(model)).toBe(model);
+  });
+
+  it('keeps what the entry says of one and fills in only the other', () => {
+    expect(withClaudeDefaults(claude('claude-opus-5-6', { thinkingLevelMap: { off: 'off' } }))).toMatchObject({ compat: { forceAdaptiveThinking: true }, thinkingLevelMap: { off: 'off' } });
+    expect(withClaudeDefaults(claude('claude-opus-5-6', { compat: { forceAdaptiveThinking: false } }))).toMatchObject({ compat: { forceAdaptiveThinking: false }, thinkingLevelMap: { off: null } });
+  });
+
+  it('keeps the rest of compat and of the level map, and leaves the model it was given alone', () => {
+    const model = claude('claude-opus-5-6', { compat: { supportsStrictTools: true }, thinkingLevelMap: { minimal: null, xhigh: 'xhigh' } });
+    const filled = withClaudeDefaults(model);
+    expect(filled.compat).toEqual({ supportsStrictTools: true, forceAdaptiveThinking: true, ...LATER_CHANGES_AND_EFFORT });
+    expect(filled.thinkingLevelMap).toEqual({ off: null, minimal: null, xhigh: 'xhigh' });
+    expect(model).toEqual(claude('claude-opus-5-6', { compat: { supportsStrictTools: true }, thinkingLevelMap: { minimal: null, xhigh: 'xhigh' } }));
+  });
+
+  it('applies to stream and streamSimple requests of a model no read of the runtime returned', () => {
+    const seen: unknown[] = [];
+    const runtime = {
+      stream: (model: Model<Api>) => { seen.push([model.compat, model.thinkingLevelMap]); return 'stream'; },
+      streamSimple: (model: Model<Api>) => { seen.push([model.compat, model.thinkingLevelMap]); return 'streamSimple'; },
+    };
+    applyClaudeDefaults(runtime as unknown as ModelRuntime);
+    expect([runtime.stream(claude('claude-opus-5-6')), runtime.streamSimple(claude('claude-opus-5-6'))]).toEqual(['stream', 'streamSimple']);
+    const filled = [{ forceAdaptiveThinking: true, ...LATER_CHANGES_AND_EFFORT }, { off: null }];
+    expect(seen).toEqual([filled, filled]);
+  });
+
+  // a new Claude model on either closed list, or an id a rule misreads, shows here at a pi upgrade
+  it('decides from the id alone what pi\'s own catalog says of every Claude model, and changes no catalog model', () => {
+    const models = getBuiltinProviders().flatMap((provider) => getBuiltinModels(provider) as Model<Api>[])
+      .filter((model) => model.api === 'anthropic-messages' && model.reasoning)
+      .map((model) => {
+        const { compat, thinkingLevelMap, ...bare } = model;
+        const isClaude = model.id.includes('claude');
+        const adaptive = isClaude && (compat as { forceAdaptiveThinking?: boolean } | undefined)?.forceAdaptiveThinking === true;
+        const alwaysOn = isClaude && thinkingLevelMap?.off === null;
+        const decided = withClaudeDefaults(bare as Model<Api>);
+        return {
+          where: `${model.provider}/${model.id}`, model, isClaude, adaptive, alwaysOn,
+          decided: { adaptive: (decided.compat as { forceAdaptiveThinking?: boolean } | undefined)?.forceAdaptiveThinking === true, alwaysOn: decided.thinkingLevelMap?.off === null },
+        };
+      });
+    // proves the check reads every kind
+    for (const kind of ['adaptive', 'alwaysOn'] as const) expect(models.some((m) => m[kind]) && models.some((m) => m.isClaude && !m[kind])).toBe(true);
+    expect(models.some((m) => !m.isClaude)).toBe(true);
+    expect(models.filter((m) => m.decided.adaptive !== m.adaptive).map((m) => `${m.where}: the catalog says ${m.adaptive ? 'adaptive' : 'budget'}`)).toEqual([]);
+    expect(models.filter((m) => m.decided.alwaysOn !== m.alwaysOn).map((m) => `${m.where}: the catalog says thinking ${m.alwaysOn ? 'cannot' : 'can'} be turned off`)).toEqual([]);
+    expect(models.filter((m) => withClaudeDefaults(m.model) !== m.model).map((m) => m.where)).toEqual([]);
+  });
+});
+
+describe('a Claude model whose entry leaves it out takes tool, prompt and effort changes as later messages, where its provider and model accept them', () => {
+  const FLAGS = ['supportsMidConvoSystemMessages', 'supportsMidConvoToolChanges', 'supportsMidConvoEffort'];
+  const flagsOf = (model: Model<Api>): Record<string, unknown> => Object.fromEntries(Object.entries(model.compat ?? {}).filter(([key]) => FLAGS.includes(key)));
+
+  it.each([
+    'claude-opus-5', 'anthropic/claude-opus-5-fast', 'claude-opus-5-20260601', 'claude-opus-5-5', 'claude-opus-5-6', 'claude-opus-5.6', 'us.anthropic.claude-opus-5-6-v1',
+    'claude-opus-5-6-20270115', 'anthropic/claude-opus-5.6-batch', '~anthropic/claude-opus-latest', 'claude-sonnet-5-5', 'claude-sonnet-5.6', 'claude-sonnet-5-6-20270115', 'claude-sonnet-latest',
+    'claude-haiku-5-5', 'claude-haiku-5.5', 'claude-haiku-5-5-20260901', '~anthropic/claude-haiku-latest', 'claude-fable-5-1', 'anthropic/claude-fable-5.2-fast', '~anthropic/claude-fable-latest',
+    'anthropic/claude-mythos-5.2', 'claude-opus-4-10', 'claude-opus-5-10', 'claude-opus-6', 'claude-haiku-6', 'claude-newfamily-1',
+    'claude-opus-5-0', 'claude-opus-5-1m', 'claude-opus-10', 'claude-opus-56', 'claude-5.1-fable', 'claude-5-2-mythos', 'anthropic:claude-opus-5-6', 'Claude-Opus-5-6',
+  ])('gives %s all three', (id) => {
+    expect(flagsOf(withClaudeDefaults(claude(id)))).toEqual(LATER_CHANGES_AND_EFFORT);
+  });
+
+  it.each([
+    'claude-opus-4-8', 'claude-opus-4-8-20260528', 'anthropic/claude-opus-4.8-fast', 'anthropic/claude-4.8-opus', 'claude-fable-5', 'claude-fable-5-20260601', 'claude-mythos-5', 'anthropic/claude-mythos-5-fast',
+    'claude-opus-48', 'claude-fable-5-0', 'claude-fable-5.0', 'claude-fable-5-1m', 'claude-5-fable', 'claude-5-mythos',
+  ])('gives %s no per-message effort', (id) => {
+    expect(flagsOf(withClaudeDefaults(claude(id)))).toEqual(LATER_CHANGES);
+  });
+
+  it.each([
+    'claude-3-opus-20240229', 'claude-3-5-sonnet-20241022', 'anthropic/claude-3.7-sonnet', 'claude-3-5-haiku-latest', 'anthropic/claude-4-sonnet', 'anthropic/claude-4.6-opus',
+    'claude-opus-4-20250514', 'claude-opus-4-0', 'claude-opus-4-1-20250805', 'anthropic/claude-opus-4.5-batch', 'claude-opus-4-6', 'us.anthropic.claude-opus-4-6-v1', 'claude-opus-4.7',
+    'claude-sonnet-4', 'claude-sonnet-4-6', 'claude-haiku-4-5-20251001', 'claude-sonnet-5', 'anthropic/claude-sonnet-5-batch', 'claude-sonnet-5-20260601', 'claude-mythos-preview',
+    'claude-sonnet-5-0', 'claude-sonnet-5.0', 'claude-sonnet-5-1m', 'claude-5-sonnet-1m', 'claude-sonnet-50', 'claude-opus-45', 'claude-sonnet-45', 'claude-opus4-5', 'anthropic:claude-sonnet-5', 'Claude-Sonnet-5',
+  ])('gives %s none', (id) => {
+    expect(flagsOf(withClaudeDefaults(claude(id)))).toEqual({});
+  });
+
+  it('gives them on Anthropic and GitHub Copilot, and on no gateway or endpoint of the user\'s', () => {
+    const on = (provider: string) => flagsOf(withClaudeDefaults(claude('claude-opus-5-6', { provider, baseUrl: 'https://llm.example.com' })));
+    expect(on('github-copilot')).toEqual(LATER_CHANGES_AND_EFFORT);
+    for (const provider of ['openrouter', 'vercel-ai-gateway', 'opencode', 'opencode-go', 'cloudflare-ai-gateway', 'lab']) expect([provider, on(provider)]).toEqual([provider, {}]);
+  });
+
+  it.each(['https://api.anthropic.com', 'https://api.anthropic.com/', 'https://API.anthropic.com/v1'])('gives them on a provider of the user\'s at %s, which is Anthropic\'s own API', (baseUrl) => {
+    expect(flagsOf(withClaudeDefaults(claude('claude-opus-5-6', { provider: 'lab', baseUrl })))).toEqual(LATER_CHANGES_AND_EFFORT);
+    expect(flagsOf(withClaudeDefaults(claude('claude-sonnet-5', { provider: 'lab', baseUrl })))).toEqual({});
+  });
+
+  it.each(['https://api.anthropic.com.example.com', 'https://gw.example.com/api.anthropic.com', 'https://my-api.anthropic.com', 'https://api.anthropic.com:8443', 'https://api.anthropic.com@gw.example.com', 'api.anthropic.com'])('gives none on a provider of the user\'s at %s', (baseUrl) => {
+    expect(flagsOf(withClaudeDefaults(claude('claude-opus-5-6', { provider: 'lab', baseUrl })))).toEqual({});
+  });
+
+  it.each([
+    ['keeps the effort flag, which would send adaptive thinking, off an entry that chose the budget format', { forceAdaptiveThinking: false }, LATER_CHANGES],
+    ['lets an explicit effort flag win over the budget format', { forceAdaptiveThinking: false, supportsMidConvoEffort: true }, LATER_CHANGES_AND_EFFORT],
+    ['fills no tool changes in where the entry refuses system messages', { supportsMidConvoSystemMessages: false }, { supportsMidConvoSystemMessages: false, supportsMidConvoEffort: true }],
+    ['takes a refusal of tool changes for that flag alone', { supportsMidConvoToolChanges: false }, { ...LATER_CHANGES_AND_EFFORT, supportsMidConvoToolChanges: false }],
+    ['takes a refusal of per-message effort for that flag alone', { supportsMidConvoEffort: false }, { ...LATER_CHANGES_AND_EFFORT, supportsMidConvoEffort: false }],
+    ['fills in the others beside an explicit system flag', { supportsMidConvoSystemMessages: true }, LATER_CHANGES_AND_EFFORT],
+  ])('%s', (_what, compat, flags) => {
+    expect(flagsOf(withClaudeDefaults(claude('claude-opus-5-6', { compat })))).toEqual(flags);
+  });
+
+  it('keeps an explicit flag on a model that is on a closed list', () => {
+    expect(flagsOf(withClaudeDefaults(claude('claude-opus-4-8', { compat: { supportsMidConvoEffort: true } })))).toEqual(LATER_CHANGES_AND_EFFORT);
+    expect(flagsOf(withClaudeDefaults(claude('claude-sonnet-5', { compat: { supportsMidConvoSystemMessages: true } })))).toEqual({ supportsMidConvoSystemMessages: true });
+  });
+
+  // pi turns `supportsMidConvoEffort` into adaptive thinking whatever `reasoning` says
+  it.each([false, undefined])('gives an entry with reasoning %s the tool and prompt flags and nothing else', (reasoning) => {
+    const model = claude('claude-opus-5-6', { reasoning });
+    expect(withClaudeDefaults(model)).toEqual({ ...model, compat: LATER_CHANGES });
+    expect(model).not.toHaveProperty('compat');
+  });
+
+  // a pi upgrade that lets another provider take them, or adds a model that does not, shows here
+  it('covers exactly the providers whose every catalog entry agrees with the rule', () => {
+    const entries = getBuiltinProviders().flatMap((provider) => getBuiltinModels(provider) as Model<Api>[])
+      .filter((model) => model.api === 'anthropic-messages' && model.id.includes('claude'));
+    const on = (model: Model<Api>): string => FLAGS.filter((key) => flagsOf(model)[key] === true).join();
+    const disagreements = (provider: string, ruledAs = provider): string[] => entries.filter((model) => model.provider === provider).flatMap((model) => {
+      const compat = Object.fromEntries(Object.entries(model.compat ?? {}).filter(([key]) => !FLAGS.includes(key)));
+      const rule = on(withClaudeDefaults({ ...model, provider: ruledAs, compat } as Model<Api>));
+      return rule === on(model) ? [] : [`${provider}/${model.id}: the catalog sets [${on(model)}], the rule [${rule}]`];
+    });
+    const providers = [...new Set(entries.map((model) => model.provider))];
+    expect(['anthropic', 'github-copilot'].flatMap((provider) => disagreements(provider))).toEqual([]);
+    expect(providers.length).toBeGreaterThan(2);
+    expect(providers.filter((provider) => disagreements(provider, 'anthropic').length === 0).sort()).toEqual(['anthropic', 'github-copilot']);
   });
 });
 

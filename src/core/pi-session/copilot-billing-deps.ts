@@ -6,7 +6,7 @@ export interface CopilotBillingDeps {
 
 let installed: CopilotBillingDeps = { fetch: (input, init) => fetch(input, init), now: () => Date.now() };
 
-/** Replaces the process-wide deps every billing check uses unless given its own, and returns the ones it replaces. */
+/** Replaces the process-wide deps every request with a Copilot sign-in uses unless given its own, and returns the ones it replaces. */
 export function installCopilotBillingDeps(deps: CopilotBillingDeps): CopilotBillingDeps {
   const previous = installed;
   installed = deps;

@@ -1,22 +1,22 @@
 <script setup lang="ts">
-import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { IconLock } from '@/components/icons';
 import { useI18n } from 'vue-i18n';
 import { Bot, FormInput, SendHorizontal } from 'lucide-vue-next';
-import { useFormStore } from '@/stores/useFormStore';
 import { usePermissionStore } from '@/stores/usePermissionStore';
-import { useQuestionStore } from '@/stores/useQuestionStore';
-import type { FormFieldSchema, FormValues } from '@shared/types/forms';
+import type { FormFieldSchema, FormValues, PendingFormInfo } from '@shared/types/forms';
 import { useAttentionCard } from '@/composables/useAttention';
 import { useDockCardVisibility } from '@/composables/useDockCardVisibility';
-import { useShownRequest } from '@/composables/useDockPrompt';
+import { mayTakeFocus } from '@/composables/useDockPrompt';
 import TrustedCheckingNote from './TrustedCheckingNote.vue';
 
-defineProps<{
+const props = defineProps<{
+  /** The dock shows this request now; false draws nothing and keeps the values the user entered. */
   visible: boolean;
+  request: PendingFormInfo;
 }>();
 
 const emit = defineEmits<{
@@ -25,34 +25,21 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-const store = useFormStore();
 const permissionStore = usePermissionStore();
-const questionStore = useQuestionStore();
 
-const form = computed(() => store.pendingForm?.form ?? null);
-const fields = computed<FormFieldSchema[]>(() => form.value?.fields ?? []);
-const submitLabel = computed(() => form.value?.submitLabel ?? t('form.submit'));
-
-const hasAgentDescription = computed(() => !!store.pendingForm?.agentDescription);
-const agentDescription = computed(() => store.pendingForm?.agentDescription ?? '');
+const form = computed(() => props.request.form);
+const fields = computed<FormFieldSchema[]>(() => form.value.fields);
+const submitLabel = computed(() => form.value.submitLabel ?? t('form.submit'));
 
 // SECURITY: entered values live ONLY here, in component-local reactive state. They are never
 // written to a store, logged, or rendered as raw text. They are emitted once via `submit` and
 // cleared on submit/cancel/unmount.
-const values = reactive<Record<string, string | boolean | string[]>>({});
+const values = reactive<Record<string, string | boolean | string[]>>(Object.fromEntries(fields.value.map((field) => [field.id, defaultValueFor(field)])));
 // Tracks which required fields the user attempted to submit while empty (drives inline hints).
 const showErrors = ref(false);
 
 function defaultValueFor(field: FormFieldSchema): string | boolean {
   return field.type === 'checkbox' ? false : '';
-}
-
-function initValues() {
-  clearValues();
-  for (const field of fields.value) {
-    values[field.id] = defaultValueFor(field);
-  }
-  showErrors.value = false;
 }
 
 function clearValues() {
@@ -110,16 +97,16 @@ function stringModel(field: FormFieldSchema): string {
 }
 
 const rootRef = ref<HTMLElement | null>(null);
-useAttentionCard('input', rootRef);
-const { isVisible, explain } = useDockCardVisibility(rootRef);
+useAttentionCard(rootRef);
+const { isVisible, explain } = useDockCardVisibility(rootRef, 'form', () => props.request.toolUseId);
 
-function focusFirstField() {
-  nextTick(() => {
-    // Include [role=checkbox]: a shadcn Checkbox renders a <button role="checkbox">, not an <input>,
-    // so a leading checkbox field would otherwise be skipped by the initial focus.
-    rootRef.value?.querySelector<HTMLElement>('input, textarea, select, [role="checkbox"]')?.focus();
-  });
-}
+// The first field takes focus as the card shows, by the rule of a dock prompt's options list.
+watch(rootRef, (card) => {
+  if (!card || !mayTakeFocus(card)) return;
+  // Include [role=checkbox]: a shadcn Checkbox renders a <button role="checkbox">, not an <input>,
+  // so a leading checkbox field would otherwise be skipped by the initial focus.
+  card.querySelector<HTMLElement>('input, textarea, select, [role="checkbox"]')?.focus();
+}, { flush: 'post' });
 
 function focusField(id: string) {
   nextTick(() => {
@@ -128,10 +115,7 @@ function focusField(id: string) {
   });
 }
 
-const showsRequest = useShownRequest(() => store.pendingForm?.toolUseId);
-
 function handleSubmit() {
-  if (!showsRequest()) return;
   showErrors.value = true;
   if (!canSubmit.value) {
     // Click-surfaces-errors model: reveal the inline errors and move focus to the first invalid field
@@ -152,21 +136,9 @@ function handleSubmit() {
 }
 
 function handleCancel() {
-  if (!showsRequest()) return;
   clearValues();
   showErrors.value = false;
   emit('cancel');
-}
-
-function isOverlaidByHigherPriority(): boolean {
-  // A higher-priority approval overlay (permission/plan/skill) or a peer question prompt is stacked on
-  // top of the form, so this form must not consume window-level keys.
-  return !!(
-    permissionStore.currentPermission ||
-    (permissionStore.pendingPlanApproval && permissionStore.isPlanOverlayVisible) ||
-    permissionStore.pendingSkillApproval ||
-    questionStore.pendingQuestion
-  );
 }
 
 // Keyboard is handled by a @keydown bound on the form ROOT (not window): the event bubbles from the
@@ -185,30 +157,12 @@ function onRootKeydown(event: KeyboardEvent) {
     return;
   }
   if (event.key === 'Escape') {
-    // Defer only when a higher-priority overlay is stacked on top so Escape never cancels a form hidden
-    // beneath another panel.
-    if (isOverlaidByHigherPriority()) return;
+    // Escape never cancels a form under the open plan overlay.
+    if (permissionStore.pendingPlanApproval && permissionStore.isPlanOverlayVisible) return;
     event.preventDefault();
     handleCancel();
   }
 }
-
-// mounted-gated so the FIRST form's focus runs from onMounted (rootRef ready), while a queued form
-// advancing (pendingForm changes on an already-mounted component) focuses via this watcher.
-let mounted = false;
-watch(
-  () => store.pendingForm,
-  () => {
-    initValues();
-    if (mounted) focusFirstField();
-  },
-  { immediate: true }
-);
-
-onMounted(() => {
-  mounted = true;
-  focusFirstField();
-});
 
 onBeforeUnmount(() => {
   // Defense in depth: never leave entered values in memory after the prompt is torn down.
@@ -221,15 +175,13 @@ const nativeControlClass =
 
 <template>
   <div
-    v-if="visible && form"
+    v-if="visible"
     class="d-dock-shadow rounded-14"
     data-trusted
   >
     <!-- One bounded element that scrolls inside itself under its answers, so the whole card always fits the page. -->
-    <!-- Keyed by the request: the next request is a new element, which starts held (useTrustedVisibility). -->
     <div
       ref="rootRef"
-      :key="store.pendingForm?.toolUseId"
       class="max-h-[70dvh] overflow-x-hidden overflow-y-auto rounded-14 border border-[color-mix(in_srgb,var(--d-accent-fill)_45%,var(--d-border))] bg-(--d-card) text-(--d-text) [--attention-ring:var(--d-accent-fill)]"
       role="region"
       :aria-label="t('form.ariaLabel')"
@@ -257,14 +209,14 @@ const nativeControlClass =
           </div>
         </div>
         <span
-          v-if="hasAgentDescription"
+          v-if="request.agentDescription"
           class="flex min-w-0 items-center gap-1.5 truncate rounded-full bg-(--d-accent-soft) px-2 py-0.5 text-11 font-medium text-(--d-accent-text)"
         >
           <Bot
             class="size-3 flex-none"
             aria-hidden="true"
           />
-          <span class="truncate">{{ agentDescription }}</span>
+          <span class="truncate">{{ request.agentDescription }}</span>
         </span>
       </header>
       <TrustedCheckingNote
@@ -397,7 +349,7 @@ const nativeControlClass =
         </div>
       </div>
 
-      <div class="sticky bottom-0 flex justify-end gap-2 border-t border-(--d-border) bg-(--d-card) bg-linear-to-b from-(--d-panel) to-(--d-panel) px-3.5 py-2.5">
+      <div class="sticky bottom-0 flex flex-wrap justify-end gap-2 border-t border-(--d-border) bg-(--d-card) bg-linear-to-b from-(--d-panel) to-(--d-panel) px-3.5 py-2.5">
         <button
           type="button"
           class="d-press flex h-7.5 items-center rounded-9 border border-(--d-border2) px-3 text-12.5 transition-colors hover:bg-(--d-hover)"

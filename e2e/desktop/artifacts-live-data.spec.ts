@@ -11,7 +11,7 @@ import { seedStubModel, writeUserSettings } from './support/hermetic';
 import { call, startOpenAIStub, type OpenAIStub } from './support/openai-stub';
 import { menuItem, overlayMenu, readyOverlay } from './support/overlay';
 import { setContentSize } from './support/settings';
-import { popupPage, popupToasts, SHELL_URL, shellPage, shellState } from './support/shell';
+import { onMainWindow, popupPage, popupToasts, shellPage, shellState } from './support/shell';
 import { awaitCheckedTurnEnd, chatInput, hostMessages, postFromWebview, recordHostMessages } from './support/ui';
 
 // A page's live data: damocles.tools.call reaches a GitHub or GitLab read tool or a read-only MCP tool, asks once per
@@ -45,9 +45,8 @@ const SOURCE = 'Issue triage';
 const TARGET = 'Release planning';
 const BUNDLE_FILE = `${NAME}.damocles-artifact`;
 
-const viewShown = (app: ElectronApplication): Promise<boolean> => app.evaluate(({ BrowserWindow, WebContentsView }, [scheme, shellUrl]) => BrowserWindow.getAllWindows()
-  .find((win) => win.webContents.getURL().startsWith(shellUrl))!.contentView.children
-  .some((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)), [ARTIFACT_SCHEME, SHELL_URL] as const);
+const viewShown = (app: ElectronApplication): Promise<boolean> => onMainWindow(app, ({ electron: { WebContentsView }, window }, scheme) => window.contentView.children
+  .some((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)), ARTIFACT_SCHEME);
 const grantsOf = (dir: string): unknown => (JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')) as { grants?: unknown }).grants;
 // A tool call resolves to {text, isError}.
 const read = (text: string): CallOutcome => ({ value: { text: expect.stringContaining(text) as unknown as string, isError: false } });

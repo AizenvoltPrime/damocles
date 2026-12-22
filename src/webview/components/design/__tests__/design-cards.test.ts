@@ -279,6 +279,17 @@ describe('the design chat header', () => {
     attachTo: document.body,
   }));
 
+  // The chat page scrolls too: moving it back up to the strip would cut off the prompt card the user is reading.
+  it('scrolls only its own strip to a decision that lands', async () => {
+    const reveal = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => undefined);
+    const w = header(DESIGN);
+    await w.setProps({ design: { ...DESIGN, decisions: [...DESIGN.decisions, { ...DESIGN.decisions[0]!, id: 'D2', title: 'Layout' }] } });
+    await nextTick();
+    expect(reveal.mock.contexts).toEqual([w.get('li:last-child').element]);
+    expect(reveal).toHaveBeenCalledWith(expect.objectContaining({ container: 'nearest' }));
+    reveal.mockRestore();
+  });
+
   it('pops only a decision that arrives after it mounted', async () => {
     const wrapper = header(DESIGN);
     const first = wrapper.get('[data-decision-id="D1"]').element.parentElement!;

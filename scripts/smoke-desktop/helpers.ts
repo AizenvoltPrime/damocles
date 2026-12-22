@@ -160,10 +160,10 @@ export function createHelpers(getApp: () => ElectronApplication, dir: string, ge
 
   /** Runs an application menu item by its id from `src/desktop/main/commands.ts`. */
   async function runMenuItem(id: string): Promise<void> {
-    await app().evaluate(({ Menu, BrowserWindow }, itemId) => {
+    await app().evaluate(({ Menu }, itemId) => {
       const item = Menu.getApplicationMenu()?.getMenuItemById(itemId);
       if (!item) throw new Error(`The application menu has no item ${itemId}.`);
-      item.click(undefined, BrowserWindow.getAllWindows()[0], undefined);
+      item.click(undefined, undefined, undefined);
     }, id);
   }
 

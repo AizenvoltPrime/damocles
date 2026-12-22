@@ -44,9 +44,12 @@ function spoken(element: Element): string {
 const optionLabels = (wrapper: VueWrapper): string[] => wrapper.findAll('[role="option"] .truncate').map((label) => label.text());
 
 function prompt(props: Record<string, unknown>): VueWrapper {
+  // its gate takes an answer only for the request the queue shows
+  const pinia = createPinia();
+  usePermissionStore(pinia).addPermission('r-1', { owner: { kind: 'main' }, toolName: 'ForgeComment' });
   const wrapper = mount(PermissionPrompt, {
     props: { visible: true, toolUseId: 'r-1', ...props },
-    global: { plugins: [i18n, createPinia()], stubs: { PermissionDestinationPicker: true } },
+    global: { plugins: [i18n, pinia], stubs: { PermissionDestinationPicker: true } },
     attachTo: document.body,
   });
   mounted.push(wrapper);

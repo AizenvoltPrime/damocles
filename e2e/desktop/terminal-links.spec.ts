@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { expect, test } from './support/fixtures';
 import { openProjectChat, settled } from './support/screenshots';
-import { activeTab, codeEditor, editorShows, filesRow, quickPick } from './support/editor';
+import { activeTab, codeEditor, editorShows, filesRow, filesRowFocused, quickPick } from './support/editor';
 import { readyOverlay } from './support/overlay';
 import { shellState, viewFocused } from './support/shell';
 import {
@@ -150,7 +150,7 @@ test('a path outside the project, a missing file and a ../ escape are never link
   await shell.mouse.up();
   await shell.keyboard.up(MODIFIER);
   await expect(shell.getByTestId('sidebar')).not.toHaveAttribute('inert');
-  await expect(filesRow(shell, 'src/lib')).toBeFocused();
+  await filesRowFocused(shell, 'src/lib');
   await expect(filesRow(shell, 'src')).toHaveAttribute('aria-expanded', 'true');
 });
 

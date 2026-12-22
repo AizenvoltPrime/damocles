@@ -116,12 +116,14 @@ describe('parseViewerReport', () => {
 });
 
 describe('parseViewerCommand', () => {
-  it('takes pause and reload with only their kind', () => {
+  it('takes pause, reload and exit-fullscreen with only their kind, each a media page\'s', () => {
     expect(parseViewerCommand({ kind: 'pause' })).toEqual({ kind: 'pause' });
     expect(parseViewerCommand({ kind: 'reload' })).toEqual({ kind: 'reload' });
+    expect(parseViewerCommand({ kind: 'exit-fullscreen' })).toEqual({ kind: 'exit-fullscreen' });
+    expect(commandFormat({ kind: 'exit-fullscreen' })).toBe('media');
   });
 
-  it.each<unknown>([{ kind: 'play' }, { kind: 'pause', at: 1 }, {}, null, 'pause', [{ kind: 'pause' }]])('refuses %j', (raw) => {
+  it.each<unknown>([{ kind: 'play' }, { kind: 'pause', at: 1 }, { kind: 'exit-fullscreen', element: 'video' }, {}, null, 'pause', [{ kind: 'pause' }]])('refuses %j', (raw) => {
     expect(parseViewerCommand(raw)).toBeUndefined();
   });
 });

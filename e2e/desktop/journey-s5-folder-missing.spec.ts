@@ -22,7 +22,7 @@ for (const viewport of JOURNEY_VIEWPORTS) {
     fs.mkdirSync(moved, { recursive: true });
     seedStoredChat(home, blog, { title: MIGRATE, at: new Date(Date.now() - 120_000) });
     seedStoredChat(home, blog, { title: 'Fix the RSS feed', at: new Date(Date.now() - 60_000) });
-    const photos = folderOnAbsentVolume('photos');
+    const photos = await folderOnAbsentVolume('photos');
     fs.writeFileSync(path.join(home.userData, 'projects.json'), JSON.stringify({ version: 1, projects: [blog, photos] }));
     seedViewport(home, viewport);
     const { app } = await launch({ env: { DAMOCLES_E2E_HOOKS: '1' } });

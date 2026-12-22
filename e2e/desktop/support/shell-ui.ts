@@ -70,6 +70,14 @@ async function settleReveal(container: Locator): Promise<void> {
     .map((animation) => animation.finished.catch(() => undefined))));
 }
 
+/** Hovers `row` and clicks its `button` once the reveal the hover starts has ended. The caller takes the `foreground` fixture. */
+export async function clickRevealed(row: Locator, button: Locator): Promise<void> {
+  await row.hover();
+  await expect(button).toBeVisible();
+  await settleReveal(row);
+  await button.click();
+}
+
 /**
  * A sidebar action, shown as a user shows it: VS Code's rule hides a tool pane's title actions until the pane is hovered or
  * holds focus, so this hovers the pane's header first; the rail foot, the project header and the chat list bar always show

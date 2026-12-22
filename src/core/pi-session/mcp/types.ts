@@ -98,11 +98,13 @@ export function normalizeServerConfig(config: McpServerConfig): McpServerDefinit
 
 /**
  * Handler for an `elicitation/create` request (form-only in v1, US-014.7). Receives the raw
- * request params and the originating server name; returns the MCP elicitation response.
+ * request params and the originating server name; returns the MCP elicitation response. `signal`
+ * aborts when the request itself is over: the server cancelled it or its connection is gone.
  */
 export type McpElicitationHandler = (
   params: unknown,
   serverName: string,
+  signal: AbortSignal,
 ) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>;
 
 /**

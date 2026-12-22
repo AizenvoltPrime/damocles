@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BACKUP_DIR, BackupStore, parseBackup } from '../documents/backups';
+import { BACKUP_DIR, BackupStore, parseBackup, type BackupRecord } from '../documents/backups';
 import type { TextDocument } from '../documents/document-service';
 import { flushAcrossHeldRename } from '../../../__mocks__/held-rename';
 import { MAX_ID_LENGTH } from '../../preload/shell-channels';
@@ -22,6 +22,7 @@ afterEach(() => {
 });
 
 const BACKUP_ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const BASE = { exists: true, mtimeMs: 1, size: 3, sha256: 'a'.repeat(64) };
 
 function document(overrides: Partial<TextDocument> = {}): TextDocument {
   return {
@@ -35,7 +36,7 @@ function document(overrides: Partial<TextDocument> = {}): TextDocument {
     eol: '\r\n',
     diskText: 'old',
     text: 'unsaved\r\ntext',
-    disk: { exists: true, mtimeMs: 1, size: 3, sha256: 'x' },
+    disk: BASE,
     version: 1,
     editSeq: 0,
     readOnlyReason: undefined,
@@ -77,7 +78,22 @@ describe('hot exit backups', () => {
       eol: '\r\n',
       text: 'later',
       target: { kind: 'project', projectKey: 'p', relativePath: 'src/a.ts' },
+      base: BASE,
     }]);
+  });
+
+  it('records the disk version a file\'s text was edited from, a missing file included, and none for a buffer with no file or whose base is not known', async () => {
+    const store = new BackupStore(dir, (line) => lines.push(line), 60_000);
+    const recorded = async (overrides: Partial<TextDocument>): Promise<BackupRecord['base']> => {
+      await store.writeNow(document(overrides));
+      return (await store.list())[0]!.base;
+    };
+    const missing = { exists: false, mtimeMs: 0, size: 0, sha256: '' };
+    expect(await recorded({ disk: missing, orphaned: true })).toEqual(missing);
+    expect(await recorded({ untitled: true, location: undefined })).toBeUndefined();
+    // a host that is away has given no disk version yet, so the restored backup's own base stays
+    expect(await recorded({ disk: missing, awaitingHost: { base: BASE } })).toEqual(BASE);
+    expect(await recorded({ disk: missing, awaitingHost: { base: undefined } })).toBeUndefined();
   });
 
   it('writes pending backups at once on flush, and leaves no temp file behind', async () => {
@@ -194,6 +210,17 @@ describe('parseBackup', () => {
     // a development record's old rule key is ignored
     expect(parseBackup(JSON.stringify({ ...valid, target: { kind: 'outside', authority: 'ssh+h1', path: '/etc/hosts', outside: 'rule' } }), BACKUP_ID)?.target).toEqual({ kind: 'outside', authority: 'ssh+h1', path: '/etc/hosts' });
     expect(parseBackup(JSON.stringify(valid), '1f8fad5b-d9cb-469f-a165-70867728950e')).toBeUndefined();
+  });
+
+  it('reads the disk version the text was edited from, and restores a record without one, or with a malformed one, as of an unknown version', () => {
+    const missing = { exists: false, mtimeMs: 0, size: 0, sha256: '' };
+    for (const base of [BASE, missing, { ...BASE, sha256: '' }]) expect(parseBackup(JSON.stringify({ ...valid, base }), BACKUP_ID)?.base).toEqual(base);
+    expect(parseBackup(JSON.stringify(valid), BACKUP_ID)).not.toHaveProperty('base');
+    for (const base of [null, 'x', [], {}, { ...BASE, exists: 'yes' }, { ...BASE, mtimeMs: null }, { ...BASE, size: '3' }, { ...BASE, sha256: 7 }, { ...BASE, sha256: 'A'.repeat(64) }, { ...BASE, sha256: 'a'.repeat(63) }]) {
+      const record = parseBackup(JSON.stringify({ ...valid, base }), BACKUP_ID);
+      expect(record).toMatchObject({ text: 'x' });
+      expect(record?.base).toBeUndefined();
+    }
   });
 
   it.each([

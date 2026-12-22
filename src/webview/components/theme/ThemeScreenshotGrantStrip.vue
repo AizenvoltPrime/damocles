@@ -5,6 +5,7 @@ import { Camera, X } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { useTrustedVisibility } from '@/composables/useTrustedVisibility';
+import { useKeepWholeInView } from '@/composables/useKeepWholeInView';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import TrustedCheckingNote from '../TrustedCheckingNote.vue';
 
@@ -20,7 +21,8 @@ const settings = useSettingsStore();
 
 const stripRef = ref<HTMLElement | null>(null);
 // Never quiet: the strip sits outside the dimmed prompts, so it alone says why Revoke is held while the host is away.
-const { isVisible, explain } = useTrustedVisibility(stripRef, () => settings.hostCapabilities.damoclesTheme);
+const { isVisible, explain, restartHold } = useTrustedVisibility(stripRef, () => settings.hostCapabilities.damoclesTheme);
+useKeepWholeInView(stripRef, restartHold);
 // Revoke went out; the strip leaves when the grant's publisher says it ended.
 const sent = ref(false);
 

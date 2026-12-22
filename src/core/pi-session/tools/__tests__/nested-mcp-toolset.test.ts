@@ -488,7 +488,7 @@ describe('buildNestedMcpToolset — the definitions are the REAL callable tools'
 /**
  * Slice 2 §3.1 — the nested elicitation bridge. A nested session never binds pi's UI, so the only way
  * its MCP tools can prompt is the bridge handed in at spawn. These assert on what `callTool` RECEIVED,
- * because `activeCallUis` bookkeeping keys off the option being PRESENT, not on its value.
+ * because the manager routes a server's elicitation to whatever UI the call carries.
  */
 describe('buildNestedMcpToolset — `elicitationUi` reaches every tool in the snapshot', () => {
   const uiStub = { select: vi.fn(), input: vi.fn(), notify: vi.fn() };

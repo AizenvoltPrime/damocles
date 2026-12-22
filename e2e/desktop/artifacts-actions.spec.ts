@@ -10,7 +10,7 @@ import { seedStubModel, type HermeticHome } from './support/hermetic';
 import { agentRequests, call, startOpenAIStub, type OpenAIStub, type RecordedRequest, type StubReply } from './support/openai-stub';
 import { menuItem, overlayMenu, readyOverlay } from './support/overlay';
 import { setContentSize } from './support/settings';
-import { SHELL_URL, shellPage } from './support/shell';
+import { onMainWindow, shellPage } from './support/shell';
 import { answerSaveDialog, awaitCheckedTurnEnd, chatInput, postFromWebview, saveDialogDefaults } from './support/ui';
 
 // A page's chat.send, openFile and model.complete, its downloads and its navigator.clipboard writes each need a click or key
@@ -62,9 +62,8 @@ function modelLines(home: HermeticHome): number {
 
 const grantsOf = (dir: string): unknown => (JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')) as { grants?: unknown }).grants;
 
-const viewShown = (app: ElectronApplication): Promise<boolean> => app.evaluate(({ BrowserWindow, WebContentsView }, [scheme, shellUrl]) => BrowserWindow.getAllWindows()
-  .find((win) => win.webContents.getURL().startsWith(shellUrl))!.contentView.children
-  .some((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)), [ARTIFACT_SCHEME, SHELL_URL] as const);
+const viewShown = (app: ElectronApplication): Promise<boolean> => onMainWindow(app, ({ electron: { WebContentsView }, window }, scheme) => window.contentView.children
+  .some((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)), ARTIFACT_SCHEME);
 
 /** Has the agent write the action page and its download, and waits for the tab to show it. */
 async function writePage(app: ElectronApplication, stub: OpenAIStub, tab: Page, folder: string): Promise<string> {

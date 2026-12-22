@@ -60,6 +60,7 @@ import {
   escapeErrorText,
   extensionProviderIds,
   extensionProviderRows,
+  extrasOf,
   headerValueForView,
   importPreviewOf,
   listedModelIds,
@@ -88,6 +89,7 @@ import {
   type UserModelsApplied,
   type UserModelsStateInputs,
 } from "../../../pi-session/user-models";
+import { COPILOT_PROVIDER_ID, copilotModelApi } from "../../../pi-session/copilot-model-api";
 import { readProviderSignIns } from "../../../pi-session/provider-auth";
 import { outsidePins } from "../../../client-snapshots";
 import { settingsViewScope } from "../../settings-view-scope";
@@ -389,6 +391,14 @@ function parseBuiltinChange(raw: unknown): BuiltinModelsChange | undefined {
     default:
       return undefined;
   }
+}
+
+type SaveExtraChange = Extract<BuiltinModelsChange, { kind: "saveExtra" }>;
+
+/** `change` with `api` as its model's API, none when undefined. */
+function withModelApi(change: SaveExtraChange, api: string | undefined): SaveExtraChange {
+  const { api: _sent, ...model } = change.model;
+  return { ...change, model: api === undefined ? model : { ...model, api } };
 }
 
 // Previews held for an Import; the oldest goes past this many.
@@ -881,6 +891,28 @@ export function createUserModelHandlers(deps: HandlerDependencies): UserModelHan
     }
   }
 
+  /** The API a saved GitHub Copilot extra keeps: its entry's while the id stays; none after a rename, since that one served the other model. */
+  function keptCopilotApi(change: SaveExtraChange): string | undefined {
+    if (change.previousId === undefined) return change.model.api;
+    if (change.previousId !== change.model.id.trim()) return undefined;
+    return copilotExtras().find((model) => model.id === change.previousId)?.api;
+  }
+
+  function copilotEntry(): Record<string, unknown> | undefined {
+    const current = PiRuntime.get().userModels.current;
+    return current === undefined ? undefined : own(current.config.providers, COPILOT_PROVIDER_ID);
+  }
+
+  const copilotExtras = (): UserModelDefinitionModel[] => extrasOf(copilotEntry());
+
+  /** Copilot's own answer for an extra that a save would leave without an API; nothing is asked for a change the save refuses. */
+  async function askedCopilotApi(change: SaveExtraChange, errorsOf: (extraIds: ReadonlySet<string>) => UserModelFieldError[]): Promise<string | undefined> {
+    const named = keptCopilotApi(change) !== undefined || copilotEntry()?.["api"] !== undefined;
+    const modelRuntime = PiRuntime.get().modelRuntime;
+    if (named || !modelRuntime || errorsOf(new Set(copilotExtras().map((model) => model.id))).length > 0) return undefined;
+    return copilotModelApi(modelRuntime, change.model.id.trim());
+  }
+
   function failure(err: unknown): UserModelFieldError[] {
     if (err instanceof UserModelSaveRefused) return err.errors;
     log("[UserModels] a write failed: %s", err instanceof Error ? err.name : "error");
@@ -1232,10 +1264,18 @@ export function createUserModelHandlers(deps: HandlerDependencies): UserModelHan
       if (change.kind === "setRoute" && builtin.account === "openai" && openaiResolvesToCodex(runtime.getOpenAIAuthStatus(), runtime.preferOpenAIApiKey())) {
         return ack([{ field: "baseUrl", message: l("Your OpenAI requests use the older Codex sign-in, which goes to ChatGPT directly and is not routed. Sign in with ChatGPT or add an API key first.") }]);
       }
+      const errorsOf = (extraIds: ReadonlySet<string>): UserModelFieldError[] => builtinChangeErrors(change, { supports: builtin.supports, listedIds, extraIds });
       try {
         await runtime.modelRuntimeReady();
-        await runtime.changeUserModels(() =>
-          runtime.userModels.changeBuiltin(builtin.provider, change, (extraIds) => builtinChangeErrors(change, { supports: builtin.supports, listedIds, extraIds })).then(() => undefined));
+        const copilotExtra = change.kind === "saveExtra" && builtin.provider === COPILOT_PROVIDER_ID ? change : undefined;
+        // before the models chain, which every chat start waits on
+        const asked = copilotExtra && (await askedCopilotApi(copilotExtra, errorsOf));
+        await runtime.changeUserModels(async () => {
+          // the entry as the file holds it now, which may name an API since the question was asked
+          if (copilotExtra) await runtime.userModels.applyModelsFile();
+          const saved = copilotExtra ? withModelApi(copilotExtra, keptCopilotApi(copilotExtra) ?? asked) : change;
+          await runtime.userModels.changeBuiltin(builtin.provider, saved, errorsOf);
+        });
       } catch (err) {
         return ack(failure(err));
       }

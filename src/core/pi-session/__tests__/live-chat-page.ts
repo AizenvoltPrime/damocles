@@ -357,8 +357,8 @@ export function chatPage() {
         retry: stores.uiStore.retryStatus,
         prompts: [
           ...Object.keys(stores.permissionStore.pendingPermissions),
-          ...(stores.questionStore.pendingQuestion ? [stores.questionStore.pendingQuestion.toolUseId] : []),
-          ...(stores.formStore.pendingForm ? [stores.formStore.pendingForm.toolUseId] : []),
+          ...stores.questionStore.pendingQuestions.map((question) => question.toolUseId),
+          ...stores.formStore.pendingForms.map((form) => form.toolUseId),
           ...stores.elicitationStore.pendingElicitations.map((e) => e.elicitationId),
         ],
         teams: Object.values(stores.teamStore.teams).map((team) => ({ toolUseId: team.toolUseId, status: team.status })),

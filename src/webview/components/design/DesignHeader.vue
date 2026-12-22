@@ -71,7 +71,7 @@ const decisionsLabelId = useId();
 watch(() => props.design.decisions.length, async (count, previous) => {
   if (previous === undefined || count <= previous) return;
   await nextTick();
-  strip.value?.querySelector('li:last-child')?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  strip.value?.querySelector('li:last-child')?.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
 });
 </script>
 

@@ -14,6 +14,35 @@ export const diffEditor = (shell: Page): Locator => shell.getByTestId('diff-edit
 export const conflictBar = (shell: Page): Locator => shell.getByTestId('conflict-bar');
 export const filesTree = (shell: Page): Locator => shell.getByTestId('files-tree');
 export const filesRow = (shell: Page, treePath: string): Locator => shell.locator(`[data-testid="files-row"][data-tree-path="${treePath}"]`);
+/** The path of Files' current row, which the tree names in aria-activedescendant; null while it names none. */
+export const currentFilesRow = (shell: Page): Promise<string | null> =>
+  filesTree(shell).evaluate((tree) => document.getElementById(tree.getAttribute('aria-activedescendant') ?? '')?.dataset['treePath'] ?? null);
+
+/** Waits until the Files tree holds keyboard focus with the row of `treePath` current. */
+export async function filesRowFocused(shell: Page, treePath: string): Promise<void> {
+  await expect(filesTree(shell)).toBeFocused();
+  await expect.poll(() => currentFilesRow(shell)).toBe(treePath);
+}
+
+/** Home, then Down to the row of `treePath` or the last row; the row it stops on. */
+async function walkFilesTo(shell: Page, treePath: string): Promise<string | null> {
+  await shell.keyboard.press('Home');
+  let before: string | null = null;
+  let current = await currentFilesRow(shell);
+  while (current !== treePath && current !== before) {
+    before = current;
+    await shell.keyboard.press('ArrowDown');
+    current = await currentFilesRow(shell);
+  }
+  return current;
+}
+
+/** Focuses the Files tree and makes the row of `treePath` current as a keyboard user does, once Files lists it. */
+export async function focusFilesRow(shell: Page, treePath: string): Promise<void> {
+  await filesTree(shell).focus();
+  await expect.poll(() => walkFilesTo(shell, treePath)).toBe(treePath);
+}
+
 export const quickPick = (overlay: Page): Locator => overlay.getByTestId('quick-pick');
 
 let watchProbeRuns = 0;

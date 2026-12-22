@@ -40,10 +40,7 @@ export function seedViewport(home: HermeticHome, viewport: JourneyViewport): voi
 
 /** After a launch: the window's content at the viewport's size, once every page lays out at it. */
 export async function fitViewport(app: ElectronApplication, viewport: JourneyViewport): Promise<void> {
-  // main finds the window by the URL its webContents committed, which comes after Playwright's page event: the preload's API
-  // exists only once the shell page committed
-  await (await shellPage(app)).waitForFunction(() => window.damoclesShell !== undefined);
-  const width = viewport.width === 'minimum' ? await onMainWindow(app, (win) => win.getMinimumSize()[0]!) : viewport.width;
+  const width = viewport.width === 'minimum' ? await onMainWindow(app, ({ window: win }) => win.getMinimumSize()[0]!) : viewport.width;
   await setContentSize(app, width, viewport.height);
 }
 
@@ -81,7 +78,7 @@ export async function fitPaneRun(app: ElectronApplication, run: PaneJourneyRun):
 export async function fitChatPane(app: ElectronApplication, width: number, height: number): Promise<void> {
   const shell = await shellPage(app);
   // main's MIN_WINDOW_WIDTH (900 DIP) is wider than the design's narrowest chat pane
-  await onMainWindow(app, (win) => win.setMinimumSize(1, win.getMinimumSize()[1]!));
+  await onMainWindow(app, ({ window: win }) => win.setMinimumSize(1, win.getMinimumSize()[1]!));
   const pane = shell.getByTestId('grid-pane-chat');
   const paneWidth = async (): Promise<number> => (await pane.boundingBox())?.width ?? 0;
   let content = width;
@@ -166,11 +163,14 @@ export function seedStoredChat(home: HermeticHome, folder: string, chat: StoredC
  * A folder on a volume this computer does not have, which main's presence check finds unavailable rather than missing: a drive
  * letter in no use on Windows, else a removable volume's conventional mount point that nothing is mounted at.
  */
-export function folderOnAbsentVolume(name: string): string {
+export async function folderOnAbsentVolume(name: string): Promise<string> {
   if (process.platform === 'win32') {
-    const letter = [...'ZYXWVUTSRQPONMLKJIH'].find((each) => !fs.existsSync(`${each}:\\`));
-    if (letter === undefined) throw new Error('every drive letter from H to Z is in use');
-    return `${letter}:\\${name}`;
+    for (const letter of 'ZYXWVUTSRQPONMLKJIH') {
+      // a disconnected network drive answers another error, after up to 20 s that must not block this worker's lock refresh
+      const code = await fs.promises.stat(`${letter}:\\`).then(() => undefined, (err: NodeJS.ErrnoException) => err.code);
+      if (code === 'ENOENT') return `${letter}:\\${name}`;
+    }
+    throw new Error('every drive letter from H to Z is in use');
   }
   const volume = `damocles-e2e-${randomUUID().slice(0, 8)}`;
   return process.platform === 'darwin' ? `/Volumes/${volume}/${name}` : `/media/${volume}/${volume}/${name}`;

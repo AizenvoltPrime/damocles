@@ -15,6 +15,7 @@ import {
   holdToast,
   leaveToasts,
   NOTIFIER_URL,
+  onMainWindow,
   popupPage,
   popupToasts as popupCards,
   popupWindowState,
@@ -22,7 +23,6 @@ import {
   recordedToasts,
   recordToasts,
   setWindowFocused,
-  SHELL_URL,
   shellPage,
   shellState,
   toastPages,
@@ -349,11 +349,10 @@ type TaskbarCall =
 
 // Replaces the main window's taskbar overlay and flash and the app badge with recorders.
 async function recordTaskbar(app: ElectronApplication): Promise<void> {
-  await app.evaluate(({ app: electronApp, BrowserWindow }, url) => {
+  await onMainWindow(app, ({ electron: { app: electronApp }, window: win }) => {
     const g = globalThis as unknown as { __taskbar?: unknown[] };
     const calls: unknown[] = [];
     g.__taskbar = calls;
-    const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL() === url)!;
     win.setOverlayIcon = (overlay, description) => {
       calls.push({ kind: 'overlay', png: overlay ? overlay.toPNG().toString('base64') : null, description });
     };
@@ -364,7 +363,7 @@ async function recordTaskbar(app: ElectronApplication): Promise<void> {
       calls.push({ kind: 'badge', count: count ?? 0 });
       return true;
     };
-  }, SHELL_URL);
+  });
 }
 
 async function taskbarCalls(app: ElectronApplication): Promise<TaskbarCall[]> {
@@ -414,9 +413,9 @@ function pngSize(png: Buffer): { width: number; height: number } {
 
 async function focusWindow(app: ElectronApplication): Promise<void> {
   await setWindowFocused(app, true);
-  await app.evaluate(({ BrowserWindow }, url) => {
-    BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL() === url)!.emit('focus');
-  }, SHELL_URL);
+  await onMainWindow(app, ({ window }) => {
+    window.emit('focus');
+  });
 }
 
 test('D52: an approval in an unfocused window pops up on the desktop, counts on the taskbar and flashes; Review reviews it and an answer in the app takes it down', async ({ foreground: _foreground, home, launch }) => {

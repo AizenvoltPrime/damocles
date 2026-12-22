@@ -13,6 +13,11 @@
     font-family: var(--d-font);
   }
 
+  /* The view's own size, which #viewer's inset follows: a container query never matches the container itself. */
+  body {
+    container: view / size;
+  }
+
   /* The view covers exactly the shell's card; the player sits inset on the card's color. */
   #viewer {
     box-sizing: border-box;
@@ -104,7 +109,7 @@
     width: 100%;
   }
 
-  @container viewer (width < 38rem) {
+  @container view (width < 38rem) or (height < 20rem) {
     #viewer {
       padding: 0.75rem;
     }

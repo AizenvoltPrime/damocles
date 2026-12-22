@@ -3,12 +3,14 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { expect, type ElectronApplication, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { PANEL_CHANNELS } from '../../../src/desktop/preload/panel-channels';
 import { activeChat, nextChat } from './fixtures';
 import { captureWindow, pageFramesShown } from './browser';
 import { REPO_ROOT } from './hermetic';
 import { overlayViewState } from './overlay';
 import { overlayPage, shellPage, shellState, THEME_RENDER_URL } from './shell';
 import { addProject, chatInput, clickMenu, setLook } from './ui';
+import { closeWindowAt } from './windows';
 
 export const THEMES = ['dark', 'light'] as const;
 export type Theme = (typeof THEMES)[number];
@@ -25,19 +27,6 @@ function screenshotFile(testInfo: TestInfo, name: string): string {
   const file = dir ? path.join(dir, `${name}.png`) : testInfo.outputPath(`${name}.png`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   return file;
-}
-
-/**
- * Closes the app's window whose page URL starts with urlPrefix and waits until it is gone. Never destroy(): an evaluate can run
- * inside that window's compositor frame, where destroying it fails Chromium's CHECK(!inside_main_frame_) (crbug.com/895883).
- */
-export async function closeWindowAt(app: ElectronApplication, urlPrefix: string): Promise<void> {
-  await app.evaluate(({ BrowserWindow }, target) => new Promise<void>((resolve) => {
-    const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(target));
-    if (!win) return resolve();
-    win.once('closed', () => resolve());
-    win.close();
-  }), urlPrefix);
 }
 
 /**
@@ -209,6 +198,22 @@ export async function hostMessage(app: ElectronApplication, tab: Page, message: 
     if (!target) throw new Error(`no chat page at ${pageUrl}`);
     target.send('damocles:panel:message', payload);
   }, [url, message] as const);
+}
+
+/**
+ * Keeps core's session states from the chat page from now on: they list none of the prompts a test raises with `hostMessage`,
+ * and the page closes a prompt they do not list.
+ */
+export async function holdSessionStates(app: ElectronApplication, tab: Page): Promise<void> {
+  await app.evaluate(({ webContents }, [url, channel]) => {
+    const target = webContents.getAllWebContents().find((contents) => contents.getURL() === url);
+    if (!target) throw new Error(`no chat page at ${url}`);
+    const send = target.send.bind(target);
+    target.send = (to, ...args) => {
+      // core's messages are JSON text, a test's own an object
+      if (to !== channel || typeof args[0] !== 'string' || (JSON.parse(args[0]) as { type?: string }).type !== 'sessionStateChanged') send(to, ...args);
+    };
+  }, [tab.url(), PANEL_CHANNELS.message] as const);
 }
 
 /** Captures the chat page as `<name>-<theme>-<width>` in both themes at both widths; `prepare` runs after each resize. */

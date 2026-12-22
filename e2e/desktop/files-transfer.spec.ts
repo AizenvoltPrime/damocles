@@ -5,7 +5,7 @@ import { expect, test } from './support/fixtures';
 import { overlayPage, recordedToasts, recordToasts, shellPage, pressKeys, PRIMARY } from './support/shell';
 import { menuItem, overlayMenu } from './support/overlay';
 import { openProjectChat } from './support/screenshots';
-import { activeTab, codeEditor, editorShows, editorTab, filesRow, saveWithKeyboard } from './support/editor';
+import { activeTab, codeEditor, editorShows, editorTab, filesRow, filesTree, focusFilesRow, saveWithKeyboard } from './support/editor';
 import { expectNoAxeViolations } from './support/axe';
 import { answerMessage, dragRow, dropOnRow, endedTransfers, messageDialog, partsUnder, pasteOnRow, recordTransfers, tree } from './support/file-drops';
 import { answerOpenDialog } from './support/ui';
@@ -167,10 +167,10 @@ test('an open unsaved file dragged onto a folder moves after the confirm, keeps 
   await codeEditor(shell).locator('.view-lines').click();
   await shell.keyboard.type('// again\n');
   await expect.poll(async () => (await activeTab(app))?.dirty).toBe(true);
-  await filesRow(shell, 'lib/app.ts').focus();
+  await focusFilesRow(shell, 'lib/app.ts');
   await pressKeys(app, '/shell/', 'X', [PRIMARY]);
   await expect(filesRow(shell, 'lib/app.ts')).toHaveAttribute('data-cut', /.*/);
-  await filesRow(shell, 'src').focus();
+  await focusFilesRow(shell, 'src');
   await pressKeys(app, '/shell/', 'V', [PRIMARY]);
   await expect.poll(() => fs.existsSync(path.join(home.project, 'src', 'app.ts'))).toBe(true);
   await expect.poll(async () => (await activeTab(app))?.relativePath).toBe('src/app.ts');
@@ -202,14 +202,26 @@ test('a row dropped with Ctrl held copies it and keeps the original, and Copy th
   await expect(messageDialog(await overlayPage(app), 'app.ts')).toHaveCount(0);
 
   // Copy and Paste with the keyboard, through the Edit menu's accelerators; a copy into its own folder keeps both
-  await filesRow(shell, 'src/app.ts').focus();
+  await focusFilesRow(shell, 'src/app.ts');
   await pressKeys(app, '/shell/', 'C', [PRIMARY]);
-  await filesRow(shell, 'src').focus();
+  await focusFilesRow(shell, 'src');
   await pressKeys(app, '/shell/', 'V', [PRIMARY]);
   await transfersEnd(app, done(2));
   expect(fs.readFileSync(path.join(home.project, 'src', 'app copy.ts'), 'utf8')).toBe(text);
   expect(fs.readFileSync(path.join(home.project, 'src', 'app.ts'), 'utf8')).toBe(text);
   await expect(filesRow(shell, 'src/app copy.ts')).toBeVisible();
+
+  // The menu's Copy takes its row and its Paste, on the tree's empty space, the project folder, whatever row was current
+  const overlay = await overlayPage(app);
+  await filesRow(shell, 'src/app copy.ts').click({ button: 'right' });
+  await menuItem(overlay, 'copy').click();
+  await expect(overlayMenu(overlay)).toHaveCount(0);
+  const tree = (await filesTree(shell).boundingBox())!;
+  await filesTree(shell).click({ button: 'right', position: { x: tree.width / 2, y: tree.height - 8 } });
+  await expect(menuItem(overlay, 'rename')).toHaveCount(0);
+  await menuItem(overlay, 'paste').click();
+  await transfersEnd(app, done(3));
+  expect(fs.readFileSync(path.join(home.project, 'app copy.ts'), 'utf8')).toBe(text);
 });
 
 test('Copy files here... copies the picked files, the progress row and the menu pass axe and work from the keyboard, Cancel leaves no part, and a local project offers no Download', async ({ clipboard: _clipboard, home, launch }) => {
@@ -228,7 +240,7 @@ test('Copy files here... copies the picked files, the progress row and the menu 
   await expect(filesRow(shell, 'src')).toBeVisible();
 
   // the menu, from the keyboard
-  await filesRow(shell, 'src').focus();
+  await focusFilesRow(shell, 'src');
   await shell.keyboard.press('Shift+F10');
   const overlay = await overlayPage(app);
   await expect(overlayMenu(overlay)).toBeVisible();
@@ -250,7 +262,7 @@ test('Copy files here... copies the picked files, the progress row and the menu 
   await expect(row).toHaveCount(0);
   await transfersEnd(app, ['done', 'cancelled']);
   // the row gives focus back to the tree as it leaves
-  await expect(shell.getByTestId('files-tree').locator(':focus')).toHaveCount(1);
+  await expect(filesTree(shell)).toBeFocused();
   // the row leaves at once; the file under way then removes its part and its claim
   await expect.poll(() => partsUnder(path.join(home.project, 'src'))).toEqual([]);
   const landed = fs.readdirSync(path.join(home.project, 'src', 'many'));

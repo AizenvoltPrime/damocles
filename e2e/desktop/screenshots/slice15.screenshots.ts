@@ -8,7 +8,7 @@ import { activeChat, expect, test } from '../support/fixtures';
 import { expectNoAxeViolations } from '../support/axe';
 import { setWindowContentSize } from '../support/browser';
 import { openProjectChat, saveScreenshot, setReducedMotion, settled, showShellTheme, THEMES, windowShot } from '../support/screenshots';
-import { NOTIFIER_URL, popupPage, shellPage } from '../support/shell';
+import { NOTIFIER_URL, popupPage, popupWindowState, shellPage } from '../support/shell';
 import { postFromWebview } from '../support/ui';
 
 // Review captures of the damocles command's UI: the link notice a target's terminal raises, at rest, with Open focused by
@@ -155,7 +155,7 @@ test('slice 15: the popups float on the desktop with nothing painted behind the 
     await settled(popup);
     // the page alone with its transparency kept, and the window as the screen composites it
     await popupShot(popup, testInfo, `popups-page-alpha-${theme}`);
-    const bounds = await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((each) => each.isAlwaysOnTop())!.getBounds());
+    const bounds = (await popupWindowState(app))!.bounds;
     const png = await app.evaluate(async ({ desktopCapturer, screen }, box) => {
       const display = screen.getPrimaryDisplay();
       const thumbnailSize = { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) };

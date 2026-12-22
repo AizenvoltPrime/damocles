@@ -1,8 +1,9 @@
-import { expect, type ElectronApplication, type Locator, type Page } from '@playwright/test';
+import { expect, type ElectronApplication, type JSHandle, type Locator, type Page } from '@playwright/test';
 import { OVERLAY_CHANNELS, type OverlayToast } from '../../../src/desktop/preload/overlay-channels';
 import type { NoticeSeverity } from '../../../src/desktop/preload/notifications';
 import type { ShellState } from '../../../src/desktop/preload/shell-channels';
 import { macKeySequence, postMacKeyPress } from './mac-key-event';
+import { onPageView, type PageView } from './windows';
 
 export const SHELL_URL = 'app://damocles/shell/index.html';
 export const OVERLAY_URL = 'app://damocles/overlay/index.html';
@@ -11,32 +12,44 @@ export const NOTIFIER_URL = 'app://damocles/notifier/index.html';
 // The theme renderer's offscreen page, which main opens for a job and closes after it: never a page of the window.
 export const THEME_RENDER_URL = 'app://damocles/theme-render/index.html';
 
-/**
- * Runs `fn` in main on the window that shows the shell. Never index BrowserWindow.getAllWindows() for it: the list puts the
- * newest window first, and the theme renderer's offscreen window and the notifier come and go during a test.
- */
-export async function onMainWindow<R, A = undefined>(app: ElectronApplication, fn: (window: Electron.BrowserWindow, arg: A) => R | Promise<R>, arg?: A): Promise<R> {
-  const handle = await app.evaluateHandle(({ BrowserWindow }, url) => {
-    const found = BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().startsWith(url));
-    if (!found) throw new Error(`no window shows ${url}`);
-    return found;
-  }, SHELL_URL);
+/** The window of the shell's page, which it waits for; null when that page is in no window. Take one per use: a reopened shell is another window. */
+async function shellWindow(app: ElectronApplication): Promise<JSHandle<Electron.BrowserWindow | null>> {
+  const page = await shellPage(app);
+  try {
+    return await app.browserWindow(page);
+  } catch (err) {
+    // Playwright calls it on the page it looks up in main, which finds none once a closing window's page is destroyed
+    if (String(err).includes('getOwnerBrowserWindow')) throw new Error('the shell window is closing: main has already destroyed its page', { cause: err });
+    throw err;
+  }
+}
+
+/** The shell's window in main, with the electron module, which a window handle's evaluate does not get. */
+export interface MainWindow {
+  readonly electron: typeof import('electron');
+  readonly window: Electron.BrowserWindow;
+}
+
+/** Runs `fn` in main on the shell's window, waiting for the shell's page when no page of the app shows it yet. Like app.evaluate's function, `fn` is serialized and closes over nothing. */
+export async function onMainWindow<R, A = undefined>(app: ElectronApplication, fn: (main: MainWindow, arg: A) => R | Promise<R>, arg?: A): Promise<R> {
+  const window = await shellWindow(app);
+  const main = await app.evaluateHandle((electron, win): MainWindow => {
+    if (!win) throw new Error('the shell page has no window');
+    return { electron, window: win };
+  }, window).finally(() => window.dispose());
   try {
     // Playwright types the argument as its unboxed form, which a plain A is, so the call checks against A at the signature above
-    return (await handle.evaluate(fn as never, arg as never)) as R;
+    return (await main.evaluate(fn as never, arg as never)) as R;
   } finally {
-    await handle.dispose();
+    await main.dispose();
   }
 }
 
 /** The bounds of the view that shows `page`, in window DIPs, as main placed it. */
 export async function viewBounds(app: ElectronApplication, page: Page): Promise<Electron.Rectangle> {
-  return app.evaluate(({ BaseWindow }, url) => {
-    for (const window of BaseWindow.getAllWindows()) {
-      const view = (window.contentView.children as Electron.WebContentsView[]).find((child) => child.webContents?.getURL() === url);
-      if (view) return view.getBounds();
-    }
-    throw new Error(`no view for ${url}`);
+  return onPageView(app, page.url(), ({ view }, url) => {
+    if (!view) throw new Error(`no view for ${url}`);
+    return view.getBounds();
   }, page.url());
 }
 
@@ -107,13 +120,12 @@ export async function recordLaunchSelection(app: ElectronApplication): Promise<(
  * needs to count as a new activation.
  */
 export async function setWindowFocused(app: ElectronApplication, focused: boolean | undefined): Promise<void> {
-  await app.evaluate(({ BrowserWindow }, [url, value]) => {
-    const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL() === url)!;
-    const faked = win as unknown as { isFocused?: () => boolean };
+  await onMainWindow(app, ({ window }, value) => {
+    const faked = window as unknown as { isFocused?: () => boolean };
     if (value === null) delete faked.isFocused;
     else faked.isFocused = () => value;
-    if (value === false) win.emit('blur');
-  }, [SHELL_URL, focused ?? null] as const);
+    if (value === false) window.emit('blur');
+  }, focused ?? null);
 }
 
 /** Whether the page's view holds keyboard focus as main sees it; Playwright emulates focus, so `document.hasFocus()` is always true. */
@@ -141,27 +153,9 @@ export async function popupPage(app: ElectronApplication, timeout?: number): Pro
 
 export const popupToasts = (popup: Page): Locator => popup.getByTestId('overlay-toast');
 
-/** The popup window in main: a BaseWindow, so never among BrowserWindow.getAllWindows(); none before the first popup. */
-export interface PopupWindow {
-  readonly electron: typeof import('electron');
-  readonly window: Electron.BaseWindow | undefined;
-  readonly view: Electron.WebContentsView | undefined;
-}
-
-/** Runs `fn` in main on the popup window. Like app.evaluate's function, `fn` is serialized and closes over nothing. */
-export async function evaluatePopupWindow<R, A>(app: ElectronApplication, fn: (popup: PopupWindow, arg: A) => R | Promise<R>, arg: A): Promise<R> {
-  const handle = await app.evaluateHandle((electron, url): PopupWindow => {
-    for (const window of electron.BaseWindow.getAllWindows()) {
-      const view = (window.contentView.children as Electron.WebContentsView[]).find((child) => child.webContents?.getURL() === url);
-      if (view) return { electron, window, view };
-    }
-    return { electron, window: undefined, view: undefined };
-  }, NOTIFIER_URL);
-  try {
-    return await handle.evaluate(fn as (popup: PopupWindow, arg: unknown) => R | Promise<R>, arg);
-  } finally {
-    await handle.dispose();
-  }
+/** Runs `fn` in main on the popup window (onPageView), which has no window and view before the first popup. */
+export async function evaluatePopupWindow<R, A>(app: ElectronApplication, fn: (popup: PageView, arg: A) => R | Promise<R>, arg: A): Promise<R> {
+  return onPageView(app, NOTIFIER_URL, fn, arg);
 }
 
 export interface PopupWindowState {
@@ -329,6 +323,15 @@ export async function pressKeys(app: ElectronApplication, urlPart: string, keyCo
     target.sendInputEvent({ type: 'keyDown', keyCode: key, modifiers: mods });
     target.sendInputEvent({ type: 'keyUp', keyCode: key, modifiers: mods });
   }, [urlPart, keyCode, modifiers] as const);
+}
+
+/** Types `text` as the user's keys, which main observes (before-input-event), into whichever page has keyboard focus. */
+export async function typeAsUser(app: ElectronApplication, text: string): Promise<void> {
+  await app.evaluate(({ webContents }, chars) => {
+    const target = webContents.getFocusedWebContents();
+    if (!target) throw new Error('no page has keyboard focus');
+    for (const keyCode of chars) for (const type of ['keyDown', 'char', 'keyUp'] as const) target.sendInputEvent({ type, keyCode });
+  }, [...text]);
 }
 
 /** The platform's primary modifier: Cmd on macOS, Ctrl elsewhere. */

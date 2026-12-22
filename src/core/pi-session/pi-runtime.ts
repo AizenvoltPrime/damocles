@@ -30,7 +30,7 @@ import type { DesignPreviewOpening } from '../design/session-design';
 import { inertToolListEntry } from '../permission-handler/mcp-resource-rule';
 import { RuleFileNotWritable } from '../permission-handler/permission-settings';
 import { agentConfigBases, ConfigWriteRefused, configLinkPolicy, isWithin, noticeRefusedConfigRead, userConfigBase, type ConfigNotices } from '../config/local-config-path';
-import { piSupportedModels, stripServerSideFallbacks, type ModelLookup } from './pi-models';
+import { applyClaudeDefaults, piSupportedModels, stripServerSideFallbacks, type ModelLookup } from './pi-models';
 import { piModelBilling } from './account-billing';
 import { flatFeeKeyProviders, syncCustomProviders, type SecretResolver } from './custom-providers';
 import { BILLING_BY_ACCOUNT_PROVIDERS, keyProviderOfSecret } from './provider-defs';
@@ -757,6 +757,7 @@ export class PiRuntime {
       agentDir,
       resourceRoot: this._platform.paths.resourceRoot,
       chatApis: () => this._chatApis,
+      catalogModels: (provider) => (this._builtinProviderIds.has(provider) ? this._builtinModels(provider) : []),
       notifications: this._platform.notifications,
       reservedIds: () => new Set([...this._builtinProviderIds, ...(this._modelRuntime ? extensionProviderIds(this._modelRuntime) : [])]),
       linkPolicy: this._linkPolicy,
@@ -2205,6 +2206,7 @@ export class PiRuntime {
       modelRuntime.registerProvider('anthropic', ownRegistration(allowanceProvider(remote, await builtinAnthropicTransport(), shaped)));
     }
     stripServerSideFallbacks(modelRuntime);
+    applyClaudeDefaults(modelRuntime);
     withoutProviderAttribution(modelRuntime);
     // every API of a routed built-in provider: a host's snapshot holds no built-in address, and this computer's sends every API
     // to the provider-level one

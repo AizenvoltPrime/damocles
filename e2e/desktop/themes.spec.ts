@@ -5,7 +5,7 @@ import { activeChat, expect, nextChat, test } from './support/fixtures';
 import { readUserSettings, seedStubModel, writeUserSettings, type HermeticHome } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
 import { readyOverlay } from './support/overlay';
-import { hostMessage } from './support/screenshots';
+import { holdSessionStates, hostMessage } from './support/screenshots';
 import { openSettingsModal, settingsRow } from './support/settings';
 import { shellPage } from './support/shell';
 import { chatInput, clickMenu, menuItemState, sendAndAwaitEcho } from './support/ui';
@@ -123,6 +123,7 @@ test('a theme that fails the contrast check leaves the overlay and a permission 
   await expect(chatInput(tab)).toBeVisible();
   await expect.poll(() => cssToken(tab, '--d-text')).toBe('#2a2040');
 
+  await holdSessionStates(app, tab);
   await hostMessage(app, tab, { type: 'requestPermission', toolUseId: 'e2e-theme-permission', toolName: 'Bash', toolInput: { command: 'echo hi' }, command: 'echo hi', owner: { kind: 'main' } });
   const card = tab.getByTestId('permission-card');
   await expect(card).toBeVisible();

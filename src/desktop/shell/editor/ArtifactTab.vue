@@ -147,7 +147,7 @@ const store = inject(EDITOR_STORE, null);
 if (store) {
   watch(store.focusRequest, () => {
     if (accessAsk.value !== undefined && store.takeFocus(props.tab.id)) void nextTick(() => denyButton.value?.$el.focus());
-  });
+  }, { immediate: true });
 }
 
 // Shown until main records Got it for this artifact.
@@ -478,7 +478,7 @@ const STATE_ICON = 'd-state-icon flex size-10 items-center justify-center rounde
             >{{ askText.detail }}</span>
           </p>
         </div>
-        <div class="ms-auto flex items-center gap-1.5">
+        <div class="ms-auto flex flex-wrap items-center justify-end gap-1.5">
           <Button
             ref="denyButton"
             variant="ghost"
@@ -526,7 +526,7 @@ const STATE_ICON = 'd-state-icon flex size-10 items-center justify-center rounde
             >{{ visibleText(pageErrors.lines[0] ?? '') }}</code>
           </p>
         </div>
-        <div class="ms-auto flex items-center gap-1.5">
+        <div class="ms-auto flex flex-wrap items-center justify-end gap-1.5">
           <Button
             variant="ghost"
             data-testid="artifact-errors-console"

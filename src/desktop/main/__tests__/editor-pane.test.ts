@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -11,8 +12,10 @@ import type { FileRef, ShellEditorState, ShellEditorTab } from '../../preload/sh
 import { rootKey } from '../../preload/folder-root';
 import type { BackupRecord } from '../documents/backups';
 import type { Confined, LinkRule, Project } from '../../local-services/confine';
+import type { DiskState } from '../../workspace/search/types';
 import { DocumentService, type TextDocument } from '../documents/document-service';
 import { arrangedIds, EditorPane, MAX_TAB_ORDER_KEYS, movedOrder, revealPathOf, savedTabKey, selectionText, settingLine, withoutHosts, type BrowserTabSource, type EditorPaneDeps, type OwnedTab, type PersistedEditor, type TabOpen, type TerminalTabSource } from '../editor-pane';
+import { OpenFocus } from '../open-focus';
 import type { MessageQuestion } from '../message-dialog';
 import type { QuitPdfRow } from '../../preload/overlay-channels';
 import { projectKeyOf } from '../../../shared/project-location';
@@ -202,6 +205,7 @@ beforeEach(() => {
       if (flushAnswer === 'answer') setImmediate(() => pane.flushed(requestId));
       return true;
     },
+    openFocus: new OpenFocus(() => undefined),
     focusTab: (tabId) => events.push(`focus:${tabId}`),
     revealLine: (tabId, line, range) => events.push(`reveal:${tabId}:${line}${range ? `:${range.startColumn}` : ''}`),
     showPane: () => events.push('showPane'),
@@ -790,6 +794,61 @@ describe('restoring a backup whose file cannot be reopened as it was', () => {
     const tabs = pane.state().tabs;
     expect(tabs.map((tab) => [tab.kind, textOf(tab.id).text, textOf(tab.id).backupId])).toEqual([['code', 'first', first.backupId], ['untitled', 'second', second.backupId]]);
     expect(removedOf([first, second])).toEqual([]);
+  });
+});
+
+describe('restoring a backup whose file changed since its text was edited', () => {
+  const BACKUP_ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const SEARCH = '# Query: needle\n\n';
+  const versionOf = (text: string): DiskState => ({ exists: true, mtimeMs: 1, size: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') });
+
+  interface Place {
+    readonly file: () => string;
+    readonly target: () => BackupRecord['target'];
+    // the file's text before and after another program changed it, and the backup's
+    readonly base: string;
+    readonly theirs: string;
+    readonly mine: string;
+  }
+  const json = { base: '{ "a": 0 }', theirs: '{ "a": 2 }', mine: '{ "a": 1 }' };
+  const places: ReadonlyArray<readonly [string, Place]> = [
+    ['a project file', { file: () => path.join(projectDir, 'a.ts'), target: () => ({ kind: 'project', projectKey: project.key, relativePath: 'a.ts' }), base: 'base', theirs: 'theirs', mine: 'mine' }],
+    ['a Search Editor file', { file: () => path.join(projectDir, 'q.code-search'), target: () => ({ kind: 'project', projectKey: project.key, relativePath: 'q.code-search' }), base: `${SEARCH}base`, theirs: `${SEARCH}theirs`, mine: `${SEARCH}mine` }],
+    ['a file outside every project', { file: () => path.join(root, 'notes.txt'), target: () => ({ kind: 'outside', authority: 'local', path: path.join(root, 'notes.txt') }), base: 'base', theirs: 'theirs', mine: 'mine' }],
+    ['a connected host\'s file outside its projects', { file: () => path.join(root, 'notes.txt'), target: () => ({ kind: 'outside', authority: 'loopback', path: path.join(root, 'notes.txt') }), base: 'base', theirs: 'theirs', mine: 'mine' }],
+    ['a settings file', { file: () => path.join(root, 'settings.json'), target: () => ({ kind: 'settings', scope: 'user', path: path.join(root, 'settings.json') }), ...json }],
+    ['a connected host\'s settings file', { file: () => path.join(root, 'host', '.damocles', 'settings.json'), target: () => ({ kind: 'hostSettings', authority: 'loopback', path: path.join(root, 'host', '.damocles', 'settings.json') }), ...json }],
+  ];
+
+  async function restored(place: Place, onDisk: string, tabs: PersistedEditor['tabs'] = []): Promise<ShellEditorTab> {
+    fs.mkdirSync(path.dirname(place.file()), { recursive: true });
+    fs.writeFileSync(place.file(), onDisk);
+    const record: BackupRecord = { backupId: BACKUP_ID, name: path.basename(place.file()), languageId: 'plaintext', encoding: 'utf8', bom: false, eol: '\n', text: place.mine, target: place.target(), base: versionOf(place.base) };
+    await pane.restore({ tabs, active: null, recent: [] }, [record]);
+    expect(warnings).toEqual([]);
+    const [tab, ...others] = pane.state().tabs;
+    expect(others).toEqual([]);
+    return tab!;
+  }
+
+  it.each(places)('shows the conflict bar on %s, and Save leaves the other version', async (_kind, place) => {
+    const tab = await restored(place, place.theirs);
+    expect(tab).toMatchObject({ dirty: true, conflict: true });
+    const document = textOf(tab.id);
+    expect(await pane.save(document.id, document.version, document.text, false)).toEqual({ ok: false, reason: 'conflict' });
+    expect(fs.readFileSync(place.file(), 'utf8')).toBe(place.theirs);
+    expect(document.backupId).toBe(BACKUP_ID);
+  });
+
+  it.each(places)('restores %s with no conflict over the version its text was edited from', async (_kind, place) => {
+    expect(await restored(place, place.base)).toMatchObject({ dirty: true, conflict: false });
+  });
+
+  it('puts a clean document already open on the file in conflict too', async () => {
+    const [, place] = places[0]!;
+    const tab = await restored(place, place.theirs, [{ kind: 'code', file: { projectKey: project.key, relativePath: 'a.ts' } }]);
+    expect(tab).toMatchObject({ kind: 'code', dirty: true, conflict: true });
+    expect(textOf(tab.id).text).toBe('mine');
   });
 });
 
@@ -2259,7 +2318,7 @@ describe('source control tab actions', () => {
 
     await pane.tabAction('openFile', diffs[1]!.id);
     expect(pane.state().tabs.find((tab) => tab.id === pane.activeTabId())).toMatchObject({ kind: 'notDisplayed', relativePath: 'blob.bin' });
-    pane.openPlaceholder('logo.png (Deleted)', { name: 'logo.png', notDisplayed: 'binary', bytes: 8 });
+    pane.openPlaceholder('logo.png (Deleted)', { name: 'logo.png', notDisplayed: 'binary', bytes: 8 }, true);
     const placeholder = pane.state().tabs.find((tab) => tab.id === pane.activeTabId())!;
     expect(placeholder).toMatchObject({ kind: 'notDisplayed', title: 'logo.png (Deleted)', readOnly: true });
     expect(pane.state().documents[placeholder.documentId!]).toEqual({ name: 'logo.png (Deleted)' });
@@ -3019,7 +3078,7 @@ describe("the active tab's document", () => {
     fs.writeFileSync(path.join(projectDir, 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
     await pane.openFromUser(project.key, 'logo.png');
     none('image');
-    pane.openPlaceholder('logo.png (Deleted)', { name: 'logo.png', notDisplayed: 'binary', bytes: 8 });
+    pane.openPlaceholder('logo.png (Deleted)', { name: 'logo.png', notDisplayed: 'binary', bytes: 8 }, true);
     none('notDisplayed');
     pane.showPatch({ left: { name: 'a.txt', folder: '/srv', path: '/srv/a.txt' }, right: { name: 'b.txt', folder: '/srv', path: '/srv/b.txt' }, content: { kind: 'patch', patch: '' } }, { focus: false });
     none('changes');

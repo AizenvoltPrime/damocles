@@ -6,12 +6,13 @@ import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { expect, test } from '../support/fixtures';
 import { REPO_ROOT } from '../support/hermetic';
 import { menuItem, overlayMenu } from '../support/overlay';
-import { closeWindowAt, openProjectChat, settled, showTheme, THEMES, type Theme } from '../support/screenshots';
+import { openProjectChat, settled, showTheme, THEMES, type Theme } from '../support/screenshots';
 import { openSettingsModal, setContentSize } from '../support/settings';
-import { overlayPage, selectedProjectKey, SHELL_URL, shellPage } from '../support/shell';
+import { onMainWindow, overlayPage, selectedProjectKey, shellPage } from '../support/shell';
 import { clickMenu } from '../support/ui';
-import { activeTab, codeEditor, conflictBar, editorShows, filesRow, openInEditor, quickOpen, quickPick, toggleTerminal } from '../support/editor';
+import { activeTab, codeEditor, conflictBar, editorShows, filesRow, focusFilesRow, openInEditor, quickOpen, quickPick, toggleTerminal } from '../support/editor';
 import { clickSectionAction } from '../support/shell-ui';
+import { closeWindowAt } from '../support/windows';
 
 // Review captures for slice 7 (editor pane, layout grid, Files, Quick Open), saved to DAMOCLES_SCREENSHOT_DIR, dark and light.
 const OUT = process.env.DAMOCLES_SCREENSHOT_DIR ?? path.join(process.env.USERPROFILE ?? REPO_ROOT, '.damocles', 'screenshots', 'slice7');
@@ -36,8 +37,7 @@ async function shot(page: Page, name: string, target?: Locator): Promise<void> {
 async function windowShot(app: ElectronApplication, name: string, clip?: { x: number; y: number; width: number; height: number }): Promise<void> {
   const shell = await shellPage(app);
   await settled(shell);
-  const layers = await app.evaluate(async ({ BrowserWindow }, url) => {
-    const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL() === url)!;
+  const layers = await onMainWindow(app, async ({ window: win }) => {
     const capture = async (contents: Electron.WebContents, bounds: Electron.Rectangle) => ({ bounds, png: (await contents.capturePage()).toDataURL() });
     const { width, height } = win.getContentBounds();
     const out = [await capture(win.webContents, { x: 0, y: 0, width, height })];
@@ -46,7 +46,7 @@ async function windowShot(app: ElectronApplication, name: string, clip?: { x: nu
       out.push(await capture(child.webContents, child.getBounds()));
     }
     return out;
-  }, SHELL_URL);
+  });
   const data = await shell.evaluate(async ({ parts, area }) => {
     const width = window.innerWidth;
     const height = window.innerHeight;
@@ -232,7 +232,7 @@ test('slice 7 captures', async ({ foreground: _foreground, home, launch }) => {
 
     // Files: the inline new-file input and a file's context menu.
     await filesRow(shell, 'src').click();
-    await filesRow(shell, 'src').focus();
+    await focusFilesRow(shell, 'src');
     await clickSectionAction(shell, 'files-new-file');
     await shell.getByTestId('files-edit-input').fill('rate-limit.ts');
     await shot(shell, t('files-inline-new-file'), shell.getByTestId('sidebar'));

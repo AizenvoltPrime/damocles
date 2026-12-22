@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page, TestInfo } from '@playwright/test';
 import { folderKey } from '../../../src/core/workspace-folders/folder-key';
 import { SHELL_CHANNELS } from '../../../src/desktop/preload/shell-channels';
+import { holdInvoke } from '../support/app';
 import { artifactMeta, artifactPage, artifactTabs, chatWithSession, clickedCall, inArtifactPage, paneWidth, pastAllowProtection, send, settledCall, tabStatus } from '../support/artifacts';
 import { approveDesign, DESIGN_APP, grounding, startDesignChat } from '../support/design';
 import { forgeEnv, inAccounts, startStubOnTestCa, tokenSignIn } from '../support/forge';
@@ -367,23 +368,13 @@ test('the gallery panel, the gallery tab and deleting a chat: every state at bas
     });
 
     // The gallery tab while its list waits, then loaded, filtered to nothing, a card's More and the delete confirmation.
-    await app.evaluate(({ ipcMain }, channel) => {
-      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (event: unknown, ...args: unknown[]) => unknown> })._invokeHandlers;
-      const answer = handlers.get(channel)!;
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => { release = resolve; });
-      (globalThis as unknown as { __e2eReleaseGalleryList: () => void }).__e2eReleaseGalleryList = release;
-      handlers.set(channel, async (event, ...args) => {
-        await gate;
-        return answer(event, ...args);
-      });
-    }, SHELL_CHANNELS.artifactGalleryList);
+    const releaseList = await holdInvoke(app, SHELL_CHANNELS.artifactGalleryList);
     await panelButton.click();
     await release.getByRole('button', { name: 'Open in editor tab', exact: true }).click();
     const grid = shell.getByTestId('artifact-gallery');
     await expect(grid.getByRole('list', { name: 'Loading artifacts', exact: true })).toBeVisible();
     await windowBands(app, testInfo, 'gallery-tab-loading', { pane: () => grid });
-    await app.evaluate(() => (globalThis as unknown as { __e2eReleaseGalleryList: () => void }).__e2eReleaseGalleryList());
+    await releaseList();
     await expect(grid.getByRole('button', { name: /^More for / })).toHaveCount(5, { timeout: 30_000 });
     await windowBands(app, testInfo, 'gallery-tab-default', { pane: () => grid });
     await windowBands(app, testInfo, 'gallery-tab-card-more', {

@@ -6,7 +6,7 @@ import { overlayPage, pressKeys, PRIMARY, recordedToasts, recordToasts, shellPag
 import { menuItem, overlayMenu } from './support/overlay';
 import { openProjectChat, settled } from './support/screenshots';
 import { addProject, clickMenu } from './support/ui';
-import { codeEditor, diffEditor, DOCUMENT_END, editorShows, editorState, editorTab, filesRow, openInEditor } from './support/editor';
+import { codeEditor, diffEditor, DOCUMENT_END, editorShows, editorState, editorTab, filesRow, filesRowFocused, focusFilesRow, openInEditor } from './support/editor';
 import { writeUserSettings } from './support/hermetic';
 import { selectedProjectKey } from './support/shell';
 import { clickSectionAction, sectionAction } from './support/shell-ui';
@@ -326,7 +326,7 @@ test('a result\'s context menu opens, mentions, copies its paths and dismisses i
   await menuItem(overlay, 'revealInFiles').click();
   await expect(toolTab(shell, 'files')).toHaveAttribute('aria-selected', 'true');
   await expect(toolPane(shell, 'search')).toBeHidden();
-  await expect(filesRow(shell, 'src/a.ts')).toBeFocused();
+  await filesRowFocused(shell, 'src/a.ts');
 });
 
 test('Search works in an untrusted project, and the query and toggles come back after a relaunch without running', async ({ foreground: _foreground, home, launch }) => {
@@ -705,7 +705,7 @@ test('Find in Folder... on a Files folder opens the Search tab with that folder 
   await shell.getByTestId('search-include').fill('');
   await openTool(shell, 'files');
   await splitTool(app, shell, 'search');
-  await filesRow(shell, 'src').focus();
+  await focusFilesRow(shell, 'src');
   await shell.keyboard.press('Shift+Alt+F');
   await expect(shell.getByTestId('search-include')).toHaveValue('./src');
   await expect(searchQuery(shell)).toBeFocused();

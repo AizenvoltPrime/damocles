@@ -2,6 +2,7 @@
 // own token (docs/invariants.md "Desktop host", file viewers).
 import * as path from 'node:path';
 import { session as electronSession, type Session, type WebContentsView } from 'electron';
+import type { ViewerFormat } from '../../../shared/file-viewer-api';
 import { buildPageView } from '../page-views/page-view';
 import type { PartStep } from '../page-focus';
 import { VIEWER_SCHEME } from '../protocol';
@@ -54,7 +55,7 @@ export interface ViewerSession {
 
 /**
  * Builds the file-viewer partition's session: damocles-viewer answered by `handle` for a view's own token, every other request
- * cancelled, no permission but a viewer's fullscreen, no download, no spellcheck. Call once per process.
+ * cancelled, no permission but a media viewer's fullscreen, no download, no spellcheck. Call once per process.
  */
 export function createViewerSession(deps: ViewerSessionDeps): ViewerSession {
   const session = electronSession.fromPartition(VIEWER_PARTITION);
@@ -71,10 +72,13 @@ export function createViewerSession(deps: ViewerSessionDeps): ViewerSession {
   return { session, ready };
 }
 
-/** A hidden viewer view locked to `damocles-viewer://<token>` with the viewer preload; its main frame alone may go fullscreen. */
-export function buildViewerView(options: { readonly token: string; readonly focusPart: (step: PartStep) => void }): WebContentsView {
+/**
+ * A hidden viewer view locked to `damocles-viewer://<token>` with the viewer preload; a media view's main frame alone may go
+ * fullscreen, within the view, for the native media controls, and a PDF view, whose page never asks, may not.
+ */
+export function buildViewerView(options: { readonly token: string; readonly format: ViewerFormat; readonly focusPart: (step: PartStep) => void }): WebContentsView {
   const origin = `${VIEWER_SCHEME}://${options.token}`;
-  const view = buildPageView({ partition: VIEWER_PARTITION, origin, preload: path.join(__dirname, 'preload-file-viewer.js'), focusPart: options.focusPart });
-  registerViewerContents(view.webContents, origin);
+  const view = buildPageView({ partition: VIEWER_PARTITION, origin, preload: path.join(__dirname, 'preload-file-viewer.js'), focusPart: options.focusPart, disableHtmlFullscreenWindowResize: true });
+  if (options.format === 'media') registerViewerContents(view.webContents, origin);
   return view;
 }

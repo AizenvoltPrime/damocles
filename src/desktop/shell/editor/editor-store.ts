@@ -8,6 +8,7 @@ import {
   type EditorCommand,
   type EditorDocumentChange,
   type EditorFlushRequest,
+  type EditorFocus,
   type EditorFormatReason,
   type EditorFormatReply,
   type EditorSaveResult,
@@ -19,9 +20,11 @@ import {
   type ShellEditorState,
   type ShellEditorTab,
 } from '../../preload/shell-channels';
+import { isModifierKey } from '../../preload/modifier-keys';
 import { replaceRegExp, replacementAt } from '../../../shared/text-search';
 import { visibleText } from '@shared/visible-text';
 import { shellI18n } from '../i18n';
+import { editorPaneElement } from './editor-pane-element';
 import { lineEdits, type FormatEdit } from './format-edits';
 import { releaseJobLogSessions } from '../forge/job-log-session';
 
@@ -113,6 +116,8 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
   let focusSerial = 0;
   let applyingRemote = false;
   let monacoModule: Promise<ShellMonacoModule> | undefined;
+  // no text editor can show for the rest of this page's life
+  const monacoFailed = shallowRef(false);
   // set once the first model exists, so a model moves within the state push that renamed its document
   let loadedModule: ShellMonacoModule | undefined;
   // VS Code's TaskSequentializer per document (src/vs/base/common/async.ts:1694, as textFileEditorModel.ts:809 queues a
@@ -137,7 +142,16 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
       if (shown) api.openEditorLink({ tabId: shown.id, url });
     });
     return module;
+  }, (err: unknown) => {
+    console.error('[editor] loading Monaco failed', err);
+    monacoFailed.value = true;
+    throw err;
   }));
+
+  /** monaco for a view that shows nothing without it (monacoFailed): undefined when it did not load. */
+  function monacoShown(): Promise<ShellMonacoModule | undefined> {
+    return monaco().then((module) => module, () => undefined);
+  }
 
   function documentIdsOf(tab: ShellEditorTab): string[] {
     if (tab.diff) return [tab.diff.originalId, tab.diff.modifiedId];
@@ -152,6 +166,7 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
   function setContent(content: ShellDocumentContent): void {
     contents.value.set(content.documentId, content);
     triggerRef(contents);
+    setLoadFailed(content.documentId, false);
   }
 
   function setLoadFailed(documentId: string, failed: boolean): void {
@@ -164,7 +179,7 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
 
   /**
    * The document's content, fetched once; later changes arrive as document-changed. A failed fetch is forgotten, so the next
-   * load asks main again, and the document reads as loadFailed until a load succeeds.
+   * load asks main again, and the document reads as loadFailed until its content comes, by a load or as document-changed.
    */
   function load(documentId: string): Promise<ShellDocumentContent> {
     const known = contents.value.get(documentId);
@@ -173,14 +188,13 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
     if (!pending) {
       pending = api.getDocument(documentId).then((content) => {
         loading.delete(documentId);
-        setLoadFailed(documentId, false);
         setContent(content);
         return content;
       }, (err: unknown) => {
         loading.delete(documentId);
         // The renderer and main boundary: main logged its handler's throw.
         console.error(`[editor] loading ${documentId} failed`, err);
-        setLoadFailed(documentId, true);
+        setLoadFailed(documentId, !contents.value.has(documentId));
         throw err;
       });
       loading.set(documentId, pending);
@@ -196,6 +210,11 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
   /** Whether the document's last load failed, reactively. */
   function loadFailed(documentId: string): boolean {
     return loadFailures.value.has(documentId);
+  }
+
+  /** Whether the document has text to show, reactively; an editor that found none shows it once this turns true. */
+  function hasText(documentId: string): boolean {
+    return contents.value.get(documentId)?.kind === 'text';
   }
 
   /** The text document's Monaco model, shared by every tab that shows it. */
@@ -531,6 +550,12 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
     return api.editorTab({ action: 'activate', tabId });
   }
 
+  /** The user's switch to a tab, which then asks for focus; a terminal tab does not, since main focuses its terminal as it activates. */
+  async function switchTo(tab: ShellEditorTab): Promise<void> {
+    await activate(tab.id);
+    if (!tab.terminal) requestFocus(tab.id);
+  }
+
   function neighbour(step: 1 | -1): ShellEditorTab | undefined {
     const list = tabs.value;
     const index = list.findIndex((tab) => tab.id === state.value?.activeTabId);
@@ -568,21 +593,98 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
     } else if (command === 'close') await api.editorTab({ action: 'close', tabId: tab.id });
     else {
       const next = neighbour(command === 'next' ? 1 : -1);
-      if (next) {
-        await activate(next.id);
-        requestFocus(next.id);
-      }
+      if (next) await switchTo(next);
     }
   }
 
-  function requestFocus(tabId: string): void {
-    focusRequest.value = { tabId, serial: ++focusSerial };
+  // A touch moves focus at its mousedown, in a later task than its pointerdown.
+  const PRESS_EVENTS = ['keydown', 'pointerdown', 'mousedown'] as const;
+  // Where the user's latest press while a request is pending found focus, until the task after it judges the press.
+  let press: { readonly focused: Element | null; readonly timer: ReturnType<typeof setTimeout> } | undefined;
+  // The latest open main reads for the user (main's OpenFocus), whose request follows; moved: they moved on since.
+  let awaited: { readonly ask: number; moved: boolean } | undefined;
+
+  function forgetPress(): void {
+    clearTimeout(press?.timer);
+    press = undefined;
   }
 
-  /** True once for a fresh user request to focus `tabId`; the editor showing it consumes it, so showing the tab again later does not. */
-  function takeFocus(tabId: string): boolean {
-    if (focusRequest.value?.tabId !== tabId) return false;
+  // A key typed into a field or a terminal; not in the editor pane, whose shown tab the open replaces.
+  function typesElsewhere(event: Event): boolean {
+    return event instanceof KeyboardEvent && !event.repeat && !isModifierKey(event.key)
+      && event.target instanceof Element && event.target.matches('input, textarea') && editorPaneElement()?.contains(event.target) !== true;
+  }
+
+  // The request ends once a press by itself moved focus to another element; a focus the app moves later never counts.
+  function judgePress(): void {
+    if (!press) return;
+    const { focused } = press;
+    forgetPress();
+    const now = document.activeElement;
+    if (now !== null && now !== document.body && now !== focused) endFocusRequest();
+  }
+
+  const focusWaits = (): boolean => focusRequest.value !== null || awaited?.moved === false;
+
+  function notePress(event: Event): void {
+    judgePress();
+    if (!focusWaits()) return;
+    if (typesElsewhere(event)) endFocusRequest();
+    else press = { focused: document.activeElement, timer: setTimeout(judgePress) };
+  }
+
+  function notePresses(): void {
+    for (const type of PRESS_EVENTS) document.addEventListener(type, notePress, true);
+  }
+
+  function stopNotingPresses(): void {
+    for (const type of PRESS_EVENTS) document.removeEventListener(type, notePress, true);
+    forgetPress();
+  }
+
+  // Every caller runs after the press that asked for it (an IPC message or an await), so that press is never noted.
+  function requestFocus(tabId: string): void {
+    forgetPress();
+    if (awaited) awaited.moved = true;
+    focusRequest.value = { tabId, serial: ++focusSerial };
+    notePresses();
+  }
+
+  function awaitOpen(ask: number): void {
+    judgePress();
+    awaited = { ask, moved: false };
+    notePresses();
+  }
+
+  // An ask this page never heard of came before it loaded.
+  function focusOpened({ tabId, ask }: EditorFocus): void {
+    judgePress();
+    if (ask !== undefined && awaited?.ask === ask) {
+      if (awaited.moved) return;
+      awaited = undefined;
+    }
+    requestFocus(tabId);
+  }
+
+  function dropFocusRequest(): void {
     focusRequest.value = null;
+    if (!focusWaits()) stopNotingPresses();
+  }
+
+  /** The pending request ends: the user moved on in a way focus does not show, such as the Files tree's current row. */
+  function endFocusRequest(): void {
+    if (awaited) awaited.moved = true;
+    dropFocusRequest();
+  }
+
+  /**
+   * True once for a fresh user request to focus `tabId`; the editor showing it consumes it, so showing the tab again later
+   * does not. False once the user moved on while the tab loaded: the user's later choice wins.
+   */
+  function takeFocus(tabId: string): boolean {
+    judgePress();
+    if (focusRequest.value?.tabId !== tabId) return false;
+    dropFocusRequest();
     return true;
   }
 
@@ -793,8 +895,12 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
   }
 
   function applyState(next: ShellEditorState): void {
-    const settingsChanged = state.value !== null && JSON.stringify(state.value.settings) !== JSON.stringify(next.settings);
+    const previous = state.value;
+    const settingsChanged = previous !== null && JSON.stringify(previous.settings) !== JSON.stringify(next.settings);
     state.value = next;
+    // A focus request ends once its tab stops being active or closes; main sends it before the state that activates the tab.
+    const request = focusRequest.value;
+    if (request && next.activeTabId !== request.tabId && (next.activeTabId !== previous?.activeTabId || !next.tabs.some((tab) => tab.id === request.tabId))) dropFocusRequest();
     void nextTick(release);
     if (settingsChanged) for (const buffer of buffers.values()) applyIndentation(buffer.model);
     if (loadedModule) for (const [documentId, buffer] of buffers) followDocument(loadedModule, documentId, buffer);
@@ -873,7 +979,8 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
       const buffer = buffers.get(documentId);
       if (buffer) sendText(documentId, buffer, false);
     }));
-    stops.push(api.onEditorFocus(requestFocus));
+    stops.push(api.onEditorFocusAsk(awaitOpen));
+    stops.push(api.onEditorFocus(focusOpened));
     stops.push(api.onSearchEditorHighlights(({ documentId, version, ranges }) => {
       searchHighlights.value = new Map(searchHighlights.value).set(documentId, { version, ranges });
     }));
@@ -886,6 +993,7 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
   function stop(): void {
     for (const unsubscribe of stops) unsubscribe();
     stops.length = 0;
+    stopNotingPresses();
     flushAll();
     for (const buffer of buffers.values()) {
       clearTimeout(buffer.autoSave);
@@ -916,9 +1024,12 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
     editRepoFile,
     resolveConflict,
     monaco,
+    monacoShown,
+    monacoFailed,
     load,
     loadShown,
     loadFailed,
+    hasText,
     model,
     bufferModel,
     rememberViewState,
@@ -927,8 +1038,10 @@ export function createEditorStore(api: DamoclesShellApi, loadMonaco: () => Promi
     flush,
     save,
     activate,
+    switchTo,
     runCommand,
     requestFocus,
+    endFocusRequest,
     takeFocus,
     takeReveal,
     revealRange,

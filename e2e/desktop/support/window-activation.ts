@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import type { ElectronApplication } from '@playwright/test';
 import type * as Koffi from 'koffi';
-import { SHELL_URL } from './shell';
+import { onMainWindow } from './shell';
 
 // X.h: the ClientMessage event type, and the masks a request to the window manager is sent with.
 const CLIENT_MESSAGE = 33;
@@ -78,10 +78,10 @@ function bindWindowsRestore(koffi: typeof Koffi): Activate {
 const loadKoffi = (): typeof Koffi => createRequire(import.meta.url)('koffi') as typeof Koffi;
 
 async function mainWindowHandle(app: ElectronApplication): Promise<bigint> {
-  const handle = await app.evaluate(({ BrowserWindow }, url) => {
-    const native = BrowserWindow.getAllWindows().find((window) => window.webContents.getURL() === url)!.getNativeWindowHandle();
+  const handle = await onMainWindow(app, ({ window }) => {
+    const native = window.getNativeWindowHandle();
     return (native.length >= 8 ? native.readBigUInt64LE() : BigInt(native.readUInt32LE())).toString();
-  }, SHELL_URL);
+  });
   return BigInt(handle);
 }
 

@@ -326,7 +326,7 @@ test('an untrusted project runs no git, and granting trust activates Source cont
   const shell = await shellPage(app);
   await openTool(shell, 'scm');
   // The minimum window, where the card is taller than its pane: its action must still scroll into reach.
-  await onMainWindow(app, (win) => win.setContentSize(900, 600));
+  await onMainWindow(app, ({ window: win }) => win.setContentSize(900, 600));
   await expect(state(shell)).toHaveAttribute('data-state', 'untrusted');
   await expect(state(shell)).toContainText('Trust this folder to use source control');
   expect(await gitLog(app)).toBe('');

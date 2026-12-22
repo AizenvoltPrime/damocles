@@ -721,6 +721,8 @@ describe('filled fields and Save a copy', () => {
     vi.advanceTimersByTime(300);
     await flushPromises();
     expect(wrapper.get('[data-testid="pdf-viewer-band-count"]').text()).toBe('64 of 120\u00a0MB loaded from build-box');
+    // a long unbroken host name wraps instead of running into Cancel
+    expect(band(wrapper).get('p').classes()).toContain('wrap-anywhere');
     const bar = band(wrapper).get('[role="progressbar"]');
     expect(bar.attributes()).toMatchObject({ 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '53', 'aria-valuetext': '64 of 120\u00a0MB loaded from build-box' });
     expect(announcer(wrapper).text()).toBe('Loading the rest of lease-agreement.pdf from build-box.');

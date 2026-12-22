@@ -48,6 +48,7 @@ import type { AskWorktreeDialog } from '../worktrees/worktree-dialogs';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { DocumentService, type TextDocument } from '../documents/document-service';
 import { EditorPane } from '../editor-pane';
+import { OpenFocus } from '../open-focus';
 import { closeWorktreeRoot, type CloseWorktreeDeps } from '../worktrees/close-worktree';
 import { LOCAL_PROJECT_KEYS } from '../remote/remote-project-keys';
 import { englishText } from '../../../shared/localized-text';
@@ -1015,6 +1016,7 @@ describe('Delete with a dirty editor tab of the worktree', () => {
         setImmediate(() => pane.flushed(requestId));
         return true;
       },
+      openFocus: new OpenFocus(() => undefined),
       focusTab: () => undefined,
       revealLine: () => undefined,
       showPane: () => undefined,

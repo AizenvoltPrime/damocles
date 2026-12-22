@@ -212,6 +212,42 @@ describe('commands', () => {
     expect(viewer.reports.at(-1)).toMatchObject({ state: 'ready', media: 'video', width: 1280 });
   });
 
+  it('leaves fullscreen on exit-fullscreen, and asks nothing outside it', () => {
+    startMediaPage(document, viewer);
+    const exit = vi.fn(async () => undefined);
+    Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exit });
+    viewer.command({ kind: 'exit-fullscreen' });
+    expect(exit).not.toHaveBeenCalled();
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => video() });
+    viewer.command({ kind: 'exit-fullscreen' });
+    expect(exit).toHaveBeenCalledTimes(1);
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => null });
+    Reflect.deleteProperty(document, 'exitFullscreen');
+  });
+
+  it('takes a refused exit-fullscreen as the page having left already, with no unhandled rejection', async () => {
+    startMediaPage(document, viewer);
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    // not a vi.fn, whose spy handles the promise it returns
+    let exits = 0;
+    Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: async () => {
+      exits++;
+      throw new TypeError('Document not active');
+    } });
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => video() });
+    try {
+      viewer.command({ kind: 'exit-fullscreen' });
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => null });
+      Reflect.deleteProperty(document, 'exitFullscreen');
+    }
+    expect(exits).toBe(1);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
   it('ignores the events of an element a reload replaced', () => {
     startMediaPage(document, viewer);
     const first = video();

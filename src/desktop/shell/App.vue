@@ -26,6 +26,7 @@ import { chatTitleText } from './components/chat-title';
 import { DESIGN_STRIP } from '@/components/design/design-strip';
 import { createEditorStore, EDITOR_STORE } from './editor/editor-store';
 import { editorTabElement, enterPage } from './editor/page-focus';
+import { tabFocusTarget } from './editor/tab-focus';
 import { createTerminalStore, TERMINAL_STORE } from './terminal/terminal-store';
 import { createScmStore, SCM_STORE } from './scm/scm-store';
 import { CHAT_LIST_STORE, createChatListStore } from './chat-list-store';
@@ -103,15 +104,17 @@ function focusPart(part: ShellFocusPart): void {
   }
   const active = editor.activeTab.value;
   if (part !== 'editor' || !active) return;
-  if (active.htmlPreview || active.designPreview || (active.artifact && !active.artifact.accessAsk)) {
+  if (tabFocusTarget(active) === 'page') {
     void enterPage(props.api, active.id).then((entered) => {
       if (!entered) editorTabElement(active.id)?.focus();
     });
     return;
   }
+  // The tab's editor takes it, else the editor pane focuses the tab in the strip.
   editor.requestFocus(active.id);
+  // An editor still loading leaves the request pending: focus waits on the tab, so F6 always lands, and the editor takes it from there.
   void nextTick(() => {
-    if (editor.takeFocus(active.id)) editorTabElement(active.id)?.focus();
+    if (editor.focusRequest.value?.tabId === active.id) editorTabElement(active.id)?.focus();
   });
 }
 

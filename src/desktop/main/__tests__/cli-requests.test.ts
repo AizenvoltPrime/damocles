@@ -42,6 +42,9 @@ function fake(world: Partial<World> = {}, overrides: Partial<CliRequestsDeps> = 
   // whether each question focused its action (Add Project) rather than Cancel
   const focused: boolean[] = [];
   let tabs = 0;
+  // each ask for focus, and the ask each tab opened with
+  let asks = 0;
+  const askedFor: number[] = [];
   const closes = new Map<string, () => void>();
   const os = (authorityKey: string): NodeJS.Platform => (authorityKey === 'local' ? 'win32' : 'linux');
   const flavor = (authorityKey: string): typeof path.posix => (os(authorityKey) === 'win32' ? path.win32 : path.posix);
@@ -99,11 +102,14 @@ function fake(world: Partial<World> = {}, overrides: Partial<CliRequestsDeps> = 
       focused.push(focusAction);
       return true;
     },
-    openNamed: async (authorityKey, filePath, position) => {
+    askFocus: () => ({ serial: ++asks }),
+    openNamed: async (authorityKey, filePath, position, focus) => {
+      askedFor.push(focus.serial);
       calls.push(`open ${authorityKey} ${filePath}${position.line !== undefined ? ` @${position.line}` : ''}${position.column !== undefined ? `:${position.column}` : ''}`);
       return `tab-${++tabs}`;
     },
-    showPatch: (tab: PatchTab) => {
+    showPatch: (tab: PatchTab, focus) => {
+      askedFor.push(focus.serial);
       calls.push(`patch ${tab.left.name} ${tab.right.name} ${tab.content.kind}`);
       return `tab-${++tabs}`;
     },
@@ -129,7 +135,7 @@ function fake(world: Partial<World> = {}, overrides: Partial<CliRequestsDeps> = 
   };
   // what opened and was asked, without the outside rule's lookups
   const actions = (): string[] => calls.filter((call) => !call.startsWith('resolve '));
-  return { requests: new CliRequests(deps), calls, actions, focused, waiting: () => [...closes.keys()], close: (tabId: string) => closes.get(tabId)!() };
+  return { requests: new CliRequests(deps), calls, actions, focused, askedFor, asks: () => asks, waiting: () => [...closes.keys()], close: (tabId: string) => closes.get(tabId)!() };
 }
 
 const open = (...paths: Array<string | { path: string; line?: number; column?: number }>) => ({
@@ -141,6 +147,21 @@ describe('the damocles command\'s requests in main', () => {
     const { requests, calls } = fake();
     await expect(requests.fromSocket('ssh+h1', open({ path: '/srv/app/src/app.ts', line: 42, column: 3 }))).resolves.toEqual({ ok: true });
     expect(calls).toEqual(['window', 'open ssh+h1 /srv/app/src/app.ts @42:3']);
+  });
+
+  it('asks for focus once, before it looks at any path, for every file of the command, and again after a folder it selects', async () => {
+    const { requests, asks, askedFor } = fake();
+    const opening = requests.fromSocket('ssh+h1', open('/srv/app/src/app.ts', '/srv/app/b.txt'));
+    expect(asks()).toBe(1);
+    await opening;
+    expect(askedFor).toEqual([1, 1]);
+    // selecting the project moves focus to its chat
+    await requests.fromSocket('ssh+h1', open('/srv/app', '/srv/app/b.txt'));
+    expect(askedFor).toEqual([1, 1, 3]);
+    const comparing = requests.fromSocket('ssh+h1', { request: { kind: 'diff', cwd: '/srv/app', left: '/srv/app/b.txt', right: '/srv/app/src/app.ts', wait: false } });
+    expect(asks()).toBe(4);
+    await comparing;
+    expect(askedFor).toEqual([1, 1, 3, 4]);
   });
 
   it('reads path:line:column so only when the path as typed does not exist', async () => {

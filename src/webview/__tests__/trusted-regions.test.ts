@@ -17,12 +17,16 @@ import { useFormStore } from '@/stores/useFormStore';
 import { useDesignStore } from '@/stores/useDesignStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useStreamingStore } from '@/stores/useStreamingStore';
+import { usePromptQueueStore } from '@/stores/usePromptQueueStore';
+import { useExtensionUiStore } from '@/stores/useExtensionUiStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { BUILTIN_THEME } from '@shared/themes/builtin';
 import { VSCODE_HOST_CAPABILITIES, type WorktreeStateData } from '@shared/types/messages';
 import ChatHeader from '@/components/chat-header/ChatHeader.vue';
 import { installVisibilityObserver } from './visibility-observer';
+import { installResizeObserver, type FakeResize } from './resize-observer';
 import type { ChatMessage, ToolCall } from '@shared/types/session';
+import type { DesignChatStateView } from '@shared/types/design';
 import { installPreview } from '@/components/theme/__tests__/install-preview';
 import type { ChatHost } from '@/composables/useChatHost';
 import { HELD_EVENTS } from '@/composables/useTrustedVisibility';
@@ -157,19 +161,17 @@ describe('the transcript', () => {
   });
 });
 
-// The dock cards a chat raises from the question, form and design approval stores, as core's messages fill them.
-function raiseQuestionFormAndDesignApproval(): void {
-  useQuestionStore().setQuestion({ toolUseId: 'q1', questions: [{ question: 'Which layout?', header: 'Layout', multiSelect: false, options: [{ label: 'Grid', description: '' }, { label: 'List', description: '' }] }] });
-  useFormStore().setForm({ toolUseId: 'f1', form: { fields: [{ id: 'name', label: 'Name', type: 'text', selector: '#name' }] } });
-  useDesignStore().addApprovalPrompt({ promptId: 'da-1', designId: 'contacts-1a2b3c4d', summary: 'The contacts list', previousVersion: null, changes: [], warnings: [], decisions: [], screens: [], hasParent: true });
-}
-
-const DOCK_CARDS = ['question-card', 'form-card', 'design-approval-card'] as const;
-
 const button = (card: string, text: string): HTMLElement => [...document.querySelectorAll<HTMLElement>(`[data-testid="${card}"] button`)].find((candidate) => candidate.textContent?.trim() === text)!;
+/** Whether the question card took an answer to its one question, which moves it to its review. */
+const reviewed = (): boolean => byTestId('question-card').textContent!.includes('Review your answers');
 const byTestId = (testId: string): HTMLElement => document.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!;
 
-// Every card of the dock that takes an answer: how core's message raises it, the control a click answers it on, the
+const DESIGN: DesignChatStateView = {
+  designId: 'contacts-1a2b3c4d', title: 'Design · Contacts', folder: '/designs/contacts-1a2b3c4d', parentSessionId: 'parent-1', parentTitle: 'Contacts',
+  status: 'draft', version: null, fidelity: 'interactive', ruleSet: 'full', enabled: true, superseded: false, supersededBy: null, decisions: [],
+};
+
+// Every card of the dock whose one press is the answer: how core's message raises it, the control a click answers it on, the
 // message that answer posts, and whether digits answer it. `digit` cards answer 1 from the document, past their own root.
 const GATED_CARDS: readonly { readonly card: string; readonly raise: () => void; readonly press: () => HTMLElement; readonly answer: string; readonly digit: boolean }[] = [
   {
@@ -179,7 +181,7 @@ const GATED_CARDS: readonly { readonly card: string; readonly raise: () => void;
   },
   {
     card: 'skill-card', answer: 'approveSkill', digit: true,
-    raise: () => usePermissionStore().setPendingSkillApproval({ toolUseId: 's1', skillName: 'deploy' }),
+    raise: () => usePermissionStore().addSkillApproval({ toolUseId: 's1', skillName: 'deploy' }),
     press: () => document.querySelector<HTMLElement>('[data-testid="skill-card"] [role="option"]')!,
   },
   {
@@ -230,6 +232,28 @@ const GATED_CARDS: readonly { readonly card: string; readonly raise: () => void;
   },
 ];
 const ANSWERS: ReadonlySet<string> = new Set(GATED_CARDS.map((gated) => gated.answer));
+const raiseQuestion = (): void => useQuestionStore().setQuestion({ toolUseId: 'q1', questions: [{ question: 'Which layout?', header: 'Layout', multiSelect: false, options: [{ label: 'Grid', description: '' }, { label: 'List', description: '' }] }] });
+// Every card the dock can show, the question's among them, whose answer takes a review and a Submit.
+const DOCK_CARDS: readonly { readonly card: string; readonly raise: () => void }[] = [...GATED_CARDS, { card: 'question-card', raise: raiseQuestion }];
+
+/** Raises every kind of prompt, one of each. */
+function raiseAll(): void {
+  for (const { raise } of DOCK_CARDS) raise();
+}
+/** Walks the dock through every waiting prompt, one card at a time, and hands each to `visit` once it is drawn. */
+async function eachCard(visit: (card: HTMLElement) => void | Promise<void>): Promise<void> {
+  const queue = usePromptQueueStore();
+  const seen: string[] = [];
+  for (let step = 0; step < DOCK_CARDS.length; step++) {
+    await vi.waitFor(() => expect(document.querySelectorAll('[data-dock-prompt]')).toHaveLength(1));
+    const card = document.querySelector<HTMLElement>('[data-dock-prompt]')!;
+    seen.push(card.dataset.testid!);
+    await visit(card);
+    queue.step(1);
+    await flushPromises();
+  }
+  expect(seen.sort()).toEqual(DOCK_CARDS.map(({ card }) => card).sort());
+}
 
 async function chatPage(visible: boolean): Promise<{ visibility: ReturnType<typeof installVisibilityObserver>; answers: () => string[] }> {
   const visibility = installVisibilityObserver(visible);
@@ -243,51 +267,21 @@ async function chatPage(visible: boolean): Promise<{ visibility: ReturnType<type
 
 describe('the chat page', () => {
   it('keeps every trusted card of the dock and the plan overlay out of every scope root, with the empty state scoped', async () => {
-    const permissions = usePermissionStore();
-    permissions.addPermission('e1', { owner: { kind: 'main' }, toolName: 'Bash', toolInput: { command: 'rm -rf build' }, command: 'rm -rf build' });
-    permissions.setPendingSkillApproval({ toolUseId: 's1', skillName: 'deploy' });
-    permissions.setPendingPlanApproval({ toolUseId: 'p1', planContent: '# Plan' });
-    useElicitationStore().addElicitation({ serverName: 'jira', message: 'Token?', mode: 'form', elicitationId: 'el1', requestedSchema: { properties: { token: { type: 'string' } } } });
-    const themes = useThemePromptStore();
-    themes.setChangePrompt({
-      promptId: 'tc-1', toolUseId: 'call_1', action: 'theme', theme: BUILTIN_THEME, themeName: 'Amber', looks: ['dark'], isNew: true,
-      changes: [], contrast: [], state: 'waiting', planMode: false, canShowInWindow: true, showInWindow: false, owner: { kind: 'main' },
-    });
-    themes.setScreenshotPrompt({ promptId: 'ts-1', toolUseId: 'call_2', url: 'app://damocles/theme-shot/3f2a9c', width: 1280, height: 800, owner: { kind: 'main' } });
-    themes.setInstallPrompt({ promptId: 'ti-1', toolUseId: 'call_3', preview: installPreview(), owner: { kind: 'main' } });
-    themes.setScreenshotGrant(true);
-
-    const app = mount(App, { global: { plugins: [i18n] }, attachTo: document.body });
-    mounted.push(app);
+    raiseAll();
+    usePermissionStore().setPendingPlanApproval({ toolUseId: 'p1', planContent: '# Plan' });
+    useThemePromptStore().setScreenshotGrant(true);
+    mounted.push(mount(App, { global: { plugins: [i18n] }, attachTo: document.body }));
     await flushPromises();
-    await vi.waitFor(() => {
-      expect(document.querySelector('[data-testid="theme-screenshot-grant"]')).not.toBeNull();
-      expect(document.querySelector('[data-testid="theme-screenshot-card"]')).not.toBeNull();
-      expect(document.querySelector('[data-testid="theme-change-card"]')).not.toBeNull();
-      expect(document.querySelector('[data-testid="theme-install-card"]')).not.toBeNull();
-    });
+    await vi.waitFor(() => expect(byTestId('theme-screenshot-grant')).not.toBeNull());
 
-    for (const testId of ['permission-card', 'skill-card', 'elicitation-card', 'theme-change-card', 'theme-screenshot-card', 'theme-install-card', 'theme-screenshot-grant', 'plan-ready-banner']) {
-      expect(document.querySelector(`[data-testid="${testId}"]`)?.hasAttribute('data-trusted'), testId).toBe(true);
-    }
+    for (const testId of ['prompt-queue', 'theme-screenshot-grant', 'plan-ready-banner']) expect(byTestId(testId)?.hasAttribute('data-trusted'), testId).toBe(true);
     expect(document.querySelector('[role="dialog"][data-trusted]')).not.toBeNull();
     expect(document.querySelector('[data-testid="empty-state"]')?.getAttribute('data-theme-scope')).toBe('transcript');
     expect(document.querySelector('[data-testid="empty-state"] [data-block="empty"]')).not.toBeNull();
-    expect(crossings(document)).toEqual([]);
-  });
-
-  it('keeps the question, form and design approval cards out of every scope root', async () => {
-    raiseQuestionFormAndDesignApproval();
-    mounted.push(mount(App, { global: { plugins: [i18n] }, attachTo: document.body }));
-    await flushPromises();
-    await vi.waitFor(() => {
-      for (const testId of DOCK_CARDS) expect(document.querySelector(`[data-testid="${testId}"]`), testId).not.toBeNull();
+    await eachCard((card) => {
+      expect(card.hasAttribute('data-trusted'), card.dataset.testid).toBe(true);
+      expect(crossings(document), card.dataset.testid).toEqual([]);
     });
-
-    for (const testId of DOCK_CARDS) {
-      expect(document.querySelector(`[data-testid="${testId}"]`)!.hasAttribute('data-trusted'), testId).toBe(true);
-    }
-    expect(crossings(document)).toEqual([]);
   });
 
   // The banner takes no decision: its one button opens the overlay, whose footer is the gated surface.
@@ -345,45 +339,50 @@ describe('the chat page', () => {
     expect(document.activeElement?.tagName).toBe('TEXTAREA');
   });
 
-  it('gates every card of the dock on its own whole visibility, answering no click while covered', async () => {
-    for (const gated of GATED_CARDS) gated.raise();
-    useQuestionStore().setQuestion({ toolUseId: 'q1', questions: [{ question: 'Which layout?', header: 'Layout', multiSelect: false, options: [{ label: 'Grid', description: '' }, { label: 'List', description: '' }] }] });
+  it.each(GATED_CARDS)('gates $card on its own whole visibility, answering no click while covered', async ({ card, raise, press, answer }) => {
+    raise();
     const { visibility, answers } = await chatPage(false);
-    const cards = [...GATED_CARDS.map((gated) => gated.card), 'question-card'];
-    await vi.waitFor(() => {
-      for (const card of cards) expect(byTestId(card), card).not.toBeNull();
-    });
+    await vi.waitFor(() => expect(byTestId(card)).not.toBeNull());
 
-    for (const card of cards) {
-      expect(visibility.observed(), card).toContain(byTestId(card));
-      expect(byTestId(card).getAttribute('data-trusted-ready'), card).toBe('false');
-    }
+    expect(visibility.observed()).toContain(byTestId(card));
+    expect(byTestId(card).getAttribute('data-trusted-ready')).toBe('false');
     for (const init of visibility.inits) expect(init).toEqual({ threshold: 1, trackVisibility: true, delay: 100 });
-
-    const press = (): void => {
-      for (const gated of GATED_CARDS) gated.press().click();
-      document.querySelector<HTMLElement>('[data-testid="question-card"] [data-option-label="Grid"]')!.click();
-    };
-    press();
+    press().click();
     await flushPromises();
     expect(answers()).toEqual([]);
-    expect(useQuestionStore().compiledAnswers).toEqual({ 'Which layout?': '' });
-    for (const card of cards) expect(byTestId(card), card).not.toBeNull();
 
     // a card with a part out of view is not answered either, whatever else the observer says of it
     visibility.report(true, 0.9);
     await flushPromises();
-    press();
+    press().click();
     await flushPromises();
     expect(answers()).toEqual([]);
 
     visibility.report(true);
     await flushPromises();
-    for (const card of cards) expect(byTestId(card).getAttribute('data-trusted-ready'), card).toBe('true');
-    press();
+    expect(byTestId(card).getAttribute('data-trusted-ready')).toBe('true');
+    press().click();
     await flushPromises();
-    expect(answers().sort()).toEqual([...ANSWERS].sort());
-    expect(useQuestionStore().compiledAnswers).toEqual({ 'Which layout?': 'Grid' });
+    expect(answers()).toEqual([answer]);
+  });
+
+  it('gates a question\'s options on the card\'s own whole visibility', async () => {
+    raiseQuestion();
+    const { visibility } = await chatPage(false);
+    await vi.waitFor(() => expect(byTestId('question-card')).not.toBeNull());
+    const pick = (): void => document.querySelector<HTMLElement>('[data-testid="question-card"] [data-option-label="Grid"]')?.click();
+    for (const ratio of [0, 0.9]) {
+      visibility.report(ratio > 0, ratio);
+      await flushPromises();
+      pick();
+      await flushPromises();
+      expect(reviewed(), String(ratio)).toBe(false);
+    }
+    visibility.report(true);
+    await flushPromises();
+    pick();
+    await flushPromises();
+    expect(reviewed()).toBe(true);
   });
 
   // A digit is heard on the document, past the card's own root, so each card's digit rule asks the card's gate itself.
@@ -406,20 +405,21 @@ describe('the chat page', () => {
   });
 
   it('answers no digit on a lone question card while it is covered', async () => {
-    useQuestionStore().setQuestion({ toolUseId: 'q1', questions: [{ question: 'Which layout?', header: 'Layout', multiSelect: false, options: [{ label: 'Grid', description: '' }, { label: 'List', description: '' }] }] });
+    raiseQuestion();
     const { visibility } = await chatPage(false);
     await vi.waitFor(() => expect(byTestId('question-card')).not.toBeNull());
     const one = (): boolean => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }));
 
     one();
     await flushPromises();
-    expect(useQuestionStore().compiledAnswers).toEqual({ 'Which layout?': '' });
+    expect(reviewed()).toBe(false);
 
     visibility.report(true);
     await flushPromises();
     one();
     await flushPromises();
-    expect(useQuestionStore().compiledAnswers).toEqual({ 'Which layout?': 'Grid' });
+    expect(reviewed()).toBe(true);
+    expect(byTestId('question-card').textContent).toContain('Grid');
   });
 
   it('gates the always-allow step of the permission card, which writes the rule, on its own dialog', async () => {
@@ -452,23 +452,16 @@ describe('the chat page', () => {
     expect(answers()).toEqual(['approveEdit']);
   });
 
-  it('shows the reason in a live region each card holds from the start, laid over the card so that it moves nothing', async () => {
-    for (const gated of GATED_CARDS) gated.raise();
+  it.each(DOCK_CARDS)('shows the reason in a live region $card holds from the start, laid over the card so that it moves nothing', async ({ card, raise }) => {
+    raise();
     await chatPage(false);
-    await vi.waitFor(() => {
-      for (const { card } of GATED_CARDS) expect(byTestId(card), card).not.toBeNull();
-    });
-    for (const { card } of GATED_CARDS) {
-      const regions = [...byTestId(card).querySelectorAll<HTMLElement>('p[role="status"]')].filter((region) => region.classList.contains('absolute'));
-      expect(regions, card).toHaveLength(1);
-      expect(regions[0]!.textContent, card).toBe('');
-      expect([...regions[0]!.classList], card).toEqual(expect.arrayContaining(['pointer-events-none', 'absolute', 'inset-x-0']));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 550));
-    await flushPromises();
-    for (const { card } of GATED_CARDS) {
-      expect(byTestId(card).querySelector('p[role="status"].absolute [data-testid="trusted-checking"]')?.textContent, card).toBe('This card must be fully visible before you can answer. Scroll it into view or move what covers it.');
-    }
+    await vi.waitFor(() => expect(byTestId(card)).not.toBeNull());
+    const regions = [...byTestId(card).querySelectorAll<HTMLElement>('p[role="status"]')].filter((region) => region.classList.contains('absolute'));
+    expect(regions).toHaveLength(1);
+    expect(regions[0]!.textContent).toBe('');
+    expect([...regions[0]!.classList]).toEqual(expect.arrayContaining(['pointer-events-none', 'absolute', 'inset-x-0']));
+    await vi.waitFor(() => expect(regions[0]!.querySelector('[data-testid="trusted-checking"]')?.textContent)
+      .toBe('This card must be fully visible before you can answer. Scroll it into view or move what covers it.'));
   });
 
   // IntersectionObserver v2 counts any paint over a card, a shadow included, so what floats over the transcript must stay
@@ -534,11 +527,6 @@ const DOCK_ITEM_SOURCES = [
   'components/theme/ThemeInstallPrompt.vue',
   'components/theme/ThemeScreenshotGrantStrip.vue',
 ] as const;
-const DOCK_ITEMS = [
-  'auth-banner', 'permission-card', 'question-card', 'form-card', 'skill-card', 'elicitation-card', 'sign-in-card', 'design-version-card',
-  'design-approval-card', 'theme-change-card', 'theme-screenshot-card', 'theme-install-card', 'theme-screenshot-grant', 'plan-ready-banner',
-] as const;
-
 /** The declarations of the first rule written `<selector> {` in `css`. */
 function ruleBody(css: string, selector: string): string {
   const at = css.indexOf(`${selector} {`);
@@ -569,52 +557,37 @@ describe('the dock', () => {
   });
 
   it('is isolated, and each raised item is the only child of a shadow wrapper that shares its trust', async () => {
-    const permissions = usePermissionStore();
-    permissions.addPermission('e1', { owner: { kind: 'main' }, toolName: 'Bash', toolInput: { command: 'rm -rf build' }, command: 'rm -rf build' });
-    permissions.setPendingSkillApproval({ toolUseId: 's1', skillName: 'deploy' });
-    permissions.setPendingPlanApproval({ toolUseId: 'p1', planContent: '# Plan' });
-    chatHost.value = { name: 'prod-1', computer: 'ALEXIOS-PC' };
-    permissions.addSignIn({ requestId: 'si-1', provider: 'anthropic' });
-    useElicitationStore().addElicitation({ serverName: 'jira', message: 'Token?', mode: 'form', elicitationId: 'el1', requestedSchema: { properties: { token: { type: 'string' } } } });
-    const themes = useThemePromptStore();
-    themes.setChangePrompt({
-      promptId: 'tc-1', toolUseId: 'call_1', action: 'theme', theme: BUILTIN_THEME, themeName: 'Amber', looks: ['dark'], isNew: true,
-      changes: [], contrast: [], state: 'waiting', planMode: false, canShowInWindow: true, showInWindow: false, owner: { kind: 'main' },
-    });
-    themes.setScreenshotPrompt({ promptId: 'ts-1', toolUseId: 'call_2', url: 'app://damocles/theme-shot/3f2a9c', width: 1280, height: 800, owner: { kind: 'main' } });
-    themes.setInstallPrompt({ promptId: 'ti-1', toolUseId: 'call_3', preview: installPreview(), owner: { kind: 'main' } });
-    themes.setScreenshotGrant(true);
-    raiseQuestionFormAndDesignApproval();
-    useDesignStore().addVersionPrompt({ promptId: 'dv-1', designId: 'contacts-1a2b3c4d', fromVersion: 1, toVersion: 2, changes: [] });
+    raiseAll();
+    usePermissionStore().setPendingPlanApproval({ toolUseId: 'p1', planContent: '# Plan' });
+    useThemePromptStore().setScreenshotGrant(true);
     useUIStore().setAuthFailure({ account: 'xai', reason: 'noApiAccess' });
-
     mounted.push(mount(App, { global: { plugins: [i18n] }, attachTo: document.body }));
     await flushPromises();
+    const strips = ['auth-banner', 'plan-ready-banner', 'theme-screenshot-grant'];
     await vi.waitFor(() => {
-      for (const testId of DOCK_ITEMS) expect(document.querySelector(`[data-testid="${testId}"]`), testId).not.toBeNull();
+      for (const testId of strips) expect(byTestId(testId), testId).not.toBeNull();
     });
 
-    const dock = document.querySelector<HTMLElement>('[data-testid="chat-dock"]')!;
+    const dock = byTestId('chat-dock');
     expect(dock.classList).toContain('isolate');
-    for (const testId of DOCK_ITEMS) {
-      const item = dock.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
-      expect(item, testId).not.toBeNull();
-      const wrapper = item!.parentElement!;
-      expect([...wrapper.classList], testId).toEqual(['d-dock-shadow', 'rounded-14']);
-      expect(wrapper.children, testId).toHaveLength(1);
-      expect(wrapper.hasAttribute('data-trusted'), testId).toBe(item!.hasAttribute('data-trusted'));
-    }
-    expect(dock.querySelectorAll('.d-dock-shadow')).toHaveLength(DOCK_ITEMS.length);
+    const wrapped = (item: HTMLElement): void => {
+      const wrapper = item.parentElement!;
+      expect([...wrapper.classList].filter((name) => name !== 'empty:hidden'), item.dataset.testid).toEqual(['d-dock-shadow', 'rounded-14']);
+      expect(wrapper.children, item.dataset.testid).toHaveLength(1);
+      expect(wrapper.hasAttribute('data-trusted'), item.dataset.testid).toBe(item.hasAttribute('data-trusted'));
+    };
+    for (const testId of strips) wrapped(byTestId(testId));
     // every prompt of the dock takes an answer, so each is trusted UI, and so is the wrapper that draws its shadow
-    const prompts = [...dock.querySelectorAll<HTMLElement>('[data-dock-prompt]')];
-    const strips: readonly string[] = ['auth-banner', 'plan-ready-banner', 'theme-screenshot-grant'];
-    expect(prompts.map((prompt) => prompt.dataset.testid).sort()).toEqual(DOCK_ITEMS.filter((item) => !strips.includes(item)).sort());
-    for (const prompt of prompts) {
-      expect(prompt.hasAttribute('data-trusted'), prompt.dataset.testid).toBe(true);
-      expect(prompt.parentElement!.hasAttribute('data-trusted'), prompt.dataset.testid).toBe(true);
-    }
-    const ownShadows = [...dock.querySelectorAll('[class]')].filter((element) => element.getAttribute('class')!.includes('shadow-(--d-shadow)'));
-    expect(ownShadows.map((element) => element.outerHTML.slice(0, 120))).toEqual([]);
+    await eachCard((card) => {
+      expect(dock.contains(card), card.dataset.testid).toBe(true);
+      expect(card.hasAttribute('data-trusted'), card.dataset.testid).toBe(true);
+      wrapped(card);
+      // the install card's wrapper stays, empty and out of the layout, while another prompt shows
+      const shadows = [...dock.querySelectorAll('.d-dock-shadow')].filter((wrapper) => wrapper.children.length > 0 || !wrapper.classList.contains('empty:hidden'));
+      expect(shadows, card.dataset.testid).toHaveLength(strips.length + 1);
+      const ownShadows = [...dock.querySelectorAll('[class]')].filter((element) => element.getAttribute('class')!.includes('shadow-(--d-shadow)'));
+      expect(ownShadows.map((element) => element.outerHTML.slice(0, 120)), card.dataset.testid).toEqual([]);
+    });
   });
 
   // Theme CSS can grow only what is inside a scope root, so each box, sized by its own class, keeps the dock's height.
@@ -728,22 +701,176 @@ describe('the dock', () => {
 // 70dvh that scrolls inside itself, and the page scrolls when the dock outgrows it.
 describe('a dock card always fits the page', () => {
   it('bounds every prompt of the dock at 70dvh, with its content scrolling inside it, on a page that scrolls', async () => {
-    for (const gated of GATED_CARDS) gated.raise();
-    useQuestionStore().setQuestion({ toolUseId: 'q1', questions: [{ question: 'Which layout?', header: 'Layout', multiSelect: false, options: [{ label: 'Grid', description: '' }] }] });
+    raiseAll();
     await chatPage(true);
-    const cards = [...GATED_CARDS.map((gated) => gated.card), 'question-card'];
-    await vi.waitFor(() => {
-      for (const card of cards) expect(byTestId(card), card).not.toBeNull();
+    await eachCard((card) => {
+      expect([...card.classList], card.dataset.testid).toEqual(expect.arrayContaining(['max-h-[70dvh]', 'overflow-x-hidden', 'overflow-y-auto']));
     });
-    const dock = byTestId('chat-dock');
-    for (const prompt of dock.querySelectorAll<HTMLElement>('[data-dock-prompt]')) {
-      expect([...prompt.classList], prompt.dataset.testid).toEqual(expect.arrayContaining(['max-h-[70dvh]', 'overflow-x-hidden', 'overflow-y-auto']));
-    }
-    expect(dock.querySelectorAll('[data-dock-prompt]')).toHaveLength(cards.length);
-    const page = dock.parentElement!;
+    const page = byTestId('chat-page');
     // the page's scrollbar takes no width: at the narrowest panel the chat column has none to give
     expect([...page.classList]).toEqual(expect.arrayContaining(['flex', 'flex-col', 'min-h-0', 'overflow-x-hidden', 'overflow-y-auto', '[scrollbar-width:none]']));
-    expect(dock.classList).toContain('shrink-0');
+    // a change of layout leaves the scroll where the user put it, so what it moves is seen to move
+    expect([...page.classList]).toContain('[overflow-anchor:none]');
+    expect(byTestId('chat-dock').classList).toContain('shrink-0');
+  });
+
+  // A dock that outgrows the page would otherwise squeeze the transcript to nothing, leaving the row a prompt is about
+  // (a subagent's card, the call an Open diff reveals) out of reach. The floor follows the card in the page, so an answered
+  // card's leave keeps it, and what docks no card (a modal dialog, the grant strip) never sets it.
+  it('keeps a quarter of the page for the transcript by the prompt card in the dock beside it, and by nothing else', async () => {
+    useThemePromptStore().setScreenshotGrant(true);
+    useExtensionUiStore().setRequest({ requestId: 'x1', kind: 'confirm', title: 'Go on?' } as never);
+    await chatPage(true);
+    await vi.waitFor(() => expect(byTestId('theme-screenshot-grant')).not.toBeNull());
+    const frame = byTestId('transcript-frame');
+    expect([...frame.classList]).toEqual(expect.arrayContaining(['min-h-0', 'has-[+div_[data-dock-prompt]]:min-h-[25dvh]']));
+    expect(frame.nextElementSibling).toBe(byTestId('chat-dock'));
+    expect(byTestId('chat-dock').querySelector('[data-dock-prompt]')).toBeNull();
+
+    GATED_CARDS[0]!.raise();
+    await flushPromises();
+    expect(byTestId('chat-dock').querySelector('[data-dock-prompt]')).toBe(byTestId('permission-card'));
+  });
+
+  // The reveal measures a card mid-entrance, shifted down by d-up's slide (motion.css, 10px): a top-aligned card would end
+  // that far cut off once it settles.
+  it('keeps a revealed card clear of the page edge by more than its entrance slide', async () => {
+    await chatPage(true);
+    expect(byTestId('chat-dock').querySelector(':scope > .chat-column')!.classList).toContain('**:data-trusted-ready:scroll-my-[0.75rem]');
+  });
+
+  // At scroll 0 a page the dock outgrows cuts off a card shown low in it, which holds it until the user finds the scroll.
+  it('brings each newly shown card whole into view, scrolling only the page', async () => {
+    const reveal = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
+    raiseAll();
+    useThemePromptStore().setScreenshotGrant(true);
+    await chatPage(true);
+    await vi.waitFor(() => expect(byTestId('theme-screenshot-grant')).not.toBeNull());
+    const revealed = (item: HTMLElement): void => {
+      const calls = reveal.mock.contexts.flatMap((element, index) => (element === item ? [reveal.mock.calls[index]![0]] : []));
+      expect(calls, item.dataset.testid).toEqual([{ block: 'nearest', container: 'nearest' }]);
+    };
+    await eachCard(revealed);
+    revealed(byTestId('theme-screenshot-grant'));
+  });
+
+  /**
+   * The chat page with the permission card docked, scrolling as the browser does: `place` gives an item its offset in the page
+   * and its height, and a reveal scrolls the 600px page to bring it whole into view.
+   */
+  async function scrollingPage(raise: () => void = GATED_CARDS[0]!.raise): Promise<{ resizes: FakeResize; page: HTMLElement; place: (item: HTMLElement, top: number, height: number) => void; whole: (item: HTMLElement) => boolean }> {
+    const resizes = installResizeObserver();
+    await chatPage(true);
+    const page = byTestId('chat-page');
+    page.style.overflowY = 'auto';
+    Object.defineProperty(page, 'clientHeight', { configurable: true, value: 600 });
+    const layout = new Map<Element, { top: number; height: number }>();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const box = layout.get(this);
+      return DOMRect.fromRect({ x: 0, y: box ? box.top - page.scrollTop : 0, width: 100, height: box?.height ?? 0 });
+    });
+    vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) {
+      const box = layout.get(this);
+      if (box && box.top + box.height > page.scrollTop + 600) page.scrollTop = box.top + box.height - 600;
+      else if (box && box.top < page.scrollTop) page.scrollTop = box.top;
+    });
+    raise();
+    await flushPromises();
+    return {
+      resizes, page,
+      place: (item, top, height) => {
+        layout.set(item, { top, height });
+        Object.defineProperty(item, 'offsetTop', { configurable: true, get: () => layout.get(item)!.top });
+      },
+      whole: (item) => layout.get(item)!.top >= page.scrollTop && layout.get(item)!.top + layout.get(item)!.height <= page.scrollTop + 600,
+    };
+  }
+
+  // A card's own step (Change… opening its note, a question moving to its review) grows it past the fold it sat on; the page's
+  // rows and the dock's own boxes are what else can move it.
+  it('watches the card and every box that holds it, up to the page that scrolls, and brings a card that grows whole into view', async () => {
+    const { resizes, page, place, whole } = await scrollingPage();
+    const card = byTestId('permission-card');
+    const boxes = [card, card.parentElement!, byTestId('chat-prompts'), byTestId('chat-dock'), byTestId('chat-page-content'), page];
+    for (const box of boxes) expect(resizes.optionsOf(box), box.dataset.testid).toEqual([{ box: 'border-box' }]);
+    expect(resizes.observed()).not.toContain(page.parentElement);
+
+    place(card, 380, 200);
+    resizes.resize(card);
+    place(card, 380, 300);
+    resizes.resize(card, byTestId('chat-dock'), byTestId('chat-page-content'));
+    expect(whole(card)).toBe(true);
+    expect(page.scrollTop).toBe(80);
+  });
+
+  // The strip under a prompt is gated too: what the prompt's reveal, or a row mounting above both, brings under a still
+  // pointer is held like the prompt.
+  it('holds the prompt card and the screenshot grant strip again, both mounted, when a row above the transcript moves them', async () => {
+    const { resizes, page, place, whole } = await scrollingPage(() => {
+      GATED_CARDS[0]!.raise();
+      useThemePromptStore().setScreenshotGrant(true);
+    });
+    await vi.waitFor(() => expect(byTestId('theme-screenshot-grant')).not.toBeNull());
+    const [card, strip, content] = [byTestId('permission-card'), byTestId('theme-screenshot-grant'), byTestId('chat-page-content')];
+    place(card, 300, 200);
+    place(strip, 508, 50);
+    resizes.resize(content, card, strip);
+    const held: string[] = [];
+    for (const item of [card, strip]) {
+      const set = item.setAttribute.bind(item);
+      vi.spyOn(item, 'setAttribute').mockImplementation((name, value) => {
+        if (name === 'data-trusted-ready' && value === 'false') held.push(item.dataset.testid!);
+        set(name, value);
+      });
+    }
+
+    useDesignStore().setState(DESIGN, null);
+    await flushPromises();
+    expect(byTestId('design-header').parentElement).toBe(content);
+    place(card, 370, 200);
+    place(strip, 578, 50);
+    resizes.resize(content);
+    expect([whole(card), whole(strip)]).toEqual([true, true]);
+    expect(page.scrollTop).toBe(28);
+    expect(new Set(held)).toEqual(new Set(['permission-card', 'theme-screenshot-grant']));
+  });
+
+  // The page's own box keeps the window's height however tall its content grows, so the dock can move within the page only
+  // as a box of the content sees it: it sits on the bottom of the content box, under the one row that takes the room left.
+  it('stacks the page\'s rows in one box that grows with them, the transcript frame its one flexible row and the dock its last', async () => {
+    useDesignStore().setState(DESIGN, null);
+    GATED_CARDS[0]!.raise();
+    await chatPage(true);
+    await vi.waitFor(() => expect(byTestId('permission-card')).not.toBeNull());
+    const content = byTestId('chat-page-content');
+    const page = content.parentElement!;
+    expect(page.dataset.wallpaperPanel).toBe('chat');
+    // the overlays beside it, closed here, are fixed to the window
+    expect([...page.children].filter((child) => child.localName !== 'transition-stub')).toEqual([content]);
+    expect([...content.classList]).toEqual(expect.arrayContaining(['flex', 'flex-col', 'grow', 'shrink-0']));
+    const rows = [...content.children] as HTMLElement[];
+    // the connection banner's root is display: contents, so its strips are rows of the content box
+    expect(rows.map((row) => row.dataset.testid ?? row.className)).toEqual(['chat-header', 'design-header', 'contents', 'transcript-frame', 'chat-dock']);
+    // a percentage basis would size the frame by the whole transcript while the content box measures its content
+    expect([...byTestId('transcript-frame').classList]).toEqual(expect.arrayContaining(['grow', 'basis-0']));
+    for (const row of rows.filter((row) => row.dataset.testid !== 'transcript-frame')) {
+      expect([...row.classList].filter((name) => /^(grow|flex-1|flex-auto)$/.test(name)), row.dataset.testid).toEqual([]);
+    }
+  });
+
+  // An observer the replaced card left running would hold its element and call back into a card no longer shown.
+  it('stops observing a card once the next request replaces it', async () => {
+    const { resizes } = await scrollingPage();
+    const card = byTestId('permission-card');
+    usePermissionStore().addPermission('e2', { owner: { kind: 'main' }, toolName: 'Bash', toolInput: { command: 'ls' }, command: 'ls' });
+    expect(resizes.observed()).toContain(card);
+
+    usePermissionStore().removePermission('e1');
+    await flushPromises();
+    const next = byTestId('permission-card');
+    expect(next).not.toBe(card);
+    expect(resizes.observed()).not.toContain(card);
+    expect(resizes.observed()).toContain(next);
   });
 });
 
@@ -839,29 +966,20 @@ describe('the decision surfaces of the chat page', () => {
     expect(source).toMatch(/useDockPromptDigits\([\s\S]*?\n\}, refuse\);/);
   });
 
-  it('keys the element of every card that one request can replace with another by its request, so the next request is a new element', () => {
-    const app = readFileSync(join(WEBVIEW, 'App.vue'), 'utf8');
-    for (const key of [':request-id="pendingSkillApproval.toolUseId"', ':request-id="`${pendingPlanApproval.toolUseId}:${pendingPlanApproval.planVersion ?? 0}`"']) {
-      expect(app).toContain(key);
-    }
-    const keyed: Readonly<Record<string, string>> = {
-      'PermissionPrompt.vue': ':key="toolUseId"',
-      'QuestionPrompt.vue': ':key="store.pendingQuestion.toolUseId"',
-      'FormPrompt.vue': ':key="store.pendingForm?.toolUseId"',
-      'SkillApprovalPrompt.vue': ':key="requestId"',
+  it('draws each card as a new element each time its request is shown, so it starts held', () => {
+    // one component per request, which draws its card only while the dock shows it
+    expect(sources.get('DockPrompts.vue')).toMatch(/v-for="prompt in queue\.prompts"\s+:key="prompt\.key"/);
+    const shown: Readonly<Record<string, string>> = {
+      ...Object.fromEntries(DOCK_ITEM_SOURCES.filter((file) => /Prompt\.vue$/.test(file)).map((file) => [file.replace('components/', ''), 'v-if="visible'])),
+      'theme/ThemeInstallPrompt.vue': ':hidden="!visible"',
+      'theme/ThemeInstallCard.vue': 'v-if="!hidden"',
+      // these keep their element's place in one component, so its key is the request
       'PlanApprovalOverlay.vue': ':key="requestId"',
-      'ElicitationPrompt.vue': ':key="currentElicitation.elicitationId"',
-      'SignInPrompt.vue': ':key="current.requestId"',
-      'design/DesignVersionPrompt.vue': ':key="current.promptId"',
-      'design/DesignApprovalPrompt.vue': ':key="current.promptId"',
-      'theme/ThemeChangePrompt.vue': ':key="current.promptId"',
-      'theme/ThemeScreenshotPrompt.vue': ':key="current.promptId"',
-      'theme/ThemeInstallPrompt.vue': ':key="current.promptId"',
       'ExtensionUiDialog.vue': ':key="shown.requestId"',
     };
-    for (const [file, key] of Object.entries(keyed)) expect(sources.get(file), file).toContain(key);
-    // never on the child of a card's own Transition: a leaving card and the next request's card would be in the page together
-    for (const file of Object.keys(keyed)) expect(sources.get(file), file).not.toMatch(/v-if="current"\s+:key=/);
+    for (const [file, rule] of Object.entries(shown)) expect(sources.get(file), file).toContain(rule);
+    const app = readFileSync(join(WEBVIEW, 'App.vue'), 'utf8');
+    expect(app).toContain(':request-id="`${pendingPlanApproval.toolUseId}:${pendingPlanApproval.planVersion ?? 0}`"');
   });
 });
 

@@ -17,7 +17,7 @@ This page covers day-to-day use of the chat: sending prompts, keyboard shortcuts
 - `Shift+Tab`: Cycle through permission modes
 - `Escape`: Cancel the current request (when processing)
 - `Escape Escape`: Open the rewind popup to restore a previous state
-- `1` to `n`: Pick an answer on a permission, question or skill card, unless the cursor is in a text field. With two cards showing, the keys answer only the card that has focus
+- `1` to `n`: Pick an answer on the permission, question, skill, design or theme card that shows, unless the cursor is in a text field
 
 Desktop app only:
 

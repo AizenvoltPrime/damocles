@@ -42,6 +42,7 @@ import { installFakePlatform, type FakePlatform } from "../../../../../__mocks__
 import { englishText } from "../../../../../shared/localized-text";
 import { createFakeRemoteHost } from "../../../../../__mocks__/fake-remote-host";
 import { runPin } from "../../../../client-snapshots";
+import { installCopilotBillingDeps, type CopilotBillingDeps } from "../../../../pi-session/copilot-billing-deps";
 
 /** A daemon's core whose messages come from `actor`. */
 function remoteHostOf(actor: string) {
@@ -309,6 +310,122 @@ describe("a built-in provider's entry", () => {
     await h.send({ type: "changeBuiltinModels", requestId: "b", account: "stepfun", change: { kind: "saveExtra", model } });
     expect(ackOf(h.sent, "changeBuiltinModelsAck")).toMatchObject({ requestId: "b", ok: true });
     expect(JSON.parse(fs.readFileSync(path.join(h.agentDir, "models.json"), "utf8"))).toEqual({ providers: { stepfun: { models: [model] } } });
+  });
+});
+
+describe("a GitHub Copilot extra model's API", () => {
+  let previousDeps: CopilotBillingDeps | undefined;
+  afterEach(() => {
+    if (previousDeps) installCopilotBillingDeps(previousDeps);
+    previousDeps = undefined;
+  });
+
+  /** A signed-in core whose Copilot account lists `endpoints` by model id, with models.json holding `entry`. */
+  async function copilotHarness(endpoints: Record<string, string[]>, entry?: Record<string, unknown>, options: HarnessOptions = {}) {
+    const asked: string[] = [];
+    const previous = installCopilotBillingDeps({
+      now: () => 0,
+      fetch: async (input) => {
+        asked.push(String(input));
+        return new Response(JSON.stringify({ data: Object.entries(endpoints).map(([id, supported_endpoints]) => ({ id, supported_endpoints })) }));
+      },
+    });
+    previousDeps ??= previous;
+    const getAuth = vi.fn(async () => ({ auth: { apiKey: "copilot-token", baseUrl: "https://api.business.githubcopilot.com" }, source: "OAuth" }));
+    const h = await harness({ builtinIds: ["github-copilot", "openrouter"], modelRuntime: { getAuth }, ...options });
+    const file = path.join(h.agentDir, "models.json");
+    if (entry) {
+      fs.writeFileSync(file, JSON.stringify({ providers: { "github-copilot": entry } }));
+      await h.store.applyModelsFile();
+    }
+    const save = async (model: Record<string, unknown>, previousId?: string, account = "github-copilot") => {
+      await h.send({ type: "changeBuiltinModels", requestId: "b", account, change: { kind: "saveExtra", model, ...(previousId === undefined ? {} : { previousId }) } } as unknown as WebviewToExtensionMessage);
+      return ackOf(h.sent, "changeBuiltinModelsAck")!;
+    };
+    const models = (provider = "github-copilot") => (JSON.parse(fs.readFileSync(file, "utf8")) as { providers: Record<string, { models: unknown[] }> }).providers[provider]?.models;
+    return { ...h, asked, getAuth, save, models };
+  }
+
+  it("is what Copilot's own list says, written with a new model", async () => {
+    const h = await copilotHarness({ "claude-opus-5.6": ["/chat/completions", "/v1/messages"] });
+    expect(await h.save({ id: " claude-opus-5.6 ", reasoning: true })).toMatchObject({ ok: true, errors: [] });
+    expect(h.asked).toEqual(["https://api.business.githubcopilot.com/models"]);
+    expect(h.models()).toEqual([{ id: "claude-opus-5.6", api: "anthropic-messages", reasoning: true }]);
+  });
+
+  it("is left out, with the model saved, when the list does not answer", async () => {
+    const h = await copilotHarness({ other: ["/responses"] });
+    expect(await h.save({ id: "gpt-9" })).toMatchObject({ ok: true, errors: [] });
+    h.getAuth.mockRejectedValueOnce(new Error("refresh failed"));
+    expect(await h.save({ id: "gpt-10" })).toMatchObject({ ok: true, errors: [] });
+    expect(h.models()).toEqual([{ id: "gpt-9" }, { id: "gpt-10" }]);
+  });
+
+  it("stays through an edit that keeps the id, whatever the form sends, and asks nothing", async () => {
+    const h = await copilotHarness({ "gpt-9": ["/responses"] }, { models: [{ id: "gpt-9", api: "openai-completions" }] });
+    expect((await h.save({ id: "gpt-9", contextWindow: 9000 }, "gpt-9")).ok).toBe(true);
+    expect(h.models()).toEqual([{ id: "gpt-9", api: "openai-completions", contextWindow: 9000 }]);
+    expect(h.asked).toEqual([]);
+  });
+
+  it("is asked for by an edit of a model saved without one", async () => {
+    const h = await copilotHarness({ "gpt-9": ["/responses"] }, { models: [{ id: "gpt-9" }] });
+    await h.save({ id: "gpt-9", contextWindow: 9000 }, "gpt-9");
+    expect(h.models()).toEqual([{ id: "gpt-9", api: "openai-responses", contextWindow: 9000 }]);
+  });
+
+  it("is resolved again by an edit that changes the id, and goes when the list does not answer for the new one", async () => {
+    const h = await copilotHarness({ "claude-opus-9": ["/v1/messages"] }, { models: [{ id: "gpt-9", api: "openai-responses" }] });
+    await h.save({ id: "claude-opus-9", api: "openai-responses" }, "gpt-9");
+    expect(h.models()).toEqual([{ id: "claude-opus-9", api: "anthropic-messages" }]);
+    await h.save({ id: "claude-opus-10", api: "anthropic-messages" }, "claude-opus-9");
+    expect(h.models()).toEqual([{ id: "claude-opus-10" }]);
+  });
+
+  // The file can change while Copilot answers.
+  it("is the one the entry has when the save lands", async () => {
+    const h = await copilotHarness({ "gpt-9": ["/responses"] }, { models: [{ id: "gpt-9" }] });
+    h.getAuth.mockImplementationOnce(async () => {
+      fs.writeFileSync(path.join(h.agentDir, "models.json"), JSON.stringify({ providers: { "github-copilot": { models: [{ id: "gpt-9", api: "openai-completions" }] } } }));
+      return { auth: { apiKey: "copilot-token", baseUrl: "https://api.business.githubcopilot.com" }, source: "OAuth" };
+    });
+    await h.save({ id: "gpt-9", contextWindow: 9000 }, "gpt-9");
+    expect(h.models()).toEqual([{ id: "gpt-9", api: "openai-completions", contextWindow: 9000 }]);
+  });
+
+  it("is never asked for a refused save, another account, or under a provider entry that names one", async () => {
+    const h = await copilotHarness({ "gpt-9": ["/responses"] }, { api: "openai-completions", models: [{ id: "gpt-8" }] });
+    expect((await h.save({ id: "" })).ok).toBe(false);
+    expect((await h.save({ id: "gpt-8" })).ok).toBe(false);
+    expect((await h.save({ id: "anthropic/claude-opus-9" }, undefined, "openrouter")).ok).toBe(true);
+    expect((await h.save({ id: "gpt-9" })).ok).toBe(true);
+    expect(h.models()).toEqual([{ id: "gpt-8" }, { id: "gpt-9" }]);
+    expect(h.models("openrouter")).toEqual([{ id: "anthropic/claude-opus-9" }]);
+    expect(h.getAuth).not.toHaveBeenCalled();
+  });
+
+  it("is never asked for on a daemon's core, which refuses the change", async () => {
+    const h = await copilotHarness({ "gpt-9": ["/responses"] }, undefined, { remote: true });
+    expect((await h.save({ id: "gpt-9" })).ok).toBe(false);
+    expect(h.getAuth).not.toHaveBeenCalled();
+  });
+
+  // A chat start waits on the models chain, which a slow answer must not hold.
+  it("is asked for before the save joins the models chain", async () => {
+    const h = await copilotHarness({ "gpt-9": ["/responses"] });
+    const steps: string[] = [];
+    h.getAuth.mockImplementationOnce(async () => {
+      steps.push("asked");
+      return { auth: { apiKey: "copilot-token", baseUrl: "https://api.business.githubcopilot.com" }, source: "OAuth" };
+    });
+    const runtime = H.runtime as { changeUserModels: (change: () => Promise<void>) => Promise<void> };
+    const change = runtime.changeUserModels;
+    runtime.changeUserModels = (step) => {
+      steps.push("on the chain");
+      return change(step);
+    };
+    await h.save({ id: "gpt-9" });
+    expect(steps).toEqual(["asked", "on the chain"]);
   });
 });
 

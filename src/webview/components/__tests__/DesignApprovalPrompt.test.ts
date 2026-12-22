@@ -4,7 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { nextTick } from 'vue';
 import type { ExtensionToWebviewMessage } from '@shared/types/messages';
-import DesignApprovalPrompt from '@/components/design/DesignApprovalPrompt.vue';
+import DockPrompts from '@/components/DockPrompts.vue';
 import { i18n, loadLocale } from '@/i18n';
 import { useDesignStore } from '@/stores/useDesignStore';
 import { createDesignHandlers } from '@/composables/message-handler/handlers/design-handlers';
@@ -49,7 +49,7 @@ function deliver(message: ExtensionToWebviewMessage): void {
 }
 
 async function mountCard(): Promise<VueWrapper> {
-  wrapper = mount(DesignApprovalPrompt, { global: { plugins: [i18n] }, attachTo: document.body });
+  wrapper = mount(DockPrompts, { global: { plugins: [i18n] }, attachTo: document.body });
   await flushPromises();
   return wrapper;
 }
@@ -200,9 +200,9 @@ describe('the design approval prompt', () => {
     expect(document.activeElement).toBe(outside);
   });
 
-  // keyed on the Transition's child, a leaving card stayed in the page beside the card of the next request
+  // the entering box takes the leaving one out of the page, whose card would stand beside the next request's
   it('is one card in the page when the next request arrives while the answered one leaves', async () => {
-    wrapper = mount(DesignApprovalPrompt, { global: { plugins: [i18n], stubs: { transition: false } }, attachTo: document.body });
+    wrapper = mount(DockPrompts, { global: { plugins: [i18n], stubs: { transition: false } }, attachTo: document.body });
     deliver(REQUEST);
     await nextTick();
     deliver({ type: 'designApprovalClosed', promptId: 'da-1' });

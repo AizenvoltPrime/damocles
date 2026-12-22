@@ -220,7 +220,13 @@ export class McpServerManager {
       ...(this.elicitationHandler ? { capabilities: { elicitation: { form: {} } } } : {}),
     });
     const handler = this.elicitationHandler;
-    if (handler) client.setRequestHandler('elicitation/create', (params) => handler(params, serverName));
+    if (handler) {
+      // On MCP 2026-07-28 the handler's signal is the call's own, which a lost connection does not abort.
+      const closed = new AbortController();
+      client.onClose(() => closed.abort());
+      client.setRequestHandler('elicitation/create', (params, { signal }) =>
+        handler(params, serverName, AbortSignal.any([signal, closed.signal])));
+    }
     // The client forwards its transport's errors here too.
     client.onError((error) => log('[McpServerManager] %s reported an error: %s', serverName, failureForLog(error)));
     return client;

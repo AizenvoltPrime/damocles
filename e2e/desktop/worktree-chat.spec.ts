@@ -14,7 +14,7 @@ import { activeTab, DOCUMENT_END, editorShows, editorState, openInEditor } from 
 import { submenuItem } from './support/scm';
 import { openTool, splitTool } from './support/dock';
 import { addProject, chatInput } from './support/ui';
-import { chatList, clickRowAction, clickSectionAction, listChats } from './support/shell-ui';
+import { chatList, clickRevealed, clickRowAction, clickSectionAction, listChats } from './support/shell-ui';
 import { worktreeRepo, worktreesRoot } from './support/worktree-repo';
 import { chatRowFrames, largestLogo, recordChatRow, type ChatRowFrame } from './support/chat-row-frames';
 import { CHIP_START, chatRow, closeNewMenu, edit, filesChip, firstChatOf, groupHeader, groupingOption, groupKeys, HELD_SETUP, liveRecords, NEW_IN_WORKTREE_KEYS, newMenu, openNewMenu, openRowWorktreeMenu, optIn, QUICK_SETUP, send, setupReview, shownFolder, withStub } from './support/worktree-chat';
@@ -644,8 +644,8 @@ test('deleting a worktree\'s last chat asks nothing more: the worktree stays as 
 
     // its header's New chat here starts a chat in it, replacing the new project chat the delete selected
     const projectChat = await nextChat(app, [tab]);
-    await groupHeader(shell, record!.id).hover();
-    await groupHeader(shell, record!.id).getByTestId('chat-group-new').click();
+    const group = groupHeader(shell, record!.id);
+    await clickRevealed(group, group.getByTestId('chat-group-new'));
     const fresh = await nextChat(app, [tab, projectChat]);
     await expect(fresh.getByTestId('chat-header-worktree')).toContainText(record!.branch!);
     expect((await shownFolder(app))?.root.worktreeId).toBe(record!.id);
@@ -666,8 +666,8 @@ test('Delete worktree from its header with "Delete its chats too" removes the wo
     const chatId = (await listChats(app)).chats.find((chat) => chat.title === 'Doomed worktree chat')!.id;
     await expect.poll(async () => (await listChats(app)).worktrees.find((group) => group.key === record!.id)?.finish?.busy, { timeout: 60_000 }).toBe(false);
 
-    await groupHeader(shell, record!.id).hover();
-    await groupHeader(shell, record!.id).getByTestId('chat-group-delete').click();
+    const group = groupHeader(shell, record!.id);
+    await clickRevealed(group, group.getByTestId('chat-group-delete'));
     const overlay = await readyOverlay(app);
     const dialog = overlay.locator('[data-dialog="delete"] [data-testid="worktree-dialog"]');
     await expect(dialog).toContainText(`Delete worktree ${record!.branch}?`);

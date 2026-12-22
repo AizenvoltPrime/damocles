@@ -12,6 +12,7 @@ import type { FileBytes } from '../../core/file-bytes';
 import type { Confined, LinkRule, Project } from '../local-services/confine';
 import type { OutsideRefusal, OutsideResolution } from '../workspace/file-system';
 import { isRemoteForm, joinPosition } from '../cli/args';
+import type { FocusAsk } from './open-focus';
 import { CommandLineRefusal, MAX_CLI_MESSAGE_CHARS, parseCommandLine, WAIT_MARKER_NAME, type CliCommandLine, type CliOpenItem, type CliRelay, type CliRelayAnswer, type CliRequest } from '../cli/cli-protocol';
 import { decodeDocument } from './platform/editor-document';
 import { confirmsConfined, RefusedPathError } from './documents/document-service';
@@ -67,9 +68,11 @@ export interface CliRequestsDeps {
   readonly addFolder: (authorityKey: string, folder: string) => Promise<void>;
   // a yes or no question whose yes is action, focused only when focusAction
   readonly confirm: (question: string, action: string, focusAction: boolean) => Promise<boolean>;
+  // the command's ask for keyboard focus, made before it reads anything
+  readonly askFocus: () => FocusAsk;
   // opens a file the request named on its authority, editable, at a position (DocumentService.openNamedPath); resolves its tab
-  readonly openNamed: (authorityKey: string, filePath: string, position: { readonly line?: number; readonly column?: number }) => Promise<string>;
-  readonly showPatch: (tab: PatchTab) => string;
+  readonly openNamed: (authorityKey: string, filePath: string, position: { readonly line?: number; readonly column?: number }, focus: FocusAsk) => Promise<string>;
+  readonly showPatch: (tab: PatchTab, focus: FocusAsk) => string;
   readonly whenClosed: (tabId: string) => Promise<void>;
   readonly showWindow: () => void;
   // a target terminal's BROWSER: the link checks and the notice (open-url.ts)
@@ -269,6 +272,7 @@ export class CliRequests {
 
   private async open(authorityKey: string, items: readonly CliOpenItem[], origin: 'socket' | 'commandLine'): Promise<Opened> {
     const { t } = this.deps;
+    let focus = this.deps.askFocus();
     const resolved: Resolved[] = [];
     for (const item of items) resolved.push(await this.resolve(authorityKey, item));
     let shown = false;
@@ -299,13 +303,14 @@ export class CliRequests {
     show();
     const tabs: string[] = [];
     for (const step of steps) {
-      if (step.kind === 'select') {
-        await this.deps.selectProject(step.projectKey);
-      } else if (step.kind === 'add') {
-        await this.deps.addFolder(authorityKey, step.folder);
-      } else {
-        tabs.push(await this.deps.openNamed(authorityKey, step.path, { ...(step.line !== undefined ? { line: step.line } : {}), ...(step.column !== undefined ? { column: step.column } : {}) }));
+      if (step.kind === 'file') {
+        tabs.push(await this.deps.openNamed(authorityKey, step.path, { ...(step.line !== undefined ? { line: step.line } : {}), ...(step.column !== undefined ? { column: step.column } : {}) }, focus));
+        continue;
       }
+      if (step.kind === 'select') await this.deps.selectProject(step.projectKey);
+      else await this.deps.addFolder(authorityKey, step.folder);
+      // the command's own selection moved focus to a chat
+      focus = this.deps.askFocus();
     }
     return { tabs };
   }
@@ -416,6 +421,7 @@ export class CliRequests {
   }
 
   private async diff(authorityKey: string, left: string, right: string): Promise<Opened> {
+    const focus = this.deps.askFocus();
     const flavor = pathFor({ os: this.deps.os(authorityKey) });
     const side = async (target: string): Promise<PatchSide & { readonly text: string | 'binary' | 'tooLarge' }> => {
       const read = await this.diffSide(authorityKey, target);
@@ -439,7 +445,7 @@ export class CliRequests {
     })();
     if (this.disposed) throw new CliRefusal(this.deps.t('damocles: Damocles is quitting, so nothing was opened.'));
     this.deps.showWindow();
-    return { tabs: [this.deps.showPatch({ left: { name: a.name, folder: a.folder, path: a.path }, right: { name: b.name, folder: b.folder, path: b.path }, content })] };
+    return { tabs: [this.deps.showPatch({ left: { name: a.name, folder: a.folder, path: a.path }, right: { name: b.name, folder: b.folder, path: b.path }, content }, focus)] };
   }
 }
 

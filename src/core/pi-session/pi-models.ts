@@ -454,6 +454,80 @@ export function stripServerSideFallbacks(runtime: ModelRuntime): void {
   runtime.streamSimple = (model, context, options) => streamSimple(withoutServerSideFallback(model), context, options);
 }
 
+// A lower-case id that names a Claude model itself, vendor prefix included, never one distilled from it (`qwen3.5-27b-claude-4.6-opus-distilled`).
+const CLAUDE_ID = /(?:^|[/.])(?:databricks-|anthropic--|anthropic:)?claude-/;
+// `claude-3-5-sonnet` and `claude-4.6-opus` name the version first.
+const VERSION_FIRST_CLAUDE = /claude-(\d[\d.-]*)-(opus|sonnet|haiku|fable|mythos)/;
+// Two digits from 30 up are a compact major and minor (`opus-45` is 4.5), so `opus-10` stays a major version. The last lookahead
+// tells the minor version of `5-6` from the date of `5-20260601` and the size of `5-1m`.
+const CLAUDE_VERSION = /claude-(opus|sonnet|haiku|fable|mythos)-?(?:([3-9])(\d)(?!\d)|(\d+|latest|preview)(?:[.-](\d{1,2})(?![\da-z]))?)/;
+// The providers whose transport takes a change as a later message: pi's catalog sets all three `supportsMidConvo*` flags only on their Claude entries.
+const LATER_CHANGE_PROVIDERS: ReadonlySet<string> = new Set(['anthropic', 'github-copilot']);
+const ANTHROPIC_API_HOST = 'api.anthropic.com';
+
+/**
+ * The closed lists the Claude model `id`, in lower case, is on, so an unknown or later model is on none. 5.6 compares as 506, 5.0
+ * is 5, and an id that names no version compares as NaN, which is below no version.
+ */
+function claudeLimits(id: string): Record<'budgetOnly' | 'switchable' | 'fixedPrompt' | 'fixedEffort', boolean> {
+  const [, family, compactMajor, compactMinor, major = compactMajor, minor = compactMinor] = CLAUDE_VERSION.exec(id.replace(VERSION_FIRST_CLAUDE, 'claude-$2-$1')) ?? [];
+  const minorVersion = Number(minor ?? 0);
+  const version = Number(major) * 100 + minorVersion;
+  const name = `${family} ${major}${minorVersion === 0 ? '' : `.${minorVersion}`}`;
+  const fixedPrompt = version < 408 || ['sonnet 5', 'mythos preview'].includes(name);
+  return {
+    budgetOnly: version < 406,
+    switchable: version < 500 || ['opus 5', 'sonnet 5', 'haiku 5.5', 'haiku latest'].includes(name),
+    fixedPrompt,
+    fixedEffort: fixedPrompt || ['opus 4.8', 'fable 5', 'mythos 5'].includes(name),
+  };
+}
+
+/**
+ * `model` with what a Claude model's entry leaves out: adaptive thinking, `off: null` when it cannot turn thinking off, and
+ * prompt, tool and effort changes sent as later messages, since newer models refuse their own thinking blocks once anything
+ * before them changed; `model` itself when nothing is missing.
+ */
+export function withClaudeDefaults<M extends Model<Api>>(model: M): M {
+  const id = model.id.toLowerCase();
+  if (model.api !== 'anthropic-messages' || !CLAUDE_ID.test(id)) return model;
+  const compat: Record<string, unknown> = { ...model.compat };
+  const { budgetOnly, switchable, fixedPrompt, fixedEffort } = claudeLimits(id);
+  const laterChanges = LATER_CHANGE_PROVIDERS.has(model.provider) || URL.parse(model.baseUrl)?.host === ANTHROPIC_API_HOST;
+  const takes = {
+    forceAdaptiveThinking: model.reasoning && !budgetOnly,
+    supportsMidConvoSystemMessages: laterChanges && !fixedPrompt,
+    supportsMidConvoToolChanges: laterChanges && !fixedPrompt && compat['supportsMidConvoSystemMessages'] !== false,
+    // pi sends adaptive thinking for this flag whatever `reasoning` and `forceAdaptiveThinking` say
+    supportsMidConvoEffort: laterChanges && !fixedEffort && model.reasoning && compat['forceAdaptiveThinking'] !== false,
+  };
+  const missing = Object.entries(takes).filter(([flag, taken]) => taken && compat[flag] === undefined);
+  const alwaysOn = model.reasoning && model.thinkingLevelMap?.off === undefined && !switchable;
+  if (missing.length === 0 && !alwaysOn) return model;
+  return {
+    ...model,
+    ...(missing.length > 0 ? { compat: { ...compat, ...Object.fromEntries(missing) } as M['compat'] } : {}),
+    ...(alwaysOn ? { thinkingLevelMap: { ...model.thinkingLevelMap, off: null } } : {}),
+  };
+}
+
+/**
+ * Every chat model `runtime` returns carries `withClaudeDefaults`, so the pickers, pi's level clamp and the request
+ * agree; its requests apply it too, for a model that came from no read. docs/invariants.md "Agent auth store".
+ */
+export function applyClaudeDefaults(runtime: ModelRuntime): void {
+  const { getModel, getPhysicalModel, getModels, getAvailable, getAvailableSnapshot, stream, streamSimple } = runtime;
+  const one = (model: Model<Api> | undefined): Model<Api> | undefined => model && withClaudeDefaults(model);
+  const all = (models: readonly Model<Api>[]): Model<Api>[] => models.map((model) => withClaudeDefaults(model));
+  runtime.getModel = (...args) => one(getModel.apply(runtime, args));
+  runtime.getPhysicalModel = (...args) => one(getPhysicalModel.apply(runtime, args));
+  runtime.getModels = (...args) => all(getModels.apply(runtime, args));
+  runtime.getAvailable = async (...args) => all(await getAvailable.apply(runtime, args));
+  runtime.getAvailableSnapshot = () => all(getAvailableSnapshot.call(runtime));
+  runtime.stream = ((model, context, options) => stream.call(runtime, withClaudeDefaults(model), context, options)) as ModelRuntime['stream'];
+  runtime.streamSimple = (model, context, options) => streamSimple.call(runtime, withClaudeDefaults(model), context, options);
+}
+
 /** A pi provider's display name: the vendor's name for a provider the catalog or Accounts knows, else its pi id. */
 function providerNameOf(provider: string): string {
   if (isOpenAIProvider(provider)) return 'OpenAI';

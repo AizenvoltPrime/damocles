@@ -6,6 +6,7 @@ import { nextTick } from 'vue';
 import QuestionPrompt from '../QuestionPrompt.vue';
 import SlidingIndicator from '../SlidingIndicator.vue';
 import { useQuestionStore } from '@/stores/useQuestionStore';
+import type { QuestionAnswers } from '@/composables/useQuestionAnswers';
 import type { Question, QuestionOption } from '@shared/types/permissions';
 import { i18n } from '@/i18n';
 import { CHAT_VIEW_PROVIDE } from '@/__tests__/code-highlighter';
@@ -28,14 +29,16 @@ vi.mock('@/utils/perf', () => ({ perfSpan: () => ({ end: () => undefined }), res
 const mounted: VueWrapper[] = [];
 
 function questionCard(options: QuestionOption[], multiSelect = false, more: Question[] = []): VueWrapper {
-  useQuestionStore().setQuestion({
-    toolUseId: 'q-1',
-    questions: [{ question: 'Which layout?', header: 'Layout', multiSelect, options }, ...more],
-  });
-  const wrapper = mount(QuestionPrompt, { props: { visible: true }, global: { provide: CHAT_VIEW_PROVIDE, plugins: [i18n] }, attachTo: document.body });
+  const request = { toolUseId: 'q-1', questions: [{ question: 'Which layout?', header: 'Layout', multiSelect, options }, ...more] };
+  // its gate takes an answer only for the request the queue shows
+  useQuestionStore().setQuestion(request);
+  const wrapper = mount(QuestionPrompt, { props: { visible: true, request }, global: { provide: CHAT_VIEW_PROVIDE, plugins: [i18n] }, attachTo: document.body });
   mounted.push(wrapper);
   return wrapper;
 }
+
+/** The card's own answer state, which no other part of the page holds. */
+const answersOf = (wrapper: VueWrapper): QuestionAnswers => (wrapper.vm as unknown as { answers: QuestionAnswers }).answers;
 
 // The options list focuses its first option a tick after it mounts.
 async function settledQuestionCard(options: QuestionOption[], multiSelect = false, more: Question[] = []): Promise<VueWrapper> {
@@ -69,17 +72,6 @@ afterEach(() => {
 });
 
 describe('the question card', () => {
-  it('says how many questions wait behind the one on screen, and nothing when none do', async () => {
-    const wrapper = questionCard([{ label: 'Grid', description: '' }, { label: 'List', description: '' }]);
-    await nextTick();
-    expect(wrapper.get('[data-testid="question-waiting"]').text()).toBe('');
-
-    useQuestionStore().setQuestion({ toolUseId: 'q-2', questions: [{ question: 'Which size?', header: 'Size', multiSelect: false, options: [{ label: 'S', description: '' }, { label: 'L', description: '' }] }] });
-    await nextTick();
-    expect(wrapper.get('[data-testid="question-waiting"]').text()).toBe('1 more question waiting');
-    expect(wrapper.get('[data-testid="question-waiting"]').attributes('aria-live')).toBe('polite');
-  });
-
   it('moves its tab selection with the shared sliding indicator', async () => {
     const wrapper = questionCard([{ label: 'Grid', description: '' }]);
     await nextTick();
@@ -175,7 +167,7 @@ describe('the question card', () => {
       { label: 'Grid', description: '', preview: markdown('grid preview') },
       { label: 'List', description: '', preview: markdown('list preview') },
     ], true);
-    useQuestionStore().toggleOption('Which layout?', 'List', true);
+    answersOf(wrapper).toggleOption('Which layout?', 'List', true);
     optionRows(wrapper)[0]!.element.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }));
     await nextTick();
 
@@ -299,9 +291,9 @@ describe('the question card', () => {
     await list!.trigger('click');
     await nextTick();
 
-    expect(useQuestionStore().currentTabIndex).toBe(0);
-    expect(useQuestionStore().currentSelections).toEqual(new Set(['Grid', 'Plain', 'List']));
-    expect(useQuestionStore().compiledAnnotations).toEqual({
+    expect(answersOf(wrapper).currentTabIndex).toBe(0);
+    expect(answersOf(wrapper).currentSelections).toEqual(new Set(['Grid', 'Plain', 'List']));
+    expect(answersOf(wrapper).compiledAnnotations).toEqual({
       'Which layout?': { previews: { Grid: markdown('grid preview'), List: markdown('list preview') } },
     });
   });
@@ -309,24 +301,24 @@ describe('the question card', () => {
   it('Enter and Save on a custom reply move to the next question in the list', async () => {
     const size: Question = { question: 'Which size?', header: 'Size', multiSelect: false, options: [{ label: 'S', description: '' }, { label: 'L', description: '' }] };
     const wrapper = await settledQuestionCard([{ label: 'Grid', description: '' }], false, [size]);
-    const store = useQuestionStore();
+    const answers = answersOf(wrapper);
 
-    store.enterCustomInputMode();
+    answers.enterCustomInputMode();
     await nextTick();
     const textarea = wrapper.get('textarea');
     await textarea.setValue('masonry');
     await textarea.trigger('keydown', { key: 'Enter' });
     await flushPromises();
-    expect(store.currentTabIndex).toBe(1);
-    expect(store.compiledAnswers['Which layout?']).toBe('masonry');
+    expect(answers.currentTabIndex).toBe(1);
+    expect(answers.compiledAnswers['Which layout?']).toBe('masonry');
     expect(wrapper.text()).toContain('Which size?');
     expect(wrapper.get('[role="listbox"]').element.contains(document.activeElement)).toBe(true);
 
-    store.enterCustomInputMode();
+    answers.enterCustomInputMode();
     await nextTick();
     await wrapper.get('textarea').setValue('huge');
     await wrapper.findAll('button').find((button) => button.text() === i18n.global.t('common.save'))!.trigger('click');
-    expect(store.isOnSubmitTab).toBe(true);
+    expect(answers.isOnSubmitTab).toBe(true);
   });
 
   // An IME commits its candidate with Enter, as isComposing or, on Windows, only keyCode 229; a held Enter repeats.
@@ -337,36 +329,36 @@ describe('the question card', () => {
   ])('keeps a custom reply on its question when Enter %s', async (_case, init: KeyboardEventInit & { keyCode?: number }) => {
     const size: Question = { question: 'Which size?', header: 'Size', multiSelect: false, options: [{ label: 'S', description: '' }] };
     const wrapper = await settledQuestionCard([{ label: 'Grid', description: '' }], false, [size]);
-    const store = useQuestionStore();
-    store.enterCustomInputMode();
+    const answers = answersOf(wrapper);
+    answers.enterCustomInputMode();
     await nextTick();
     const textarea = wrapper.get('textarea');
     await textarea.setValue('masonry');
     keydown(textarea.element, { key: 'Enter', ...init });
     await flushPromises();
-    expect(store.currentTabIndex).toBe(0);
-    expect(store.isCustomInputMode).toBe(true);
-    expect(store.customInputs.get('Which layout?')).toBeUndefined();
+    expect(answers.currentTabIndex).toBe(0);
+    expect(answers.isCustomInputMode).toBe(true);
+    expect(answers.customInputs.get('Which layout?')).toBeUndefined();
   });
 
   it('ignores a repeated Enter in the option list, so a held key does not answer the next question too', async () => {
     const size: Question = { question: 'Which size?', header: 'Size', multiSelect: false, options: [{ label: 'S', description: '' }] };
     const wrapper = await settledQuestionCard([{ label: 'Grid', description: '' }], false, [size]);
-    const store = useQuestionStore();
+    const answers = answersOf(wrapper);
     const listbox = () => wrapper.get('[role="listbox"]').element as HTMLElement;
 
     keydown(listbox(), { key: 'Enter', repeat: true });
     await flushPromises();
-    expect(store.currentTabIndex).toBe(0);
+    expect(answers.currentTabIndex).toBe(0);
 
     keydown(listbox(), { key: 'Enter' });
     await flushPromises();
-    expect(store.currentTabIndex).toBe(1);
-    expect(store.compiledAnswers['Which layout?']).toBe('Grid');
+    expect(answers.currentTabIndex).toBe(1);
+    expect(answers.compiledAnswers['Which layout?']).toBe('Grid');
     keydown(listbox(), { key: 'Enter', repeat: true });
     await flushPromises();
-    expect(store.currentTabIndex).toBe(1);
-    expect(store.currentSelections.size).toBe(0);
+    expect(answers.currentTabIndex).toBe(1);
+    expect(answers.currentSelections.size).toBe(0);
   });
 });
 
@@ -393,37 +385,37 @@ describe('the question card with design previews', () => {
     expect(next.attributes('disabled')).toBeDefined();
 
     await wrapper.findAll('[role="radio"]')[1]!.trigger('click');
-    expect(useQuestionStore().currentTabIndex).toBe(0);
-    expect(useQuestionStore().currentSelections).toEqual(new Set(['Cards']));
+    expect(answersOf(wrapper).currentTabIndex).toBe(0);
+    expect(answersOf(wrapper).currentSelections).toEqual(new Set(['Cards']));
     expect(wrapper.get('[data-option-label="Cards"]').attributes('data-checked')).toBe('true');
 
     await next.trigger('click');
-    expect(useQuestionStore().isOnSubmitTab).toBe(true);
-    expect(useQuestionStore().compiledAnnotations).toEqual({ 'Which layout?': { preview: design('variants/b/screens/S1.html') } });
+    expect(answersOf(wrapper).isOnSubmitTab).toBe(true);
+    expect(answersOf(wrapper).compiledAnnotations).toEqual({ 'Which layout?': { preview: design('variants/b/screens/S1.html') } });
   });
 
   it('opens the custom answer from the grid', async () => {
     const wrapper = await settledQuestionCard(OPTIONS);
 
     await wrapper.get('[data-testid="question-design-other"]').trigger('click');
-    expect(useQuestionStore().isCustomInputMode).toBe(true);
+    expect(answersOf(wrapper).isCustomInputMode).toBe(true);
   });
 
   it('Save on a custom reply from the design grid moves to the next question, while a radio still stays', async () => {
     const theme: Question = { question: 'Which theme?', header: 'Theme', multiSelect: false, options: OPTIONS };
     const wrapper = await settledQuestionCard(OPTIONS, false, [theme]);
-    const store = useQuestionStore();
+    const answers = answersOf(wrapper);
 
     await wrapper.findAll('[role="radio"]')[1]!.trigger('click');
-    expect(store.currentTabIndex).toBe(0);
+    expect(answers.currentTabIndex).toBe(0);
 
     await wrapper.get('[data-testid="question-design-other"]').trigger('click');
     await wrapper.get('textarea').setValue('a timeline');
     await wrapper.findAll('button').find((button) => button.text() === i18n.global.t('common.save'))!.trigger('click');
     await flushPromises();
 
-    expect(store.currentTabIndex).toBe(1);
-    expect(store.compiledAnswers['Which layout?']).toBe('a timeline');
+    expect(answers.currentTabIndex).toBe(1);
+    expect(answers.compiledAnswers['Which layout?']).toBe('a timeline');
     expect(wrapper.get('[data-testid="question-design-grid"]').element.contains(document.activeElement)).toBe(true);
   });
 
@@ -456,8 +448,8 @@ describe('the question card with design previews', () => {
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }));
     await nextTick();
 
-    expect(useQuestionStore().currentTabIndex).toBe(0);
-    expect(useQuestionStore().currentSelections).toEqual(new Set(['Cards']));
+    expect(answersOf(wrapper).currentTabIndex).toBe(0);
+    expect(answersOf(wrapper).currentSelections).toEqual(new Set(['Cards']));
     expect(wrapper.get('[data-option-label="Cards"]').attributes('data-checked')).toBe('true');
   });
 
@@ -469,45 +461,14 @@ describe('the question card with design previews', () => {
     await wrapper.findAll('[role="checkbox"]')[0]!.trigger('click');
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '3', bubbles: true, cancelable: true }));
     await nextTick();
-    expect(useQuestionStore().currentTabIndex).toBe(0);
-    expect(useQuestionStore().currentSelections).toEqual(new Set(['Table', 'Split']));
+    expect(answersOf(wrapper).currentTabIndex).toBe(0);
+    expect(answersOf(wrapper).currentSelections).toEqual(new Set(['Table', 'Split']));
     expect(wrapper.findAll('[data-testid="question-design-option"]').map((card) => card.attributes('data-checked'))).toEqual(['true', undefined, 'true']);
 
     await wrapper.get('[data-testid="question-design-next"]').trigger('click');
-    expect(useQuestionStore().isOnSubmitTab).toBe(true);
-    expect(useQuestionStore().compiledAnnotations).toEqual({
+    expect(answersOf(wrapper).isOnSubmitTab).toBe(true);
+    expect(answersOf(wrapper).compiledAnnotations).toEqual({
       'Which layout?': { previews: { Table: design('variants/a/screens/S1.html'), Split: design('variants/c/screens/S1.html') } },
     });
-  });
-});
-
-describe('a question with another one queued behind it', () => {
-  const question = (toolUseId: string, text: string) => ({ toolUseId, questions: [{ question: text, header: 'Pick', multiSelect: false, options: [{ label: 'Yes', description: '' }] }] });
-  const button = (wrapper: VueWrapper, text: string): HTMLButtonElement => wrapper.findAll('button').find((candidate) => candidate.text() === text)!.element as HTMLButtonElement;
-
-  // the store shows the queued question at once and the page a flush later, so a second press in the tick is still on the first one's card
-  it('is answered once by two presses in one tick, and the next press answers the queued one', async () => {
-    const store = useQuestionStore();
-    store.setQuestion(question('q-1', 'Which layout?'));
-    store.setQuestion(question('q-2', 'Which color?'));
-    const answered: Array<string | undefined> = [];
-    const settle = (): void => {
-      answered.push(store.pendingQuestion?.toolUseId);
-      store.clearQuestion();
-    };
-    const wrapper = mount(QuestionPrompt, { props: { visible: true, onSubmit: settle, onCancel: settle }, global: { provide: CHAT_VIEW_PROVIDE, plugins: [i18n] }, attachTo: document.body });
-    mounted.push(wrapper);
-    store.goToTab(1);
-    await flushPromises();
-
-    const cancel = button(wrapper, 'Cancel');
-    cancel.click();
-    cancel.click();
-    expect(answered).toEqual(['q-1']);
-
-    store.goToTab(1);
-    await flushPromises();
-    button(wrapper, 'Cancel').click();
-    expect(answered).toEqual(['q-1', 'q-2']);
   });
 });

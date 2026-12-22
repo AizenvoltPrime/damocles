@@ -13,9 +13,7 @@ import { usePlatformBridge } from '@/composables/usePlatformBridge';
 import { useLocalizedText } from '@/composables/useLocalizedText';
 import { useOpenDesignInBrowser } from '@/composables/useOpenDesignInBrowser';
 import { useOpenDesignPreview } from '@/composables/useOpenDesignPreview';
-import { DOCK_PROMPT_SELECTOR } from '@/composables/useDockPrompt';
-import { hasOpenOverlay } from '@/composables/useOverlayEscape';
-import { isEditableTarget } from '@/utils/editable-target';
+import { DOCK_PROMPT_SELECTOR, mayTakeFocus } from '@/composables/useDockPrompt';
 import { useDesignStore } from '@/stores/useDesignStore';
 import { cacheResultImages, holdResultImages, releaseResultImages } from '@/utils/result-image-cache';
 
@@ -130,12 +128,9 @@ onUnmounted(() => {
   images.value = new Map();
 });
 
-// The group takes focus as it mounts, as a dock prompt's options list does, unless the user is typing or in another prompt.
+// The group takes focus as it mounts, by the rule of a dock prompt's options list.
 onMounted(() => {
-  const active = document.activeElement;
-  const owner = active?.closest(DOCK_PROMPT_SELECTOR);
-  const ownCard = root.value?.closest(DOCK_PROMPT_SELECTOR);
-  if (isEditableTarget(active) || (owner && owner !== ownCard) || hasOpenOverlay()) return;
+  if (!mayTakeFocus(root.value?.closest(DOCK_PROMPT_SELECTOR))) return;
   void nextTick(() => {
     const controls = root.value?.querySelectorAll<HTMLElement>('[role="radio"], [role="checkbox"]');
     const checked = root.value?.querySelector<HTMLElement>('[aria-checked="true"]');

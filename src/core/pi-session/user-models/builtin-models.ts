@@ -82,7 +82,8 @@ function overrideOf(value: unknown): BuiltinModelOverride | undefined {
   return override;
 }
 
-function extrasOf(provider: Record<string, unknown> | undefined): UserModelDefinitionModel[] {
+/** The extra models of a built-in provider's models.json entry. */
+export function extrasOf(provider: Record<string, unknown> | undefined): UserModelDefinitionModel[] {
   const models = Array.isArray(provider?.['models']) ? provider['models'] : [];
   return models.filter((model): model is UserModelDefinitionModel => isRecord(model) && typeof model['id'] === 'string');
 }

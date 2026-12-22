@@ -618,17 +618,21 @@ describe('mode and YOLO controls while a turn runs', () => {
 });
 
 describe('Escape while a turn runs', () => {
-  it('stops the run, except when pressed inside a dock prompt card or a confirmation, which keep it', async () => {
+  it('stops the run, except when pressed inside a dock prompt card, on the bar over it or in a confirmation, which keep it', async () => {
     const wrapper = composer();
     await wrapper.setProps({ isProcessing: true });
     const card = document.body.appendChild(document.createElement('section'));
     card.setAttribute('data-dock-prompt', '');
     const tab = card.appendChild(document.createElement('button'));
+    const bar = document.body.appendChild(document.createElement('div'));
+    bar.setAttribute('data-prompt-queue', '');
+    const next = bar.appendChild(document.createElement('button'));
     const confirmation = document.body.appendChild(document.createElement('div'));
     confirmation.setAttribute('role', 'alertdialog');
     const choice = confirmation.appendChild(document.createElement('button'));
 
     keydown(tab, { key: 'Escape' });
+    keydown(next, { key: 'Escape' });
     keydown(choice, { key: 'Escape' });
     expect(wrapper.emitted('cancel')).toBeUndefined();
 
@@ -636,6 +640,7 @@ describe('Escape while a turn runs', () => {
     expect(wrapper.emitted('cancel')).toHaveLength(1);
     wrapper.unmount();
     card.remove();
+    bar.remove();
     confirmation.remove();
   });
 

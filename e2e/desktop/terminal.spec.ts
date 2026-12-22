@@ -84,7 +84,7 @@ test('a terminal opening with its pane resizes its pty once, to the size the pan
   useTestProfile(home);
   const { app } = await launch();
   await openProjectChat(app, home.project);
-  await onMainWindow(app, (win, channel) => {
+  await onMainWindow(app, ({ window: win }, channel) => {
     const resizes: Array<{ id: string; cols: number; rows: number }> = [];
     (globalThis as unknown as { __e2eResizes: typeof resizes }).__e2eResizes = resizes;
     win.webContents.ipc.on(channel, (_event, resize: (typeof resizes)[number]) => resizes.push(resize));

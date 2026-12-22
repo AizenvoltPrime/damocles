@@ -4,6 +4,7 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { TOOL_GENERATE_IMAGE } from '@shared/tool-names';
 import PermissionPrompt from '../PermissionPrompt.vue';
+import { usePermissionStore } from '@/stores/usePermissionStore';
 import { i18n } from '@/i18n';
 
 /**
@@ -14,9 +15,12 @@ import { i18n } from '@/i18n';
 const mounted: VueWrapper[] = [];
 
 function prompt(props: { filePath?: string; prompt: string; imageModel?: string; toolInput?: Record<string, unknown> }): VueWrapper {
+  // its gate takes an answer only for the request the queue shows
+  const pinia = createPinia();
+  usePermissionStore(pinia).addPermission('g-1', { owner: { kind: 'main' }, toolName: TOOL_GENERATE_IMAGE });
   const wrapper = mount(PermissionPrompt, {
     props: { visible: true, toolUseId: 'g-1', toolName: TOOL_GENERATE_IMAGE, ...props },
-    global: { plugins: [i18n, createPinia()], stubs: { PermissionDestinationPicker: true } },
+    global: { plugins: [i18n, pinia], stubs: { PermissionDestinationPicker: true } },
     attachTo: document.body,
   });
   mounted.push(wrapper);
@@ -88,8 +92,6 @@ describe('PermissionPrompt for GenerateImage', () => {
   it('approves and denies through the existing shortcuts', async () => {
     const wrapper = prompt({ filePath: 'a.png', prompt: 'p' });
     await wrapper.get('[role="listbox"]').trigger('keydown', { key: '1' });
-    // the page shows the next request once the first is answered, as a new card element
-    await wrapper.setProps({ toolUseId: 'next-request' });
     await wrapper.get('[role="listbox"]').trigger('keydown', { key: '3' });
 
     expect(wrapper.emitted('approve')).toEqual([[true], [false]]);

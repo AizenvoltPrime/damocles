@@ -369,13 +369,16 @@ export class ArtifactTabs {
     return true;
   }
 
-  /** Opens or shows `artifactId` in its host chat `chat`: its tab becomes the chat's active one, shown when the chat is selected. */
-  open(chat: ArtifactChat, artifactId: string): void {
+  /**
+   * Opens or shows `artifactId` in its host chat `chat`: its tab becomes the chat's active one, shown when the chat is
+   * selected, and keyboard focus stays where it is. The tab's id, or undefined when the chat holds no room for it.
+   */
+  open(chat: ArtifactChat, artifactId: string): string | undefined {
     const entry = this.entryOf(chat);
     let tab = entry.tabs.find((candidate) => candidate.artifactId === artifactId);
     if (!tab && entry.tabs.length >= MAX_ARTIFACT_TABS) {
       this.deps.log(`[artifacts] refused a tab of artifact ${artifactId}: its chat holds ${MAX_ARTIFACT_TABS} artifact tabs`);
-      return;
+      return undefined;
     }
     if (!tab) {
       tab = this.newTab(chat, artifactId);
@@ -389,6 +392,7 @@ export class ArtifactTabs {
       this.deps.editor.activateBrowserTab(tab.id, { showPane: true });
     }
     this.layout();
+    return tab.id;
   }
 
   /** A relaunch's saved tabs of a restored chat; they come back without taking the active editor tab. */

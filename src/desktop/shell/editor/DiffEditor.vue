@@ -11,6 +11,7 @@ import { attachDiffGit, type DiffGit } from './diff-git';
 import { addEditorGitKeybindings, gitKeyLabels } from './editor-keys';
 import NotDisplayedNotice from './NotDisplayedNotice.vue';
 import LoadFailedNotice from './LoadFailedNotice.vue';
+import { diffTextSide } from './tab-focus';
 
 // A diff tab: the original side is always read-only; the modified side is editable when main says the tab is (Compare from
 // the conflict bar shows the dirty document there). Both sides share the models every other tab of those documents uses.
@@ -29,6 +30,8 @@ const sideHost = ref<HTMLElement | null>(null);
 const editor = shallowRef<MonacoEditor.IStandaloneDiffEditor | null>(null);
 const single = shallowRef<MonacoEditor.IStandaloneCodeEditor | null>(null);
 const ready = ref(false);
+// set once a side shown as text came without it
+const textMissing = ref(false);
 const menus: IDisposable[] = [];
 let stopFollowing: (() => void) | undefined;
 let diffGit: DiffGit | undefined;
@@ -36,7 +39,7 @@ let stopCommands: (() => void) | undefined;
 
 // Main sends sides only when one is not text, and never changes them for a tab.
 const sides = props.tab.diff.sides;
-const textSide = sides === undefined ? undefined : sides.original.kind === 'text' ? 'original' : sides.modified.kind === 'text' ? 'modified' : null;
+const textSide = diffTextSide(sides);
 const columns = sides ? (['original', 'modified'] as const).map((key) => ({ key, side: sides[key] })) : [];
 const sideId = (side: 'original' | 'modified'): string => (side === 'original' ? props.tab.diff.originalId : props.tab.diff.modifiedId);
 // The documents shown as text; a remount of the tab asks main again for one whose load failed.
@@ -84,8 +87,12 @@ function takeSingleModel(previous: MonacoEditor.ITextModel, next: MonacoEditor.I
 }
 
 async function mountSingle(side: 'original' | 'modified'): Promise<void> {
-  const [module, content] = await Promise.all([store.monaco(), store.loadShown(sideId(side))]);
-  if (content?.kind !== 'text') return;
+  const [module, content] = await Promise.all([store.monacoShown(), store.loadShown(sideId(side))]);
+  if (!module) return;
+  if (content?.kind !== 'text') {
+    textMissing.value = true;
+    return;
+  }
   const model = await store.model(sideId(side));
   const host = sideHost.value;
   if (!host) return;
@@ -108,8 +115,12 @@ async function mountSingle(side: 'original' | 'modified'): Promise<void> {
 }
 
 async function mountDiff(): Promise<void> {
-  const [module, ...contents] = await Promise.all([store.monaco(), store.loadShown(sideId('original')), store.loadShown(sideId('modified'))]);
-  if (contents.some((content) => content?.kind !== 'text')) return;
+  const [module, ...contents] = await Promise.all([store.monacoShown(), store.loadShown(sideId('original')), store.loadShown(sideId('modified'))]);
+  if (!module) return;
+  if (contents.some((content) => content?.kind !== 'text')) {
+    textMissing.value = true;
+    return;
+  }
   const [original, modified] = await Promise.all([store.model(sideId('original')), store.model(sideId('modified'))]);
   const host = container.value;
   if (!host) return;
@@ -166,10 +177,16 @@ async function mountDiff(): Promise<void> {
   if (store.takeFocus(props.tab.id)) created.getModifiedEditor().focus();
 }
 
-onMounted(async () => {
+async function show(): Promise<void> {
+  textMissing.value = false;
   if (textSide === undefined) await mountDiff();
   else if (textSide !== null) await mountSingle(textSide);
   else ready.value = true;
+}
+onMounted(show);
+// the text a side was found without came: a later load by any view, or main's push
+watch(() => textMissing.value && textIds.every((documentId) => store.hasText(documentId)), (came) => {
+  if (came) void show();
 });
 
 watch(() => props.tab.readOnly, (readOnly) => {
@@ -180,11 +197,13 @@ watch(() => store.settings.value, (settings) => {
   editor.value?.updateOptions(optionsFrom(settings));
   single.value?.updateOptions(optionsFrom(settings));
 }, { deep: true });
+// A request that comes while the editor loads is left for the mount to take.
 watch(store.focusRequest, () => {
-  if (!store.takeFocus(props.tab.id)) return;
-  editor.value?.getModifiedEditor().focus();
-  single.value?.focus();
+  const target = editor.value?.getModifiedEditor() ?? single.value;
+  if (target && store.takeFocus(props.tab.id)) target.focus();
 });
+
+defineExpose({ unavailable: computed(() => textMissing.value || store.monacoFailed.value) });
 
 onBeforeUnmount(() => {
   const current = editor.value ?? single.value;

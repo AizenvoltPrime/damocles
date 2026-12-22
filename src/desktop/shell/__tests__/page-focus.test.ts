@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { h, inject } from 'vue';
 import type { DamoclesShellApi, ShellArtifact, ShellBrowserPage, ShellDesignPreview, ShellEditorTab, ShellHtmlPreview } from '../../preload/shell-channels';
 import App from '../App.vue';
 import BrowserTab from '../editor/BrowserTab.vue';
 import DesignPreviewTab from '../editor/DesignPreviewTab.vue';
 import HtmlPreviewTab from '../editor/HtmlPreviewTab.vue';
-import { createEditorStore, EDITOR_STORE } from '../editor/editor-store';
+import { createEditorStore, EDITOR_STORE, type EditorStore } from '../editor/editor-store';
 import { createScmStore, SCM_STORE } from '../scm/scm-store';
 import { shellI18n } from '../i18n';
 import { EDITOR_STATE, FakeResizeObserver, fakeShellApi } from './fakes';
@@ -167,6 +168,36 @@ describe('F6 onto the editor part', () => {
     await flushPromises();
     expect(askingApi.focusPage).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(wrapper.get('[data-testid="artifact-access-deny"]').element);
+  });
+
+  const mediaTab: ShellEditorTab = {
+    id: 'media:p1/clip.mp4', kind: 'media', title: 'clip.mp4', projectKey: 'p1', relativePath: 'clip.mp4', displayPath: '/w/alpha/clip.mp4', dirty: false, readOnly: false, conflict: false,
+    viewer: { kind: 'media', status: 'ready', disk: 'current', media: 'video', width: 1920, height: 1080, durationMs: 141_000, sizeBytes: 1_000 },
+  };
+  const terminalTab: ShellEditorTab = { id: 'terminal:term-1', kind: 'terminal', title: 'bash', displayPath: 'bash', dirty: false, readOnly: false, conflict: false, terminal: { id: 'term-1' } };
+
+  it.each([mediaTab, terminalTab])('focuses a $kind tab in the strip, entering no page', async (tab) => {
+    const { wrapper, api } = await mountApp(tab, async () => true);
+    (document.activeElement as HTMLElement | null)?.blur();
+    api.focusPart('editor');
+    await flushPromises();
+    expect(api.focusPage).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(stripTab(wrapper, tab));
+  });
+
+  it('focuses a code tab in the strip while its editor loads, and the editor still takes focus once it can', async () => {
+    const codeTab: ShellEditorTab = { id: 'code:p1/a.ts', kind: 'code', title: 'a.ts', projectKey: 'p1', relativePath: 'a.ts', displayPath: '/w/alpha/a.ts', documentId: 'doc-a', dirty: false, readOnly: false, conflict: false };
+    let store!: EditorStore;
+    // an editor whose document has not arrived: it takes no request yet
+    const CodeEditor = { setup: () => { store = inject(EDITOR_STORE)!; return () => h('div'); } };
+    const api = fakeShellApi([], { getEditorState: vi.fn(async () => ({ ...EDITOR_STATE, tabs: [codeTab], activeTabId: codeTab.id })) });
+    const wrapper = track(mount(App, { props: { api }, global: { plugins: [shellI18n], stubs: { CodeEditor } }, attachTo: document.body }));
+    await flushPromises();
+    (document.activeElement as HTMLElement | null)?.blur();
+    api.focusPart('editor');
+    await flushPromises();
+    expect(document.activeElement).toBe(stripTab(wrapper, codeTab));
+    expect(store.takeFocus(codeTab.id)).toBe(true);
   });
 
   it('lands in a browser page\'s address field, from which Tab reaches the page', async () => {

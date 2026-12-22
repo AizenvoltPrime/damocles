@@ -328,7 +328,7 @@ describe('McpClientManager', () => {
     const ui = { select: vi.fn(async () => 'Decline'), input: vi.fn(), notify: vi.fn() };
     // The server elicits while the tool call is running; the manager must route it to this call's UI.
     fakes.fake.callTool.mockImplementationOnce(async () => {
-      await fakes.getElicitation()?.({ message: 'hi', requestedSchema: { properties: {} } }, 'git');
+      await fakes.getElicitation()?.({ message: 'hi', requestedSchema: { properties: {} } }, 'git', new AbortController().signal);
       return { content: [{ type: 'text', text: 'ok' }], isError: false };
     });
     manager = new McpClientManager({ clientVersion: 'test', serverManagerFactory: fakes.factory });
@@ -345,7 +345,7 @@ describe('McpClientManager', () => {
     manager.initialize(specs({ git: { command: 'git-mcp' } }));
     await manager.whenReady();
 
-    const result = await fakes.getElicitation()?.({ message: 'hi', requestedSchema: { properties: {} } }, 'git');
+    const result = await fakes.getElicitation()?.({ message: 'hi', requestedSchema: { properties: {} } }, 'git', new AbortController().signal);
     expect(result).toEqual({ action: 'decline' });
   });
 

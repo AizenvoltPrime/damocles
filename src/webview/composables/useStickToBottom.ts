@@ -136,6 +136,15 @@ export function useStickToBottom(scrollRef: Readonly<Ref<HTMLElement | null>>, o
     holdUntilSettled();
   }
 
+  /**
+   * Removing the focused element lays the page out mid-update, right after `focusout`: a taller box can clamp the view and
+   * shrink again unread. Only a clamp is recorded: a full read could resume following on a box that is about to shrink.
+   */
+  function onFocusOut(): void {
+    const el = scrollRef.value;
+    if (el && following.value && clampedByGrowth(el, el.scrollTop)) record(el);
+  }
+
   function restart(el: HTMLElement): void {
     endHold();
     following.value = startFollowing();
@@ -164,6 +173,8 @@ export function useStickToBottom(scrollRef: Readonly<Ref<HTMLElement | null>>, o
     el.addEventListener('pointerdown', onPointerDown, passive);
     // Keyboard scrolling can move the view while focus is outside it.
     doc.addEventListener('keydown', onKeyDown, passive);
+    // The focused element is usually outside the view: a card's option in the dock below it.
+    doc.addEventListener('focusout', onFocusOut, captured);
     win?.addEventListener('pointerup', onPointerUp, passive);
     win?.addEventListener('pointercancel', onPointerUp, passive);
     // Layout that changes with no DOM mutation: media finishing loading, and CSS animations finishing.
@@ -178,6 +189,7 @@ export function useStickToBottom(scrollRef: Readonly<Ref<HTMLElement | null>>, o
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('pointerdown', onPointerDown);
       doc.removeEventListener('keydown', onKeyDown);
+      doc.removeEventListener('focusout', onFocusOut, true);
       win?.removeEventListener('pointerup', onPointerUp);
       win?.removeEventListener('pointercancel', onPointerUp);
       el.removeEventListener('load', sync, true);

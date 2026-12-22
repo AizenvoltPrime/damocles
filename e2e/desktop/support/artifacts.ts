@@ -6,7 +6,7 @@ import { windowViews } from './browser';
 import { chatIdOf, expect } from './fixtures';
 import type { HermeticHome } from './hermetic';
 import { openProjectChat } from './screenshots';
-import { SHELL_URL } from './shell';
+import { onMainWindow } from './shell';
 import { chatInput, sendAndAwaitEcho } from './ui';
 
 export const ARTIFACT_SCHEME = 'damocles-artifact:';
@@ -23,14 +23,21 @@ export const actionCallsRefilled = (calls = 1): Promise<void> => pause((calls * 
 export async function inArtifactView<T>(app: ElectronApplication, code: string): Promise<T> {
   let ran: { readonly value: T } | undefined;
   await expect.poll(async () => {
-    ran = await app.evaluate(async ({ BrowserWindow, WebContentsView }, [scheme, script, shellUrl]) => {
-      const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!;
-      const view = win.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView | undefined;
+    ran = await onMainWindow(app, async ({ electron: { WebContentsView }, window }, [scheme, script]) => {
+      const view = window.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView | undefined;
       return view ? { value: await (view.webContents.executeJavaScript(script, true) as Promise<T>) } : undefined;
-    }, [ARTIFACT_SCHEME, code, SHELL_URL] as const);
+    }, [ARTIFACT_SCHEME, code] as const);
     return ran !== undefined;
   }, { message: 'an artifact view is shown', timeout: 30_000 }).toBe(true);
   return ran!.value;
+}
+
+/** The live artifact page titled `title`: its URL, and whether main sees keyboard focus in it. */
+export async function artifactPageOf(app: ElectronApplication, title: string): Promise<{ readonly url: string; readonly focused: boolean } | undefined> {
+  return app.evaluate(({ webContents }, [scheme, name]) => {
+    const page = webContents.getAllWebContents().find((contents) => !contents.isDestroyed() && contents.getURL().startsWith(scheme) && contents.getTitle() === name);
+    return page && { url: page.getURL(), focused: page.isFocused() };
+  }, [ARTIFACT_SCHEME, title] as const);
 }
 
 export const artifactViews = async (app: ElectronApplication): Promise<number> => (await windowViews(app)).filter((view) => view.url.startsWith(ARTIFACT_SCHEME)).length;

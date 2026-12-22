@@ -9,17 +9,19 @@ import MarkdownRenderer from './MarkdownRenderer.vue';
 import { Textarea } from '@/components/ui/textarea';
 import SlidingIndicator from './SlidingIndicator.vue';
 import { useSlidingIndicator } from '@/composables/useSlidingIndicator';
-import { useDockPromptDigits, useShownRequest } from '@/composables/useDockPrompt';
+import { useDockPromptDigits } from '@/composables/useDockPrompt';
 import { useAttentionCard } from '@/composables/useAttention';
 import { useDockCardVisibility } from '@/composables/useDockCardVisibility';
 import TrustedCheckingNote from './TrustedCheckingNote.vue';
-import { useQuestionStore } from '@/stores/useQuestionStore';
-import type { Question, QuestionAnnotations, QuestionOption } from '@shared/types/permissions';
+import { useQuestionAnswers } from '@/composables/useQuestionAnswers';
+import type { PendingQuestionInfo, Question, QuestionAnnotations, QuestionOption } from '@shared/types/permissions';
 
 const { t } = useI18n();
 
-defineProps<{
+const props = defineProps<{
+  /** The dock shows this request now; false draws nothing and keeps what the user chose and typed. */
   visible: boolean;
+  request: PendingQuestionInfo;
 }>();
 
 const emit = defineEmits<{
@@ -27,7 +29,7 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-const store = useQuestionStore();
+const answers = useQuestionAnswers(() => props.request);
 const textareaRef = ref<{ $el?: HTMLElement } | null>(null);
 const customInputValue = ref('');
 const pointerOptionLabel = ref<string | null>(null);
@@ -38,21 +40,18 @@ const previewHintId = useId();
 const previewTitleId = useId();
 const previewOptionId = useId();
 const cardRef = ref<HTMLElement | null>(null);
-useAttentionCard('question', cardRef);
-const { isVisible, explain, refuse } = useDockCardVisibility(cardRef);
+useAttentionCard(cardRef);
+const { isVisible, explain, refuse } = useDockCardVisibility(cardRef, 'question', () => props.request.toolUseId);
 const tabRow = ref<HTMLElement | null>(null);
-const { box: tabBox, animate: tabAnimate } = useSlidingIndicator(tabRow, '[data-question-tab]', () => store.currentTabIndex);
+const { box: tabBox, animate: tabAnimate } = useSlidingIndicator(tabRow, '[data-question-tab]', () => answers.currentTabIndex);
 
-const hasAgentDescription = computed(() => !!store.pendingQuestion?.agentDescription);
-const agentDescription = computed(() => store.pendingQuestion?.agentDescription ?? '');
+const currentQuestion = computed(() => answers.currentQuestion);
+const isOnSubmitTab = computed(() => answers.isOnSubmitTab);
+const isCustomInputMode = computed(() => answers.isCustomInputMode);
+const allAnswered = computed(() => answers.allAnswered);
 
-const currentQuestion = computed(() => store.currentQuestion);
-const isOnSubmitTab = computed(() => store.isOnSubmitTab);
-const isCustomInputMode = computed(() => store.isCustomInputMode);
-const allAnswered = computed(() => store.allAnswered);
-
-const currentSelections = computed(() => store.currentSelections);
-const currentCustomInput = computed(() => store.currentCustomInput);
+const currentSelections = computed(() => answers.currentSelections);
+const currentCustomInput = computed(() => answers.currentCustomInput);
 
 const isMultiSelect = computed(() => currentQuestion.value?.multiSelect ?? false);
 
@@ -88,17 +87,17 @@ const customInputPreview = computed(() => {
 });
 
 const isLastQuestionTab = computed(() =>
-  store.currentTabIndex === store.questions.length - 1
+  answers.currentTabIndex === answers.questions.length - 1
 );
 
 const tabHeaders = computed(() => {
-  const headers = store.questions.map((q, idx) => ({
+  const headers = answers.questions.map((q, idx) => ({
     index: idx,
     label: q.header || t('question.questionTab', { n: idx + 1 }),
     isComplete: hasAnswerFor(q),
   }));
   headers.push({
-    index: store.questions.length,
+    index: answers.questions.length,
     label: t('question.submitTab'),
     isComplete: false,
   });
@@ -106,8 +105,8 @@ const tabHeaders = computed(() => {
 });
 
 function hasAnswerFor(question: Question): boolean {
-  const selections = store.selectedOptions.get(question.question);
-  const customInput = store.customInputs.get(question.question);
+  const selections = answers.selectedOptions.get(question.question);
+  const customInput = answers.customInputs.get(question.question);
   return Boolean((selections && selections.size > 0) || (customInput && customInput.trim().length > 0));
 }
 
@@ -160,16 +159,16 @@ function handleOptionBlur(event: FocusEvent) {
 }
 
 function handleTabClick(index: number) {
-  store.goToTab(index);
+  answers.goToTab(index);
 }
 
 function handleOptionSelect(optionLabel: string) {
   if (!currentQuestion.value) return;
-  store.toggleOption(currentQuestion.value.question, optionLabel, isMultiSelect.value);
+  answers.toggleOption(currentQuestion.value.question, optionLabel, isMultiSelect.value);
 }
 
 function handleDesignChoose(optionLabel: string) {
-  if (currentQuestion.value) store.chooseOption(currentQuestion.value.question, optionLabel);
+  if (currentQuestion.value) answers.chooseOption(currentQuestion.value.question, optionLabel);
 }
 
 useDockPromptDigits(cardRef, (digit) => {
@@ -183,15 +182,15 @@ useDockPromptDigits(cardRef, (digit) => {
 
 function handleNextOrSubmit() {
   if (isLastQuestionTab.value) {
-    store.goToTab(store.questions.length);
+    answers.goToTab(answers.questions.length);
   } else {
-    store.nextTab();
+    answers.nextTab();
   }
 }
 
 function handleCustomInputClick() {
   customInputValue.value = currentCustomInput.value;
-  store.enterCustomInputMode();
+  answers.enterCustomInputMode();
   nextTick(() => {
     textareaRef.value?.$el?.focus();
   });
@@ -216,27 +215,25 @@ function ignoreRepeatedEnter(event: KeyboardEvent) {
 
 function handleCustomInputSave() {
   if (!currentQuestion.value) return;
-  store.saveCustomReply(currentQuestion.value.question, customInputValue.value, isMultiSelect.value);
+  answers.saveCustomReply(currentQuestion.value.question, customInputValue.value, isMultiSelect.value);
 }
 
 function handleCustomInputBack() {
   customInputValue.value = '';
-  store.exitCustomInputMode();
+  answers.exitCustomInputMode();
 }
 
-const showsRequest = useShownRequest(() => store.pendingQuestion?.toolUseId);
-
 function handleSubmit() {
-  if (showsRequest()) emit('submit', store.compiledAnswers, store.compiledAnnotations);
+  emit('submit', answers.compiledAnswers, answers.compiledAnnotations);
 }
 
 function handleCancel() {
-  if (showsRequest()) emit('cancel');
+  emit('cancel');
 }
 
 function getAnswerSummary(question: Question): string {
-  const selections = store.selectedOptions.get(question.question) ?? new Set();
-  const customInput = store.customInputs.get(question.question) ?? '';
+  const selections = answers.selectedOptions.get(question.question) ?? new Set();
+  const customInput = answers.customInputs.get(question.question) ?? '';
   const parts = [...selections];
   if (customInput.trim()) {
     parts.push(customInput.trim());
@@ -244,7 +241,7 @@ function getAnswerSummary(question: Question): string {
   return parts.join(', ') || t('question.noAnswer');
 }
 
-watch(() => store.currentTabIndex, () => {
+watch([() => answers.currentTabIndex, () => props.visible], () => {
   setPointerOption(null);
   focusedOptionLabel.value = null;
 });
@@ -252,15 +249,13 @@ watch(() => store.currentTabIndex, () => {
 
 <template>
   <div
-    v-if="visible && store.pendingQuestion"
+    v-if="visible"
     class="d-dock-shadow rounded-14"
     data-trusted
   >
     <!-- One bounded element that scrolls inside itself, so the whole card always fits the page. -->
-    <!-- Keyed by the request: the next request is a new element, which starts held (useTrustedVisibility). -->
     <div
       ref="cardRef"
-      :key="store.pendingQuestion.toolUseId"
       class="max-h-[70dvh] overflow-x-hidden overflow-y-auto rounded-14 border border-[color-mix(in_srgb,var(--d-accent-fill)_45%,var(--d-border))] bg-(--d-card) text-(--d-text) [--attention-ring:var(--d-accent-fill)]"
       role="region"
       :aria-label="t('question.ariaLabel')"
@@ -279,23 +274,14 @@ watch(() => store.currentTabIndex, () => {
           {{ t('question.title') }}
         </div>
         <span
-          class="flex-none text-11 text-(--d-muted)"
-          aria-live="polite"
-          data-testid="question-waiting"
-        >
-          <Transition name="t-fade">
-            <span v-if="store.waitingCount > 0">{{ t('question.moreWaiting', { n: store.waitingCount }, store.waitingCount) }}</span>
-          </Transition>
-        </span>
-        <span
-          v-if="hasAgentDescription"
+          v-if="request.agentDescription"
           class="flex min-w-0 items-center gap-1.5 truncate rounded-full bg-(--d-accent-soft) px-2 py-0.5 text-11 font-medium text-(--d-accent-text)"
         >
           <Bot
             class="size-3 flex-none"
             aria-hidden="true"
           />
-          <span class="truncate">{{ agentDescription }}</span>
+          <span class="truncate">{{ request.agentDescription }}</span>
         </span>
       </div>
 
@@ -325,13 +311,13 @@ watch(() => store.currentTabIndex, () => {
           data-question-tab
           class="relative rounded-full border px-2.5 py-0.75 text-xs font-medium transition-colors duration-200"
           :class="[
-            store.currentTabIndex === tab.index
+            answers.currentTabIndex === tab.index
               ? 'border-transparent text-(--d-on-accent)'
               : tab.isComplete
                 ? 'border-[color-mix(in_srgb,var(--d-accent-fill)_45%,var(--d-border))] text-(--d-text) hover:bg-(--d-hover)'
                 : 'border-(--d-border) text-(--d-muted) hover:bg-(--d-hover)'
           ]"
-          :aria-current="store.currentTabIndex === tab.index ? 'step' : undefined"
+          :aria-current="answers.currentTabIndex === tab.index ? 'step' : undefined"
           @click="handleTabClick(tab.index)"
         >
           {{ tab.label }}
@@ -344,15 +330,15 @@ watch(() => store.currentTabIndex, () => {
         </div>
 
         <div
-          v-if="!isCustomInputMode && hasDesignPreviews && store.pendingQuestion"
+          v-if="!isCustomInputMode && hasDesignPreviews"
           role="group"
           :aria-disabled="!isVisible || undefined"
           data-testid="question-design-grid"
         >
           <QuestionDesignGrid
             :key="currentQuestion.question"
-            :tool-use-id="store.pendingQuestion.toolUseId"
-            :question-index="store.currentTabIndex"
+            :tool-use-id="request.toolUseId"
+            :question-index="answers.currentTabIndex"
             :question="currentQuestion"
             :selected="currentSelections"
             @choose="handleDesignChoose"
@@ -561,7 +547,7 @@ watch(() => store.currentTabIndex, () => {
             @keydown="handleCustomInputKeydown"
           />
           <div
-            class="flex justify-end gap-2"
+            class="flex flex-wrap justify-end gap-2"
             role="group"
             :aria-disabled="!isVisible || undefined"
           >
@@ -590,7 +576,7 @@ watch(() => store.currentTabIndex, () => {
 
         <div class="flex flex-col gap-2 px-3 pb-3">
           <div
-            v-for="question in store.questions"
+            v-for="question in answers.questions"
             :key="question.question"
             class="rounded-10 border border-(--d-border) bg-(--d-bg) px-3 py-2"
           >
@@ -603,14 +589,14 @@ watch(() => store.currentTabIndex, () => {
             <Textarea
               class="mt-2 h-8 min-h-8 resize-none rounded-lg border-(--d-border) bg-(--d-input) text-xs"
               :placeholder="t('question.notesPlaceholder')"
-              :model-value="store.annotationNotes.get(question.question) ?? ''"
-              @update:model-value="(v) => store.setAnnotationNotes(question.question, String(v))"
+              :model-value="answers.annotationNotes.get(question.question) ?? ''"
+              @update:model-value="(v) => answers.setAnnotationNotes(question.question, String(v))"
             />
           </div>
         </div>
 
         <div
-          class="sticky bottom-0 flex justify-end gap-2 border-t border-(--d-border) bg-(--d-card) bg-linear-to-b from-(--d-panel) to-(--d-panel) px-3.5 py-2.5"
+          class="sticky bottom-0 flex flex-wrap justify-end gap-2 border-t border-(--d-border) bg-(--d-card) bg-linear-to-b from-(--d-panel) to-(--d-panel) px-3.5 py-2.5"
           role="group"
           :aria-disabled="!isVisible || undefined"
         >

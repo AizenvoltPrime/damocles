@@ -60,6 +60,17 @@ function viewGrows(geometry: Geometry, by: number): void {
   geometry.top = Math.min(geometry.top, geometry.content - geometry.viewport);
 }
 
+/**
+ * One DOM update beside the view removes the focused element: the browser fires `focusout`, clamps the view into the box that
+ * grew by `grew` so far, and the update then leaves the box `shrank` shorter, all before the view's own events.
+ */
+function focusLeavesMidUpdate(el: HTMLElement, geometry: Geometry, grew: number, shrank: number): void {
+  viewGrows(geometry, grew);
+  document.body.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  geometry.viewport -= shrank;
+  el.dispatchEvent(new Event('scroll'));
+}
+
 /** The browser moves the view and fires `scroll`. */
 function scrollBy(el: HTMLElement, delta: number): void {
   el.scrollTop += delta;
@@ -218,6 +229,28 @@ describe('useStickToBottom reading the view position', () => {
 
     expect(view.isFollowing.value).toBe(true);
     expect(el.scrollTop).toBe(950);
+  });
+
+  it('keeps following when an update that removes the focused element clamps the view and leaves it shorter', async () => {
+    const { el, geometry } = fakeView(1000);
+    const view = await follow(el);
+
+    focusLeavesMidUpdate(el, geometry, 29, 57);
+
+    expect(view.isFollowing.value).toBe(true);
+    expect(el.scrollTop).toBe(928);
+  });
+
+  it.each([20, 300])('leaves a reader %ipx above the bottom unfollowed when such an update clamps the view', async (above) => {
+    const { el, geometry } = fakeView(1000);
+    const view = await follow(el);
+    wheelScroll(el, -above);
+    settle();
+
+    focusLeavesMidUpdate(el, geometry, 29, 57);
+
+    expect(view.isFollowing.value).toBe(false);
+    expect(el.scrollTop).toBe(Math.min(900 - above, 871));
   });
 
   it('stops following when a script moves the view up past what the view grew by', async () => {

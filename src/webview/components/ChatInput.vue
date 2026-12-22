@@ -17,7 +17,7 @@ import { useComposerDraft } from "@/composables/useComposerDraft";
 import { takeCapturedImages } from "@/composables/capturedImageQueue";
 import { useVoiceInput } from "@/composables/useVoiceInput";
 import { usePlatformBridge } from "@/composables/usePlatformBridge";
-import { DOCK_PROMPT_SELECTOR } from "@/composables/useDockPrompt";
+import { DOCK_PROMPT_SELECTOR, PROMPT_QUEUE_SELECTOR } from "@/composables/useDockPrompt";
 import { useUIStore } from "@/stores/useUIStore";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import { useVoiceJarvisStore } from "@/stores/useVoiceJarvisStore";
@@ -670,8 +670,8 @@ function handleGlobalKeydown(event: KeyboardEvent) {
   if (event.key !== "Escape" || !props.isProcessing || props.settingsOpen) {
     return;
   }
-  // Escape inside a dialog, an open menu or a dock prompt card belongs to it, never to the run.
-  if (event.target instanceof Element && event.target.closest(`[role="dialog"], [role="alertdialog"], [role="menu"], ${DOCK_PROMPT_SELECTOR}`)) {
+  // Escape inside a dialog, an open menu, a dock prompt card or the bar over it belongs there, never to the run.
+  if (event.target instanceof Element && event.target.closest(`[role="dialog"], [role="alertdialog"], [role="menu"], ${DOCK_PROMPT_SELECTOR}, ${PROMPT_QUEUE_SELECTOR}`)) {
     return;
   }
   event.preventDefault();

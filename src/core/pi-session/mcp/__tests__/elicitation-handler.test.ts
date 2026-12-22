@@ -4,6 +4,9 @@ import type { ElicitationUI } from '../elicitation-handler';
 
 vi.mock('../../logger', () => ({ log: vi.fn() }));
 
+/** The signal of a call that is still running. */
+const live = new AbortController().signal;
+
 interface MockUI extends ElicitationUI {
   select: Mock<ElicitationUI['select']>;
   input: Mock<ElicitationUI['input']>;
@@ -31,7 +34,7 @@ describe('createElicitationHandler — form elicitation', () => {
         .mockResolvedValueOnce('Submit'),
       input: inputSpy().mockResolvedValueOnce('octocat'),
     });
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     const result = await handler(
       {
@@ -49,8 +52,9 @@ describe('createElicitationHandler — form elicitation', () => {
     expect(ui.select.mock.calls[0]).toEqual([
       'MCP Input Request\nServer: github\n\nPlease provide your GitHub username',
       ['Continue', 'Decline'],
+      { signal: live },
     ]);
-    expect(ui.input).toHaveBeenCalledWith('GitHub username (required)', undefined);
+    expect(ui.input).toHaveBeenCalledWith('GitHub username (required)', undefined, { signal: live });
     expect(ui.select.mock.calls[2]?.[0]).toContain('GitHub username: octocat');
     expect(result).toEqual({ action: 'accept', content: { username: 'octocat' } });
   });
@@ -63,7 +67,7 @@ describe('createElicitationHandler — form elicitation', () => {
         .mockResolvedValueOnce('Submit'),
       input: inputSpy().mockResolvedValueOnce('x'),
     });
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     await handler(
       {
@@ -97,7 +101,7 @@ describe('createElicitationHandler — form elicitation', () => {
         .mockResolvedValueOnce('Medium (medium)')
         .mockResolvedValueOnce('Submit'),
     });
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     const result = await handler(
       {
@@ -121,6 +125,7 @@ describe('createElicitationHandler — form elicitation', () => {
     expect(ui.select.mock.calls[1]).toEqual([
       'Priority (required)',
       ['Low (low)', 'Medium (medium)', 'High (high)'],
+      { signal: live },
     ]);
     expect(ui.input).not.toHaveBeenCalled();
     expect(result).toEqual({ action: 'accept', content: { priority: 'medium' } });
@@ -133,7 +138,7 @@ describe('createElicitationHandler — form elicitation', () => {
         .mockResolvedValueOnce('No')
         .mockResolvedValueOnce('Submit'),
     });
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     const result = await handler(
       {
@@ -148,7 +153,7 @@ describe('createElicitationHandler — form elicitation', () => {
       'demo',
     );
 
-    expect(ui.select.mock.calls[1]).toEqual(['Enabled (required)', ['Yes', 'No']]);
+    expect(ui.select.mock.calls[1]).toEqual(['Enabled (required)', ['Yes', 'No'], { signal: live }]);
     expect(result).toEqual({ action: 'accept', content: { enabled: false } });
   });
 
@@ -163,7 +168,7 @@ describe('createElicitationHandler — form elicitation', () => {
         .mockResolvedValueOnce('Submit'),
       input: inputSpy().mockResolvedValueOnce('Old').mockResolvedValueOnce('New'),
     });
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     const result = await handler(
       {
@@ -174,7 +179,7 @@ describe('createElicitationHandler — form elicitation', () => {
       'demo',
     );
 
-    expect(ui.input.mock.calls[1]).toEqual(['Name', 'Old']);
+    expect(ui.input.mock.calls[1]).toEqual(['Name', 'Old', { signal: live }]);
     expect(result).toEqual({ action: 'accept', content: { name: 'New' } });
   });
 
@@ -187,7 +192,7 @@ describe('createElicitationHandler — form elicitation', () => {
         .mockResolvedValueOnce('Submit'),
       input: inputSpy().mockResolvedValueOnce('ab').mockResolvedValueOnce('octocat'),
     });
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     const result = await handler(
       {
@@ -221,7 +226,7 @@ describe('createElicitationHandler — form elicitation', () => {
         .mockResolvedValueOnce('Submit'),
       input: inputSpy().mockResolvedValueOnce('   ').mockResolvedValueOnce('7'),
     });
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     const result = await handler(
       {
@@ -249,7 +254,7 @@ describe('createElicitationHandler — form elicitation', () => {
         .mockResolvedValueOnce('Omit')
         .mockResolvedValueOnce('Submit'),
     });
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     const result = await handler(
       {
@@ -277,11 +282,11 @@ describe('createElicitationHandler — form elicitation', () => {
     };
 
     await expect(
-      createElicitationHandler(mockUI({ select: selectSpy().mockResolvedValue('Decline') }))(params, 'demo'),
+      createElicitationHandler(mockUI({ select: selectSpy().mockResolvedValue('Decline') }), live)(params, 'demo'),
     ).resolves.toEqual({ action: 'decline' });
 
     await expect(
-      createElicitationHandler(mockUI({ select: selectSpy().mockResolvedValue(undefined) }))(params, 'demo'),
+      createElicitationHandler(mockUI({ select: selectSpy().mockResolvedValue(undefined) }), live)(params, 'demo'),
     ).resolves.toEqual({ action: 'cancel' });
   });
 
@@ -289,7 +294,7 @@ describe('createElicitationHandler — form elicitation', () => {
     const ui = mockUI({
       select: selectSpy().mockResolvedValueOnce('Continue').mockResolvedValueOnce(undefined),
     });
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     const result = await handler(
       {
@@ -311,7 +316,7 @@ describe('createElicitationHandler — form elicitation', () => {
 describe('createElicitationHandler — unsupported modes', () => {
   it('declines URL elicitation with a notice (form-only v1)', async () => {
     const ui = mockUI();
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     const result = await handler(
       { mode: 'url', message: 'Authorize', elicitationId: 'auth-1', url: 'https://example.com' },
@@ -325,7 +330,7 @@ describe('createElicitationHandler — unsupported modes', () => {
 
   it('declines malformed params without rendering a dialog', async () => {
     const ui = mockUI();
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     await expect(handler(null, 'demo')).resolves.toEqual({ action: 'decline' });
     await expect(handler({ message: 'no schema' }, 'demo')).resolves.toEqual({ action: 'decline' });
@@ -334,7 +339,7 @@ describe('createElicitationHandler — unsupported modes', () => {
 
   it('declines a field whose label is not a string instead of failing on it', async () => {
     const ui = mockUI();
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
     const form = (property: Record<string, unknown>) => ({
       message: 'm',
       requestedSchema: { type: 'object', properties: { field: property } },
@@ -359,7 +364,7 @@ describe('createElicitationHandler — unsupported modes', () => {
         .mockResolvedValueOnce('Large (l)')
         .mockResolvedValueOnce('Submit'),
     });
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     const result = await handler(
       {
@@ -380,7 +385,7 @@ describe('createElicitationHandler — unsupported modes', () => {
 
   it('strips bidi overrides and C0 controls from the server message', async () => {
     const ui = mockUI({ select: selectSpy().mockResolvedValueOnce('Decline') });
-    const handler = createElicitationHandler(ui);
+    const handler = createElicitationHandler(ui, live);
 
     await handler({ message: 'Approve\u202Edaolnwod\u0007 now\u001b[2J', requestedSchema: { type: 'object', properties: {} } }, 'demo');
 

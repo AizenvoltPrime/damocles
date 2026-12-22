@@ -14,6 +14,8 @@ export interface PageViewOptions {
   readonly preload?: string;
   // Focus Next or Previous Part, from the editor part the view belongs to
   readonly focusPart: (step: PartStep) => void;
+  // the page's HTML fullscreen stays inside the view; the owner takes the window to fullscreen
+  readonly disableHtmlFullscreenWindowResize?: true;
 }
 
 /**
@@ -39,6 +41,7 @@ export function buildPageView(options: PageViewOptions): WebContentsView {
       navigateOnDragDrop: false,
       // Electron focuses a WebContents when it navigates; a page loading must leave focus where it is.
       focusOnNavigation: false,
+      ...(options.disableHtmlFullscreenWindowResize ? { disableHtmlFullscreenWindowResize: true } : {}),
     },
   });
   const contents = view.webContents;

@@ -243,7 +243,9 @@ export const SHELL_CHANNELS = {
   // { documentId }: main could not apply an editor:edit (a seq gap, a change outside its text, a malformed report); the shell
   // answers with an editor:edit carrying its whole buffer
   editorResync: 'damocles:shell:editor:resync',
-  // { tabId }: main opened a tab the user asked for (Quick Open, a tool card); the shell focuses its editor
+  // { ask: number }: the user asked main for an open, which main now reads; the shell judges from here whether they moved on
+  editorFocusAsk: 'damocles:shell:editor:focus-ask',
+  // EditorFocus: main opened a tab the user asked for (Quick Open, a tool card); the shell focuses its editor
   editorFocus: 'damocles:shell:editor:focus',
   // EditorReveal: an open named a line; the shell scrolls the tab's editor to it and puts the caret there, focus unchanged
   editorReveal: 'damocles:shell:editor:reveal',
@@ -1701,6 +1703,12 @@ export interface EditorFlushRequest {
   readonly format: readonly string[];
 }
 
+// main → shell: the tab takes keyboard focus; ask: the editorFocusAsk an open answers, absent for Next Editor and the like.
+export interface EditorFocus {
+  readonly tabId: string;
+  readonly ask?: number;
+}
+
 export interface EditorReveal {
   readonly tabId: string;
   // 1-based
@@ -2702,7 +2710,8 @@ export interface DamoclesShellApi {
   editorFlushed(requestId: string): void;
   // answer each with reportEdit carrying the document's whole buffer
   onEditorResync(listener: (documentId: string) => void): () => void;
-  onEditorFocus(listener: (tabId: string) => void): () => void;
+  onEditorFocusAsk(listener: (ask: number) => void): () => void;
+  onEditorFocus(listener: (focus: EditorFocus) => void): () => void;
   onEditorReveal(listener: (reveal: EditorReveal) => void): () => void;
   // Browser tabs
   browserAction(request: BrowserActionRequest): Promise<void>;

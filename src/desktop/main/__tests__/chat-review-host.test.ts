@@ -62,6 +62,8 @@ function setup() {
   // the chat is saved in panels.json, so it may still load
   let saved = true;
   const pane = {
+    // the user's ask, which the open passes on as its focus
+    askFocus: vi.fn((): unknown => true),
     showReview: vi.fn((tab: ChatReviewTab) => {
       tabs.set(tab.reviewId, tab);
       return tab.reviewId;
@@ -117,6 +119,21 @@ function setup() {
 }
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe('the focus of a review the user opens', () => {
+  it('is asked for before core reads the changes, and never by a restore or a refresh', async () => {
+    const { host, pane } = setup();
+    const ask = { serial: 1 };
+    pane.askFocus.mockReturnValueOnce(ask);
+    const opening = host.show('panel-1', 'turn');
+    expect(pane.askFocus).toHaveBeenCalledOnce();
+    await opening;
+    expect(pane.showReview).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ focus: ask }));
+    host.chatChanged('panel-1', { added: 1, removed: 1, files: 1 }, 2);
+    await host.reopen('panel-2', 'chat', 'entry-1');
+    expect(pane.askFocus).toHaveBeenCalledOnce();
+  });
+});
 
 describe('the review tab across a relaunch', () => {
   it('saves a chat\'s review by its chat and scope, and nothing of a remote chat\'s, whose view names it for one connection only', async () => {

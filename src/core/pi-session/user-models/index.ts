@@ -78,6 +78,7 @@ export {
   builtinProvidersState,
   builtinRoutes,
   builtinApiBases,
+  extrasOf,
   listedModelIds,
   localBuiltinRoute,
   mainApiOf,

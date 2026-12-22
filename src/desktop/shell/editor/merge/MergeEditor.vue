@@ -40,6 +40,8 @@ const inputHosts: Record<'incoming' | 'current', HTMLElement | null> = { incomin
 const resultHost = ref<HTMLElement | null>(null);
 const inputs = shallowRef<Extract<ScmMergeInputsResult, { ok: true }> | null>(null);
 const failure = ref<Extract<ScmMergeInputsResult, { ok: false }>['reason'] | null>(null);
+// set once the merge cannot show: its inputs were refused, or its document came without text
+const missing = ref(false);
 const resultText = ref('');
 const total = ref(0);
 const focus = ref(0);
@@ -388,15 +390,21 @@ async function mergeInputs(): Promise<ScmMergeInputsResult> {
   }
 }
 
-onMounted(async () => {
-  const [module, content, answer] = await Promise.all([store.monaco(), store.loadShown(props.tab.merge.documentId), mergeInputs()]);
+// asked once: a merge whose Result's text comes late shows from the inputs its tab opened with, as one already shown keeps them
+let asked: Promise<ScmMergeInputsResult> | undefined;
+
+async function show(): Promise<void> {
+  missing.value = false;
+  const [module, content, answer] = await Promise.all([store.monacoShown(), store.loadShown(props.tab.merge.documentId), (asked ??= mergeInputs())]);
   clearTimeout(barTimer);
   loadingBar.value = false;
-  if (unmounted || content?.kind !== 'text') return;
-  if (!answer.ok) {
-    failure.value = answer.reason;
+  if (unmounted) return;
+  if (!answer.ok) failure.value = answer.reason;
+  if (!answer.ok || content?.kind !== 'text') {
+    missing.value = true;
     return;
   }
+  if (!module) return;
   const model = await store.model(props.tab.merge.documentId);
   if (unmounted) return;
   inputs.value = answer;
@@ -442,12 +450,22 @@ onMounted(async () => {
   createZones();
   decorate();
   reveal();
+}
+onMounted(show);
+// the text the Result was found without came: a later load by any view, or main's push; a refused merge stays refused
+watch(() => missing.value && failure.value === null && store.hasText(props.tab.merge.documentId), (came) => {
+  if (came) void show();
 });
 
 watch(() => store.settings.value, (settings) => {
   if (!settings) return;
   for (const editor of [incoming, current, result]) editor?.updateOptions({ fontSize: settings.fontSize, wordWrap: settings.wordWrap });
 }, { deep: true });
+// A request that comes while the Result loads is left for the mount to take.
+watch(store.focusRequest, () => {
+  if (result && store.takeFocus(props.tab.id)) result.focus();
+});
+defineExpose({ unavailable: computed(() => missing.value || store.monacoFailed.value) });
 
 onBeforeUnmount(() => {
   unmounted = true;

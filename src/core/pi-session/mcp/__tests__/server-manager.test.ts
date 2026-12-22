@@ -113,7 +113,7 @@ describe('McpServerManager on pi-mcp: handshake', () => {
     expect(server.initializeParams()?.['capabilities']).toMatchObject({ elicitation: { form: {} } });
     const response = await server.request('elicitation/create', { message: 'Pick', requestedSchema: { type: 'object', properties: {} } });
 
-    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ message: 'Pick' }), 'mem');
+    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ message: 'Pick' }), 'mem', expect.any(AbortSignal));
     expect(response).toMatchObject({ result: { action: 'accept', content: { ok: true } } });
   });
 

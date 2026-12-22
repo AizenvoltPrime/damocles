@@ -33,6 +33,8 @@ export interface TrustedVisibilityOptions {
   quiet?: MaybeRefOrGetter<boolean>;
   /** The request the card shows, where a newer one replaces it on the same element: each change starts the hold again. */
   request?: MaybeRefOrGetter<unknown>;
+  /** Whether the card's request is still the one on screen, where that ends before the page draws it: false holds the card. */
+  current?: (() => boolean) | undefined;
 }
 
 export interface TrustedVisibility {
@@ -42,6 +44,8 @@ export interface TrustedVisibility {
   explain: ComputedRef<boolean>;
   /** For an answer that does not pass through the card's root (a document key listener): true while the card is held. */
   refuse: () => boolean;
+  /** The shown card moved under a pointer that has not: it is held for `SHOWN_HOLD_MS` again, as when it was shown. */
+  restartHold: () => void;
 }
 
 function isPress(event: Event): boolean {
@@ -53,12 +57,12 @@ function isPress(event: Event): boolean {
 
 /**
  * A trusted card answers only once it has been shown for `SHOWN_HOLD_MS` (in every host; a press inside that window
- * restarts it) and, where `gated` (`HostCapabilities.damoclesTheme`: VS Code paints no theme CSS), while Chromium reports
- * the whole card in view, unobscured and undistorted (IntersectionObserver v2 at threshold 1). Until then every event of
- * `HELD_EVENTS` on it stops at its root, before any of its own handlers and before any listener outside it; a card whose
- * handlers live outside its root (a document listener) asks `refuse`. A new request is a new element (key the card by its
- * request id), which starts held, or one that replaces the old in place is passed as `request`, which holds it again; an
- * element the card no longer shows, one playing its leave included, is inert and answers nothing.
+ * restarts it, as does `restartHold` for a card that moved) and, where `gated` (`HostCapabilities.damoclesTheme`: VS Code
+ * paints no theme CSS), while Chromium reports the whole card in view, unobscured and undistorted (IntersectionObserver
+ * v2 at threshold 1). Until then every event of `HELD_EVENTS` on it stops at its root, before any of its own handlers and
+ * before any listener outside it; a card whose handlers live outside its root (a document listener) asks `refuse`. A new
+ * request is a new element, which starts held, or one that replaces the old in place is passed as `request`, which holds it
+ * again; an element the card no longer shows, one playing its leave included, is inert and answers nothing.
  */
 export function useTrustedVisibility(
   target: MaybeRefOrGetter<HTMLElement | null | undefined>,
@@ -68,7 +72,7 @@ export function useTrustedVisibility(
   const whole = ref(false);
   const settled = ref(false);
   const explainDue = ref(false);
-  const isVisible = computed(() => settled.value && (whole.value || !toValue(gated)));
+  const isVisible = computed(() => settled.value && (whole.value || !toValue(gated)) && options.current?.() !== false);
   const explain = computed(() => explainDue.value && !toValue(options.quiet));
   let shown: HTMLElement | null = null;
   let observer: IntersectionObserver | null = null;
@@ -180,6 +184,9 @@ export function useTrustedVisibility(
       if (isVisible.value) return false;
       if (shown && !settled.value) startHold();
       return true;
+    },
+    restartHold: (): void => {
+      if (shown) startHold();
     },
   };
 }

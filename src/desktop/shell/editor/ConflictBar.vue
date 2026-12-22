@@ -18,17 +18,20 @@ const { t } = useI18n();
     data-testid="conflict-bar"
     class="conflict-bar flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[color-mix(in_srgb,var(--d-warning-fill)_35%,transparent)] bg-(--strip-warning) px-3.5 py-1.75"
   >
-    <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_srgb,var(--d-warning-fill)_18%,transparent)] text-(--d-warning-text)">
-      <FileWarning
-        aria-hidden="true"
-        class="size-3.5"
-      />
-    </span>
-    <p class="min-w-48 flex-1 text-12 text-(--d-text)">
-      <!-- One line, so the space between the sentences survives the template's whitespace condensing. -->
-      <span class="font-semibold">{{ t('editor.conflict.title', { name }) }}</span> <span class="text-(--d-muted)">{{ t('editor.conflict.detail') }}</span>
-    </p>
-    <div class="flex shrink-0 gap-1.5">
+    <!-- The basis is the message's readable measure: with less room beside the buttons, they wrap below. -->
+    <div class="flex min-w-0 flex-[1_1_18rem] items-center gap-3">
+      <span class="flex size-6 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_srgb,var(--d-warning-fill)_18%,transparent)] text-(--d-warning-text)">
+        <FileWarning
+          aria-hidden="true"
+          class="size-3.5"
+        />
+      </span>
+      <p class="min-w-0 flex-1 text-12 wrap-anywhere text-(--d-text)">
+        <!-- One line, so the space between the sentences survives the template's whitespace condensing. -->
+        <span class="font-semibold">{{ t('editor.conflict.title', { name }) }}</span> <span class="text-(--d-muted)">{{ t('editor.conflict.detail') }}</span>
+      </p>
+    </div>
+    <div class="ms-auto flex flex-wrap items-center justify-end gap-1.5">
       <Button
         v-if="!compare"
         size="sm"

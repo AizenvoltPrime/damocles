@@ -1,5 +1,5 @@
 import { expect, test } from './support/fixtures';
-import { hostMessage, openProjectChat } from './support/screenshots';
+import { holdSessionStates, hostMessage, openProjectChat } from './support/screenshots';
 import { chatInput, promptReady } from './support/ui';
 
 const question = (toolUseId: string): Record<string, unknown> => ({
@@ -13,6 +13,7 @@ test('a dock prompt takes focus as it appears, but never from the composer the u
   test.setTimeout(120_000);
   const { app } = await launch();
   const tab = await openProjectChat(app, home.project);
+  await holdSessionStates(app, tab);
   const card = tab.getByTestId('question-card');
   const options = card.getByRole('listbox', { name: 'Where should the limiter keep its counters?' });
 

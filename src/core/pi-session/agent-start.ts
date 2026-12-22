@@ -151,7 +151,7 @@ export interface DamoclesSystemPromptInputs {
   /** The tool the skills prose names, or undefined when the session has neither `read` nor `bash` and
    *  pi emits no skills section. Produce it with `resolveSkillFileReadTool`, never by hand. */
   skillFileReadTool: SkillFileReadTool | undefined;
-  /** The models that wrote the chat's replies before its latest switch. Produce it with `earlierModelRuns` from the chat's branch and `env.model`, never by hand. */
+  /** The models that wrote the chat's replies before its latest switch. Produce it with `earlierModelRuns` from the chat's branch, `env.model` and `env.userModels`, never by hand. */
   earlierModels: readonly string[];
   /** A design chat's folder and rule set: its `damocles_design` section replaces the plan sections. */
   design?: { folder: string; ruleSet: DesignRuleSet };
@@ -265,7 +265,7 @@ async function buildDamoclesSystemPrompt(
     contextFiles: event.systemPromptOptions.contextFiles,
     skills: event.systemPromptOptions.skills,
     skillFileReadTool: resolveSkillFileReadTool(event.systemPromptOptions.selectedTools),
-    earlierModels: earlierModelRuns(sessionManager.getBranch(), env.model),
+    earlierModels: earlierModelRuns(sessionManager.getBranch(), env.model, env.userModels),
     ...(panel.designPrompt?.() ?? {}),
     ...await artifactsInputs(panel, sessionManager),
   });

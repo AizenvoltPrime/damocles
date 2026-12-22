@@ -239,6 +239,8 @@ function setup(overrides: SetupOptions = {}) {
   const picks = [...(overrides.picks ?? [])];
   const pickRequests: Array<{ placeholder: string; items: readonly { id: string; label: string; description?: string }[] }> = [];
   const editorPane = {
+    // the user's ask, which the open passes on as its focus
+    askFocus: vi.fn(() => true),
     onDidChangeActiveContext: () => ({ dispose: () => undefined }),
     activeContext: () => (overrides.activeFile !== undefined ? { filePath: overrides.activeFile, selection: undefined } : undefined),
     activeLocation: () => (overrides.activeFile !== undefined ? { path: overrides.activeFile } : undefined),
@@ -1102,7 +1104,7 @@ describe('source control host: sides, palette and pushes', () => {
       expect(vi.mocked(editorPane.showDiff).mock.calls[0]!.slice(2, 4)).toEqual([side, file]);
       await host.run({ op: 'openFileHead', repoId: 'repo-1', path: 'src/a.ts' });
       await host.run({ op: 'openChanges', repoId: 'repo-1', path: 'src/staged.ts', group: 'index' });
-      expect(vi.mocked(editorPane.openPlaceholder).mock.calls).toEqual([['a.ts (HEAD)', side], ['staged.ts (Index)', { ...side, name: 'staged.ts' }]]);
+      expect(vi.mocked(editorPane.openPlaceholder).mock.calls).toEqual([['a.ts (HEAD)', side, true], ['staged.ts (Index)', { ...side, name: 'staged.ts' }, true]]);
       expect(vi.mocked(editorPane.openReadOnly)).not.toHaveBeenCalled();
       expect(notices).toEqual([]);
     }
@@ -2199,6 +2201,43 @@ describe('source control host: the root repository', () => {
   });
 });
 
+describe('source control host: the focus of what it opens', () => {
+  const deleted: Change = { path: 'gone.ts', status: 'DELETED', letter: 'D', tone: 'deleted', strike: true };
+  const conflicted: Change = { path: 'src/c.ts', status: 'BOTH_MODIFIED', letter: '!', tone: 'conflict', strike: false };
+  const groups = { merge: [conflicted], index: [stagedChange], workingTree: [modified, deleted], untracked: [] };
+  const stashes = [{ hash: HASH_A, index: 0, description: 'wip', branch: null, date: 0 }] as never;
+
+  it.each<[string, Record<string, unknown>]>([
+    ['openChanges of a modified file', { op: 'openChanges', path: 'src/a.ts', group: 'workingTree' }],
+    ['openChanges of a deleted file', { op: 'openChanges', path: 'gone.ts', group: 'workingTree' }],
+    ['openChanges of a conflicted file', { op: 'openChanges', path: 'src/c.ts', group: 'merge' }],
+    ['openFile', { op: 'openFile', path: 'src/a.ts' }],
+    ['openFileHead', { op: 'openFileHead', path: 'src/a.ts' }],
+    ['openCommit', { op: 'openCommit', commit: COMMIT }],
+    ['openCommit of one file', { op: 'openCommit', commit: COMMIT, path: 'src/a.ts' }],
+    ['compareCommits', { op: 'compareCommits', left: { commit: HASH_A, path: 'a.txt' }, right: { commit: COMMIT, path: 'a.txt' } }],
+    ['compareWithRemote', { op: 'compareWithRemote', commit: COMMIT }],
+    ['openGraphChanges', { op: 'openGraphChanges', direction: 'incoming' }],
+    ['viewStash of a listed stash', { op: 'viewStash', target: { index: 0, hash: HASH_A } }],
+    ['addToGitignore', { op: 'addToGitignore', paths: ['src/a.ts'] }],
+  ])('asks for it as %s starts, before git reads anything, and opens with that ask', async (_name, request) => {
+    const { host, editorPane, service, repos } = setup({ status: { ...status, groups }, artifacts: { stashes } });
+    Object.assign(repos.get('repo-1')!, { commitObject: async () => ({ parents: [HASH_A], message: 'subject' }) });
+    Object.assign(service, { addToGitignore: async () => path.join(projectPath, '.gitignore') });
+    const ask = { serial: 1 };
+    vi.mocked(editorPane.askFocus).mockReturnValueOnce(ask);
+    const running = host.run({ repoId: 'repo-1', ...request });
+    expect(editorPane.askFocus).toHaveBeenCalledTimes(1);
+    expect(await running).toEqual({ ok: true });
+    expect(editorPane.askFocus).toHaveBeenCalledTimes(1);
+    const opened = [editorPane.showDiff, editorPane.showChanges, editorPane.openReadOnly, editorPane.openFromUser, editorPane.openNamedPath].flatMap((open) => vi.mocked(open as () => unknown).mock.calls as unknown[][]);
+    expect(opened).toHaveLength(1);
+    // openReadOnly takes the focus itself, the others name it in their options
+    const last = opened[0]!.at(-1) as { focus?: unknown; ask?: unknown };
+    expect([last, last.focus, last.ask]).toContain(ask);
+  });
+});
+
 describe('source control host: the Graph', () => {
   it('runs a commit action only on a commit of the repository, refusing any other object before git sees it', async () => {
     const { host, service, notices, inputRequests } = setup({ inputs: ['topic', 'v9', ''] });
@@ -2495,7 +2534,7 @@ describe('source control host: a remote repository', () => {
   it('opens and mentions a remote change only as a file of that host\'s projects, through the editor\'s project path', async () => {
     const { host, editorPane, mentioned } = setup(remote('/srv/app/src/a.ts'));
     await host.runRequest({ op: 'openFile', repoId: 'repo-1', path: 'src/a.ts' });
-    expect(editorPane.openFromUser).toHaveBeenCalledWith('ssh+h1|/srv/app', 'src/a.ts');
+    expect(editorPane.openFromUser).toHaveBeenCalledWith('ssh+h1|/srv/app', 'src/a.ts', { ask: true });
     await host.runRequest({ op: 'mention', repoId: 'repo-1', path: 'src/a.ts' });
     expect(mentioned).toEqual([{ projectKey: 'ssh+h1|/srv/app', relativePath: 'src/a.ts' }]);
     expect(editorPane.openNamedPath).not.toHaveBeenCalled();

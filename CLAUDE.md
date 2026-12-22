@@ -25,18 +25,17 @@ Generated files are committed; rerun the generator after changing its input: `ge
 
 ## Architecture
 
-- `src/core` is host-neutral and never imports `vscode` or `electron`. `src/platform` holds the host interfaces, `src/vscode` the extension, `src/desktop` the Electron app (the only place `electron` may be imported, never in its renderers), `src/webview` the Vue UI, `src/shared` the contracts, `src/remote` the wire (Node built-ins only). Lint enforces the boundaries.
-- On desktop the engine runs in the "Damocles Core" utility process (`src/desktop/core-host`). Main reaches it only through `CoreClient` (`main/core-client.ts`); main's value imports from `src/core` and `src/desktop/workspace` are limited to `MAIN_CORE_IMPORTS` and `MAIN_WORKSPACE_IMPORTS` in `eslint.config.mjs`. The remote daemon (`src/desktop/daemon`), its terminal host (`src/desktop/terminal-host`) and the `damocles` CLI (`src/desktop/cli`) are electron-free.
+- `src/core` is the host-neutral engine, `src/platform` the host interfaces, `src/vscode` the extension, `src/desktop` the Electron app, `src/webview` the Vue UI, `src/shared` the contracts, `src/remote` the wire (Node built-ins only). Lint enforces their import boundaries, `vscode` and `electron` included.
+- On desktop the engine runs in the "Damocles Core" utility process (`src/desktop/core-host`). Main reaches it only through `CoreClient` (`main/core-client.ts`); lint lists the few core and workspace modules main may import by value. The remote daemon is `src/desktop/daemon`, its terminal host `src/desktop/terminal-host`, the `damocles` CLI `src/desktop/cli`.
 - `PiSession` (`src/core/pi-session/pi-session.ts`) is the only producer of session messages (`ExtensionToWebviewMessage`, `src/shared/types/messages.ts`). Map pi events onto existing shapes in `pi-stream-adapter.ts`; add a message type only for a capability no shape can carry.
 - The repo is ESM; every esbuild bundle is CommonJS. `scripts/` run as type-stripped TypeScript: erasable syntax only, relative imports name the `.ts` file, no path aliases, also in any `src` module they import.
 - Desktop menus, shortcuts and palette entries all come from `src/desktop/main/commands.ts`.
 - Each module has an `index.ts` facade; managers get deps through the constructor. Messages route through `message-router/handlers/` (core) and `message-handler/handlers/` (webview).
 - Aliases: `@shared/*` → `src/shared/*`, `@/*` → `src/webview/*`.
-- Main `src/core` modules: `pi-session/` (backend, `PiRuntime`, `FolderRuntime`), `chat-panel/`, `permission-handler/`, `memory/`, `compass/`, `team/`, `browser/`, `design/`, `worktrees/`, `scm/`, `forge/` (GitHub/GitLab), `themes/`, `assets/`, `process-launcher/`, `diff/`.
 
 ## Invariants
 
-Each rule's rationale is in the named section of `docs/invariants.md`; read that section before changing the subsystem. Search the code and memory observations for gotchas before assuming.
+Each rule's rationale is in the named section of `docs/invariants.md`. Before changing a subsystem, read the entries there that cover your change; most sections are too long to read whole, so find them by symbol, file or D number. Search the code and memory observations for gotchas before assuming.
 
 Engine and sessions:
 - Core never renders user-facing text: it sends `LocalizedText` (`l()`) and views render it ("Engine and message contract").
@@ -94,15 +93,13 @@ Design mode ("Design mode"):
 - A design bundle is checked whole before an import writes a new design, and carries nothing of its source chat (D119, "Artifacts").
 
 Artifacts ("Artifacts", `docs/artifacts.md`):
-- Only Write, Edit, GenerateImage and ImportAsset (`assets/<name>`) write an artifact folder, and only its `index.html` and `assets/**`, of its chat's own folder or its project's (`meta.json`'s key); core alone writes `meta.json` and the rest, under the artifact's lock. Every other tool, the shell and a pi extension's tools included, only reads the artifacts and designs folders (`writeRuleTools`, never a carve-out of paths), and on Windows another hard link of a file there is Damocles' data for every tool. The rule runs in every mode, YOLO included, before any hook's force-allow.
-- Main names a chat and an artifact id, never a folder; core resolves the folder and checks the chat may open it at every call.
-- A page's saved state changes only through `artifact-state.ts`, under the artifact's lock held until the write; the preload, main and core each check page calls with `src/shared/artifact-page-api.ts` (D109).
-- An artifact delete or fork copy touches only the folder it names, under the artifact's lock, and never follows a link (D111, D112).
-- Artifact versions are recorded when a run ends, through `RunLifecycle`; every number, manifest, object, restore and prune runs under the artifact's lock, and a restore never touches `state.json` (D113).
-- Code shared with designs lives in `src/core/page-folders/` (confined reads, write lanes, locks, listing, serve policy, loopback server, CSS scan, page references, standalone pages); never copy it. Zips are read and written only through `src/core/bundles/`.
-- A bundle is checked whole before an import writes a new folder; only an import sets `imported`, nothing clears it, and no grant travels (D114). A standalone page's CSP meta comes first in its head (D115).
-- A run's pages are checked at most twice, only at a boundary no earlier draft took; page output reaches the model only quoted and framed as page output, never steer-prefixed, and an imported page's Fix with agent only fills the composer (D120).
-- A page acts only after a click main observed; core alone decides from `meta.json` what its text becomes, and an imported page's send only fills the composer (D121). A page's model or tool call needs the user's own Allow, which no mode, YOLO, rule or hook gives. A model call runs tool-less and bills once through the ledger and the chat's budget (D122); a tool call reaches only GitHub and GitLab reads and read-only MCP tools, after the control files and the deny and ask rules read through `pageToolVerdict` (D123).
+- Only Write, Edit, GenerateImage and ImportAsset write an artifact folder, and only its `index.html` and `assets/**`, of its chat's own folder or its project's; core alone writes the rest. Every other tool, the shell and a pi extension's tools included, only reads the artifacts and designs folders (`writeRuleTools`, never a carve-out of paths). This holds in every mode, YOLO included, before any hook's force-allow (D102, D103).
+- Main names a chat and an artifact id, never a folder; core resolves the folder and checks the chat may open it at every call (D104).
+- Core's own changes to an artifact (saved state, `meta.json`, versions, restore, delete, fork copy) run under the artifact's lock. Saved state changes only through `artifact-state.ts`, a delete or fork copy never follows a link, and a restore never touches `state.json` (D109, D111, D112, D113).
+- Code shared with designs lives in `src/core/page-folders/`, and zips are read and written only through `src/core/bundles/`; never copy either.
+- A bundle is checked whole before an import writes a new folder; only an import sets `imported`, nothing clears it, and no grant travels (D114).
+- Page output reaches the model only quoted and framed as page output, never steer-prefixed (D120). What an imported page sends, and its Fix with agent, only fills the composer (D120, D121).
+- A page acts only after a click main observed (D121), and the preload, main and core each check its calls with `src/shared/artifact-page-api.ts` (D109). Its model or tool call needs the user's own Allow, which no mode, YOLO, rule or hook gives (D122); a tool call reaches only GitHub and GitLab reads and read-only MCP tools (D123).
 
 ## Permission modes
 
@@ -113,7 +110,7 @@ Artifacts ("Artifacts", `docs/artifacts.md`):
 | `acceptEdits` | Auto-approves Edit/Write/GenerateImage except on control files; prompts shell and forge writes |
 | YOLO | Approves all except control files (an authority write still prompts and reads rules), D62/D64/D65, a design chat's extension tools and non-read-only MCP, FinishDesign approval, theme cards and artifact access prompts (user-only, D122, D123) |
 
-Rules combine deny > ask > allow across settings files; an ask rule prompts in every mode. Detail: `docs/permissions.md` and "Permissions and plan mode".
+Rules combine deny > ask > allow across settings files, and an ask rule prompts in every mode but YOLO. YOLO skips the rules, except for an authority write, a design chat's extension tools and non-read-only MCP, and a page's tool call. Detail: `docs/permissions.md` and "Permissions and plan mode".
 
 ## Code standards
 

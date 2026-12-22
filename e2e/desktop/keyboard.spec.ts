@@ -39,7 +39,7 @@ async function menuItemEnabled(app: ElectronApplication, id: string): Promise<bo
 
 /** Whether the window's own page (the shell) holds keyboard focus rather than a chat view. */
 async function shellFocused(app: ElectronApplication): Promise<boolean> {
-  return onMainWindow(app, (win) => win.webContents.isFocused());
+  return onMainWindow(app, ({ window: win }) => win.webContents.isFocused());
 }
 
 /** Waits for the selection to move to a chat other than `previous`, and returns its page once it is ready. */
@@ -110,38 +110,34 @@ interface WindowSwitch {
 // On macOS isFocused() reads key status while 'focus' and 'blur' report main status, which AppKit can report later, and
 // main's activation focus runs on the events; a switch is done once both agree.
 const mainWindowSwitched = (app: ElectronApplication, event: 'focus' | 'blur'): Promise<boolean> =>
-  app.evaluate(({ BrowserWindow }, [url, expected]) => {
-    const main = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === url)!;
-    return (globalThis as unknown as WindowSwitch).__e2eMainEvent === expected && main.isFocused() === (expected === 'focus');
-  }, [SHELL_URL, event] as const);
+  onMainWindow(app, ({ window: main }, expected) => (globalThis as unknown as WindowSwitch).__e2eMainEvent === expected && main.isFocused() === (expected === 'focus'), event);
 
 /** Activates another window of the app, as Alt+Tab away does. */
 async function switchAway(app: ElectronApplication): Promise<void> {
-  await app.evaluate(({ BrowserWindow }, url) => {
+  await onMainWindow(app, ({ electron: { BrowserWindow }, window: main }) => {
     const g = globalThis as unknown as WindowSwitch;
     g.__e2eMainEvent = undefined;
-    BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === url)!.once('blur', () => {
+    main.once('blur', () => {
       g.__e2eMainEvent = 'blur';
     });
     const other = new BrowserWindow({ width: 320, height: 240, show: false });
     g.__e2eOther = other;
     other.show();
     other.focus();
-  }, SHELL_URL);
+  });
   await expect.poll(() => mainWindowSwitched(app, 'blur')).toBe(true);
 }
 
 /** Activates the main window again after switchAway, as Alt+Tab back does. */
 async function switchBack(app: ElectronApplication): Promise<void> {
-  await app.evaluate(({ BrowserWindow }, url) => {
+  await onMainWindow(app, ({ window: main }) => {
     const g = globalThis as unknown as WindowSwitch;
-    const main = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === url)!;
     g.__e2eMainEvent = undefined;
     main.once('focus', () => {
       g.__e2eMainEvent = 'focus';
     });
     main.focus();
-  }, SHELL_URL);
+  });
   await expect.poll(() => mainWindowSwitched(app, 'focus')).toBe(true);
   // Never destroy(): the inspector can run an evaluate inside that window's compositor frame, and destroying it there fails
   // Chromium's CHECK(!inside_main_frame_) in ~LayerTreeHost (crbug.com/895883, Electron 44); close() destroys it in a later task.
@@ -195,13 +191,13 @@ test('a question answered while the window is inactive leaves keyboard focus whe
   await selectedChatListed(shell);
   await pressKeys(app, urlOf(chat), 'F6');
   await expect(chatList(shell)).toBeFocused();
-  await app.evaluate(({ BrowserWindow }, url) => {
+  await onMainWindow(app, ({ window }) => {
     const flashes: boolean[] = [];
     (globalThis as unknown as { __e2eFlashes: boolean[] }).__e2eFlashes = flashes;
-    BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === url)!.flashFrame = (on) => {
+    window.flashFrame = (on) => {
       flashes.push(on);
     };
-  }, SHELL_URL);
+  });
 
   await switchAway(app);
   await answerDialogs(app, { [TRUST_PROMPT]: "Don't Trust" });
@@ -217,7 +213,7 @@ test('a question answered while the window is inactive leaves keyboard focus whe
 });
 
 async function mainWindowMinimized(app: ElectronApplication): Promise<boolean> {
-  return app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === url)!.isMinimized(), SHELL_URL);
+  return onMainWindow(app, ({ window }) => window.isMinimized());
 }
 
 // Each restore starts as soon as the window reports itself minimized, which on macOS can be before AppKit reports its
@@ -231,7 +227,7 @@ test('restoring the minimized window returns keyboard focus to the chat composer
   const restoreFromOutside = outsideRestore();
   const restores: Array<[string, () => Promise<void>]> = [
     ['BrowserWindow.restore()', async () => {
-      await app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === url)!.restore(), SHELL_URL);
+      await onMainWindow(app, ({ window }) => window.restore());
     }],
     // it hands its arguments to the running app, which shows its window, and exits
     ['a second launch', async () => expect(await secondLaunch()).toBe(0)],
@@ -241,7 +237,7 @@ test('restoring the minimized window returns keyboard focus to the chat composer
   ];
 
   for (const [how, restore] of restores) {
-    await app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === url)!.minimize(), SHELL_URL);
+    await onMainWindow(app, ({ window }) => window.minimize());
     await expect.poll(() => mainWindowMinimized(app), { message: how }).toBe(true);
     await restore();
     await expect.poll(() => viewFocused(app, chat), { message: how }).toBe(true);

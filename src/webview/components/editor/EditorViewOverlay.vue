@@ -20,7 +20,7 @@ const { t } = useI18n();
 const { rt } = useLocalizedText();
 const permissionStore = usePermissionStore();
 
-// Decision buttons exist only while the inline prompt for this id is pending, and decide through the same App handler it uses.
+// Decision buttons exist only while the inline prompt for this id is pending, and decide as its card does (`useAnswerPermission`).
 const pendingApprovalId = computed(() => (permissionStore.pendingPermissions[props.view.approvalId] ? props.view.approvalId : null));
 
 const subtitle = computed(() => (pendingApprovalId.value ? t('editor.proposal') : t('editor.proposalDecided')));

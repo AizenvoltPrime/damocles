@@ -76,7 +76,7 @@ export function createPermissionHandlers(): Partial<HandlerRegistry> {
 
     permissionAutoResolved: (msg, ctx) => {
       const { permissionStore } = ctx.stores;
-      const skillPrompt = permissionStore.pendingSkillApproval?.toolUseId === msg.toolUseId;
+      const skillPrompt = permissionStore.pendingSkillApprovals.some((pending) => pending.toolUseId === msg.toolUseId);
       // The prompt the user just answered is gone already, and needs no notice.
       const wasOpen = msg.toolUseId in permissionStore.pendingPermissions || skillPrompt;
       permissionStore.removePermission(msg.toolUseId);
@@ -84,9 +84,7 @@ export function createPermissionHandlers(): Partial<HandlerRegistry> {
       if (permissionStore.pendingPlanApproval?.toolUseId === msg.toolUseId) {
         permissionStore.clearPendingPlanApproval();
       }
-      if (skillPrompt) {
-        permissionStore.clearPendingSkillApproval();
-      }
+      permissionStore.removeSkillApproval(msg.toolUseId);
 
       if (msg.approvedBy && wasOpen) {
         const t = i18n.global.t;
@@ -138,7 +136,7 @@ export function createPermissionHandlers(): Partial<HandlerRegistry> {
 
     requestSkillApproval: (msg, ctx) => {
       const { streamingStore, permissionStore } = ctx.stores;
-      permissionStore.setPendingSkillApproval({
+      permissionStore.addSkillApproval({
         toolUseId: msg.toolUseId,
         skillName: msg.skillName,
         ...(msg.skillDescription !== undefined && { skillDescription: msg.skillDescription }),

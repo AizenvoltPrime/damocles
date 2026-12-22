@@ -123,6 +123,8 @@ function setup(root: string, opts: { worktrees?: Artifacts['rows']; picks?: stri
   } as unknown as ScmServiceClient;
   const documents = [REMOTE_DOC, LOCAL_DOC, OTHER_HOST_DOC];
   const editorPane = {
+    // the user's ask, which the open passes on as its focus
+    askFocus: () => true,
     onDidChangeActiveContext: () => ({ dispose: () => undefined }),
     activeContext: () => undefined,
     activeLocation: () => undefined,

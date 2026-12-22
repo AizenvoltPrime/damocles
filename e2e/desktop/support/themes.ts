@@ -8,6 +8,7 @@ import { call, type OpenAIStub } from './openai-stub';
 import { openSettingsModal, setContentSize } from './settings';
 import { onMainWindow, shellPage } from './shell';
 import { awaitTurnEnd, chatInput } from './ui';
+import { onPageView } from './windows';
 
 /** Launch options that turn on main's e2e hooks (`globalThis.__damoclesE2e`), which every helper below marked "hooks" needs. */
 export const HOOKS = { env: { DAMOCLES_E2E_HOOKS: '1' } } as const;
@@ -211,16 +212,11 @@ export async function themeEditorPage(app: ElectronApplication): Promise<Page> {
 
 /** The dock view's bounds and visibility as main placed it, in window DIPs; undefined before main made the view. */
 export async function themeDockView(app: ElectronApplication): Promise<{ readonly bounds: Electron.Rectangle; readonly visible: boolean; readonly content: { width: number; height: number } } | undefined> {
-  return app.evaluate(({ BaseWindow }, url) => {
-    for (const window of BaseWindow.getAllWindows()) {
-      const view = (window.contentView.children as Electron.WebContentsView[]).find((child) => child.webContents?.getURL() === url);
-      if (view) {
-        const [width, height] = window.getContentSize() as [number, number];
-        return { bounds: view.getBounds(), visible: view.getVisible(), content: { width, height } };
-      }
-    }
-    return undefined;
-  }, THEME_EDITOR_URL);
+  return onPageView(app, THEME_EDITOR_URL, ({ window, view }) => {
+    if (!view) return undefined;
+    const [width, height] = window.getContentSize() as [number, number];
+    return { bounds: view.getBounds(), visible: view.getVisible(), content: { width, height } };
+  });
 }
 
 export async function cssToken(page: Page, name: string, selector = ':root'): Promise<string> {
@@ -273,7 +269,7 @@ export async function openThemeEditor(app: ElectronApplication, name: string, op
 
 /** The main window's background color as main set it, lower case. */
 export function windowBackground(app: ElectronApplication): Promise<string> {
-  return onMainWindow(app, (win) => win.getBackgroundColor().toLowerCase());
+  return onMainWindow(app, ({ window: win }) => win.getBackgroundColor().toLowerCase());
 }
 
 /** A turn in which ToolSearch loads the theme tools in the chat. */

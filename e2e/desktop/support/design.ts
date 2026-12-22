@@ -6,7 +6,7 @@ import { windowViews, type ViewInfo } from './browser';
 import { editorState } from './editor';
 import { REPO_ROOT, type HermeticHome } from './hermetic';
 import { call, type OpenAIStub, type StubReply } from './openai-stub';
-import { SHELL_URL } from './shell';
+import { onMainWindow } from './shell';
 import { awaitTurnEnd, chatInput, promptReady } from './ui';
 
 // What the design mode specs share: the fixture app, the design chat a scripted StartDesign opens, and its preview views.
@@ -145,11 +145,10 @@ export async function designViews(app: ElectronApplication): Promise<ViewInfo[]>
 export async function inShownDesignView<T>(app: ElectronApplication, code: string): Promise<T> {
   let ran: { readonly value: T } | undefined;
   await expect.poll(async () => {
-    ran = await app.evaluate(async ({ BrowserWindow, WebContentsView }, [scheme, script, shellUrl]) => {
-      const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!;
-      const view = win.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView | undefined;
+    ran = await onMainWindow(app, async ({ electron: { WebContentsView }, window }, [scheme, script]) => {
+      const view = window.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView | undefined;
       return view ? { value: await (view.webContents.executeJavaScript(script, true) as Promise<T>) } : undefined;
-    }, [DESIGN_SCHEME, code, SHELL_URL] as const);
+    }, [DESIGN_SCHEME, code] as const);
     return ran !== undefined;
   }, { message: 'a design view is shown' }).toBe(true);
   return ran!.value;
@@ -157,13 +156,12 @@ export async function inShownDesignView<T>(app: ElectronApplication, code: strin
 
 /** The shown design view's zoom as main applied it and as its page lays out at it, and the page's CSS width. */
 async function shownDesignZoom(app: ElectronApplication): Promise<{ applied: number; inPage: number; width: number } | undefined> {
-  return app.evaluate(async ({ BrowserWindow, WebContentsView, screen }, [scheme, shellUrl]) => {
-    const win = BrowserWindow.getAllWindows().find((each) => each.webContents.getURL().startsWith(shellUrl))!;
-    const view = win.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView | undefined;
+  return onMainWindow(app, async ({ electron: { WebContentsView, screen }, window }, scheme) => {
+    const view = window.contentView.children.find((child) => child instanceof WebContentsView && child.getVisible() && child.webContents.getURL().startsWith(scheme)) as Electron.WebContentsView | undefined;
     if (!view) return undefined;
     const [ratio, width] = await (view.webContents.executeJavaScript('[devicePixelRatio, innerWidth]', true) as Promise<[number, number]>);
-    return { applied: view.webContents.getZoomFactor(), inPage: ratio / screen.getDisplayMatching(win.getBounds()).scaleFactor, width };
-  }, [DESIGN_SCHEME, SHELL_URL] as const);
+    return { applied: view.webContents.getZoomFactor(), inPage: ratio / screen.getDisplayMatching(window.getBounds()).scaleFactor, width };
+  }, DESIGN_SCHEME);
 }
 
 /**

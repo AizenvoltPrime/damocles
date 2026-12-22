@@ -16,6 +16,7 @@ import {
 } from '../preload/review-channels';
 import { visibleText } from '../../shared/visible-text';
 import type { EditorPane } from './editor-pane';
+import type { FocusAsk } from './open-focus';
 
 // A loaded chat's review reads (D60), which core answers.
 export type ReviewSession = Pick<ChatSession, 'chatReviewSnapshot' | 'chatReviewFileDiff' | 'chatReviewAnchor' | 'chatReviewStale' | 'submitReview'>;
@@ -108,7 +109,7 @@ export class ChatReviewHost {
     if (restore === undefined || existing === undefined) review.scope = scope;
     this.reviews.set(reviewId, review);
     try {
-      await this.read(reviewId, review, session, { focus: restore === undefined, fresh: true, ...(restore !== undefined ? { restore } : {}) });
+      await this.read(reviewId, review, session, { focus: restore === undefined && this.deps.editorPane().askFocus(), fresh: true, ...(restore !== undefined ? { restore } : {}) });
     } finally {
       // a tab that never opened leaves no review behind
       if (this.reviews.get(reviewId) === review && !this.isOpen(reviewId)) this.reviews.delete(reviewId);
@@ -325,7 +326,7 @@ export class ChatReviewHost {
 
   // Reads the review's scope and puts it in its tab, unless the review closed, its scope moved or a later read landed first.
   // restore: a saved review's, whose tab takes its saved place.
-  private async read(reviewId: string, review: Review, session: ReviewSession, opts: { readonly focus: boolean; readonly fresh: boolean; readonly restore?: string }): Promise<void> {
+  private async read(reviewId: string, review: Review, session: ReviewSession, opts: { readonly focus: false | FocusAsk; readonly fresh: boolean; readonly restore?: string }): Promise<void> {
     const serial = ++review.serial;
     const scope = review.scope;
     const [snapshot, title] = await Promise.all([session.chatReviewSnapshot(scope, { fresh: opts.fresh }), this.deps.title(review.chatKey)]);

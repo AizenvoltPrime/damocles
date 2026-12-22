@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
 import { ExtensionRunner } from '@earendil-works/pi-coding-agent';
 import { McpClientManager } from '../mcp/mcp-client-manager';
-import type { McpServerManager, ServerConnection, McpServerManagerOptions } from '../mcp/server-manager';
+import { McpServerManager, type ServerConnection, type McpServerManagerOptions } from '../mcp/server-manager';
 import type { McpElicitationHandler, McpTool } from '../mcp/types';
 import type { ElicitationUI } from '../mcp/elicitation-handler';
 import { buildMcpPiTool, buildNestedMcpToolset } from '../tools/mcp-tools';
@@ -14,13 +14,14 @@ import { settingsViewHandlers } from '@/composables/message-handler/handlers/set
 import type { SettingsHandlerContext } from '@/composables/message-handler/handlers/settings-handlers';
 import { useExtensionUiStore } from '@/stores/useExtensionUiStore';
 import { specOf } from '../mcp/__tests__/fake-server-manager';
+import { createInMemoryMcpServer } from '../mcp/__tests__/in-memory-mcp-server';
 import * as piMcp from '@earendil-works/pi-mcp';
 
 /**
  * Slice 2 — nested MCP elicitation, end to end, with NOTHING faked between the tool definition and the
  * webview store.
  *
- * What is real here: `McpClientManager` (its `routeElicitation`, its `activeCallUis` bookkeeping and
+ * What is real here: `McpClientManager` (its `routeElicitation`, its `activeCalls` bookkeeping and
  * its `callTool`), `buildMcpPiTool` / `buildNestedMcpToolset`, `createElicitationHandler`'s form
  * renderer, `WebviewExtensionUIContext` + `forAgent`, the webview's `extensionUiRequest` /
  * `extensionUiCancel` handlers, and the `useExtensionUiStore` queue. What is faked: the MCP TRANSPORT
@@ -92,7 +93,7 @@ function fakeTransport(servers: Record<string, { tools: McpTool[] }>) {
     },
     /** The handler the REAL manager installed — this is `routeElicitation` itself. */
     elicit: (params: unknown, serverName: string): Promise<ElicitationResult> =>
-      elicitationHandler!(params, serverName) as Promise<ElicitationResult>,
+      elicitationHandler!(params, serverName, new AbortController().signal) as Promise<ElicitationResult>,
   };
 }
 
@@ -238,7 +239,7 @@ describe('criterion 2 — no UI means NO `elicitationUi` KEY (the no-op is never
   it('a panel tool with `ctx.hasUI === false` omits the key and the server is DECLINED, not cancelled', async () => {
     // The whole defect in one test. `ctx.ui` is pi's `noOpUIContext` here: truthy, with a `select` that
     // resolves `undefined`. The old predicate passed it to `callTool`, which pushed it onto
-    // `activeCallUis`, so `routeElicitation` found a UI, `runForm` got `undefined` from `select`, and
+    // `activeCalls`, so `routeElicitation` found a UI, `runForm` got `undefined` from `select`, and
     // the server was told `cancel` while the model was told nothing. Correct behaviour is that the
     // manager has NO ui for this server and honestly declines.
     const transport = fakeTransport({ git: { tools: [{ name: 'status' }] } });
@@ -261,9 +262,7 @@ describe('criterion 2 — no UI means NO `elicitationUi` KEY (the no-op is never
     await execute('tc-1', {}, undefined, undefined, ctx);
 
     const received = callTool.mock.calls[0]![2] as Record<string, unknown>;
-    // KEY ABSENCE, not undefined-ness: `callTool` decides whether to push onto `activeCallUis` with
-    // `opts.elicitationUi ? …`, so an explicit `elicitationUi: undefined` is a different fix, and the
-    // difference is invisible to `toBeUndefined()`.
+    // KEY ABSENCE, not undefined-ness, which `toBeUndefined()` cannot tell apart.
     expect('elicitationUi' in received).toBe(false);
     expect(serverSaw).toEqual({ action: 'decline' });
     expect(p.requests()).toEqual([]);
@@ -487,7 +486,7 @@ describe('criterion 5 — a LATE answer for a withdrawn dialog cannot mis-settle
   });
 });
 
-describe('criterion 6 (G5) — panel dispose cancels in-flight nested dialogs and empties activeCallUis', () => {
+describe('criterion 6 (G5) — panel dispose cancels in-flight nested dialogs and empties activeCalls', () => {
   it('resolves the awaiting call to cancel, clears the webview, and leaves no active call UI behind', async () => {
     const transport = fakeTransport({ git: { tools: [{ name: 'status' }] } });
     let serverSaw: ElicitationResult | undefined;
@@ -509,9 +508,9 @@ describe('criterion 6 (G5) — panel dispose cancels in-flight nested dialogs an
     expect(p.cancels()).toEqual([dialog.requestId]);
     expect(p.store.queue).toEqual([]);
 
-    // `activeCallUis` is EMPTY — asserted structurally…
-    const activeCallUis = (mgr as unknown as { activeCallUis: Map<string, unknown[]> }).activeCallUis;
-    expect([...activeCallUis.keys()]).toEqual([]);
+    // `activeCalls` is EMPTY — asserted structurally…
+    const activeCalls = (mgr as unknown as { activeCalls: Map<string, unknown[]> }).activeCalls;
+    expect([...activeCalls.keys()]).toEqual([]);
     // …and behaviourally: with no UI bound to `git`, a later elicitation declines instead of routing to
     // a stranded bridge. A leaked entry would answer `cancel` here and look like a user decision.
     await expect(transport.elicit(PATH_FORM, 'git')).resolves.toEqual({ action: 'decline' });
@@ -567,5 +566,242 @@ describe('criterion 7 — a hostile agent name is flattened and capped before it
 
     p.respond(dialog, 'Decline');
     await call;
+  });
+});
+
+/**
+ * The real connection pool and pi-mcp client against an in-memory server. Its `ask` tool raises
+ * PATH_FORM and records the answer; its `wait` tool never answers.
+ */
+async function liveServer(options: { stateless?: boolean; callTimeoutMs?: number } = {}) {
+  const { stateless = false, callTimeoutMs } = options;
+  const server = await createInMemoryMcpServer({
+    stateless,
+    tools: ['ask', 'wait'].map((name) => ({ name, inputSchema: { type: 'object' } })),
+    resources: [{ uri: 'file://a', name: 'A' }],
+  });
+  const answers: unknown[] = [];
+  const raiseForm = async (): Promise<void> => {
+    const response = await server.request('elicitation/create', PATH_FORM);
+    answers.push('result' in response ? response.result : response.error);
+  };
+  const never = (): Promise<never> => new Promise(() => {});
+  server.setHandler('tools/call', async (params) => {
+    if (params['name'] === 'wait') return never();
+    if (stateless) return { resultType: 'input_required', inputRequests: { path: { method: 'elicitation/create', params: PATH_FORM } } };
+    await raiseForm();
+    return { content: [{ type: 'text', text: 'ok' }] };
+  });
+  const mgr = new McpClientManager({
+    clientVersion: 'test',
+    serverManagerFactory: (opts) => new McpServerManager({ ...opts, transportFactory: () => server.clientTransport }),
+    ...(callTimeoutMs !== undefined ? { callTimeoutMs } : {}),
+  });
+  manager = mgr;
+  mgr.initialize({ mem: specOf({ command: 'mem-mcp' }) });
+  await mgr.whenReady();
+
+  /** One tool call of the main agent, resolved once the server has received it. */
+  async function start(tool: 'ask' | 'wait', p: ReturnType<typeof panel>) {
+    const descriptor = mgr.getToolDescriptor(`mcp__mem__${tool}`)!;
+    const execute = buildMcpPiTool(piStub, piMcp, descriptor, mgr, { resourceReach: () => async () => NO_RESOURCE_READ }).execute as unknown as ExecuteFn;
+    const stop = new AbortController();
+    const before = server.requestsFor('tools/call').length;
+    const done = execute('tc-1', {}, stop.signal, undefined, piContext(p.uiContext as unknown as ElicitationUI));
+    await vi.waitFor(() => expect(server.requestsFor('tools/call')).toHaveLength(before + 1));
+    return { done, stop: () => stop.abort() };
+  }
+  return { mgr, server, answers, raiseForm, never, start };
+}
+
+/** Enough turns for an ended call to reach the form it might have withdrawn. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+/** The user no longer sees `open`, nothing followed it, and the chat waits on nothing. */
+async function expectWithdrawn(p: ReturnType<typeof panel>, open: UiRequest): Promise<void> {
+  await vi.waitFor(() => expect(p.cancels()).toEqual([open.requestId]));
+  await settle();
+  expect(p.uiContext.pendingDialogs()).toEqual([]);
+  expect(p.store.queue).toEqual([]);
+  expect(p.requests().at(-1)).toEqual(open);
+}
+
+describe('a form lives as long as the call it serves', () => {
+  it.each([
+    ['the first dialog', []],
+    ['a later field dialog', ['Continue', 'Enter value']],
+  ])('Stop on the main agent\'s call withdraws %s and answers the server cancel', async (_name, answered) => {
+    const live = await liveServer();
+    const p = panel();
+    const call = await live.start('ask', p);
+    await p.answerAll(answered);
+    const open = await p.nextRequest();
+
+    call.stop();
+    await call.done;
+
+    await expectWithdrawn(p, open);
+    expect(live.answers).toEqual([{ action: 'cancel' }]);
+  });
+
+  it('a call that timed out withdraws it', async () => {
+    const live = await liveServer({ callTimeoutMs: 100 });
+    const p = panel();
+    const call = await live.start('ask', p);
+    const open = await p.nextRequest();
+
+    await call.done;
+
+    await expectWithdrawn(p, open);
+    expect(live.answers).toEqual([{ action: 'cancel' }]);
+  });
+
+  it('a call the server answered without waiting for the form withdraws it', async () => {
+    const live = await liveServer();
+    live.server.setHandler('tools/call', () => {
+      void live.raiseForm();
+      return { content: [] };
+    });
+    const p = panel();
+    const call = await live.start('ask', p);
+    const open = await p.nextRequest();
+
+    await call.done;
+
+    await expectWithdrawn(p, open);
+    expect(live.answers).toEqual([{ action: 'cancel' }]);
+  });
+
+  it('a lost connection withdraws it', async () => {
+    const live = await liveServer();
+    const p = panel();
+    const call = await live.start('ask', p);
+    const open = await p.nextRequest();
+
+    await live.server.drop();
+    await call.done;
+
+    await expectWithdrawn(p, open);
+  });
+
+  it('the server cancelling its own request withdraws it while the call still runs', async () => {
+    const live = await liveServer();
+    live.server.setHandler('tools/call', async () => {
+      await live.raiseForm();
+      return live.never();
+    });
+    const p = panel();
+    const call = await live.start('ask', p);
+    const open = await p.nextRequest();
+
+    await live.server.notify('notifications/cancelled', { requestId: 'server-1' });
+
+    await expectWithdrawn(p, open);
+    call.stop();
+    await call.done;
+  });
+
+  it.each(['Stop', 'a lost connection'] as const)('on MCP 2026-07-28, where the call waits for the form, %s withdraws it', async (end) => {
+    const live = await liveServer({ stateless: true });
+    const p = panel();
+    const call = await live.start('ask', p);
+    const open = await p.nextRequest();
+
+    if (end === 'Stop') call.stop();
+    else await live.server.drop();
+
+    await expectWithdrawn(p, open);
+    await call.done;
+  });
+
+  it('a resource read withdraws it too', async () => {
+    const live = await liveServer();
+    live.server.setHandler('resources/read', async () => {
+      await live.raiseForm();
+      return { contents: [] };
+    });
+    const p = panel();
+    const stop = new AbortController();
+    const read = live.mgr.readResource('mem', 'file://a', { signal: stop.signal, elicitationUi: p.uiContext });
+    const failed = expect(read).rejects.toThrow('aborted');
+    const open = await p.nextRequest();
+
+    stop.abort();
+    await failed;
+
+    await expectWithdrawn(p, open);
+    expect(live.answers).toEqual([{ action: 'cancel' }]);
+  });
+
+  it('leaves a finished form alone when its call ends', async () => {
+    const live = await liveServer();
+    live.server.setHandler('tools/call', async () => {
+      await live.raiseForm();
+      return live.never();
+    });
+    const p = panel();
+    const call = await live.start('ask', p);
+    await p.answerAll(['Continue', 'Enter value', 'src/index.ts', 'Submit']);
+    await vi.waitFor(() => expect(live.answers).toEqual([{ action: 'accept', content: { path: 'src/index.ts' } }]));
+
+    call.stop();
+    await call.done;
+    await settle();
+
+    expect(p.cancels()).toEqual([]);
+    expect(p.requests()).toHaveLength(4);
+    expect(live.answers).toHaveLength(1);
+  });
+});
+
+describe('a form several calls may have raised lives until the last of them ends', () => {
+  it.each([
+    ['the call that raised it', 'the other call'],
+    ['the other call', 'the call that raised it'],
+  ])('stays open when %s ends and is withdrawn when %s ends', async (firstToEnd) => {
+    const live = await liveServer();
+    const p = panel();
+    const other = await live.start('wait', p);
+    const raising = await live.start('ask', p);
+    const open = await p.nextRequest();
+    const later = await live.start('wait', p);
+    const [first, last] = firstToEnd === 'the other call' ? [other, raising] : [raising, other];
+
+    first.stop();
+    await first.done;
+    await settle();
+    expect(p.cancels()).toEqual([]);
+    expect(p.uiContext.pendingDialogs()).toEqual([open]);
+
+    // A call that started after the form cannot have raised it, so it does not hold the form open.
+    last.stop();
+    await last.done;
+    await expectWithdrawn(p, open);
+    expect(live.answers).toEqual([{ action: 'cancel' }]);
+
+    later.stop();
+    await later.done;
+  });
+
+  it('counts a call with no UI, which may have raised the form as well', async () => {
+    const live = await liveServer();
+    const p = panel();
+    const stopSilent = new AbortController();
+    const silent = live.mgr.callTool('mcp__mem__wait', {}, { signal: stopSilent.signal });
+    const silentFailed = expect(silent).rejects.toThrow('aborted');
+    await vi.waitFor(() => expect(live.server.requestsFor('tools/call')).toHaveLength(1));
+    const call = await live.start('ask', p);
+    const open = await p.nextRequest();
+
+    call.stop();
+    await call.done;
+    await settle();
+    expect(p.cancels()).toEqual([]);
+
+    stopSilent.abort();
+    await silentFailed;
+    await expectWithdrawn(p, open);
   });
 });

@@ -1,6 +1,8 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import type { ShellDocumentContent, ShellEditorState, ShellEditorTab } from '../../preload/shell-channels';
+import { setEditorPaneElement } from '../editor/editor-pane-element';
 import { AUTO_SAVE_DELAY_MS, createEditorStore, type ShellMonacoModule } from '../editor/editor-store';
 import { EDITOR_STATE, fakeShellApi } from './fakes';
 
@@ -257,6 +259,17 @@ describe('editor store', () => {
     expect(api.editorTab).toHaveBeenLastCalledWith({ action: 'close', tabId: 't1' });
   });
 
+  it('asks for no focus on the terminal tab next or previous activates, whose terminal main focuses', async () => {
+    const tabs = [tab({ id: 't1' }), tab({ id: 't2', kind: 'terminal', terminal: { id: 'term-1' } })];
+    const { api, store } = await setup(state(tabs, 't1'), {});
+    for (const command of ['next', 'previous'] as const) {
+      api.editorCommand(command);
+      await vi.runAllTimersAsync();
+      expect(api.editorTab).toHaveBeenLastCalledWith({ action: 'activate', tabId: 't2' });
+      expect(store.focusRequest.value).toBeNull();
+    }
+  });
+
   it('marks an agent open for no focus: only main\'s focus event requests it', async () => {
     const { api, store } = await setup(state([tab({ id: 't1' })]), {});
     api.pushEditorState(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'));
@@ -265,6 +278,259 @@ describe('editor store', () => {
     expect(store.focusRequest.value?.tabId).toBe('t2');
     api.editorReveal({ tabId: 't2', line: 40 });
     expect(store.revealRequest.value).toMatchObject({ tabId: 't2', line: 40 });
+  });
+
+  describe('a focus request the tab\'s editor takes once it shows', () => {
+    const PRESSES = ['keydown', 'pointerdown', 'mousedown'] as const;
+    const press = (target: Element, type: (typeof PRESSES)[number]): void => {
+      target.dispatchEvent(type === 'keydown' ? new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }) : new Event(type, { bubbles: true }));
+    };
+    // the task after a press, by which its own focus move has happened
+    const pressDone = (): void => { vi.advanceTimersByTime(0); };
+    const buttons = (): [HTMLButtonElement, HTMLButtonElement] => [
+      document.body.appendChild(document.createElement('button')),
+      document.body.appendChild(document.createElement('button')),
+    ];
+    afterEach(() => document.body.replaceChildren());
+
+    it('is honoured when the app moved focus while the tab loaded and no press came', async () => {
+      const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+      const [row, revealed] = buttons();
+      row.focus();
+      api.editorFocus('t2');
+      revealed.focus();
+      expect(store.takeFocus('t2')).toBe(true);
+    });
+
+    it('is dropped once the user\'s key or pointer press moved focus while the tab loaded, so a slow load never takes it back', async () => {
+      const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+      for (const type of PRESSES) {
+        for (const loadedFirst of [true, false]) {
+          const [from, to] = buttons();
+          from.focus();
+          api.editorFocus('t2');
+          press(from, type);
+          to.focus();
+          // the load may end in the press's own task, before the press is judged by itself
+          if (!loadedFirst) {
+            pressDone();
+            expect(store.focusRequest.value).toBeNull();
+          }
+          expect(store.takeFocus('t2')).toBe(false);
+          expect(store.focusRequest.value).toBeNull();
+          expect(store.takeFocus('t2')).toBe(false);
+        }
+      }
+    });
+
+    it('is honoured when the app moved focus after a press that left it where it was', async () => {
+      const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+      for (const type of PRESSES) {
+        const [from, revealed] = buttons();
+        from.focus();
+        api.editorFocus('t2');
+        press(from, type);
+        pressDone();
+        revealed.focus();
+        expect(store.takeFocus('t2')).toBe(true);
+      }
+    });
+
+    it('is judged at each press by itself: a later one that moves focus ends it, and moving back does not bring it back', async () => {
+      const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+      const [from, to] = buttons();
+      from.focus();
+      api.editorFocus('t2');
+      press(from, 'keydown');
+      press(from, 'keydown');
+      to.focus();
+      press(to, 'keydown');
+      from.focus();
+      pressDone();
+      expect(store.focusRequest.value).toBeNull();
+      expect(store.takeFocus('t2')).toBe(false);
+    });
+
+    it('is honoured after a press on an area that takes no focus, wherever the app moves focus from the body', async () => {
+      const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+      const [from, restored] = buttons();
+      from.focus();
+      api.editorFocus('t2');
+      press(document.body, 'pointerdown');
+      from.blur();
+      pressDone();
+      expect(document.activeElement).toBe(document.body);
+      restored.focus();
+      expect(store.takeFocus('t2')).toBe(true);
+    });
+
+    it('leaves a later request alone when the press an earlier one noted is judged', async () => {
+      const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+      const [from, to] = buttons();
+      from.focus();
+      api.editorFocus('t1');
+      press(from, 'keydown');
+      api.editorFocus('t2');
+      to.focus();
+      pressDone();
+      expect(store.takeFocus('t2')).toBe(true);
+    });
+
+    it('is honoured when the user\'s press left focus where it was, or focus fell to the body', async () => {
+      const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+      const [from, to] = buttons();
+      from.focus();
+      api.editorFocus('t2');
+      press(from, 'keydown');
+      expect(store.takeFocus('t2')).toBe(true);
+      api.editorFocus('t2');
+      press(from, 'pointerdown');
+      to.focus();
+      to.remove();
+      expect(document.activeElement).toBe(document.body);
+      expect(store.takeFocus('t2')).toBe(true);
+    });
+
+    it('ends with its input listeners once its tab stops being the active tab or closes, and lives through the state that activates it', async () => {
+      const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+      const removed = vi.spyOn(document, 'removeEventListener');
+      api.editorFocus('t2');
+      api.pushEditorState(state([tab({ id: 't1' }), tab({ id: 't2' })], 't1'));
+      expect(store.focusRequest.value).toBeNull();
+      expect(removed.mock.calls.filter(([, , capture]) => capture === true).map(([type]) => type)).toEqual([...PRESSES]);
+
+      // main sends the request before the state that activates its tab
+      api.editorFocus('t2');
+      api.pushEditorState(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'));
+      expect(store.focusRequest.value?.tabId).toBe('t2');
+      api.pushEditorState(state([tab({ id: 't1' })], 't1'));
+      expect(store.focusRequest.value).toBeNull();
+      expect(store.takeFocus('t2')).toBe(false);
+    });
+
+    it('never counts the key that asked for it, nor a press while an earlier request was pending, as the user moving on', async () => {
+      const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+      const [row, revealed] = buttons();
+      row.focus();
+      api.editorFocus('t1');
+      press(row, 'keydown');
+      api.editorFocus('t2');
+      revealed.focus();
+      expect(store.takeFocus('t2')).toBe(true);
+    });
+
+    describe('and the keys that type', () => {
+      const type = (target: Element, init: KeyboardEventInit): void => { target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ...init })); };
+      const field = (parent: Element = document.body, tag = 'textarea'): HTMLElement => {
+        const element = parent.appendChild(document.createElement(tag));
+        element.focus();
+        return element;
+      };
+      const setupShown = () => setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+
+      it.each(['textarea', 'input'])('is dropped by a key typed into a %s, such as a terminal\'s, whether main still reads the file or the tab loads', async (tag) => {
+        const { api, store } = await setupShown();
+        const target = field(document.body, tag);
+        api.editorFocusAsk(1);
+        type(target, { key: 'x' });
+        api.editorFocus('t2', 1);
+        expect(store.focusRequest.value).toBeNull();
+
+        api.editorFocusAsk(2);
+        api.editorFocus('t2', 2);
+        type(target, { key: 'x' });
+        expect(store.takeFocus('t2')).toBe(false);
+      });
+
+      it('is honoured after a bare modifier key, the asking key still held, and typing in the editor pane, whose tab the open replaces', async () => {
+        const { api, store } = await setupShown();
+        const outside = field();
+        const pane = document.body.appendChild(document.createElement('section'));
+        setEditorPaneElement(pane);
+        try {
+          for (const [target, init] of [[outside, { key: 'Shift' }], [outside, { key: 'Enter', repeat: true }], [field(pane), { key: 'x' }]] as const) {
+            target.focus();
+            api.editorFocusAsk(1);
+            type(target, init);
+            pressDone();
+            api.editorFocus('t2', 1);
+            type(target, init);
+            expect(store.takeFocus('t2')).toBe(true);
+          }
+        } finally {
+          setEditorPaneElement(null);
+        }
+      });
+    });
+
+    describe('while main still reads the file', () => {
+      it('is honoured when nothing was pressed, the app moved focus, or a press left it where it was', async () => {
+        const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+        const [from, moved] = buttons();
+        from.focus();
+        api.editorFocusAsk(1);
+        press(from, 'keydown');
+        pressDone();
+        moved.focus();
+        api.editorFocus('t2', 1);
+        expect(store.takeFocus('t2')).toBe(true);
+      });
+
+      it('is dropped once a press moved focus, one judged only as the tab shows included, and a later ask is not', async () => {
+        const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+        for (const judged of [true, false]) {
+          const [from, to] = buttons();
+          from.focus();
+          api.editorFocusAsk(1);
+          press(from, 'keydown');
+          to.focus();
+          if (judged) pressDone();
+          api.editorFocus('t2', 1);
+          expect(store.focusRequest.value).toBeNull();
+          expect(store.takeFocus('t2')).toBe(false);
+        }
+        api.editorFocusAsk(2);
+        api.editorFocus('t2', 2);
+        expect(store.takeFocus('t2')).toBe(true);
+      });
+
+      it('is dropped by a tab the user switches to meanwhile, whose own request stands', async () => {
+        const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't1'), {});
+        api.editorFocusAsk(1);
+        await store.switchTo(tab({ id: 't2' }));
+        api.editorFocus('t1', 1);
+        expect(store.focusRequest.value?.tabId).toBe('t2');
+      });
+
+      it('outlives the request of an open that shows first, and one whose tab stops being active', async () => {
+        const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't1'), {});
+        for (const ends of [() => { store.takeFocus('t1'); }, () => { api.pushEditorState(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2')); }]) {
+          api.pushEditorState(state([tab({ id: 't1' }), tab({ id: 't2' })], 't1'));
+          const [from, to] = buttons();
+          from.focus();
+          api.editorFocus('t1');
+          api.editorFocusAsk(1);
+          ends();
+          expect(store.focusRequest.value).toBeNull();
+          press(from, 'keydown');
+          to.focus();
+          pressDone();
+          api.editorFocus('t2', 1);
+          expect(store.focusRequest.value).toBeNull();
+        }
+      });
+
+      it('is honoured for each tab of one ask, and for an ask from before the page loaded', async () => {
+        const { api, store } = await setup(state([tab({ id: 't1' }), tab({ id: 't2' })], 't2'), {});
+        api.editorFocusAsk(1);
+        for (const tabId of ['t1', 't2']) {
+          api.editorFocus(tabId, 1);
+          expect(store.takeFocus(tabId)).toBe(true);
+        }
+        api.editorFocus('t2', 7);
+        expect(store.takeFocus('t2')).toBe(true);
+      });
+    });
   });
 
   it('moves a renamed document\'s model to its new URI with the unsaved text, EOL, language and indentation, swaps it in its editors and disposes the old one', async () => {

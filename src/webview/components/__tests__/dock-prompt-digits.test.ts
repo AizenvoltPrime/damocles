@@ -1,107 +1,104 @@
 // @vitest-environment happy-dom
-import { describe, it, expect, afterEach, beforeEach } from 'vitest';
-import { mount, type VueWrapper } from '@vue/test-utils';
+import { describe, it, expect, afterEach, beforeAll, beforeEach, vi } from 'vitest';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import PermissionPrompt from '../PermissionPrompt.vue';
-import QuestionPrompt from '../QuestionPrompt.vue';
-import SkillApprovalPrompt from '../SkillApprovalPrompt.vue';
+import DockPrompts from '../DockPrompts.vue';
+import { usePermissionStore } from '@/stores/usePermissionStore';
 import { useQuestionStore } from '@/stores/useQuestionStore';
 import { i18n } from '@/i18n';
 
 /**
- * One batch can dock a question card beside a permission card. A digit answers the card that holds focus,
- * and with focus outside every card it answers only a card that is alone, so "1" meant for the question
- * never approves the command.
+ * One batch can raise a question beside a permission. The dock shows one of them, and a digit answers that one alone,
+ * wherever focus is outside a text field, so "1" meant for the question never approves the command.
  */
 
-const mounted: VueWrapper[] = [];
+const posted = vi.hoisted(() => [] as unknown[]);
+vi.mock('@/composables/usePlatformBridge', () => ({ usePlatformBridge: () => ({ postMessage: (message: unknown) => void posted.push(message), onMessage: () => () => {} }) }));
 
-function keep(wrapper: VueWrapper): VueWrapper {
-  mounted.push(wrapper);
-  return wrapper;
+// the dock loads these cards on their first use, which would land inside a test's waits
+beforeAll(async () => {
+  await Promise.all([import('../QuestionPrompt.vue'), import('../SkillApprovalPrompt.vue')]);
+});
+
+let dock: VueWrapper | null = null;
+
+const permission = (): void => usePermissionStore().addPermission('p-1', { owner: { kind: 'main' }, toolName: 'Bash', command: 'rm -rf build' });
+const question = (): void => useQuestionStore().setQuestion({
+  toolUseId: 'q-1',
+  questions: [{ question: 'Which branch?', header: 'Branch', multiSelect: false, options: [{ label: 'main', description: '' }, { label: 'dev', description: '' }] }],
+});
+const skill = (): void => usePermissionStore().addSkillApproval({ toolUseId: 's-1', skillName: 'deploy' });
+
+async function docked(...raise: Array<() => void>): Promise<VueWrapper> {
+  dock = mount(DockPrompts, { global: { plugins: [i18n] }, attachTo: document.body });
+  for (const prompt of raise) prompt();
+  await flushPromises();
+  return dock;
 }
 
-function permissionCard(): VueWrapper {
-  return keep(mount(PermissionPrompt, {
-    props: { visible: true, toolUseId: 'p-1', toolName: 'Bash', command: 'rm -rf build' },
-    global: { plugins: [i18n], stubs: { PermissionDestinationPicker: true } },
-    attachTo: document.body,
-  }));
-}
-
-function questionCard(): VueWrapper {
-  useQuestionStore().setQuestion({
-    toolUseId: 'q-1',
-    questions: [{ question: 'Which branch?', header: 'Branch', multiSelect: false, options: [{ label: 'main', description: '' }, { label: 'dev', description: '' }] }],
-  });
-  return keep(mount(QuestionPrompt, { props: { visible: true }, global: { plugins: [i18n] }, attachTo: document.body }));
-}
-
-function skillCard(): VueWrapper {
-  return keep(mount(SkillApprovalPrompt, { props: { visible: true, skillName: 'deploy' }, global: { plugins: [i18n] }, attachTo: document.body }));
-}
-
-function press(key: string, target: EventTarget = document.body): void {
+async function press(key: string, target: EventTarget = document.body): Promise<void> {
   target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  await flushPromises();
 }
 
-const answered = (): string[] => [...(useQuestionStore().selectedOptions.get('Which branch?') ?? [])];
-
-beforeEach(() => setActivePinia(createPinia()));
+beforeEach(() => {
+  setActivePinia(createPinia());
+  posted.length = 0;
+});
 
 afterEach(() => {
-  while (mounted.length) mounted.pop()?.unmount();
+  dock?.unmount();
+  dock = null;
   document.body.innerHTML = '';
 });
 
-describe('digits with a question card docked beside a permission card', () => {
-  it('answer the question, never the permission, while focus is on a question tab', () => {
-    const permission = permissionCard();
-    const question = questionCard();
-    const tab = question.get('[data-question-tab]').element as HTMLElement;
-    tab.focus();
+describe('digits with a question waiting beside a permission', () => {
+  it('answer the shown question, never the permission behind it', async () => {
+    const card = await docked(question, permission);
 
-    press('1', tab);
+    await press('1', card.get('[data-question-tab]').element);
 
-    expect(permission.emitted('approve')).toBeUndefined();
-    expect(answered()).toEqual(['main']);
+    expect(posted).toEqual([]);
+    expect(card.get('[data-testid="question-card"]').text()).toContain('Review your answers');
+    expect(card.get('[data-testid="question-card"]').text()).toContain('main');
   });
 
-  it('answer the permission card, never the question, while focus is in the permission card', () => {
-    const permission = permissionCard();
-    questionCard();
+  it.each([
+    ['in the card', '[data-testid="permission-options"]'],
+    ['on the bar that moves between the prompts', '[data-testid="prompt-queue"] button'],
+  ])('answer the shown permission, never the question behind it, while focus is %s', async (_where, focused) => {
+    const card = await docked(permission, question);
 
-    press('1', permission.get('[data-testid="permission-options"]').element);
+    await press('1', card.get(focused).element);
 
-    expect(permission.emitted('approve')).toEqual([[true]]);
-    expect(answered()).toEqual([]);
+    expect(posted).toEqual([{ type: 'approveEdit', toolUseId: 'p-1', approved: true }]);
+    expect(card.get('[data-testid="question-card"]').text()).toContain('Which branch?');
   });
 
-  it('answer neither card while focus is outside both', () => {
-    const permission = permissionCard();
-    questionCard();
+  it('answer the shown permission while focus is outside the dock', async () => {
+    await docked(permission, question);
 
-    press('1');
+    await press('2');
 
-    expect(permission.emitted('approve')).toBeUndefined();
-    expect(answered()).toEqual([]);
+    expect(posted).toEqual([{ type: 'approveEdit', toolUseId: 'p-1', approved: false }]);
   });
 });
 
 describe('digits on a lone card', () => {
-  it('pick the numbered option of a question from anywhere outside a text field', () => {
-    questionCard();
+  it('pick the numbered option of a question from anywhere outside a text field', async () => {
+    const card = await docked(question);
 
-    press('2');
+    await press('2');
 
-    expect(answered()).toEqual(['dev']);
+    expect(card.get('[data-testid="question-card"]').text()).toContain('dev');
+    expect(card.get('[data-testid="question-card"]').text()).not.toContain('main');
   });
 
-  it('answer a skill approval from anywhere outside a text field', () => {
-    const skill = skillCard();
+  it('answer a skill approval from anywhere outside a text field', async () => {
+    await docked(skill);
 
-    press('3');
+    await press('3');
 
-    expect(skill.emitted('approve')).toEqual([[false]]);
+    expect(posted).toEqual([{ type: 'approveSkill', toolUseId: 's-1', approved: false }]);
   });
 });

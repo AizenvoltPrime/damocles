@@ -33,6 +33,7 @@ const editorStore = useEditorStore();
 const settingsStore = useSettingsStore();
 
 const props = defineProps<{
+  /** The dock shows this request now; false draws nothing and keeps what the user typed. */
   visible: boolean;
   toolUseId: string;
   toolName?: string | undefined;
@@ -47,8 +48,6 @@ const props = defineProps<{
   command?: string | undefined;
   owner?: PromptOwner | undefined;
   agentDescription?: string | undefined;
-  queuePosition?: number | undefined;
-  queueTotal?: number | undefined;
   suggestions?: PermissionUpdate[] | undefined;
   /** A tool's own words for the request (a forge write: core's `approvalOf`, `forge/tools/run.ts`); absent, the generic prompt shows its input. */
   title?: LocalizedText | undefined;
@@ -188,7 +187,7 @@ function openDiff() {
 function revealToolCard() {
   const card = document.querySelector<HTMLElement>(`[data-tool-call-id="${CSS.escape(props.toolUseId)}"]`);
   if (!card) return;
-  card.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  card.scrollIntoView({ block: 'center', container: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
   playAttention(card);
 }
 
@@ -232,24 +231,13 @@ const options = computed(() => {
   });
 });
 
-// A request is answered once: the page shows the next request only after its flush, and a press before that is not for it.
-let answeredRequest: string | undefined;
-function approve(approved: boolean, options?: { acceptAll?: boolean; customMessage?: string; updatedPermissions?: PermissionUpdate[] }): void {
-  if (answeredRequest === props.toolUseId) return;
-  answeredRequest = props.toolUseId;
-  if (options === undefined) emit('approve', approved);
-  else emit('approve', approved, options);
-}
-
 function handleSelect(value: OptionValue) {
   switch (value) {
     case 'yes':
-      approve(true);
-      resetState();
+      emit('approve', true);
       break;
     case 'yes-accept-all':
-      approve(true, { acceptAll: true });
-      resetState();
+      emit('approve', true, { acceptAll: true });
       break;
     case 'always-allow':
     case 'always-deny': {
@@ -262,25 +250,14 @@ function handleSelect(value: OptionValue) {
       break;
     }
     case 'no':
-      approve(false);
-      resetState();
+      emit('approve', false);
       break;
   }
 }
 
 function handleCustomSubmit() {
   const message = customMessage.value.trim();
-  if (!message) return;
-  approve(false, { customMessage: message });
-  resetState();
-}
-
-function resetState() {
-  customMessage.value = '';
-  selectedValue.value = 'yes';
-  showDestinationPicker.value = false;
-  pendingSuggestion.value = null;
-  pendingBehavior.value = 'allow';
+  if (message) emit('approve', false, { customMessage: message });
 }
 
 function handleDestinationSelect(destination: PermissionUpdateDestination) {
@@ -290,19 +267,23 @@ function handleDestinationSelect(destination: PermissionUpdateDestination) {
       behavior: pendingBehavior.value,
       destination,
     };
-    approve(pendingBehavior.value === 'allow', { updatedPermissions: [updatedSuggestion] });
+    emit('approve', pendingBehavior.value === 'allow', { updatedPermissions: [updatedSuggestion] });
   }
-  resetState();
+  handleDestinationCancel();
 }
 
 function handleDestinationCancel() {
   showDestinationPicker.value = false;
   pendingSuggestion.value = null;
 }
+// a dialog left open would open again over the card the next time it is shown
+watch(() => props.visible, (visible) => {
+  if (!visible) handleDestinationCancel();
+});
 
 const cardRef = ref<HTMLElement | null>(null);
-useAttentionCard('approval', cardRef);
-const { isVisible, explain, refuse } = useDockCardVisibility(cardRef);
+useAttentionCard(cardRef);
+const { isVisible, explain, refuse } = useDockCardVisibility(cardRef, 'permission', () => props.toolUseId);
 
 useDockPromptDigits(cardRef, (digit) => {
   const option = showDestinationPicker.value ? undefined : options.value[digit - 1];
@@ -314,22 +295,17 @@ useDockPromptDigits(cardRef, (digit) => {
 function focusOptions() {
   cardRef.value?.querySelector<HTMLElement>('[role="listbox"]')?.focus();
 }
-
-watch(() => props.toolUseId, resetState);
 </script>
 
 <template>
   <div
     v-if="visible"
     class="d-dock-shadow rounded-14"
-    :class="controlFile && 'd-leave-tuck'"
     data-trusted
   >
     <!-- One bounded element that scrolls inside itself under its answers, so the whole card always fits the page. -->
-    <!-- Keyed by the request: the next request is a new element, which starts held (useTrustedVisibility). -->
     <section
       ref="cardRef"
-      :key="toolUseId"
       class="max-h-[70dvh] overflow-x-hidden overflow-y-auto rounded-14 border border-[color-mix(in_srgb,var(--d-warning-fill)_45%,transparent)] bg-(--d-card) text-(--d-text) [--attention-ring:var(--d-warning-fill)]"
       role="region"
       :aria-label="t('permission.ariaLabel')"
@@ -412,12 +388,6 @@ watch(() => props.toolUseId, resetState);
             {{ subline }}
           </div>
         </div>
-        <span
-          v-if="queueTotal && queueTotal > 1"
-          class="flex-none rounded-full border border-(--d-border2) px-2 text-11/5 text-(--d-muted)"
-        >
-          {{ t('permission.queuePosition', { position: queuePosition, total: queueTotal }) }}
-        </span>
         <button
           v-if="canOpenDiff"
           type="button"

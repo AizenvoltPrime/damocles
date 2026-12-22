@@ -3,10 +3,11 @@ import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { folderKey } from '../../src/core/workspace-folders/folder-key';
 import { SHELL_CHANNELS } from '../../src/desktop/preload/shell-channels';
-import type { DesktopApp, LaunchOptions } from './support/app';
+import { holdInvoke, type DesktopApp, type LaunchOptions } from './support/app';
 import { artifactMeta, artifactPage, artifactTabs, paneWidth, tabStatus } from './support/artifacts';
+import { focusedPage } from './support/browser';
 import { designChatPage } from './support/design';
-import { quickPick } from './support/editor';
+import { editorTab, quickPick } from './support/editor';
 import { chatById, expect, nextChat, test } from './support/fixtures';
 import { seedStubModel, type HermeticHome } from './support/hermetic';
 import { call, startOpenAIStub, type OpenAIStub } from './support/openai-stub';
@@ -15,7 +16,7 @@ import { openProjectChat, setPageSize } from './support/screenshots';
 import { applyUserSettings, setContentSize } from './support/settings';
 import { popupPage, pressKeys, PRIMARY, shellState } from './support/shell';
 import { chatRow, clickRowAction, cssString, readyShell } from './support/shell-ui';
-import { awaitCheckedTurnEnd, chatInput, sendAndAwaitEcho } from './support/ui';
+import { awaitCheckedTurnEnd, chatInput, clickMenu, sendAndAwaitEcho } from './support/ui';
 
 // A project's artifacts across its chats: the chat header's gallery panel, the gallery editor tab, the composer's @ picker,
 // and deleting a chat with or without its artifacts. Each design journey is ported step for step against the page that owns
@@ -488,24 +489,14 @@ test('the gallery tab shows skeletons while it loads, sorts by title, opens and 
     fs.writeFileSync(path.join(artifactFolder(gallery, gallery.ids[RELEASE]!, DASHBOARD), 'thumbnail.jpg'), Buffer.from(jpeg));
 
     // Main answers the tab's list only once the test lets it, so the loading state stays up to be seen.
-    await app.evaluate(({ ipcMain }, channel) => {
-      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (event: unknown, ...args: unknown[]) => unknown> })._invokeHandlers;
-      const answer = handlers.get(channel)!;
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => { release = resolve; });
-      (globalThis as unknown as { __e2eReleaseGalleryList: () => void }).__e2eReleaseGalleryList = release;
-      handlers.set(channel, async (event, ...args) => {
-        await gate;
-        return answer(event, ...args);
-      });
-    }, SHELL_CHANNELS.artifactGalleryList);
+    const releaseList = await holdInvoke(app, SHELL_CHANNELS.artifactGalleryList);
     await tab.getByRole('button', { name: 'Artifacts 5', exact: true }).click();
     await tab.getByRole('button', { name: 'Open in editor tab', exact: true }).click();
     const grid = galleryTab(shell);
     const loading = grid.getByRole('list', { name: 'Loading artifacts', exact: true });
     await expect(loading).toBeVisible();
     await expect(loading).toHaveAttribute('aria-busy', 'true');
-    await app.evaluate(() => (globalThis as unknown as { __e2eReleaseGalleryList: () => void }).__e2eReleaseGalleryList());
+    await releaseList();
     await expect(loading).toBeHidden();
 
     // Cards come newest first; sorting by title reorders them.
@@ -536,6 +527,36 @@ test('the gallery tab shows skeletons while it loads, sorts by title, opens and 
     await expect(artifactTabs(shell)).toHaveCount(1);
     await expect(tabStatus(shell)).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
     await expect(shell.getByRole('group', { name: 'Artifact toolbar' }).getByRole('heading', { level: 1, name: 'Onboarding checklist' })).toBeAttached();
+    await expect(editorTab(shell, 'Onboarding checklist')).toBeFocused();
+    expect(await focusedPage(app)).toBe('shell');
+  } finally {
+    await stub.close();
+  }
+});
+
+test('a gallery card opened by keyboard beside another project\'s chat shows a chat of the gallery\'s project, its hidden editor pane too, and focuses the artifact\'s tab in the strip', async ({ foreground: _foreground, home, launch }) => {
+  const stub = await startOpenAIStub();
+  try {
+    const gallery = await seedGallery(home, launch, stub, [{ title: RELEASE, artifacts: [DASHBOARD] }]);
+    const { app, shell } = gallery;
+    const tab = await openChat(gallery, RELEASE);
+    await tab.getByRole('button', { name: 'Artifacts 1', exact: true }).click();
+    await tab.getByRole('button', { name: 'Open in editor tab', exact: true }).click();
+    const card = galleryTab(shell).getByRole('button', { name: 'Release dashboard', exact: true });
+    await expect(card).toBeVisible();
+    // this chat's own layout hides the editor, the other project's shows it
+    await clickMenu(app, 'damocles.toggleEditor');
+    await expect(galleryTab(shell)).toBeHidden();
+    await openProjectChat(app, home.project);
+    if (!(await galleryTab(shell).isVisible())) await clickMenu(app, 'damocles.toggleEditor');
+    await expect(card).toBeVisible();
+    await card.focus();
+    await shell.keyboard.press('Enter');
+    await expect.poll(async () => (await shellState(app)).selected.chatId).toBe(gallery.ids[RELEASE]);
+    await expect(tabStatus(shell)).toHaveAttribute('data-status', 'ready', { timeout: 30_000 });
+    await expect(editorTab(shell, 'Release dashboard')).toHaveAttribute('aria-selected', 'true');
+    await expect(editorTab(shell, 'Release dashboard')).toBeFocused();
+    expect(await focusedPage(app)).toBe('shell');
   } finally {
     await stub.close();
   }

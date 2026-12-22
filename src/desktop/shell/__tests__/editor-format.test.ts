@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EditorFormatReply, ShellDocumentContent, ShellEditorState, ShellEditorTab } from '../../preload/shell-channels';
 import { EDITOR_FORMAT_TIMEOUT_MS } from '../../preload/shell-channels';

@@ -33,83 +33,67 @@ function bash(id: string, command: string): void {
   usePermissionStore().addPermission(id, { owner: { kind: 'main' }, toolName: 'Bash', toolInput: { command }, command });
 }
 
-describe('a request just shown, where the host checks no visibility', () => {
-  it('takes no answer for its first 500 ms, on a permission card and an elicitation card alike', async () => {
-    useSettingsStore().setHostCapabilities(VSCODE_HOST_CAPABILITIES);
-    const posted = vi.spyOn(acquireVsCodeApi!(), 'postMessage');
-    const answers = (): unknown[] => posted.mock.calls.map(([message]) => message).filter((message) => ['approveEdit', 'answerElicitation'].includes((message as { type: string }).type));
-    bash('e1', 'ls');
-    useElicitationStore().addElicitation({ serverName: 'jira', message: 'Token?', mode: 'url', elicitationId: 'el1', url: 'https://example.test/' });
-    mounted.push(mount(App, { global: { plugins: [i18n] }, attachTo: document.body }));
-    await flushPromises();
-    await vi.waitFor(() => expect(card('elicitation-card')).not.toBeNull());
+const elicit = (id: string): void => useElicitationStore().addElicitation({ serverName: 'jira', message: id, mode: 'url', elicitationId: id, url: `https://example.test/${id}` });
+const yes = (): HTMLElement => card('permission-card')!.querySelector<HTMLElement>('[data-testid="permission-option-yes"]')!;
+const accept = (): HTMLElement => button('elicitation-card', 'Accept')!;
 
-    expect(ready('permission-card')).toBe('false');
-    expect(ready('elicitation-card')).toBe('false');
-    expect(card('permission-card')!.querySelector('[role="listbox"]')!.getAttribute('aria-disabled')).toBe('true');
-    card('permission-card')!.querySelector<HTMLElement>('[data-testid="permission-option-yes"]')!.click();
-    button('elicitation-card', 'Accept')!.click();
+/** The chat page as VS Code hosts it, and the ids of the requests answered on it. */
+async function chatPage(): Promise<() => string[]> {
+  useSettingsStore().setHostCapabilities(VSCODE_HOST_CAPABILITIES);
+  const posted = vi.spyOn(acquireVsCodeApi!(), 'postMessage');
+  mounted.push(mount(App, { global: { plugins: [i18n] }, attachTo: document.body }));
+  await flushPromises();
+  return () => posted.mock.calls.map(([message]) => message as { type: string; toolUseId?: string; elicitationId?: string })
+    .filter((message) => message.type === 'approveEdit' || message.type === 'answerElicitation')
+    .map((message) => message.toolUseId ?? message.elicitationId ?? '');
+}
+
+describe('a request just shown, where the host checks no visibility', () => {
+  it.each([
+    ['permission-card', () => bash('e1', 'ls'), yes],
+    ['elicitation-card', () => elicit('el1'), accept],
+  ] as const)('takes no answer on a %s for its first 500 ms', async (testId, raise, answer) => {
+    raise();
+    const answered = await chatPage();
+
+    expect(ready(testId)).toBe('false');
+    expect(answer().closest('[aria-disabled="true"]')).not.toBeNull();
+    answer().click();
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }));
     await flushPromises();
-    expect(answers()).toEqual([]);
+    expect(answered()).toEqual([]);
 
-    await isReady('permission-card');
-    await isReady('elicitation-card');
-    expect(card('permission-card')!.querySelector('[role="listbox"]')!.hasAttribute('aria-disabled')).toBe(false);
+    await isReady(testId);
+    expect(answer().closest('[aria-disabled="true"]')).toBeNull();
   });
 
-  it('holds the request that replaces an answered one, so the second click of a double-click answers nothing', async () => {
-    useSettingsStore().setHostCapabilities(VSCODE_HOST_CAPABILITIES);
-    const posted = vi.spyOn(acquireVsCodeApi!(), 'postMessage');
-    const answered = (): string[] => posted.mock.calls.map(([message]) => message as { type: string; toolUseId?: string; elicitationId?: string })
-      .filter((message) => message.type === 'approveEdit' || message.type === 'answerElicitation')
-      .map((message) => message.toolUseId ?? message.elicitationId ?? '');
+  it('holds the request that replaces an answered one, of its kind or another, so the second click of a double-click answers nothing', async () => {
     bash('e1', 'ls');
     bash('e2', 'rm -rf build');
-    const elicitations = useElicitationStore();
-    elicitations.addElicitation({ serverName: 'jira', message: 'First?', mode: 'url', elicitationId: 'el1', url: 'https://example.test/1' });
-    elicitations.addElicitation({ serverName: 'jira', message: 'Second?', mode: 'url', elicitationId: 'el2', url: 'https://example.test/2' });
-    mounted.push(mount(App, { global: { plugins: [i18n] }, attachTo: document.body }));
-    await flushPromises();
-    await isReady('permission-card');
-    await isReady('elicitation-card');
+    elicit('el1');
+    elicit('el2');
+    const answered = await chatPage();
+    const order = [['e1', 'permission-card', yes], ['e2', 'permission-card', yes], ['el1', 'elicitation-card', accept], ['el2', 'elicitation-card', accept]] as const;
 
-    const yes = (): void => card('permission-card')?.querySelector<HTMLElement>('[data-testid="permission-option-yes"]')?.click();
-    const accept = (): void => button('elicitation-card', 'Accept')?.click();
-    const firstPermission = card('permission-card');
-    const firstElicitation = card('elicitation-card');
-    const firstAccept = button('elicitation-card', 'Accept')!;
-    yes();
-    accept();
-    // the second click of each double-click, on whatever the page shows by then
-    yes();
-    accept();
-    firstPermission!.querySelector<HTMLElement>('[data-testid="permission-option-yes"]')!.click();
-    firstAccept.click();
-    await flushPromises();
-    expect(answered()).toEqual(['e1', 'el1']);
+    for (const [index, [id, testId, answer]] of order.entries()) {
+      await isReady(testId);
+      const shown = card(testId);
+      const pressed = answer();
+      pressed.click();
+      // the second click, on the card the page still draws and on whatever it draws next
+      pressed.click();
+      await flushPromises();
+      pressed.click();
+      const done = order.slice(0, index + 1).map(([done]) => done);
+      expect(answered(), id).toEqual(done);
 
-    // the next request is a new element, and it starts held
-    await vi.waitFor(() => {
-      expect(card('permission-card')).not.toBeNull();
-      expect(card('permission-card')).not.toBe(firstPermission);
-      expect(card('elicitation-card')).not.toBeNull();
-      expect(card('elicitation-card')).not.toBe(firstElicitation);
-    });
-    expect(ready('permission-card')).toBe('false');
-    expect(ready('elicitation-card')).toBe('false');
-    yes();
-    accept();
-    await flushPromises();
-    expect(answered()).toEqual(['e1', 'el1']);
-    expect(Object.keys(usePermissionStore().pendingPermissions)).toEqual(['e2']);
-    expect(elicitations.pendingElicitations.map((request) => request.elicitationId)).toEqual(['el2']);
-
-    await isReady('permission-card');
-    await isReady('elicitation-card');
-    yes();
-    accept();
-    await flushPromises();
-    expect(answered()).toEqual(['e1', 'el1', 'e2', 'el2']);
+      const next = order[index + 1];
+      if (!next) break;
+      expect(card(next[1]), next[0]).not.toBe(shown);
+      expect(ready(next[1]), next[0]).toBe('false');
+      next[2]().click();
+      await flushPromises();
+      expect(answered(), next[0]).toEqual(done);
+    }
   });
 });

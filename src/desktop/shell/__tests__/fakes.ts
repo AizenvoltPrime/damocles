@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, type DamoclesShellApi, type DesignReplayProgress, type DropZonesPointer, type EditorCommand, type EditorDocumentChange, type EditorFlushRequest, type EditorReveal, type FileRef, type FilesChanged, type FilesClipboardChanged, type FilesTransferProgress, type SearchCommandMessage, type SearchDone, type SearchEditorHighlights, type SearchFileUpdate, type SearchFocus, type SearchResultsBatch, type ShellSearchSettings, type ChatsContinueWorktree, type ChatsWorktreeOptions, type ShellChat, type ShellChatList, type ShellEditorState, type ShellFocusPart, type ShellState } from '../../preload/shell-channels';
+import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, type DamoclesShellApi, type DesignReplayProgress, type DropZonesPointer, type EditorCommand, type EditorDocumentChange, type EditorFlushRequest, type EditorFocus, type EditorReveal, type FileRef, type FilesChanged, type FilesClipboardChanged, type FilesTransferProgress, type SearchCommandMessage, type SearchDone, type SearchEditorHighlights, type SearchFileUpdate, type SearchFocus, type SearchResultsBatch, type ShellSearchSettings, type ChatsContinueWorktree, type ChatsWorktreeOptions, type ShellChat, type ShellChatList, type ShellEditorState, type ShellEditorTab, type ShellFocusPart, type ShellState } from '../../preload/shell-channels';
 import type { CloseRemoteRow, ConnectStepEvent, LingerResult, DamoclesOverlayApi, HeldMemoryResult, HostOperations, RemoteHostEntry, HostCardInfo, InputBrowseResult, OverlayAnswer, PaletteCommand, OverlayPrefs, OverlayRasterRequest, OverlayRequest, OverlaySettingsAttached, OverlaySettingsAway, OverlaySettingsAwayState, OverlaySettingsHostNames, OverlaySettingsPage, OverlaySettingsScope, OverlaySettingsScopes, OverlayState, OverlayToast, PopupAnswer, QuickOpenQuery, QuickOpenResponse, RemoveServerResult, WslDistroInfo } from '../../preload/overlay-channels';
 import type { ChimeTone, NotificationCenterState } from '../../preload/notifications';
 import type { DamoclesPortsApi, PortsView } from '../../preload/ports-channels';
@@ -23,6 +23,13 @@ import type { ArtifactHistoryView, DesignExportState, CommitFlyoutClosed, Commit
 
 /** What a page root provides the components a test mounts without it: its characters, none shown. */
 export const PAGE_PROVIDE = { [PAGE_CHARACTERS as symbol]: createPageCharacters().characters };
+
+/** A blank Search Editor as main describes one. */
+export const SEARCH_EDITOR: NonNullable<ShellEditorTab['searchEditor']> = {
+  config: { query: '', isRegex: false, matchCase: false, wholeWord: false, include: '', exclude: '', useExcludeSettingsAndIgnoreFiles: true, onlyOpenEditors: false, contextLines: 0, showIncludesExcludes: false },
+  running: false,
+  untitled: true,
+};
 
 // VS Code's search.* defaults, as main publishes them.
 export const SEARCH_SETTINGS: ShellSearchSettings = {
@@ -295,7 +302,8 @@ export type FakeShellApi = DamoclesShellApi & {
   editorCommand: (command: EditorCommand) => void;
   editorFlush: (request: EditorFlushRequest) => void;
   editorResync: (documentId: string) => void;
-  editorFocus: (tabId: string) => void;
+  editorFocusAsk: (ask: number) => void;
+  editorFocus: (tabId: string, ask?: number) => void;
   editorReveal: (reveal: EditorReveal) => void;
   designReplay: (progress: DesignReplayProgress) => void;
   // main's damocles:shell:design:closed, a design tab closed for good
@@ -417,7 +425,8 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
   const editorCommand = emitter<EditorCommand>();
   const editorFlush = emitter<EditorFlushRequest>();
   const editorResync = emitter<string>();
-  const editorFocus = emitter<string>();
+  const editorFocusAsk = emitter<number>();
+  const editorFocus = emitter<EditorFocus>();
   const editorReveal = emitter<EditorReveal>();
   const designReplay = emitter<DesignReplayProgress>();
   const designClosed = emitter<string>();
@@ -556,6 +565,7 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     onEditorFlush: vi.fn(editorFlush.listen),
     onEditorResync: vi.fn(editorResync.listen),
     editorFlushed: vi.fn(),
+    onEditorFocusAsk: vi.fn(editorFocusAsk.listen),
     onEditorFocus: vi.fn(editorFocus.listen),
     onEditorReveal: vi.fn(editorReveal.listen),
     browserAction: vi.fn(async () => {}),
@@ -665,7 +675,8 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     editorCommand: editorCommand.emit,
     editorFlush: editorFlush.emit,
     editorResync: editorResync.emit,
-    editorFocus: editorFocus.emit,
+    editorFocusAsk: editorFocusAsk.emit,
+    editorFocus: (tabId, ask) => editorFocus.emit({ tabId, ...(ask !== undefined ? { ask } : {}) }),
     editorReveal: editorReveal.emit,
     designReplay: designReplay.emit,
     designClosed: designClosed.emit,

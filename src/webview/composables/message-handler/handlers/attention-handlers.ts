@@ -1,25 +1,21 @@
 import type { HandlerRegistry } from "../types";
 import { requestAttention } from "@/composables/useAttention";
 import { useUsageStatsStore } from "@/stores/useUsageStatsStore";
-import { useDesignStore } from "@/stores/useDesignStore";
-import { useThemePromptStore } from "@/stores/useThemePromptStore";
+import { usePromptQueueStore } from "@/stores/usePromptQueueStore";
 
 /** A desktop notification's action and the command registry reach a chat's UI here (AD10, AD11). */
 export function createAttentionHandlers(): Partial<HandlerRegistry> {
   return {
     focusAttention: (msg, ctx) => {
-      const { permissionStore, questionStore, formStore, elicitationStore } = ctx.stores;
+      const { permissionStore } = ctx.stores;
       if (msg.kind === "plan") {
         // As the plan banner's Review plan does.
         if (permissionStore.pendingPlanApproval) permissionStore.showPlanOverlay();
         return;
       }
-      const pending = msg.kind === "approval"
-        ? permissionStore.currentPermission !== null || permissionStore.pendingSkillApproval !== null || useDesignStore().approvalPrompts.length > 0
-          || useThemePromptStore().changePrompts.length > 0 || useThemePromptStore().screenshotPrompts.length > 0 || useThemePromptStore().installPrompts.length > 0
-        : questionStore.pendingQuestion !== null || formStore.pendingForm !== null || elicitationStore.pendingElicitations.length > 0 || permissionStore.pendingSignIns.length > 0
-          || useDesignStore().versionPrompts.length > 0;
-      requestAttention(msg.kind, pending);
+      const queue = usePromptQueueStore();
+      const key = queue.showFor(msg.kind);
+      if (key !== null) requestAttention(() => queue.shown?.key === key);
     },
 
     openTeamOverlay: (msg, ctx) => {

@@ -72,7 +72,8 @@ const expanded = shallowRef(new Set<string>());
 const edit = ref<TreeEdit | null>(null);
 const editName = ref('');
 const editTouched = ref(false);
-// The keyboard position (roving tabindex), by path so it survives refreshes.
+// The tree's one current row, which its ring, keys and clipboard events act on, by path so it survives refreshes: '' is the
+// project folder, which has no row, and null none chosen yet.
 const focusedPath = ref<string | null>(null);
 const treeId = useId();
 const helpId = useId();
@@ -90,10 +91,23 @@ const inputIcon = (row: Extract<TreeRow, { kind: 'input' }>): { path: string; op
 };
 const { list: visibleRows, containerProps, wrapperProps, scrollTo } = useVirtualList(rows, { itemHeight: () => remPx(ROW_REM), overscan: 10 });
 
+const rowId = (index: number): string => `${treeId}-${index}`;
+const indexOf = (path: string): number => rows.value.findIndex((row) => row.kind === 'entry' && row.path === path);
+// A row a collapsed folder hides leaves that folder current; none chosen yet leaves the first row.
 const focusedIndex = computed(() => {
-  const index = rows.value.findIndex((row) => row.kind === 'entry' && row.path === focusedPath.value);
-  return index >= 0 ? index : rows.value.findIndex((row) => row.kind === 'entry');
+  const path = focusedPath.value;
+  if (path === '') return -1;
+  for (const shown of path === null ? [] : [path, ...ancestorsOf(path).reverse()]) {
+    const index = indexOf(shown);
+    if (index >= 0) return index;
+  }
+  return rows.value.findIndex((row) => row.kind === 'entry');
 });
+// Undefined while the list scrolled the current row away: an id of no element is no active descendant.
+const activeDescendant = computed(() => (visibleRows.value.some(({ index }) => index === focusedIndex.value) ? rowId(focusedIndex.value) : undefined));
+// The ring is the current row's; with the project folder current, which has no row, it is the tree's.
+const TREE_RING = 'focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-(--d-accent-fill)';
+const treeRing = computed(() => (focusedIndex.value < 0 ? TREE_RING : 'focus-visible:outline-hidden'));
 // The active editor tab's file is the tree's selection.
 const selectedPath = computed(() => {
   const tab = editor.activeTab.value;
@@ -191,6 +205,19 @@ function listed(path: string): boolean {
   const listing = listings.value.get(parentOf(path));
   return listing?.state === 'loaded' && listing.entries.some((entry) => entry.name === nameOf(path));
 }
+
+// Whether a loaded listing lacks the entry or a folder above it.
+const gone = (path: string): boolean => [...ancestorsOf(path), path].some((each) => listings.value.get(parentOf(each))?.state === 'loaded' && !listed(each));
+
+// The place of a current row that is gone goes to the next row left, else to the one before it, as VS Code's explorer does.
+watch(rows, (now, before) => {
+  const path = focusedPath.value;
+  const at = path ? before.findIndex((row) => row.kind === 'entry' && row.path === path) : -1;
+  if (!path || at < 0 || !gone(path)) return;
+  const left = new Set(now.flatMap((row) => (row.kind === 'entry' ? [row.path] : [])));
+  const next = [...before.slice(at + 1), ...before.slice(0, at).reverse()].find((row) => row.kind === 'entry' && left.has(row.path));
+  focusedPath.value = next?.kind === 'entry' ? next.path : null;
+});
 
 /** Expands every folder above `path` while each is listed, as VS Code's explorer walks to a resource; true if the row shows. */
 async function expandTo(path: string): Promise<boolean> {
@@ -314,7 +341,7 @@ async function restore(key: string | undefined, part: { readonly revision: numbe
   restoredKey = key;
   restoredRevision = part?.revision ?? 0;
   if (pruned.size > 0 || focusGone) {
-    props.api.saveViewState({ kind: 'files', key, revision: restoredRevision, state: { expanded: folders.filter((dir) => !pruned.has(dir)), ...(focusedPath.value === null ? {} : { focused: focusedPath.value }), scrollRows } });
+    props.api.saveViewState({ kind: 'files', key, revision: restoredRevision, state: { expanded: folders.filter((dir) => !pruned.has(dir)), ...(focusedPath.value ? { focused: focusedPath.value } : {}), scrollRows } });
   }
 }
 
@@ -371,11 +398,6 @@ onBeforeUnmount(stopChanges);
 
 // --- keyboard and focus --------------------------------------------------------------------------------------------
 
-const rowElement = (path: string): HTMLElement | null =>
-  containerProps.ref.value?.querySelector<HTMLElement>(`[data-tree-path="${CSS.escape(path)}"]`) ?? null;
-
-const indexOf = (path: string): number => rows.value.findIndex((row) => row.kind === 'entry' && row.path === path);
-
 // A row in view stays put. Out of view, 'nearest' scrolls it to the closer edge (keyboard), 'center' to the middle (a
 // reveal, VS Code's tree.reveal(item, 0.5)).
 function revealIndex(index: number, align: 'nearest' | 'center' = 'nearest'): void {
@@ -387,80 +409,126 @@ function revealIndex(index: number, align: 'nearest' | 'center' = 'nearest'): vo
   if (!above && top + height <= container.scrollTop + container.clientHeight) return;
   if (align === 'center') container.scrollTop = top - Math.max(0, (container.clientHeight - height) / 2);
   else container.scrollTop = above ? top : top + height - container.clientHeight;
+  // the list renders for the new scroll with the next tick, not at the scroll event a frame later
+  containerProps.onScroll();
 }
 
-async function focusRow(path: string, align: 'nearest' | 'center' = 'nearest'): Promise<void> {
+// The tree itself holds keyboard focus, never a row; focus the app gives it with no row chosen is on the project folder.
+function focusTree(): void {
+  focusedPath.value ??= '';
+  containerProps.ref.value?.focus({ preventScroll: true });
+}
+
+function focusRow(path: string, align: 'nearest' | 'center' = 'nearest'): void {
   focusedPath.value = path;
   revealIndex(indexOf(path), align);
-  await nextTick();
-  rowElement(path)?.focus({ preventScroll: true });
+  focusTree();
 }
 
-const rowHasFocus = (): boolean => {
-  const active = document.activeElement;
-  return active instanceof HTMLElement && active.dataset.treePath !== undefined && containerProps.ref.value?.contains(active) === true;
-};
+// Tab reached the tree before a row was chosen; a press chose its row, or the project folder, before the focus it causes.
+function onTreeFocus(): void {
+  focusedPath.value ??= entryAt(focusedIndex.value)?.path ?? null;
+}
 
-// A focused row the list scrolls out of view unmounts; the tree keeps focus so the keys still reach it.
-watch(visibleRows, () => {
-  const container = containerProps.ref.value;
-  const path = focusedPath.value;
-  if (!container || path === null || !container.contains(document.activeElement)) return;
-  if (!rowElement(path) && document.activeElement !== container && !edit.value) container.focus({ preventScroll: true });
-});
+// Counts the user's own choices of a row, so a rename or create that ends later never takes the current row from one.
+let choices = 0;
+// DOM focus does not show the move: an open still loading no longer takes focus.
+function choose(path: string): void {
+  if (path !== (entryAt(focusedIndex.value)?.path ?? '')) editor.endFocusRequest();
+  choices++;
+  focusedPath.value = path;
+}
+
+function onPress(event: MouseEvent): void {
+  const tree = containerProps.ref.value;
+  if (!tree || !(event.target instanceof Element)) return;
+  const path = event.target.closest<HTMLElement>('[data-tree-path]')?.dataset.treePath;
+  if (path !== undefined) choose(path);
+  else if (event.target === tree.firstElementChild || (event.target === tree && !onScrollbar(event, tree))) choose('');
+}
+
+// A press on the scrollbar targets the tree too; clientLeft holds a scrollbar on the left.
+function onScrollbar(event: MouseEvent, tree: HTMLElement): boolean {
+  const x = event.clientX - tree.getBoundingClientRect().left - tree.clientLeft;
+  return x < 0 || x >= tree.clientWidth;
+}
 
 function entryAt(index: number): Extract<TreeRow, { kind: 'entry' }> | undefined {
   const row = rows.value[index];
   return row?.kind === 'entry' ? row : undefined;
 }
 
-function moveFocus(index: number): void {
-  const entries = rows.value;
-  const clamped = Math.min(Math.max(index, 0), entries.length - 1);
+function moveTo(index: number): void {
+  const clamped = Math.min(Math.max(index, 0), rows.value.length - 1);
   const row = entryAt(clamped) ?? entryAt(clamped + 1) ?? entryAt(clamped - 1);
-  if (row) void focusRow(row.path);
+  if (row) chooseInView(row.path);
+}
+
+function chooseInView(path: string): void {
+  choose(path);
+  revealIndex(indexOf(path));
+}
+
+const isMenuKey = (event: KeyboardEvent): boolean => event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey);
+
+// Windows sends a contextmenu event for a menu key's release unless the release is handled; its press opened the menu.
+function onKeyup(event: KeyboardEvent): void {
+  if (!edit.value && isMenuKey(event)) event.preventDefault();
 }
 
 function onKeydown(event: KeyboardEvent): void {
   if (edit.value) return;
-  const index = focusedIndex.value;
-  const row = entryAt(index);
   if (event.key === 'Escape' && cut.value?.projectKey === props.projectKey) {
     event.preventDefault();
     void props.api.clearFilesClipboard();
     return;
   }
-  if (!row) {
-    if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
-      event.preventDefault();
-      void openRootMenu(containerProps.ref.value?.getBoundingClientRect());
-    }
-    return;
-  }
-  // Shift+Alt+F: VS Code's Find in Folder... on a folder row of the explorer.
-  if (row.directory && event.code === 'KeyF' && event.shiftKey && event.altKey && !event.ctrlKey && !event.metaKey) {
+  const index = focusedIndex.value;
+  const row = entryAt(index);
+  if (isMenuKey(event)) {
     event.preventDefault();
-    const folder = fileRef(row.path);
-    if (folder) void props.api.findInFolder(folder);
+    revealIndex(index);
+    void nextTick(() => (row ? openMenu(row, document.getElementById(rowId(index))?.getBoundingClientRect()) : openRootMenu(containerProps.ref.value?.getBoundingClientRect())));
     return;
   }
   const page = Math.max(1, Math.floor((containerProps.ref.value?.clientHeight ?? 0) / remPx(ROW_REM)) - 1);
   switch (event.key) {
-    case 'ArrowDown': moveFocus(index + 1); break;
-    case 'ArrowUp': moveFocus(index - 1); break;
-    case 'PageDown': moveFocus(index + page); break;
-    case 'PageUp': moveFocus(index - page); break;
-    case 'Home': moveFocus(0); break;
-    case 'End': moveFocus(rows.value.length - 1); break;
+    case 'ArrowDown': moveTo(index + 1); break;
+    case 'ArrowUp': moveTo(index - 1); break;
+    case 'PageDown': moveTo(index + page); break;
+    case 'PageUp': moveTo(index - page); break;
+    case 'Home': moveTo(0); break;
+    case 'End': moveTo(rows.value.length - 1); break;
+    default:
+      if (!row || !runRowKey(event, row, index)) return;
+  }
+  event.preventDefault();
+}
+
+/** The keys that act on the current row, which comes back into view; false for any other key. */
+function runRowKey(event: KeyboardEvent, row: Extract<TreeRow, { kind: 'entry' }>, index: number): boolean {
+  // Shift+Alt+F: VS Code's Find in Folder... on a folder row of the explorer.
+  if (row.directory && event.code === 'KeyF' && event.shiftKey && event.altKey && !event.ctrlKey && !event.metaKey) {
+    const folder = fileRef(row.path);
+    if (folder) void props.api.findInFolder(folder);
+    return true;
+  }
+  switch (event.key) {
     case 'ArrowRight':
-      if (!row.directory) return;
-      if (!row.expanded) void expand(row.path, true);
-      else moveFocus(index + 1);
+      if (!row.directory) return false;
+      if (row.expanded) {
+        moveTo(index + 1);
+        return true;
+      }
+      void expand(row.path, true);
       break;
     case 'ArrowLeft':
-      if (row.directory && row.expanded) collapse(row.path);
-      else if (row.path.includes('/')) void focusRow(parentOf(row.path));
-      else return;
+      if (!row.directory || !row.expanded) {
+        if (!row.path.includes('/')) return false;
+        chooseInView(parentOf(row.path));
+        return true;
+      }
+      collapse(row.path);
       break;
     case 'Enter':
     case ' ':
@@ -468,15 +536,10 @@ function onKeydown(event: KeyboardEvent): void {
       break;
     case 'F2': startRename(row.path); break;
     case 'Delete': void remove(row.path); break;
-    case 'ContextMenu': void openMenu(row, rowElement(row.path)?.getBoundingClientRect()); break;
-    case 'F10':
-      if (!event.shiftKey) return;
-      void openMenu(row, rowElement(row.path)?.getBoundingClientRect());
-      break;
-    default:
-      return;
+    default: return false;
   }
-  event.preventDefault();
+  revealIndex(index);
+  return true;
 }
 
 // --- actions --------------------------------------------------------------------------------------------------------
@@ -494,7 +557,7 @@ async function open(path: string, as?: 'preview' | 'source', preserveFocus = fal
 }
 
 function activate(row: Extract<TreeRow, { kind: 'entry' }>): void {
-  focusedPath.value = row.path;
+  choose(row.path);
   if (!row.directory) void open(row.path);
   else if (row.expanded) collapse(row.path);
   else void expand(row.path, true);
@@ -539,8 +602,10 @@ const editMessage = computed(() => (editTouched.value && editProblem.value ? t(`
 
 // The input row renders inside the virtual list's v-for, so it is found in the list rather than through a template ref.
 const editInput = (): HTMLInputElement | null => containerProps.ref.value?.querySelector<HTMLInputElement>('[data-testid="files-edit-input"]') ?? null;
+let choicesAtEdit = 0;
 watch(edit, (current) => {
   if (!current) return;
+  choicesAtEdit = choices;
   void nextTick(() => {
     const index = rows.value.findIndex((row) => row.kind === 'input');
     revealIndex(index);
@@ -554,16 +619,10 @@ watch(edit, (current) => {
   });
 });
 
-// The renamed row, or the tree for a new entry, takes focus back from the box a key closed.
-function returnFocus(closed: TreeEdit): void {
-  if (closed.mode === 'rename') void focusRow(closed.path);
-  else containerProps.ref.value?.focus({ preventScroll: true });
-}
-
 /**
  * Closes the box as VS Code's explorer does (explorerViewer.ts): Enter commits a valid name and does nothing while it is
  * invalid, Escape cancels, and leaving the box commits a valid name and cancels an invalid one. Leaving the box moved focus
- * elsewhere, so only Enter and Escape move it. Main checks the disk again and tells the user when it refuses.
+ * elsewhere, so only Enter and Escape give it back to the tree. Main checks the disk again and tells the user when it refuses.
  */
 async function finishEdit(how: 'enter' | 'escape' | 'blur'): Promise<void> {
   const current = edit.value;
@@ -576,22 +635,23 @@ async function finishEdit(how: 'enter' | 'escape' | 'blur'): Promise<void> {
   const name = editName.value.trim();
   const commit = how !== 'escape' && !editProblem.value && !(current.mode === 'rename' && name === nameOf(current.path));
   const refocus = how !== 'blur';
+  const before = choicesAtEdit;
   edit.value = null;
   editTouched.value = false;
-  if (!commit) {
-    if (refocus) returnFocus(current);
-    return;
+  if (refocus) {
+    if (current.mode === 'rename') focusedPath.value = current.path;
+    focusTree();
   }
+  if (!commit) return;
   const result = current.mode === 'rename'
     ? await props.api.renameFile({ projectKey: key, relativePath: current.path, newName: name })
     : await props.api.createFile({ projectKey: key, relativeDir: current.parentDir, name, kind: current.mode === 'newFolder' ? 'dir' : 'file' });
-  if (!result.ok) {
-    if (refocus) returnFocus(current);
-    return;
-  }
+  if (!result.ok) return;
   await load(current.mode === 'rename' ? parentOf(current.path) : current.parentDir);
-  if (refocus) await focusRow(result.relativePath);
-  else focusedPath.value = result.relativePath;
+  if (choices === before) {
+    focusedPath.value = result.relativePath;
+    if (refocus) revealIndex(indexOf(result.relativePath));
+  }
   if (current.mode === 'newFile') await open(result.relativePath, undefined, !refocus);
 }
 
@@ -627,7 +687,7 @@ async function remove(path: string): Promise<void> {
 async function openMenu(row: Extract<TreeRow, { kind: 'entry' }>, rect: DOMRect | { left: number; top: number; width: number; height: number } | undefined): Promise<void> {
   const file = fileRef(row.path);
   if (!file || !rect) return;
-  focusedPath.value = row.path;
+  choose(row.path);
   type Icon = Extract<OverlayMenuItem, { kind: 'item' }>['icon'];
   const item = (id: string, label: string, icon: Icon, shortcut?: string): OverlayMenuItem => ({ kind: 'item', id, label, ...(icon ? { icon } : {}), ...(shortcut ? { shortcut } : {}) });
   const separator: OverlayMenuItem = { kind: 'separator' };
@@ -696,7 +756,7 @@ async function openMenu(row: Extract<TreeRow, { kind: 'entry' }>, rect: DOMRect 
   }
 }
 
-// Main runs a pick of these on the focused row or tree, as the cut, copy and paste events Ctrl+X, C and V send (Cmd on macOS).
+// Main runs a pick of these on the focused tree, as the cut, copy and paste events Ctrl+X, C and V send (Cmd on macOS).
 function clipboardItems(onEntry: boolean): OverlayMenuItem[] {
   const key = (letter: string): string => (props.platform === 'darwin' ? `⌘${letter}` : `Ctrl+${letter}`);
   const paste: OverlayMenuItem = { kind: 'item', id: 'paste', label: t('files.menu.paste'), icon: 'clipboard-paste', shortcut: key('V'), clipboard: 'paste', ...(unsupportedText.value ? { disabled: true } : {}) };
@@ -747,6 +807,7 @@ function onTreeContextMenu(event: MouseEvent): void {
   const target = event.target;
   if (event.defaultPrevented || !(target instanceof Element) || target.closest('[data-tree-path], input')) return;
   event.preventDefault();
+  choose('');
   void openRootMenu({ left: event.clientX, top: event.clientY, width: 0, height: 0 });
 }
 
@@ -779,12 +840,8 @@ const stopClipboard = props.api.onFilesClipboardChanged((change) => {
 onBeforeUnmount(stopClipboard);
 const isCut = (path: string): boolean => cut.value !== undefined && cut.value.projectKey === props.projectKey && cut.value.relativePath === path;
 
-// The row path a clipboard event reached, '' for the tree itself (the project folder), undefined for the name box.
-function clipboardPlace(event: ClipboardEvent): string | undefined {
-  const target = event.target;
-  if (target === containerProps.ref.value) return '';
-  return target instanceof HTMLElement && target.dataset.treePath !== undefined ? target.dataset.treePath : undefined;
-}
+// The path a clipboard event acts on: the current row's, or '' for the project folder; undefined in the name box.
+const clipboardPlace = (event: ClipboardEvent): string | undefined => (event.target instanceof HTMLInputElement ? undefined : (entryAt(focusedIndex.value)?.path ?? ''));
 
 // Cancelled with no data, which empties the OS clipboard: the next paste takes this row, not files copied earlier in Explorer.
 function onClipboardSet(event: ClipboardEvent, op: 'cut' | 'copy'): void {
@@ -942,10 +999,9 @@ function onRowDragEnd(): void {
 onBeforeUnmount(stopHoverOpen);
 
 // The transfer row's Cancel left with focus on it: the tree takes it back.
-function focusTree(): void {
-  const path = focusedPath.value;
-  if (path !== null && indexOf(path) >= 0) void focusRow(path);
-  else containerProps.ref.value?.focus({ preventScroll: true });
+function takeFocusBack(): void {
+  focusTree();
+  revealIndex(focusedIndex.value);
 }
 
 // Open Timeline is the one item that needs the lookup: when it fails the menu still opens, without that item.
@@ -985,8 +1041,9 @@ function onDragStart(event: DragEvent, row: Extract<TreeRow, { kind: 'entry' }>)
 }
 
 /**
- * Expands every folder above the file, focuses its row and scrolls it into view (Reveal in Files). A file of the selected
- * project's other folder (its project folder while the worktree shows, or the reverse) shows that folder first (D31).
+ * Reveal in Files: expands every folder above the file, makes its row current, scrolled into view, and focuses the tree. A
+ * file of the selected project's other folder (its project folder while the worktree shows, or the reverse) shows that
+ * folder first (D31).
  */
 async function reveal(file: FileRef): Promise<void> {
   if (file.projectKey !== props.projectKey && !(await showFolderOf(file))) return;
@@ -994,10 +1051,7 @@ async function reveal(file: FileRef): Promise<void> {
   // the restore of a root just shown, and the scroll of a tree shown again, land before the reveal
   await nextTick();
   await restoring;
-  // The project root has no row of its own, so the tree itself takes focus.
-  if (file.relativePath === '') {
-    containerProps.ref.value?.focus({ preventScroll: true });
-  } else if (await expandTo(file.relativePath)) await focusRow(file.relativePath, 'center');
+  if (file.relativePath === '' || (await expandTo(file.relativePath))) focusRow(file.relativePath, 'center');
 }
 
 // The shown folder's root key reaches this section in the state main sends before it answers showFolder.
@@ -1011,9 +1065,9 @@ async function showFolderOf(file: FileRef): Promise<boolean> {
   return file.projectKey === props.projectKey;
 }
 
-// VS Code's explorer.autoReveal: the active editor's file is expanded to and becomes the tree's focused row, scrolled to
-// the middle when out of view. Keyboard focus stays in the editor unless a tree row holds it. A collapsed section waits
-// until it opens; each newer run supersedes the one before it.
+// VS Code's explorer.autoReveal: the active editor's file is expanded to and becomes the tree's current row, scrolled to the
+// middle when out of view, and keyboard focus stays where it is. A collapsed section waits until it opens; each newer run
+// supersedes the one before it.
 let autoRevealRun = 0;
 watch(
   [() => editor.activeTab.value?.projectKey, () => editor.activeTab.value?.relativePath, () => props.projectKey, () => props.collapsed],
@@ -1022,11 +1076,8 @@ watch(
     await restoring;
     if (run !== autoRevealRun || collapsed || path === undefined || tabProject !== project || autoRevealExcluded(path)) return;
     if (!(await expandTo(path)) || run !== autoRevealRun) return;
-    if (rowHasFocus()) await focusRow(path, 'center');
-    else {
-      focusedPath.value = path;
-      revealIndex(indexOf(path), 'center');
-    }
+    focusedPath.value = path;
+    revealIndex(indexOf(path), 'center');
   },
   { immediate: true },
 );
@@ -1110,7 +1161,7 @@ defineExpose({ reveal, startCreate, collapseAll });
     <FilesTransferRow
       :api="api"
       :project-key="projectKey"
-      @release-focus="focusTree"
+      @release-focus="takeFocusBack"
     />
     <p
       v-if="projectKey === undefined"
@@ -1148,20 +1199,24 @@ defineExpose({ reveal, startCreate, collapseAll });
 
     <!-- The drop target: OS files and Files rows land in the folder under the pointer, or the project folder over empty space. -->
     <div class="relative flex min-h-0 flex-1 flex-col">
-      <!-- A virtualized tree (flattened visible rows, roving tabindex); no shadcn part virtualizes a tree. -->
+      <!-- A virtualized tree (flattened visible rows) with aria-activedescendant; no shadcn part virtualizes a tree. -->
       <div
         v-bind="containerProps"
         :id="treeId"
         role="tree"
-        tabindex="-1"
+        :tabindex="rows.length > 0 ? 0 : -1"
         data-testid="files-tree"
         :aria-label="t('files.treeLabel', { project: projectName })"
         :aria-describedby="helpId"
+        :aria-activedescendant="activeDescendant"
         :data-away="away || undefined"
         :data-drop-target="dropTarget ?? undefined"
-        class="d-dim-transition min-h-0 flex-1 overflow-x-hidden pb-2 focus-visible:outline-hidden"
-        :class="{ 'opacity-(--d-opacity-disabled)': away, 'overflow-y-hidden! [scrollbar-gutter:stable]': autoScroll.holding.value }"
+        class="group/tree d-dim-transition min-h-0 flex-1 overflow-x-hidden pb-2"
+        :class="[{ 'opacity-(--d-opacity-disabled)': away, 'overflow-y-hidden! [scrollbar-gutter:stable]': autoScroll.holding.value }, treeRing]"
+        @focus="onTreeFocus"
+        @mousedown="onPress"
         @keydown="onKeydown"
+        @keyup="onKeyup"
         @contextmenu="onTreeContextMenu"
         @dragenter="onTreeDragOver"
         @dragover="onTreeDragOver"
@@ -1217,7 +1272,7 @@ defineExpose({ reveal, startCreate, collapseAll });
             </div>
             <div
               v-else
-              :id="`${treeId}-${index}`"
+              :id="rowId(index)"
               role="treeitem"
               :data-tree-path="row.path"
               data-testid="files-row"
@@ -1227,15 +1282,13 @@ defineExpose({ reveal, startCreate, collapseAll });
               :aria-expanded="row.directory ? row.expanded : undefined"
               :aria-selected="row.path === selectedPath"
               :aria-busy="row.loading || undefined"
-              :tabindex="index === focusedIndex ? 0 : -1"
               :title="rowTitle(row)"
               draggable="true"
               :data-cut="isCut(row.path) || undefined"
-              class="files-row relative flex cursor-pointer items-center gap-1.25 pr-2.5 focus-visible:outline-hidden select-none focus-visible:shadow-[inset_0_0_0_1px_var(--d-accent-fill)]"
-              :class="row.path === selectedPath || dropTarget === row.path ? 'bg-(--d-accent-soft)' : 'hover:bg-(--d-hover)'"
+              class="files-row relative flex cursor-pointer items-center gap-1.25 pr-2.5 select-none"
+              :class="[row.path === selectedPath || dropTarget === row.path ? 'bg-(--d-accent-soft)' : 'hover:bg-(--d-hover)', index === focusedIndex ? 'group-focus-visible/tree:outline group-focus-visible/tree:-outline-offset-1 group-focus-visible/tree:outline-(--d-accent-fill)' : '']"
               :style="{ height: `${remPx(ROW_REM)}px`, paddingLeft: `${INDENT_START_REM + row.depth * INDENT_REM}rem` }"
               @click="activate(row)"
-              @focus="focusedPath = row.path"
               @contextmenu="onContextMenu($event, row)"
               @dragstart="onDragStart($event, row)"
               @dragend="onRowDragEnd"

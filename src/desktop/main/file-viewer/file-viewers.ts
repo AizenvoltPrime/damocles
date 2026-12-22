@@ -28,8 +28,25 @@ export const MAX_LIVE_VIEWER_VIEWS = 4;
 export interface FileViewersWindow {
   isDestroyed(): boolean;
   getContentBounds(): Rectangle;
+  isFullScreen(): boolean;
+  isFullScreenable(): boolean;
+  isResizable(): boolean;
+  setFullScreen(full: boolean): void;
+  on(event: 'enter-full-screen' | 'leave-full-screen' | 'show', listener: () => void): unknown;
+  removeListener(event: 'enter-full-screen' | 'leave-full-screen' | 'show', listener: () => void): unknown;
   readonly contentView: { addChildView(view: WebContentsView): void; removeChildView(view: WebContentsView): void };
 }
+
+// The window's fullscreen as main drives it: entering and leaving last until its own event, which a failed macOS enter may not send.
+type WindowScreen =
+  | { readonly phase: 'normal' | 'leaving' }
+  // owner: the page main asks the window for; started: macOS began that enter
+  | { readonly phase: 'entering'; readonly owner: Live; readonly started: boolean }
+  // no owner: the user's own fullscreen
+  | { readonly phase: 'full'; readonly owner: Live | undefined };
+
+// The app's window is always resizable, and macOS says it is not while it animates into or out of fullscreen.
+const windowed = (window: FileViewersWindow): boolean => window.isResizable() && !window.isFullScreen();
 
 export interface FileViewersDeps {
   readonly documents: Pick<DocumentService, 'get' | 'readRange' | 'repin' | 'connected' | 'onDidChange'>;
@@ -42,7 +59,7 @@ export interface FileViewersDeps {
   // the shown look's validated palette and the app's fonts, never a theme's custom CSS
   readonly themeCss: () => Promise<string>;
   // a hidden view built on the viewer partition (buildViewerView)
-  readonly buildView: (token: string) => WebContentsView;
+  readonly buildView: (token: string, format: ViewerFormat) => WebContentsView;
   // builds the viewer session once (createViewerSession) and resolves once its proxy is set
   readonly createSession: (deps: ViewerSessionDeps) => Promise<void>;
   // the built page's assets, pdf.js's packed files and the app's fonts (viewer-page.ts)
@@ -53,6 +70,10 @@ export interface FileViewersDeps {
   readonly changed: () => void;
   // a viewer view that held keyboard focus hid or closed; a hidden view keeps focus, so the owner moves it
   readonly focusAway: () => void;
+  // keeps the window's placement as it is now; ownsFullScreen() has it left alone from then on
+  readonly savePlacement: () => void;
+  // calls the listener as macOS starts to take a window of the app into fullscreen; elsewhere never
+  readonly onWillEnterFullScreen: (listener: () => void) => Disposable;
   // the file of a location as this computer's file system reaches it (a WSL distro's through its share); undefined for another host's
   readonly localPath: (location: Location) => string | undefined;
   // Save a copy's dialog, questions, toasts and folders
@@ -71,12 +92,16 @@ export interface FileViewersDeps {
 interface Live extends ViewerBridgeView {
   readonly token: string;
   readonly view: WebContentsView;
+  // the view's own, which view.webContents no longer answers once its page closed itself
+  readonly contents: WebContents;
   // the name the page was built with; a rename rebuilds it
   readonly fileName: string;
   // the page's last valid report, of the view's format
   report: ViewerReport | PdfReport | undefined;
-  // HTML fullscreen: the view covers the window's content
+  // the page is in HTML fullscreen
   fullscreen: boolean;
+  // the page has keyboard focus, which a page that closes itself loses before main hears of it
+  focused: boolean;
   hung: boolean;
   // the theme sheet in the current document, after every queued step
   sheet: Promise<InsertedSheet | undefined>;
@@ -122,11 +147,13 @@ export class FileViewers implements FileViewerSource, Disposable {
   private readonly byToken = new Map<string, Viewer>();
   private readonly byContents = new Map<number, Viewer>();
   private readonly subscription: Disposable;
+  private readonly enterStarts: Disposable;
   private readonly pages: { handle(request: Request): Promise<Response> };
   private readonly copies: PdfCopies;
   private readonly prints: PdfPrints;
   private readonly snapshots: PdfSnapshots;
   private window: { readonly window: FileViewersWindow; readonly restack: () => void } | undefined;
+  private screen: WindowScreen = { phase: 'normal' };
   private activeId: string | null = null;
   // the shell's card of the active viewer tab, in window DIPs; undefined while none shows
   private frame: { readonly tabId: string; readonly bounds: Rectangle; readonly radius: number } | undefined;
@@ -138,6 +165,7 @@ export class FileViewers implements FileViewerSource, Disposable {
   constructor(deps: FileViewersDeps) {
     this.deps = deps;
     this.subscription = deps.documents.onDidChange((change) => this.documentChanged(change));
+    this.enterStarts = deps.onWillEnterFullScreen(() => this.enterStarted());
     this.pages = createViewerPages({
       viewOf: (token) => this.pageView(token),
       readRange: (documentId, offset, length, token) => this.readRange(documentId, offset, length, token),
@@ -276,12 +304,17 @@ export class FileViewers implements FileViewerSource, Disposable {
 
   /** The window the views show in; restack moves the overlay above a view just added. */
   attach(window: FileViewersWindow, restack: () => void): void {
+    this.unwatchWindow();
     this.window = { window, restack };
+    window.on('enter-full-screen', this.enteredFullScreen);
+    window.on('leave-full-screen', this.leftFullScreen);
+    window.on('show', this.windowShown);
     this.layout();
   }
 
   /** The window closed: every view goes, the tabs stay and rebuild in the next window. */
   detach(): void {
+    this.unwatchWindow();
     // a copy's band, dialog and toast live in the window; the quit waits for each copy's temp file and each kept original to go
     this.copies.stopAll();
     this.prints.stopAll();
@@ -357,15 +390,27 @@ export class FileViewers implements FileViewerSource, Disposable {
 
   /** Keyboard focus into the tab's page; false while its view is not shown. */
   focusPage(tabId: string): boolean {
-    const view = this.viewers.get(tabId)?.live?.view;
-    if (!view?.getVisible()) return false;
-    view.webContents.focus();
+    const live = this.viewers.get(tabId)?.live;
+    if (!live?.view.getVisible()) return false;
+    live.contents.focus();
     return true;
   }
 
   focused(): boolean {
     const viewer = this.activeId === null ? undefined : this.viewers.get(this.activeId);
-    return viewer?.live?.view.webContents.isFocused() ?? false;
+    return viewer?.live?.contents.isFocused() ?? false;
+  }
+
+  /** Ends the shown page's HTML fullscreen, and the window's with it; its view goes back over its card. */
+  exitFullScreen(): void {
+    const live = this.shownLive();
+    if (live) this.endPageFullScreen(live);
+  }
+
+  /** Whether the window's fullscreen is one main took it to for a viewer page, rather than one the user chose. */
+  ownsFullScreen(): boolean {
+    const screen = this.screen;
+    return screen.phase === 'leaving' || ('owner' in screen && screen.owner !== undefined && !this.enterFailed());
   }
 
   /** The live view whose webContents this is, for the bridge; undefined for any other. */
@@ -526,8 +571,114 @@ export class FileViewers implements FileViewerSource, Disposable {
     this.prints.dispose();
     this.deps.copies.joinQuit(this.snapshots.dropAll());
     this.subscription.dispose();
+    this.enterStarts.dispose();
+    this.unwatchWindow();
     for (const viewer of [...this.viewers.values()]) this.close(viewer);
     this.window = undefined;
+  }
+
+  // The window going away leaves its fullscreen as it is.
+  private unwatchWindow(): void {
+    this.window?.window.removeListener('enter-full-screen', this.enteredFullScreen);
+    this.window?.window.removeListener('leave-full-screen', this.leftFullScreen);
+    this.window?.window.removeListener('show', this.windowShown);
+    this.screen = { phase: 'normal' };
+  }
+
+  // A window that cannot go fullscreen ignores the call and sends no event, so main never waits for one.
+  private enterFullScreen(owner: Live): void {
+    const window = this.window?.window;
+    if (!window || window.isDestroyed() || !window.isFullScreenable()) return;
+    // before the phase changes, since a placement is never saved while a page owns the window's fullscreen
+    this.deps.savePlacement();
+    this.screen = { phase: 'entering', owner, started: false };
+    window.setFullScreen(true);
+  }
+
+  private leaveFullScreen(): void {
+    const window = this.window?.window;
+    if (!window || window.isDestroyed()) return;
+    this.screen = { phase: 'leaving' };
+    window.setFullScreen(false);
+  }
+
+  // On Linux setFullScreen(false) does nothing while the window is hidden (NativeWindowViews::SetFullScreen), so its next show asks again.
+  private readonly windowShown = (): void => {
+    if (this.screen.phase === 'leaving' && (this.deps.platform ?? process.platform) === 'linux') this.leaveFullScreen();
+  };
+
+  // The active tab's view, while it shows.
+  private shownLive(): Live | undefined {
+    const live = this.activeId === null ? undefined : this.viewers.get(this.activeId)?.live;
+    return live?.view.getVisible() ? live : undefined;
+  }
+
+  // A media page in HTML fullscreen leaves it, and pageLeftFullScreen then takes the window along.
+  private endPageFullScreen(live: Live): void {
+    if (live.fullscreen && live.format === 'media') this.send(live, { kind: 'exit-fullscreen' });
+  }
+
+  // An enter, main's or the user's, that ended with the window not fullscreen. macOS alone: elsewhere isResizable() tells of no transition.
+  private enterFailed(): boolean {
+    const window = this.window?.window;
+    return 'owner' in this.screen && (this.deps.platform ?? process.platform) === 'darwin' && window !== undefined && !window.isDestroyed() && windowed(window);
+  }
+
+  // One enter ends before the next starts, so a second start while main waits for its own is the user's, and main's failed.
+  private enterStarted(): void {
+    if (this.screen.phase === 'entering') this.screen = this.screen.started ? { phase: 'full', owner: undefined } : { ...this.screen, started: true };
+  }
+
+  // The pages are told before the leave: until this event returns, Electron takes a transition main starts for the page's.
+  private readonly enteredFullScreen = (): void => {
+    const owner = 'owner' in this.screen ? this.screen.owner : undefined;
+    this.screen = { phase: 'full', owner };
+    this.layout();
+    this.tellPages();
+    if (owner && !owner.fullscreen) this.leaveFullScreen();
+  };
+
+  // Left without main asking (the green button, the Window menu): the shown page leaves its fullscreen too, as a hidden one was
+  // told to when it hid. Left as main asked: the shown page, fullscreen again meanwhile, takes the window back.
+  private readonly leftFullScreen = (): void => {
+    const asked = this.screen.phase === 'leaving';
+    this.screen = { phase: 'normal' };
+    this.tellPages();
+    const shown = this.shownLive();
+    if (shown?.fullscreen && asked) this.enterFullScreen(shown);
+    else if (shown) this.endPageFullScreen(shown);
+    this.layout();
+  };
+
+  // On macOS Electron tells every page it is fullscreen while a page's transition runs, and tells none once it ended.
+  private tellPages(): void {
+    for (const { live } of this.viewers.values()) if (live) this.tellPage(live);
+  }
+
+  // Setting a page's zoom level to its own sends it each visual property that changed, whether it is fullscreen among them.
+  private tellPage({ contents }: Live): void {
+    if (!contents.isDestroyed()) contents.setZoomLevel(contents.getZoomLevel());
+  }
+
+  // A page that left during an enter macOS then failed still takes itself for fullscreen, and no event of the window need come.
+  private pageInput(live: Live): void {
+    if (live.fullscreen || !this.enterFailed()) return;
+    this.screen = { phase: 'normal' };
+    this.tellPages();
+  }
+
+  // A window already fullscreen or on its way, such as the user's own macOS enter still animating, stays the user's.
+  private pageEnteredFullScreen(live: Live): void {
+    const window = this.window?.window;
+    if (!window || window.isDestroyed() || (this.screen.phase !== 'normal' && !this.enterFailed())) return;
+    if (windowed(window)) this.enterFullScreen(live);
+    else this.screen = { phase: 'full', owner: undefined };
+  }
+
+  // A leave asked while the window enters would run as a transition of the page's (tellPages), so it waits for enteredFullScreen.
+  private pageLeftFullScreen(live: Live): void {
+    this.layout();
+    if (this.screen.phase === 'full' && this.screen.owner === live) this.leaveFullScreen();
   }
 
   private statusOf(viewer: Viewer, document: ViewerDocument): PdfViewerStatus {
@@ -617,7 +768,7 @@ export class FileViewers implements FileViewerSource, Disposable {
 
   private send(live: Live, command: ViewerCommand): void {
     if (commandFormat(command) !== live.format) throw new Error('A command for another format of viewer');
-    const contents = live.view.webContents;
+    const contents = live.contents;
     if (!contents.isDestroyed()) contents.send(VIEWER_COMMAND_CHANNEL, command);
   }
 
@@ -665,22 +816,31 @@ export class FileViewers implements FileViewerSource, Disposable {
 
   private buildView(viewer: Viewer, document: ViewerDocument, window: NonNullable<FileViewers['window']>): Live {
     const token = newViewToken();
-    const view = this.deps.buildView(token);
+    const view = this.deps.buildView(token, document.kind);
     const contents = view.webContents;
     const grant = new GestureGrant<true>();
-    const live: Live = { origin: `${VIEWER_SCHEME}://${token}`, format: document.kind, token, view, fileName: document.name, grant, copies: new ViewerCopyIntake(), report: undefined, fullscreen: false, hung: false, sheet: Promise.resolve(undefined), loadedBytes: 0, shown: false, readingAgain: false };
+    const live: Live = { origin: `${VIEWER_SCHEME}://${token}`, format: document.kind, token, view, contents, fileName: document.name, grant, copies: new ViewerCopyIntake(), report: undefined, fullscreen: false, focused: false, hung: false, sheet: Promise.resolve(undefined), loadedBytes: 0, shown: false, readingAgain: false };
     this.byToken.set(token, viewer);
     this.byContents.set(contents.id, viewer);
     // Only input main observed in the view while it shows lets its page open one link.
     const platform = this.deps.platform ?? process.platform;
     const granting = (): boolean => viewer.live === live && view.getVisible();
     contents.on('before-mouse-event', (_event, mouse) => {
+      this.pageInput(live);
       if (isPrimaryClick(mouse, platform) && granting()) grant.grant(true);
     });
     contents.on('before-input-event', (_event, input) => {
+      this.pageInput(live);
       if (isActivationKey(input) && granting()) grant.grant(true);
     });
-    contents.on('blur', () => grant.clear());
+    contents.on('focus', () => {
+      live.focused = true;
+    });
+    contents.on('blur', () => {
+      grant.clear();
+      // a page closing itself blurs once its view let its contents go; that focus went nowhere, and destroyView hands it on
+      if ((live.view as { readonly webContents?: WebContents }).webContents !== undefined) live.focused = false;
+    });
     contents.on('did-start-navigation', (details) => {
       if (details.isMainFrame) grant.clear();
     });
@@ -703,15 +863,26 @@ export class FileViewers implements FileViewerSource, Disposable {
       live.hung = true;
       this.pageFailed(viewer, 'stopped responding');
     });
+    // The page's fullscreen stays inside the view (disableHtmlFullscreenWindowResize); main takes the window along.
     contents.on('enter-html-full-screen', () => {
       if (viewer.live !== live) return;
       live.fullscreen = true;
+      // the view hid while the page's request was on its way
+      if (!view.getVisible()) {
+        this.endPageFullScreen(live);
+        return;
+      }
+      this.pageEnteredFullScreen(live);
       this.layout();
     });
     contents.on('leave-html-full-screen', () => {
       if (viewer.live !== live) return;
       live.fullscreen = false;
-      this.layout();
+      this.pageLeftFullScreen(live);
+    });
+    // A page's window.close() destroys its WebContents, and Electron takes the view out of the window: the tab fails, as for a crash.
+    contents.on('destroyed', () => {
+      if (viewer.live === live) this.pageFailed(viewer, 'closed itself');
     });
     window.window.contentView.addChildView(view);
     window.restack();
@@ -730,7 +901,7 @@ export class FileViewers implements FileViewerSource, Disposable {
 
   // One queue per view, so each step starts from the sheet the step before it left in the page.
   private insertSheet(viewer: Viewer, live: Live): void {
-    const contents = live.view.webContents;
+    const contents = live.contents;
     live.sheet = live.sheet.then(async (previous) => {
       if (viewer.live !== live || contents.isDestroyed()) return undefined;
       return replaceThemeSheet(contents, previous, await this.deps.themeCss());
@@ -755,19 +926,23 @@ export class FileViewers implements FileViewerSource, Disposable {
       this.deps.changed();
     }
     this.byToken.delete(live.token);
-    const contents = live.view.webContents;
+    const contents = live.contents;
     this.byContents.delete(contents.id);
-    const hadFocus = !contents.isDestroyed() && contents.isFocused();
+    const hadFocus = live.focused;
     if (this.window && !this.window.window.isDestroyed()) this.window.window.contentView.removeChildView(live.view);
     if (!contents.isDestroyed()) {
       if (live.hung) contents.forcefullyCrashRenderer();
       contents.close();
     }
     if (hadFocus) this.deps.focusAway();
+    // no layout here: during detach it would build a view in the closing window
+    live.fullscreen = false;
+    if (this.screen.phase === 'full' && this.screen.owner === live) this.leaveFullScreen();
   }
 
-  // Only the active viewer tab's view shows, only while it is ready, over the card the shell reports, or over the window's
-  // content while its page is in HTML fullscreen.
+  // Only the active viewer tab's view shows, only while it is ready and the shell reports its card: over that card, or over the
+  // window's content while its page is in HTML fullscreen and the window is or goes fullscreen. A view that hides ends its page's
+  // fullscreen, so no hidden page holds the window in it.
   private layout(): void {
     const window = this.window;
     if (this.disposed || !window) return;
@@ -778,8 +953,9 @@ export class FileViewers implements FileViewerSource, Disposable {
     if (active?.live && active.tabId !== this.lastShownId) active.lastShown = ++this.shownCount;
     this.lastShownId = active?.tabId;
     const live = active?.live;
-    const fullscreen = live?.fullscreen === true && !window.window.isDestroyed();
-    const area = fullscreen ? { x: 0, y: 0, width: window.window.getContentBounds().width, height: window.window.getContentBounds().height } : active && this.frame?.tabId === active.tabId ? frameArea(this.frame.bounds, window.window) : undefined;
+    const fullscreen = live !== undefined && live.fullscreen && this.screen.phase !== 'normal' && !window.window.isDestroyed();
+    const card = active && this.frame?.tabId === active.tabId ? this.frame : undefined;
+    const area = card && (fullscreen ? { x: 0, y: 0, width: window.window.getContentBounds().width, height: window.window.getContentBounds().height } : frameArea(card.bounds, window.window));
     const shown = area && viewable && this.statusOf(viewable.viewer, viewable.document) === 'ready' ? active : undefined;
     let lostFocus = false;
     for (const viewer of this.viewers.values()) {
@@ -791,8 +967,11 @@ export class FileViewers implements FileViewerSource, Disposable {
         viewerLive.view.setBorderRadius(fullscreen ? 0 : this.frame?.radius ?? 0);
       }
       if (viewerLive.view.getVisible() === visible) continue;
-      lostFocus ||= !visible && viewerLive.view.webContents.isFocused();
-      if (!visible) viewerLive.grant.clear();
+      lostFocus ||= !visible && viewerLive.contents.isFocused();
+      if (!visible) {
+        viewerLive.grant.clear();
+        this.endPageFullScreen(viewerLive);
+      }
       if (visible) {
         window.window.contentView.addChildView(viewerLive.view);
         window.restack();
@@ -897,7 +1076,7 @@ export class FileViewers implements FileViewerSource, Disposable {
   // A filled copy or a print copy asks the tab's live PDF view for its bytes.
   private requestFromView(tabId: string, requestId: string, purpose: ViewerCopyPurpose): boolean {
     const live = this.viewers.get(tabId)?.live;
-    if (live?.format !== 'pdf' || live.view.webContents.isDestroyed()) return false;
+    if (live?.format !== 'pdf' || live.contents.isDestroyed()) return false;
     live.copies.issue(requestId, purpose);
     this.send(live, { kind: purpose, requestId });
     return true;

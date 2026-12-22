@@ -3,7 +3,7 @@ import { isAbsoluteFolderKey } from '../../../shared/project-location';
 import { isRelativeFilePath } from '../../../shared/relative-path';
 import type { SettingsFileScope } from '../../../shared/types/messages';
 import { MAX_ID_LENGTH, MAX_RELATIVE_PATH_LENGTH } from '../../preload/shell-channels';
-import type { TextEncoding } from '../../workspace/search/types';
+import type { DiskState, TextEncoding } from '../../workspace/search/types';
 import { HOT_EXIT_DELAY_MS, HotExitStore } from '../hot-exit-store';
 import { savedText, type Backups, type TextDocument } from './document-service';
 
@@ -11,6 +11,8 @@ export const BACKUP_DIR = 'backups';
 const BACKUP_VERSION = 1;
 // Backup ids are main's randomUUIDs; a file named otherwise is not a backup.
 const BACKUP_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/;
+// A DiskState's: empty for a missing file and for a version no file equals (DocumentService.edit).
+const SHA256 = /^(?:[0-9a-f]{64})?$/;
 // A backup file holds at most a document's text as JSON, escapes included.
 const MAX_BACKUP_FILE_BYTES: number = 64 * 1024 * 1024;
 
@@ -34,6 +36,8 @@ export interface BackupRecord {
     | { readonly kind: 'untitled' }
     // an untitled Search Editor, text in the .code-search form; projectKey is resolved again against the open projects on restore
     | { readonly kind: 'searchEditor'; readonly projectKey?: string };
+  // the disk version the text was edited from; absent for a buffer with no file, and unknown in a record that names none (an older build's)
+  readonly base?: DiskState;
 }
 
 type Log = (line: string) => void;
@@ -86,7 +90,17 @@ function parseTarget(raw: unknown): BackupRecord['target'] | undefined {
   return isBoundedText(projectKey, MAX_ID_LENGTH) && isRelativeFilePath(relativePath) ? { kind, projectKey, relativePath } : undefined;
 }
 
-/** A backup file's record, or undefined when any field is missing, of the wrong type or out of range. */
+function parseBase(raw: unknown): DiskState | undefined {
+  if (!isRecord(raw)) return undefined;
+  const exists = field(raw, 'exists');
+  const mtimeMs = field(raw, 'mtimeMs');
+  const size = field(raw, 'size');
+  const sha256 = field(raw, 'sha256');
+  if (typeof exists !== 'boolean' || typeof mtimeMs !== 'number' || typeof size !== 'number' || typeof sha256 !== 'string' || !SHA256.test(sha256)) return undefined;
+  return { exists, mtimeMs, size, sha256 };
+}
+
+/** A backup file's record, or undefined when a field is missing, of the wrong type or out of range; a malformed base only reads as unknown, so the text comes back. */
 export function parseBackup(text: string, backupId: string): BackupRecord | undefined {
   let raw: unknown;
   try {
@@ -105,7 +119,8 @@ export function parseBackup(text: string, backupId: string): BackupRecord | unde
   if (!isBoundedText(name, 255) || !isBoundedText(languageId, 64)) return undefined;
   if (encoding !== 'utf8' && encoding !== 'utf16le' && encoding !== 'utf16be') return undefined;
   if (typeof bom !== 'boolean' || (eol !== '\n' && eol !== '\r\n') || typeof body !== 'string' || !target) return undefined;
-  return { backupId, name, languageId, encoding, bom, eol, text: body, target };
+  const base = parseBase(field(raw, 'base'));
+  return { backupId, name, languageId, encoding, bom, eol, text: body, target, ...(base ? { base } : {}) };
 }
 
 function targetOf(document: TextDocument): BackupRecord['target'] | undefined {
@@ -124,6 +139,11 @@ function targetOf(document: TextDocument): BackupRecord['target'] | undefined {
   return undefined;
 }
 
+function baseOf(document: TextDocument): DiskState | undefined {
+  if (document.untitled) return undefined;
+  return document.awaitingHost ? document.awaitingHost.base : document.disk;
+}
+
 // The backup file, made when its write runs, so a burst of edits is serialized once.
 function backupText(document: TextDocument): string {
   const target = targetOf(document);
@@ -138,6 +158,7 @@ function backupText(document: TextDocument): string {
     eol: document.eol,
     text: savedText(document),
     target,
+    base: baseOf(document),
   });
 }
 

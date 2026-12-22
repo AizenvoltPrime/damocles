@@ -2,7 +2,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { writeAsar } from '../../scripts/asar-archive.ts';
-import { appHolders } from './support/app';
+import { SHELL_CHANNELS } from '../../src/desktop/preload/shell-channels';
+import { appHolders, holdInvoke } from './support/app';
 import { ARCHIVE } from './support/asar';
 import { describeLeftovers } from './support/file-holders';
 import { activeChat, expect, nextChat, panelIdOf, selectChatPage, test } from './support/fixtures';
@@ -11,7 +12,7 @@ import { chatRequests } from './support/openai-stub';
 import { menuItem, readyOverlay } from './support/overlay';
 import { answerToast, overlayPage, popupPage, popupToasts, pressKeys, PRIMARY, recordedToasts, recordToasts, shellPage, shellState } from './support/shell';
 import { openProjectChat } from './support/screenshots';
-import { editorTab, filesRow, openInEditor, quickPick, untilCoreWatchLive, untilWatchLive } from './support/editor';
+import { codeEditor, editorTab, filesRow, openInEditor, quickPick, untilCoreWatchLive, untilWatchLive } from './support/editor';
 import { forgeEnv, inAccounts, startStubOnTestCa, tokenSignIn } from './support/forge';
 import { setContentSize } from './support/settings';
 import { scmSection } from './support/scm';
@@ -670,6 +671,8 @@ test('at a larger font in a 1000px window a worktree file\'s breadcrumbs end ins
     const shell = await shellPage(app);
     await expect.poll(async () => (await shownFolder(app))?.root.worktreeId).toBeDefined();
     const worktreeKey = (await shownFolder(app))!.rootKey;
+    // Main answers the shell's document loads only once the test lets it, so the open's focus request is still pending at the click.
+    const releaseDocuments = await holdInvoke(app, SHELL_CHANNELS.editorGetDocument);
     expect((await openInEditor(app, { projectKey: worktreeKey, relativePath: file })).ok).toBe(true);
     await expect(shell.getByTestId('editor-breadcrumb-place')).toBeVisible();
     await setContentSize(app, 1000, 660);
@@ -688,8 +691,16 @@ test('at a larger font in a 1000px window a worktree file\'s breadcrumbs end ins
         placeIconOnly: place.getBoundingClientRect().width <= place.querySelector('svg')!.getBoundingClientRect().width + 1,
       };
     })).toEqual({ fileInside: true, fileTruncated: true, shown: ['acme', 'file'], projectWhole: true, ellipsis: 'Hidden folders', placeIconOnly: true });
-    await shell.locator('[data-testid="editor-breadcrumbs"] [data-crumb-ellipsis] button').focus();
-    await expect(shell.locator('[data-reka-popper-content-wrapper] ol').first().locator('li')).toHaveText(['src', 'a folder with a long name', 'another long folder name']);
+    const ellipsis = shell.locator('[data-testid="editor-breadcrumbs"] [data-crumb-ellipsis] button');
+    const hiddenFolders = shell.locator('[data-reka-popper-content-wrapper] ol').first().locator('li');
+    await ellipsis.click();
+    await expect(hiddenFolders).toHaveText(['src', 'a folder with a long name', 'another long folder name']);
+    await expect(codeEditor(shell)).not.toHaveAttribute('data-monaco-ready', 'true');
+    // the open asked for the editor's focus; once it shows the file, focus the user's click moved meanwhile stays put
+    await releaseDocuments();
+    await expect(codeEditor(shell)).toHaveAttribute('data-monaco-ready', 'true');
+    await expect(ellipsis).toBeFocused();
+    await expect(hiddenFolders).toHaveText(['src', 'a folder with a long name', 'another long folder name']);
   });
 });
 
