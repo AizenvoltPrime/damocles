@@ -8,7 +8,7 @@ import { POLICY_BLOCK_MARKER } from '../../../shared/types/constants';
 import { runPermissionGate, type GatePermissionContext } from '../permission-gate';
 import { ShellCancelStore } from '../tools/shell-cancel-registry';
 import { BROWSER_PI_TOOL_NAMES } from '../tools/browser-tools';
-import { COMPASS_PI_TOOL_NAMES } from '../tools/compass-tools';
+import { WEB_PI_TOOL_NAMES } from '../web-access/web-tool-specs';
 import { deferredToolNames, initialActiveToolNames, loadableToolNames, resolveToolSearchEntries, userScopeToolNames } from '../tools/deferred-tools';
 import { initPiLoader } from '../pi-loader';
 
@@ -19,14 +19,14 @@ beforeAll(async () => {
 
 describe('deferred tools whose user-scope service a daemon\'s core cannot reach', () => {
   const reach = (browser: boolean) => ({ browser, forge: true, theme: true, relayedTool: () => true });
-  const eligible = ['Read', ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES];
+  const eligible = ['Read', ...BROWSER_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES];
   const deferred = deferredToolNames(eligible, []);
 
   it('stay eligible and deferred, so none becomes active, but leave the loadable snapshot', () => {
     expect(deferred).toEqual(expect.arrayContaining([...BROWSER_PI_TOOL_NAMES]));
     expect(initialActiveToolNames(eligible, deferred, new Set())).toEqual(['Read']);
     const loadable = loadableToolNames(deferred, reach(false), false);
-    expect(loadable).toEqual([...COMPASS_PI_TOOL_NAMES]);
+    expect(loadable).toEqual([...WEB_PI_TOOL_NAMES]);
     expect(resolveToolSearchEntries(['browser'], loadable, new Map()).matches).toEqual([]);
   });
 

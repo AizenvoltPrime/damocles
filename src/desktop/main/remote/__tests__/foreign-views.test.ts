@@ -145,7 +145,7 @@ describe('foreign views (main side)', () => {
   it('leaves a local chat\'s setting writes to its own core', async () => {
     const { relay, calls } = fake();
     expect(relay.fromView('local-view', { type: 'setPinnedHeaderHidden', hidden: true })).toBe(false);
-    expect(relay.fromView('local-view', { type: 'toggleToolGroup', group: 'compass', enabled: true })).toBe(false);
+    expect(relay.fromView('local-view', { type: 'toggleToolGroup', group: 'browser', enabled: true })).toBe(false);
     expect(relay.fromView('local-view', { type: 'toggleTool', toolName: 'WebFetch', enabled: false })).toBe(false);
     await settle();
     expect(calls).toEqual([]);
@@ -196,7 +196,7 @@ describe('a remote chat view\'s user-setting writes (main side)', () => {
     const { relay, calls, logged } = fake();
     const writes = [
       { type: 'setPinnedHeaderHidden', hidden: true },
-      { type: 'toggleToolGroup', group: 'compass', enabled: true },
+      { type: 'toggleToolGroup', group: 'browser', enabled: true },
       { type: 'toggleTool', toolName: 'WebFetch', enabled: false },
     ];
     for (const message of writes) expect(relay.fromView('other-view', message)).toBe(true);
@@ -209,23 +209,23 @@ describe('a remote chat view\'s user-setting writes (main side)', () => {
     const { relay, calls, connections, posted } = fake();
     relay.hostConnected('ssh+other', TOOLS_FEATURES);
     connections.delete('ssh+other');
-    relay.fromView('other-view', { type: 'toggleToolGroup', group: 'compass', enabled: false });
+    relay.fromView('other-view', { type: 'toggleToolGroup', group: 'browser', enabled: false });
     await settle();
-    expect(calls).toContainEqual(['message', 'other-view', { type: 'toggleToolGroup', group: 'compass', enabled: false }]);
+    expect(calls).toContainEqual(['message', 'other-view', { type: 'toggleToolGroup', group: 'browser', enabled: false }]);
     expect(posted).toEqual([]);
   });
 
   it('answer a Tools switch for a daemon without tools.setOnHost with a failed result and its toast, and send the pin', async () => {
     const { relay, calls, connections, posted } = fake();
     connections.set('ssh+other', ['protocol.resume']);
-    relay.fromView('other-view', { type: 'toggleToolGroup', group: 'compass', enabled: true });
+    relay.fromView('other-view', { type: 'toggleToolGroup', group: 'browser', enabled: true });
     relay.fromView('other-view', { type: 'toggleTool', toolName: 'WebFetch', enabled: false });
     relay.fromView('other-view', { type: 'setPinnedHeaderHidden', hidden: true });
     await settle();
     const update = { message: 'Update Damocles on {0} to change this switch from its chats.', args: ['host ssh+other'] };
     expect(posted).toEqual([
       toast('other-view', 'Failed to save tool group setting: {0}', update),
-      failedResult('other-view', 'damocles.compass.enabled', update),
+      failedResult('other-view', 'damocles.browser.enabled', update),
       toast('other-view', 'Failed to save tool setting: {0}', update),
       failedResult('other-view', 'damocles.tools.disabled', update),
     ]);
@@ -263,7 +263,7 @@ describe('a remote chat view\'s user-setting writes (main side)', () => {
   it('from a transcript, send the pin and drop the Tools switches, which its page never shows', async () => {
     const { relay, calls, posted, logged } = fake();
     expect(relay.fromView('transcript-view', { type: 'toggleTool', toolName: 'WebFetch', enabled: false })).toBe(true);
-    expect(relay.fromView('transcript-view', { type: 'toggleToolGroup', group: 'compass', enabled: true })).toBe(true);
+    expect(relay.fromView('transcript-view', { type: 'toggleToolGroup', group: 'browser', enabled: true })).toBe(true);
     expect(relay.fromView('transcript-view', { type: 'setPinnedHeaderHidden', hidden: true })).toBe(true);
     await settle();
     expect(calls).toEqual([['attach', 'ssh+other', 'transcript-view'], ['message', 'transcript-view', { type: 'setPinnedHeaderHidden', hidden: true }]]);
@@ -276,7 +276,7 @@ describe('a remote chat view\'s user-setting writes (main side)', () => {
     local.foreignMessage = async () => {
       throw new CoreNotRunningError();
     };
-    relay.fromView('other-view', { type: 'toggleToolGroup', group: 'compass', enabled: true });
+    relay.fromView('other-view', { type: 'toggleToolGroup', group: 'browser', enabled: true });
     relay.fromView('other-view', { type: 'toggleTool', toolName: 'WebFetch', enabled: false });
     relay.fromView('other-view', { type: 'setPinnedHeaderHidden', hidden: true });
     relay.fromView('remote-view', { type: 'startVoiceRecording' });
@@ -284,7 +284,7 @@ describe('a remote chat view\'s user-setting writes (main side)', () => {
     const detail = { message: "This computer's Damocles engine is not running." };
     expect(posted).toEqual([
       toast('other-view', 'Failed to save tool group setting: {0}', detail),
-      failedResult('other-view', 'damocles.compass.enabled', detail),
+      failedResult('other-view', 'damocles.browser.enabled', detail),
       toast('other-view', 'Failed to save tool setting: {0}', detail),
       failedResult('other-view', 'damocles.tools.disabled', detail),
       toast('other-view', 'Failed to save pinned header setting: {0}', detail),

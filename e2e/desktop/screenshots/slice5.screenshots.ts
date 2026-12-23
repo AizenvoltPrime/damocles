@@ -90,7 +90,7 @@ test('notification toasts, the bell and its center in Dark and Light', async ({ 
     await sendToasts(app, [
       toast('s-limit', { kind: 'limit', reason: 'usage', windowLabel: '5-hour window', threshold: 80, utilization: 85, planName: 'Max 20x', resetsAt: Date.now() + 72 * 60_000 }, 9000, 9000),
       toast('s-team', { kind: 'team', chat, agentName: 'Theo', summary: 'Mira’s lockout change is ready for your go-ahead.' }, 12_000, 9000),
-      toast('s-error', { kind: 'error', chat: { project: { key: 'damocles', name: 'damocles' }, title: 'Compass: index Vue SFC' }, reason: 'rateLimit', resetsAt: Date.now() + 14 * 60_000 }, 12_000, 6000),
+      toast('s-error', { kind: 'error', chat: { project: { key: 'damocles', name: 'damocles' }, title: 'Search: index Vue files' }, reason: 'rateLimit', resetsAt: Date.now() + 14 * 60_000 }, 12_000, 6000),
       toast('s-approval', { kind: 'approval', chat: { project: { key: 'acme', name: 'acme' }, title: 'Rate-limit the /login route' }, summary: 'edit src/routes/auth.ts (+7 lines).' }, 12_000, 11_000),
     ]);
     await expect(popup.getByTestId('overlay-toasts-more')).toHaveText('1 more · Dismiss all');

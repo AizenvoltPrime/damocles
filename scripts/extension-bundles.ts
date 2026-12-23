@@ -6,7 +6,6 @@
  */
 export const EXTENSION_BUNDLE_FILES = {
   extension: 'dist/extension.cjs',
-  compassWorker: 'dist/compass-worker.js',
   usageStatsWorker: 'dist/usage-stats-worker.js',
   memoryIntegrityWorker: 'dist/memory-integrity-worker.js',
   sessionMetaIndexWorker: 'dist/session-meta-index-worker.js',

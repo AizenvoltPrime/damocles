@@ -57,7 +57,6 @@ describe('a mid-chat model or thinking switch, through real pi', () => {
       platform: 'linux',
       shell: 'bash',
       osVersion: 'Linux test',
-      compassEnabled: false,
       thinkingDisabled: false,
     };
     const { session } = await boot(blockingShell().definition, [fauxAssistantMessage('one'), fauxAssistantMessage('two')], (pi) => {
@@ -113,7 +112,6 @@ describe('what the provider receives across a model switch or a folder move, thr
       platform: 'linux',
       shell: 'bash',
       osVersion: 'Linux test',
-      compassEnabled: false,
       thinkingDisabled: false,
     };
     const requests: SystemEntry[][] = [];
@@ -350,7 +348,7 @@ describe('what the provider receives across a model switch or a folder move, thr
   });
 
   function opusEnv(): SystemPromptEnv {
-    return { cwd: '/repo', model: 'claude-opus-5-5', isGitRepo: true, platform: 'linux', shell: 'bash', osVersion: 'Linux test', compassEnabled: false, thinkingDisabled: false };
+    return { cwd: '/repo', model: 'claude-opus-5-5', isGitRepo: true, platform: 'linux', shell: 'bash', osVersion: 'Linux test', thinkingDisabled: false };
   }
 
   /**

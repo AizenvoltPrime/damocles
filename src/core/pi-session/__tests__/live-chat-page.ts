@@ -32,7 +32,6 @@ import { useSubscriptionUsageStore } from '@/stores/useSubscriptionUsageStore';
 import { useElicitationStore } from '@/stores/useElicitationStore';
 import { useBtwStore } from '@/stores/useBtwStore';
 import { useBackgroundTaskStore } from '@/stores/useBackgroundTaskStore';
-import { useCompassStore } from '@/stores/useCompassStore';
 import { useTeamStore } from '@/stores/useTeamStore';
 import { useVoiceJarvisStore } from '@/stores/useVoiceJarvisStore';
 import { usePromptNavigatorStore } from '@/stores/usePromptNavigatorStore';
@@ -323,7 +322,7 @@ export function chatPage() {
     streamingStore: useStreamingStore(), subagentStore: useSubagentStore(), questionStore: useQuestionStore(), formStore: useFormStore(),
     planViewStore: usePlanViewStore(), memoryStore: useMemoryStore(), contextInjectionStore: useContextInjectionStore(),
     contextUsageStore: useContextUsageStore(), subscriptionUsageStore: useSubscriptionUsageStore(), elicitationStore: useElicitationStore(),
-    btwStore: useBtwStore(), backgroundTaskStore: useBackgroundTaskStore(), compassStore: useCompassStore(), teamStore: useTeamStore(),
+    btwStore: useBtwStore(), backgroundTaskStore: useBackgroundTaskStore(), teamStore: useTeamStore(),
     voiceJarvisStore: useVoiceJarvisStore(), promptNavigatorStore: usePromptNavigatorStore(), consolidationStore: useConsolidationStore(),
     memoryAuditStore: useMemoryAuditStore(), extensionUiStore: useExtensionUiStore(),
   };

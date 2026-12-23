@@ -57,15 +57,6 @@ function textOf(content: unknown): string {
     .join('\n');
 }
 
-/** The recorded Compass line and its change key, parsed from its attributes. */
-function recordedCompass(content: string): { text: string; key: string } | null {
-  const start = content.indexOf('<damocles_compass');
-  if (start < 0) return null;
-  const text = content.slice(start);
-  const attr = (name: string): string => new RegExp(`\\b${name}="([^"]*)"`).exec(text)?.[1] ?? '';
-  return { text, key: [attr('state'), attr('nodes'), attr('edges'), attr('stale') ? 'stale' : '', attr('error')].join('|') };
-}
-
 function percentile(values: number[], p: number): number {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)] ?? 0;
@@ -132,7 +123,6 @@ describe.skipIf(!SESSIONS_DIR)('injection replay on recorded sessions', () => {
         if (e.type !== 'message' || e.message.role !== 'user') continue;
         const recorded = injectionsByParent.get(e.id);
         if (!recorded) continue;
-        const compass = recordedCompass(textOf(recorded.content));
         recorded.content = '';
         delete recorded.details;
 
@@ -150,16 +140,11 @@ describe.skipIf(!SESSIONS_DIR)('injection replay on recorded sessions', () => {
         const ms = performance.now() - start;
         timings.push(ms);
 
-        const compassText = compass && compass.key !== live.compassKey ? compass.text : '';
-        const content = [result.text, compassText].filter(Boolean).join('\n\n');
-        if (content) {
-          recorded.content = content;
-          recorded.details = {
-            ...(result.details ?? { v: 1, promptIndex, memories: [], notices: [], profile: false, compassKey: null }),
-            compassKey: compassText && compass ? compass.key : null,
-          };
+        if (result.details) {
+          recorded.content = result.text;
+          recorded.details = result.details;
         }
-        const bytes = Buffer.byteLength(content);
+        const bytes = Buffer.byteLength(result.text);
         sessionNew += bytes;
 
         const d = result.display;

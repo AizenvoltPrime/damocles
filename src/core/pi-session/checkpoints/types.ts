@@ -36,7 +36,7 @@ export type Result<T, E = string> = { ok: true; value: T } | { ok: false; error:
 /**
  * A git object id is 7–64 hex chars; checkpoint commits always are, since they come from
  * `git rev-parse`. Validating a ref before handing it to git enforces that invariant — a ref can
- * never be mistaken for a flag (`-…`) or carry path/option syntax (mirrors Compass's SAFE_GIT_REF).
+ * never be mistaken for a flag (`-…`) or carry path/option syntax.
  */
 export function isHexCommit(ref: string): boolean {
   return /^[0-9a-f]{7,64}$/i.test(ref);

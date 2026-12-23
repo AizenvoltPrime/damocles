@@ -277,6 +277,35 @@ describe('PanelManager.promptTarget', () => {
     expect(h.platform.window.panels).toHaveLength(1);
   });
 
+  it('asks in another open panel once the active one closes, and in a new one once none is left', async () => {
+    h = createHarness([folderEntry('/ws/a')]);
+    const { panels } = h.platform.window;
+    const openReady = async (): Promise<void> => {
+      const opening = h!.manager.show();
+      await flush();
+      panels.at(-1)!.fireMessage({ type: 'ready' });
+      await opening;
+    };
+    await openReady();
+    await openReady();
+    const [first, second] = panels;
+    first!.setActive(false);
+    second!.setActive(true);
+    expect((await h.manager.promptTarget(undefined))?.host).toBe(second);
+
+    second!.close();
+    expect((await h.manager.promptTarget(undefined))?.host).toBe(first);
+
+    first!.close();
+    const before = panels.length;
+    const pending = h.manager.promptTarget(undefined);
+    await flush();
+    await flush();
+    expect(panels).toHaveLength(before + 1);
+    panels.at(-1)!.fireMessage({ type: 'ready' });
+    expect((await pending)?.host).toBe(panels.at(-1));
+  });
+
   it('reuses an open panel rather than opening another', async () => {
     h = createHarness([folderEntry('/ws/a')]);
     const pending = h.manager.promptTarget(undefined);

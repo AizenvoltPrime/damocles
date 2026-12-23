@@ -191,10 +191,6 @@ export interface Harness {
   failCreation: { errors: Error[] };
   /** Awaited inside `sendFolderState`, so a test can act while the switch is re-pushing folder state. */
   holdFolderState: { gate: Promise<void> | null };
-  /** The folder key each `getInitialMessages` call was asked about, in order. */
-  initialMessageFolders: string[];
-  /** How many times the manager reported a change of the last-focused panel or its folder. */
-  activePanelChanges: { count: number };
   setFolders(folders: ReturnType<typeof folderEntry>[]): void;
   target(fsPath: string): FolderTarget;
   instance(panelId: string): HostInstance;
@@ -243,8 +239,6 @@ export function createHarness(initial: ReturnType<typeof folderEntry>[], options
   const holdReady: Harness['holdReady'] = { gate: null };
   const failCreation: Harness['failCreation'] = { errors: [] };
   const holdFolderState: Harness['holdFolderState'] = { gate: null };
-  const initialMessageFolders: string[] = [];
-  const activePanelChanges = { count: 0 };
   const manager: PanelManager = new PanelManager({
     platform,
     languagePreference: options.languagePreference ?? (() => 'en'),
@@ -308,8 +302,6 @@ export function createHarness(initial: ReturnType<typeof folderEntry>[], options
     cleanupPanelModel: () => undefined,
     cleanupPanelThinking: options.cleanupPanelThinking ?? (() => undefined),
     sendThinkingForPanel: options.sendThinkingForPanel ?? (() => undefined),
-    getInitialMessages: (folder) => { initialMessageFolders.push(folder.key); return []; },
-    onActivePanelChanged: () => { activePanelChanges.count++; },
     inheritSettingsFromPanel: () => undefined,
     loadHistory: options.loadHistory ?? (async () => []),
     storedSessionsOf: async () => [],
@@ -342,8 +334,6 @@ export function createHarness(initial: ReturnType<typeof folderEntry>[], options
     holdReady,
     failCreation,
     holdFolderState,
-    initialMessageFolders,
-    activePanelChanges,
     setFolders: (folders) => platform.workspaceFolders.setFolders(openFolders(folders)),
     target: (fsPath) => {
       const found = registry.targets().find((t) => t.fsPath === fsPath);

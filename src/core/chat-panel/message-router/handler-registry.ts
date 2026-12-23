@@ -12,7 +12,6 @@ import { createVoiceStreamHandlers } from "./handlers/voice-stream-handlers";
 import { createBtwHandlers } from "./handlers/btw-handlers";
 import { createBrowserHandlers } from "./handlers/browser-handlers";
 import { createTeamHandlers } from "./handlers/team-handlers";
-import { createCompassHandlers } from "./handlers/compass-handlers";
 import { createOpenAIHandlers } from "./handlers/openai-handlers";
 import { createClaudeAuthHandlers } from "./handlers/claude-auth-handlers";
 import { createProviderAccountHandlers } from "./handlers/provider-account-handlers";
@@ -72,7 +71,6 @@ export function createHandlerRegistry(deps: HandlerDependencies): { readonly han
     ...createBtwHandlers(deps),
     ...createBrowserHandlers(deps),
     ...createTeamHandlers(deps),
-    ...createCompassHandlers(deps),
     ...createOpenAIHandlers(deps),
     ...claudeAuth.handlers,
     ...providerAccounts.handlers,

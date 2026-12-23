@@ -17,7 +17,7 @@ import type { PanelHost } from "../../platform/window-service";
 import type { FolderTarget } from "../workspace-folders/folder-registry";
 import { log } from "../logger";
 import { errorTextOf, l } from "../l10n";
-import { isWithinRoot } from "../compass/util";
+import { isWithinRoot } from "../within-root";
 import { isInsideFolder, isUncOrDevicePath } from "../../shared/project-location";
 import { LocalizedError } from "../../shared/localized-text";
 import { relocatedPath } from "../project-relocation/aliases";

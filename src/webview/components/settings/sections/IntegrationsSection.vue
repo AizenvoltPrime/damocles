@@ -24,7 +24,6 @@ const write = useSettingWrite();
 
 const groups: { group: SwitchableToolGroup; id: string; name: string }[] = [
   { group: 'memory', id: 'damocles.memory.enabled', name: 'memory' },
-  { group: 'compass', id: 'damocles.compass.enabled', name: 'compass' },
   { group: 'browser', id: 'damocles.browser.enabled', name: 'browser' },
   { group: 'web', id: 'damocles.pi.webSearch.enabled', name: 'webSearch' },
   { group: 'design', id: 'damocles.design.enabled', name: 'design' },

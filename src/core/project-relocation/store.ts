@@ -283,6 +283,9 @@ function stepOf(raw: unknown): RelocationStepState | undefined {
   return coded ? { state, failure: coded } : undefined;
 }
 
+// The step in which older versions deleted a moved folder's Compass index; a record is read without it.
+const RETIRED_STEP = 'compass';
+
 // A record naming a step this version does not know is another version's: running it here would skip that step.
 function recordOf(raw: unknown): RelocationRecord | undefined {
   if (!isObject(raw)) return undefined;
@@ -300,7 +303,7 @@ function recordOf(raw: unknown): RelocationRecord | undefined {
   if (parsedFolders.some((folder) => folder === undefined)) return undefined;
   // readers take the first folder for the project
   if (parsedFolders[0]!.kind !== 'project' || parsedFolders.filter((folder) => folder!.kind === 'project').length !== 1) return undefined;
-  if (!isObject(steps) || Object.keys(steps).some((name) => !(RELOCATION_STEPS as readonly string[]).includes(name))) return undefined;
+  if (!isObject(steps) || Object.keys(steps).some((name) => name !== RETIRED_STEP && !(RELOCATION_STEPS as readonly string[]).includes(name))) return undefined;
   const parsedSteps = {} as Record<RelocationStepName, RelocationStepState>;
   for (const name of RELOCATION_STEPS) {
     // a record written before the artifacts step existed runs it unless core finished the move: an artifact keyed by its old path now is a later one

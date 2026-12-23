@@ -175,7 +175,6 @@ function fakePanel(): PanelGateContext & { onBeforeSettle: ReturnType<typeof vi.
       platform: 'linux',
       shell: 'bash',
       osVersion: 'Linux test',
-      compassEnabled: false,
       thinkingDisabled: false,
     }),
     getPlanFilePath: () => '/plans/plan.md',

@@ -4,7 +4,7 @@ import type { DatabaseInstance, MemoryRow } from '../types';
 import type { MemoryWriteQueue } from '../write-queue';
 import { localOnly } from '../local-only';
 import { folderKey } from '../../workspace-folders/folder-key';
-import { isWithinRoot } from '../../compass/util';
+import { isWithinRoot } from '../../within-root';
 import type { Disposable } from '../../../platform/disposable';
 import type { FileWatcherFactory } from '../../../platform/file-watcher';
 

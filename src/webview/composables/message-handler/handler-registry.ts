@@ -16,7 +16,6 @@ import { createBtwHandlers } from "./handlers/btw-handlers";
 import { createBackgroundTaskHandlers } from "./handlers/background-task-handlers";
 import { createBrowserHandlers } from "./handlers/browser-handlers";
 import { createTeamHandlers } from "./handlers/team-handlers";
-import { createCompassHandlers } from "./handlers/compass-handlers";
 import { createNavigatorHandlers } from "./handlers/navigator-handlers";
 import { createInputHandlers } from "./handlers/input-handlers";
 import { createConsolidationHandlers } from "./handlers/consolidation-handlers";
@@ -47,7 +46,6 @@ export function createHandlerRegistry(): HandlerRegistry {
     ...createBackgroundTaskHandlers(),
     ...createBrowserHandlers(),
     ...createTeamHandlers(),
-    ...createCompassHandlers(),
     ...createNavigatorHandlers(),
     ...createInputHandlers(),
     ...createConsolidationHandlers(),

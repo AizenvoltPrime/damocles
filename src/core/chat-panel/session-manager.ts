@@ -9,7 +9,6 @@ import type { McpScope } from "../session-types";
 import type { MemoryService } from "../memory";
 import type { BrowserService } from "../browser";
 import { TeamService } from "../team";
-import type { CompassService } from "../compass";
 import type { PanelHost } from "../../platform/window-service";
 import { postToSenders } from "./send-senders";
 import { settingsFolderOf, type FolderTarget } from "../workspace-folders/folder-registry";
@@ -63,8 +62,6 @@ export interface SessionManagerConfig {
   forgeTools?: (panelId: string, host: PanelHost) => ((folder: () => string) => ForgeToolsPort) | undefined;
   /** The desktop theme tools: this computer's desktop core's, or a daemon's relay to the turn's device. */
   themeTools?: ThemeToolsHost;
-  /** The folder's Compass service, or null for a folder with no project index. */
-  getCompassService: (folderKey: string) => CompassService | null;
   onAssistantTextFinal?: (text: string, panelId: string) => void;
   platform: PlatformWithWorktrees;
 }
@@ -87,7 +84,6 @@ export class SessionManager {
   private readonly getRawBrowserService: SessionManagerConfig["getRawBrowserService"];
   private readonly forgeTools: SessionManagerConfig["forgeTools"];
   private readonly themeTools: SessionManagerConfig["themeTools"];
-  private readonly getCompassService: SessionManagerConfig["getCompassService"];
   private readonly onAssistantTextFinal: SessionManagerConfig["onAssistantTextFinal"];
   private readonly platform: PlatformWithWorktrees;
 
@@ -109,7 +105,6 @@ export class SessionManager {
     this.getRawBrowserService = config.getRawBrowserService;
     this.forgeTools = config.forgeTools;
     this.themeTools = config.themeTools;
-    this.getCompassService = config.getCompassService;
     this.onAssistantTextFinal = config.onAssistantTextFinal;
     this.platform = config.platform;
   }
@@ -129,7 +124,6 @@ export class SessionManager {
     const checkpointsOff = folder.projectScope ? await checkpointsOffFor(folder.fsPath) : undefined;
 
     const piMemoryService = this.getMemoryService();
-    const piCompassService = this.getCompassService(folder.key);
     const piBrowserService = this.getRawBrowserService();
     const forgeTools = this.forgeTools?.(panelId, host);
     const onAssistantTextFinal = this.onAssistantTextFinal;
@@ -201,7 +195,6 @@ export class SessionManager {
       secrets: this.platform.secrets,
       platform: this.platform,
       ...(piMemoryService ? { memoryService: piMemoryService } : {}),
-      ...(piCompassService ? { compassService: piCompassService } : {}),
       browser: { service: piBrowserService, chat: host },
       ...(forgeTools ? { forgeTools } : {}),
       ...(this.themeTools ? { themeTools: this.themeTools } : {}),

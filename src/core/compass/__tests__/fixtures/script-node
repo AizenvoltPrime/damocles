@@ -1,2 +1,0 @@
-#!/usr/bin/env -S node --experimental-modules
-console.log("hello");

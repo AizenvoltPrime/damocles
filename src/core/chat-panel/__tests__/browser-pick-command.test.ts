@@ -37,7 +37,6 @@ function provider(): ChatPanelProvider {
   platform = installFakePlatform({ folders: [{ fsPath: fakeWorkspace, name: "workspace" }], capabilities: { settingsInPanel: true } });
   return new ChatPanelProvider(platform, {
     subscriptions,
-    createCompassViews: () => ({ register: () => {}, setActive: () => {}, dispose: () => {} }),
   });
 }
 

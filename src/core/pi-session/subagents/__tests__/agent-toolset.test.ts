@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import { MAIN_CHAT_ONLY_TOOL_KINDS, MAIN_CHAT_ONLY_TOOLS, nestedAgentsLackLine, nestedLoadableToolNames, readOnlyToolset, resolveAgentToolset } from '../agent-toolset';
 import { DEFAULT_AGENTS } from '../default-agents';
 import { BROWSER_PI_TOOL_NAMES } from '../../tools/browser-tools';
-import { COMPASS_PI_TOOL_NAMES } from '../../tools/compass-tools';
 import { BUILTIN_DEFERRED_GROUPS, deferredToolNames } from '../../tools/deferred-tools';
 // The declaration leaf, not the `web-access` barrel — the same specifier the shipped group composes
 // from, so this file asserts against the names that actually reach the active set.
@@ -50,6 +49,12 @@ describe('resolveAgentToolset', () => {
   it('disallowed_tools subtracts (mapped) from the resolved set', () => {
     const { names } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'edit'], disallowedTools: ['edit'] }), PARENT, { designChat: false });
     expect(names).toEqual(['read']);
+  });
+
+  it('ignores a tool Damocles does not have, as a definition written for the removed Compass names', () => {
+    const { names, readOnly } = resolveAgentToolset(cfg({ builtinToolNames: ['read', 'CompassSearch'], disallowedTools: ['CompassBuild'] }), PARENT, { designChat: false });
+    expect(names).toEqual(['read']);
+    expect(readOnly).toBe(true);
   });
 
   it('an empty builtinToolNames yields no tools (tools: none)', () => {
@@ -462,7 +467,7 @@ describe('resolveAgentToolset — ToolSearch injection (Slice 3 §3.1)', () => {
  */
 describe('resolveAgentToolset — readOnly is unaffected by ToolSearch (Slice 3 §3.4)', () => {
   it('an Explore-style toolset derives readOnly: true WITH ToolSearch present', () => {
-    const parent = [...PARENT_WITH_SEARCH, ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES];
+    const parent = [...PARENT_WITH_SEARCH, ...BROWSER_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES];
     for (const agent of ['Explore', 'Plan']) {
       const { names, readOnly } = resolveAgentToolset(DEFAULT_AGENTS.get(agent)!, parent, { designChat: false });
       expect(names, agent).toContain(TOOL_TOOL_SEARCH); // the precondition — not a vacuous pass
@@ -476,9 +481,9 @@ describe('resolveAgentToolset — readOnly is unaffected by ToolSearch (Slice 3 
 
   it('a tools: * toolset is readOnly: false ONLY because of Edit — not ToolSearch, not any deferrable', () => {
     // Stated as a causal claim, not a coincidence: remove exactly the write-category tools and the same
-    // set flips to read-only, which proves nothing ELSE in it (ToolSearch, 25 browser, 8 compass) is
+    // set flips to read-only, which proves nothing ELSE in it (ToolSearch, 25 browser, 5 web) is
     // what carries the write classification.
-    const parent = [...PARENT_WITH_SEARCH, ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES];
+    const parent = [...PARENT_WITH_SEARCH, ...BROWSER_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES];
     const all = resolveAgentToolset(cfg({ builtinToolNames: undefined }), parent, { designChat: false });
     expect(all.readOnly).toBe(false);
     expect(all.names).toContain(TOOL_TOOL_SEARCH);
@@ -494,14 +499,14 @@ describe('resolveAgentToolset — readOnly is unaffected by ToolSearch (Slice 3 
     // …with ToolSearch and the whole deferrable catalog still present. If any of them were
     // write-category, this would still be false.
     expect(withoutWriters.names).toContain(TOOL_TOOL_SEARCH);
-    for (const n of [...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES]) expect(withoutWriters.names, n).toContain(n);
+    for (const n of [...BROWSER_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES]) expect(withoutWriters.names, n).toContain(n);
   });
 
   it('every name a read-only agent could activate via ToolSearch is non-write by category', () => {
     // §3.4's "safe by construction, no extra guard": the deferrable universe an Explore agent can reach
     // is bounded by its OWN allowlist, and no member of it classifies as write. An extra runtime guard
     // would be cargo-cult precisely because this holds statically.
-    const parent = [...PARENT_WITH_SEARCH, ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES];
+    const parent = [...PARENT_WITH_SEARCH, ...BROWSER_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES];
     const explore = resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, parent, { designChat: false });
     const deferrable = deferredToolNames(explore.names, []);
     expect(deferrable.length).toBeGreaterThan(0);
@@ -560,7 +565,7 @@ describe('Explore/Plan prompts state how to load the deferred web and browser gr
   it.each(AGENTS)('%s role paragraph states the LOAD MECHANISM without enumerating groups', (agent) => {
     // 2C-1 originally required the role paragraph to name both deferred groups, because naming only the
     // browser there contradicted the web bullet below it. That enumeration has since been replaced by a
-    // mechanism-only clause: the deferred group list is dynamic (web, browser, compass, one per
+    // mechanism-only clause: the deferred group list is dynamic (web, browser, one per
     // configured MCP server — and nested MCP makes it deployment-specific), so any static list in a
     // prompt goes stale group by group. The frame the paragraph must set is unchanged — "more tools
     // exist and `ToolSearch` is how you get them" — only the way it states it. The exact clause is
@@ -598,8 +603,7 @@ describe('Explore/Plan prompts state how to load the deferred web and browser gr
     // an agent's `tools:` array because "the prompt already explains ToolSearch" — passes all of them
     // untouched, while handing Explore/Plan a capability no line of their prompt covers.
     //
-    // Two pre-existing tests elsewhere do catch the compass case, but both name compass as a literal,
-    // so they are blind to a widening into group #4. This one is written against
+    // This one is written against
     // `BUILTIN_DEFERRED_GROUPS` — the same single source of truth the shipped groups compose from — so
     // a new deferrable group is denied by default and has to be added to `allowedGroups` by someone who
     // has decided, on purpose, that these read-only agents should have it.

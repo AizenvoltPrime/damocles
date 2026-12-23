@@ -12,12 +12,11 @@ export const RENDER_LIMITS = {
 } as const;
 
 /**
- * Every tag name emitted into the injection message: this renderer's, the profile's sections and the
- * Compass status line. Stored text may not open or close any of them.
+ * Every tag name emitted into the injection message: this renderer's and the profile's sections.
+ * Stored text may not open or close any of them.
  */
 export const EMITTED_TAG_NAMES = [
   'damocles_memory',
-  'damocles_compass',
   'user_profile',
   'memory_updates',
   'observation',

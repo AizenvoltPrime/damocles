@@ -51,7 +51,6 @@
       "restrictedConfigurations": [
         "damocles.dangerouslySkipPermissions",
         "damocles.permissionMode",
-        "damocles.compass.enabled",
         "damocles.imageGeneration.enabled",
         "damocles.imageGeneration.model",
         "damocles.design.enabled",
@@ -82,13 +81,6 @@
           "title": "Damocles",
           "icon": "resources/icon.svg"
         }
-      ],
-      "activitybar": [
-        {
-          "id": "damocles-compass",
-          "title": "Compass",
-          "icon": "$(compass)"
-        }
       ]
     },
     "views": {
@@ -98,18 +90,6 @@
           "id": "damocles.sidebarView",
           "name": "Damocles",
           "icon": "resources/icon.svg"
-        }
-      ],
-      "damocles-compass": [
-        {
-          "id": "damocles.compass.explorer",
-          "name": "Explorer",
-          "when": "config.damocles.compass.enabled && isWorkspaceTrusted"
-        },
-        {
-          "id": "damocles.compass.blastRadius",
-          "name": "Blast Radius",
-          "when": "config.damocles.compass.enabled && isWorkspaceTrusted"
         }
       ]
     },
@@ -163,24 +143,6 @@
         "command": "damocles.togglePromptNavigator",
         "title": "Toggle Prompt Navigator",
         "category": "Damocles"
-      },
-      {
-        "command": "damocles.compass.rebuild",
-        "title": "Rebuild Knowledge Graph",
-        "category": "Compass",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "damocles.compass.showBlastRadius",
-        "title": "Show Blast Radius",
-        "category": "Compass",
-        "icon": "$(broadcast)"
-      },
-      {
-        "command": "damocles.compass.search",
-        "title": "Search Entities",
-        "category": "Compass",
-        "icon": "$(search)"
       }
     ],
     "menus": {
@@ -192,18 +154,6 @@
         {
           "command": "damocles.browser.toggleDevTools",
           "when": "activeWebviewPanelId == 'damocles-browser-view'",
-          "group": "navigation"
-        }
-      ],
-      "view/title": [
-        {
-          "command": "damocles.compass.rebuild",
-          "when": "view == damocles.compass.explorer",
-          "group": "navigation"
-        },
-        {
-          "command": "damocles.compass.search",
-          "when": "view == damocles.compass.explorer",
           "group": "navigation"
         }
       ]
@@ -731,31 +681,6 @@
           ],
           "default": "",
           "description": "%configuration.team.reviewerEffort.description%"
-        },
-        "damocles.compass.enabled": {
-          "type": "boolean",
-          "default": false,
-          "description": "Enable workspace knowledge graph (Compass) for structural code queries"
-        },
-        "damocles.compass.excludePatterns": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [],
-          "description": "Regex patterns for files to exclude from Compass indexing"
-        },
-        "damocles.compass.autoReindex": {
-          "type": "boolean",
-          "default": true,
-          "description": "Automatically reindex when files change"
-        },
-        "damocles.compass.blastRadiusDepth": {
-          "type": "number",
-          "default": 2,
-          "minimum": 1,
-          "maximum": 5,
-          "description": "Maximum traversal depth for blast radius analysis"
         },
         "damocles.voice.provider": {
           "type": "string",
@@ -1288,9 +1213,8 @@
   },
   "scripts": {
     "postinstall": "patch-package --error-on-fail --error-on-warn",
-    "fetch:grammars": "node scripts/fetch-grammars.ts",
     "fetch:wake-models": "node scripts/fetch-wake-models.ts",
-    "fetch:assets": "npm run fetch:grammars && npm run fetch:wake-models",
+    "fetch:assets": "npm run fetch:wake-models",
     "build": "npm run fetch:assets && npm run build:extension && npm run build:webview",
     "build:extension": "node esbuild.config.ts",
     "build:webview": "npm run generate:settings-schema && node --max-old-space-size=4096 node_modules/vite/bin/vite.js build",
@@ -1359,7 +1283,6 @@
     "smol-toml": "^1.8.0",
     "typebox": "1.3.27",
     "undici": "8.12.4",
-    "web-tree-sitter": "^0.24.7",
     "zod": "^4.0.0"
   },
   "optionalDependencies": {
@@ -1382,12 +1305,6 @@
     "@playwright/test": "1.64.0",
     "@tailwindcss/vite": "^4.0.0",
     "@types/css-tree": "3.2.0",
-    "@types/d3-drag": "^3.0.7",
-    "@types/d3-force": "^3.0.10",
-    "@types/d3-selection": "^3.0.11",
-    "@types/d3-shape": "^3.1.8",
-    "@types/d3-transition": "^3.0.9",
-    "@types/d3-zoom": "^3.0.8",
     "@types/diff": "^7.0.2",
     "@types/dompurify": "^3.0.5",
     "@types/node": "^24",
@@ -1416,12 +1333,6 @@
     "concurrently": "^9.1.0",
     "cross-spawn": "^7.1.2",
     "css-tree": "3.2.1",
-    "d3-drag": "^3.0.0",
-    "d3-force": "^3.0.0",
-    "d3-selection": "^3.0.0",
-    "d3-shape": "^3.2.0",
-    "d3-transition": "^3.0.1",
-    "d3-zoom": "^3.0.0",
     "diff": "^8.0.2",
     "dompurify": "~3.5.1",
     "electron": "45.7.0",
@@ -1433,9 +1344,6 @@
     "eslint-plugin-vue": "^9.33.0",
     "fflate": "0.8.3",
     "fzf": "^0.5.2",
-    "graphology": "^0.26.0",
-    "graphology-communities-louvain": "^2.0.2",
-    "graphology-types": "^0.24.8",
     "gray-matter": "^4.0.3",
     "happy-dom": "^20.10.6",
     "jsdom": "^31.0.1",

@@ -3,7 +3,6 @@ import * as os from 'os';
 import * as path from 'path';
 import { createFakePlatform } from '../../../../../__mocks__/fake-platform';
 import { createBrowserHandlers } from '../browser-handlers';
-import { createCompassHandlers } from '../compass-handlers';
 import { createWorkspaceHandlers } from '../workspace-handlers';
 import type { HandlerContext, HandlerDependencies } from '../../types';
 
@@ -21,17 +20,6 @@ describe('editor requests from the router name the originating panel', () => {
     await handlers.openElementContext!({ type: 'openElementContext', content: '<div></div>' }, ctx('/ws'));
 
     expect(platform.editor.untitled).toEqual([{ content: '<div></div>', language: 'html', options: { panelId: 'host-3' } }]);
-  });
-
-  it('compassNavigateToNode', async () => {
-    const root = os.tmpdir();
-    const platform = createFakePlatform({ folders: [{ fsPath: root, name: 'tmp' }] });
-    const handlers = createCompassHandlers({ platform, postMessage: () => undefined } as unknown as HandlerDependencies);
-    const file = `${root}/a.ts`;
-
-    await handlers.compassNavigateToNode!({ type: 'compassNavigateToNode', filePath: file, line: 4 }, ctx(root));
-
-    expect(platform.editor.openedFiles).toEqual([{ path: file, options: { editor: 'text', line: 4, panelId: 'host-3' } }]);
   });
 
   it('openMcpToolInfo', async () => {

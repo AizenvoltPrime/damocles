@@ -4,7 +4,6 @@ import type { PermissionHandler } from '../../../permission-handler';
 import { buildCustomTools, moduleToolNames } from '../index';
 import { ShellCancelStore } from '../shell-cancel-registry';
 import { MEMORY_PI_TOOL_NAMES } from '../memory-tools';
-import { COMPASS_PI_TOOL_NAMES } from '../compass-tools';
 import { BROWSER_PI_TOOL_NAMES } from '../browser-tools';
 import { TOOL_GENERATE_IMAGE } from '../../../../shared/tool-names';
 import { createFakeRemoteHost } from '../../../../__mocks__/fake-remote-host';
@@ -100,7 +99,7 @@ describe('buildCustomTools — build gate is service-presence, not enablement', 
 
   it('omits module tools only when the service object is absent', () => {
     const names = buildNames({ pi: fakePi(), cwd: '/cwd', permissionHandler, getSessionId: () => 'sid' });
-    for (const tool of [...MEMORY_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES, ...BROWSER_PI_TOOL_NAMES]) {
+    for (const tool of [...MEMORY_PI_TOOL_NAMES, ...BROWSER_PI_TOOL_NAMES]) {
       expect(names).not.toContain(tool);
     }
   });
@@ -110,7 +109,6 @@ describe('moduleToolNames — active membership is live-enabled state', () => {
   it('includes a subsystem only when it is live-enabled', () => {
     const names = moduleToolNames({
       memoryService: { isEnabled: true } as never,
-      compassService: { isEnabled: false } as never,
       browserEnabled: false,
       imageEligible: false,
       forgeEligible: false,
@@ -118,7 +116,6 @@ describe('moduleToolNames — active membership is live-enabled state', () => {
       artifactsEligible: false,
     });
     for (const tool of MEMORY_PI_TOOL_NAMES) expect(names).toContain(tool);
-    for (const tool of COMPASS_PI_TOOL_NAMES) expect(names).not.toContain(tool);
     for (const tool of BROWSER_PI_TOOL_NAMES) expect(names).not.toContain(tool);
   });
 

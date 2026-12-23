@@ -12,7 +12,7 @@ import { mapWithConcurrency } from './util';
  * Native, key-free web tools (Phase 7). `WebSearch`/`CodeSearch` hit Exa's free MCP endpoint;
  * `WebFetch` fetches + extracts to markdown (PDF/Readability/RSC → Jina); `FeedRead` reads RSS/Atom
  * feeds; `YouTubeTranscript` best-effort-fetches video captions. Built per-session in `buildCustomTools`
- * like the memory/compass/browser module tools — no `pi-web-access` install. The active-set names and the
+ * like the memory/browser module tools — no `pi-web-access` install. The active-set names and the
  * Tools-panel catalog are declared in `./web-tool-specs`, which stays free of this module's runtime graph;
  * the `defineTool` names below are held in parity with it by
  * `tools/__tests__/web-tools-schema-parity.test.ts`. Every `execute` is fail-soft: any error becomes an error

@@ -85,7 +85,7 @@ export interface TeamEngine {
   /**
    * Everything a team agent's session is built from, in ONE call: its active-set tool names (built-ins
    * + module tools, no subagent/team-main tools), its customTools (Edit/PowerShell/Task* +
-   * memory/compass/browser + the `team_*` tools, with the MCP definitions already appended), and the
+   * memory/browser + the `team_*` tools, with the MCP definitions already appended), and the
    * frozen MCP snapshot the names/gate/ToolSearch inventory all derive from.
    *
    * One call, not three. The names, the definitions and the gate context used to be read

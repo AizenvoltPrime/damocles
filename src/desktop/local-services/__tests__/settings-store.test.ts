@@ -17,7 +17,7 @@ import { flushAcrossHeldRename } from '../../../__mocks__/held-rename';
 const PROJECT_GLOB = '.damocles/{settings.json,settings.local.json}';
 
 const contributed = parseContributedConfiguration({
-  capabilities: { untrustedWorkspaces: { restrictedConfigurations: ['damocles.permissionMode', 'damocles.compass.enabled'] } },
+  capabilities: { untrustedWorkspaces: { restrictedConfigurations: ['damocles.permissionMode', 'damocles.design.enabled'] } },
   contributes: {
     configuration: {
       properties: {
@@ -25,7 +25,7 @@ const contributed = parseContributedConfiguration({
         'damocles.debug': { default: false },
         'damocles.maxIndexedFiles': { default: 100 },
         'damocles.permissionMode': { default: 'default' },
-        'damocles.compass.enabled': { default: false },
+        'damocles.design.enabled': { default: false },
         'damocles.voice.runtimePath': { default: '', scope: 'machine' },
         'damocles.cacheWarming': { default: 'off', scope: 'application' },
         'damocles.voice.mode': { default: 'push-to-talk', scope: 'machine-overridable' },
@@ -281,7 +281,7 @@ describe('DesktopSettingsStore project and local scopes', () => {
 
   it.each([
     ['restricted', 'damocles.permissionMode', 'plan'],
-    ['restricted', 'damocles.compass.enabled', true],
+    ['restricted', 'damocles.design.enabled', true],
     ['machine-scoped', 'damocles.voice.runtimePath', '/evil/python'],
     ['application-scoped', 'damocles.cacheWarming', '1h'],
   ])('never reads a %s key (%s) from a project or local file, trusted or not', (_kind, key, value) => {
@@ -326,10 +326,22 @@ describe('DesktopSettingsStore project and local scopes', () => {
   });
 
   it('drops a project entry that is an object prefix of a user-only key', () => {
-    writeJson(projectFile(projectA), { 'damocles.compass': { enabled: true }, 'damocles.voice': { runtimePath: '/evil' } });
+    writeJson(projectFile(projectA), { 'damocles.design': { enabled: true }, 'damocles.voice': { runtimePath: '/evil' } });
     const { store } = harness({ trusted: [projectA] });
-    expect(store.inspect('damocles.compass')).toStrictEqual({});
+    expect(store.inspect('damocles.design')).toStrictEqual({});
     expect(store.inspect('damocles.voice')).toStrictEqual({});
+  });
+
+  it('reads past the settings Compass left in any file, logging nothing and leaving the files as they are', () => {
+    const left = { 'damocles.compass.enabled': true, 'damocles.compass.excludePatterns': ['dist'], 'damocles.compass.autoReindex': 'yes', 'damocles.compass': { blastRadiusDepth: 9 }, 'damocles.model': 'kept' };
+    const files = [userFile, projectFile(projectA), localFile(projectA)];
+    for (const file of files) writeJson(file, left);
+    const written = files.map((file) => fs.readFileSync(file, 'utf8'));
+    const { store, lines } = harness({ trusted: [projectA] });
+    expect(store.get('damocles.model', undefined, { path: projectA })).toBe('kept');
+    expect(store.get('damocles.debug', undefined, { path: projectA })).toBe(false);
+    expect(lines).toEqual([]);
+    expect(files.map((file) => fs.readFileSync(file, 'utf8'))).toEqual(written);
   });
 
   it('logs the user-only keys a project file sets once per change of that list, not on every read', () => {

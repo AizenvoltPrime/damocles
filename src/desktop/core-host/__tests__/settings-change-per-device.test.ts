@@ -133,7 +133,6 @@ describe('the default model, the memory judge and the account state of a chat', 
     Object.assign(platform, { settings: store, remote: remote.remote });
     const chat = new ChatPanelProvider(platform, {
       subscriptions,
-      createCompassViews: () => ({ register: () => {}, setActive: () => {}, dispose: () => {} }),
     });
     const panels = (chat as unknown as { panelManager: { getPanels: () => Map<string, unknown> } }).panelManager.getPanels();
     const toView = new Map<string, ExtensionToWebviewMessage[]>([['view-a', []], ['view-b', []]]);

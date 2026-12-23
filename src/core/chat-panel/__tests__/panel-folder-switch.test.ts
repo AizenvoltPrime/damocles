@@ -134,14 +134,10 @@ describe('tab titles', () => {
   it('follows a rename of the panel folder, which keeps its key', async () => {
     h = createHarness([folderEntry(A), folderEntry(B)]);
     const { host, panelId } = await openPanel(makeFakeHost(), folderKey(B));
-    const before = h.activePanelChanges.count;
-
     h.setFolders([folderEntry(A), folderEntry(B, 'Backend')]);
 
     await vi.waitFor(() => expect(host.title).toBe('Damocles · Backend'));
     expect(h.instance(panelId).folder.label).toBe('Backend');
-    expect(h.manager.getActivePanelFolder()?.label).toBe('Backend');
-    expect(h.activePanelChanges.count).toBe(before + 1);
   });
 
   it('disambiguates the panel label when a same-named folder is added', async () => {
@@ -574,7 +570,7 @@ describe('a workspace folder is removed', () => {
     h = createHarness([folderEntry(A), folderEntry(B), folderEntry(C)]);
     const { host: onB } = await openPanel(makeFakeHost(), folderKey(B));
     const { host: onC } = await openPanel(makeFakeHost(), folderKey(C));
-    h.releaseErrors.set(folderKey(B), new Error('compass dispose failed'));
+    h.releaseErrors.set(folderKey(B), new Error('runtime dispose failed'));
 
     h.setFolders([folderEntry(A)]);
 
@@ -812,49 +808,6 @@ describe('switch races and failures', () => {
     // The gate still reopened, so the panel keeps hearing the webview.
     host.send({ type: 'requestToolStatus' });
     expect(h.routed.some((r) => r.message.type === 'requestToolStatus')).toBe(true);
-  });
-});
-
-describe('Compass views target the focused panel folder', () => {
-  it('asks for the initial messages of the folder the panel opens in', async () => {
-    h = createHarness([folderEntry(A), folderEntry(B)]);
-    await h.registry.setDefault(folderKey(B));
-
-    await openPanel();
-
-    expect(h.initialMessageFolders).toEqual([folderKey(B)]);
-  });
-
-  it('reports the focused panel\'s folder, and a change when a panel takes focus', async () => {
-    h = createHarness([folderEntry(A), folderEntry(B)]);
-    expect(h.manager.getActivePanelFolder()).toBeUndefined();
-
-    await openPanel(makeFakeHost(), folderKey(B));
-
-    expect(h.manager.getActivePanelFolder()?.key).toBe(folderKey(B));
-    expect(h.activePanelChanges.count).toBe(1);
-  });
-
-  it('reports a change when the focused panel switches folder', async () => {
-    h = createHarness([folderEntry(A), folderEntry(B)]);
-    const { panelId } = await openPanel();
-    const before = h.activePanelChanges.count;
-
-    await h.manager.switchPanelFolder(panelId, folderKey(B), 'user');
-
-    expect(h.manager.getActivePanelFolder()?.key).toBe(folderKey(B));
-    expect(h.activePanelChanges.count).toBe(before + 1);
-  });
-
-  it('falls back to no folder once the focused panel closes and no other is open', async () => {
-    h = createHarness([folderEntry(A), folderEntry(B)]);
-    const { host } = await openPanel();
-    const before = h.activePanelChanges.count;
-
-    host.closeFromUser();
-
-    expect(h.manager.getActivePanelFolder()).toBeUndefined();
-    expect(h.activePanelChanges.count).toBe(before + 1);
   });
 });
 

@@ -4,7 +4,7 @@ Status: not started. Phase 0 decides whether the rest is built.
 
 ## Problem
 
-An agent that edits one file often misses another file that has to change with it: a migration without its model, a tool file without its registration, a type without its serializer. Many of these pairs have no call or import edge, so Compass (`src/core/compass/`), which indexes only those edges, cannot name them.
+An agent that edits one file often misses another file that has to change with it: a migration without its model, a tool file without its registration, a type without its serializer. Many of these pairs have no call or import edge, so following references does not find them.
 
 ## Idea
 
@@ -21,7 +21,7 @@ Mining costs one `git log` per new commit and no model call. A wrong note costs 
 
 | # | Decision | Reason |
 | --- | --- | --- |
-| 1 | The gate does not depend on Compass. It has its own module, `src/core/co-change/`, and its own cache file | Compass is off by default, so a gate behind it would reach almost no chat. The gate needs git and a small table, nothing Compass holds |
+| 1 | The gate has its own module, `src/core/co-change/`, and its own cache file | It needs git and a small table, nothing another subsystem holds |
 | 2 | The gate is on by default in a trusted folder, setting `damocles.coChangeGate.enabled` | A default-off feature is not found. The cost is bounded: no note without a stored pair, and at most one extra request per user turn |
 | 3 | Mining never runs at the settle boundary. It runs in the background and the gate reads whatever cache is ready | Measured on this repository: `git log --name-only -n 1000` took 47 s cold and 1 s warm. A cold run at the boundary would stall the end of a run |
 | 4 | Recall decides go or no-go, with false alarms only capped | A wrong note costs one request. A caught miss saves a bug and a round trip with the user. A gate that catches few misses is not worth a subsystem, however quiet it is |
@@ -37,7 +37,7 @@ Cut from the earlier draft, with no plan to return: the capability index (keywor
 - **Large commits are skipped.** A commit that touches more than `maxCommitFiles` files (start at 50) inside the folder is not counted. This repository has 587 commits: 78 are over the cap, 64 touch one file, and 445 carry signal.
 - **Thin history means no data.** Below `minHistory` counted commits (start at 20) the gate behaves as if the cache were empty.
 - **One key space.** A key is the file's path relative to the chat's working folder, with forward slashes, as `git log --relative` prints it. The gate's checkpoint diff must use the same spelling, and a test asserts both give the same key for one file.
-- **Git.** The miner runs git as `compass/git.ts` `runGit` does (async `execFile`, spawn lock, `GIT_HARDENING_ARGS`), with its own 120 s timeout, and only in a trusted folder.
+- **Git.** The miner runs git through the process launcher with `GIT_HARDENING_ARGS`, with its own 120 s timeout, and only in a trusted folder.
 - **Failure is silent.** No git, a shallow clone, an empty history or a cache that is not ready gives no note. Nothing throws into a run.
 - **The note is the model's text**, built with `english()`. No user-facing string is added.
 
@@ -73,7 +73,7 @@ Goal: the records for a folder are ready before a run ends, and follow new commi
 
 Work:
 
-1. `src/core/co-change/cache.ts`: one JSON file per folder under `~/.damocles/co-change/` (path from `paths.ts`, named by the folder hash scheme `compassIndexPath` uses), holding the HEAD hash, the commit count and the records. Written atomically.
+1. `src/core/co-change/cache.ts`: one JSON file per folder under `~/.damocles/co-change/` (path from `paths.ts`, named by its `workspaceHash`), holding the HEAD hash, the commit count and the records. Written atomically.
 2. `src/core/co-change/index.ts`: `CoChangeService`, one per folder runtime. `refresh()` reads `git rev-parse HEAD` and, when it differs from the cached hash, mines in the background and replaces the cache. One mine at a time per folder; a second call while one runs is dropped. `targets(paths)` answers from memory with the targets above the thresholds, or nothing under thin history or before the first mine ends.
 3. `PiSession` calls `refresh()` at the start of each run, not awaited, when the setting is on and the folder is trusted.
 4. The setting `damocles.coChangeGate.enabled` (default true) in `package.json` and, through `npm run generate:settings-schema`, the desktop schema.
@@ -130,5 +130,3 @@ Verify: the narrow test files, `npm run typecheck`, `npm run lint`, then one man
 ## After shipping
 
 After a month of use, read the outcome log. Keep the gate if at least one note in three led to an edit of a named file. Below that, raise `minConfidence` once and measure again, then remove the gate if it still fails.
-
-A co-change section in `CompassBlastRadius` output is the only follow-up worth considering, and only if the log shows the gate earns its place.

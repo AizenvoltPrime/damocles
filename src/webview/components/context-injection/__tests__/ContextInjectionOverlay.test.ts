@@ -145,29 +145,19 @@ describe('ContextInjectionOverlay', () => {
     );
   });
 
-  it('does not say nothing new when only the Compass status was sent', async () => {
-    const { wrapper } = await openWith(display({ added: [], compass: { state: 'injected', text: '<damocles_compass state="ready"/>' } }));
-    expect(wrapper.find('[data-state="nothing-new"]').exists()).toBe(false);
-  });
-
-  it('expands the Compass status only when this prompt sent it, and states why otherwise', async () => {
-    const { store, wrapper } = await openWith(display({
-      compass: { state: 'injected', text: '<damocles_compass state="ready"/>' },
-      tokens: { memories: 120, notices: 10, profile: 0, compass: 1, total: 131, budget: 2000 },
+  it('opens a record of a version that sent a Compass status, whose tag shows in the exact text alone', async () => {
+    const text = '<damocles_compass state="ready"/>\nCompass is ready (12 entities).';
+    const { wrapper } = await openWith(display({
+      added: [],
+      exactText: text,
+      compass: { state: 'injected', text },
+      tokens: { memories: 0, notices: 0, profile: 0, compass: 12, total: 12, budget: 2000 },
     }));
-    const section = () => wrapper.find('[data-section="compass"]');
-    expect(section().find('[data-section-tokens]').text()).toBe('1 token');
-    expect(wrapper.find('[data-compass-text]').exists()).toBe(false);
-    await wrapper.find('[data-action="toggle-compass"]').trigger('click');
-    expect(wrapper.find('[data-compass-text]').text()).toBe('<damocles_compass state="ready"/>');
-
-    store.handleInjectionLoaded(store.activePromptIndex, display({ compass: { state: 'unchanged', text: '' } }));
-    await nextTick();
-    expect(section().text()).toBe('Compass status: Unchanged since an earlier prompt, so not sent again');
-
-    store.handleInjectionLoaded(store.activePromptIndex, display({ compass: { state: 'disabled', text: '' } }));
-    await nextTick();
-    expect(section().text()).toBe('Compass status: Compass is off');
+    expect(wrapper.find('[data-header="tokens"]').text()).toBe('+12 tokens');
+    expect(wrapper.find('[data-state="nothing-new"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('damocles_compass');
+    await showExactText(wrapper);
+    expect(wrapper.text()).toContain('<damocles_compass state="ready"/>');
   });
 
   it('lists the notices, naming a replacement by its short id', async () => {
@@ -183,11 +173,11 @@ describe('ContextInjectionOverlay', () => {
   });
 
   it('formats the header token count and marks a reranked prompt', async () => {
-    const { store, wrapper } = await openWith(display({ tokens: { memories: 1200, notices: 34, profile: 0, compass: 0, total: 1234, budget: 2000 } }));
+    const { store, wrapper } = await openWith(display({ tokens: { memories: 1200, notices: 34, profile: 0, total: 1234, budget: 2000 } }));
     expect(wrapper.find('[data-header="tokens"]').text()).toBe('+1,234 tokens');
     expect(wrapper.find('[data-header="reranked"]').exists()).toBe(false);
 
-    store.handleInjectionLoaded(store.activePromptIndex, display({ rerankApplied: true, tokens: { memories: 1, notices: 0, profile: 0, compass: 0, total: 1, budget: 2000 } }));
+    store.handleInjectionLoaded(store.activePromptIndex, display({ rerankApplied: true, tokens: { memories: 1, notices: 0, profile: 0, total: 1, budget: 2000 } }));
     await nextTick();
     expect(wrapper.find('[data-header="tokens"]').text()).toBe('+1 token');
     expect(wrapper.find('[data-header="reranked"]').text()).toBe('Reranked');

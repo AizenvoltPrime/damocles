@@ -48,7 +48,7 @@ export function windowSettingsProject(platform: Pick<Platform, "workspaceFolders
 
 export interface FolderTarget {
   key: string;
-  /** The raw `uri.fsPath`: session dirs, memory workspace strings and the Compass hash key on it verbatim. */
+  /** The raw `uri.fsPath`: session dirs and memory workspace strings key on it verbatim. */
   fsPath: string;
   name: string;
   label: string;

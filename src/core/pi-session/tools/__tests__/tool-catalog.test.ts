@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { FULL_TOOL_CATALOG, GATEABLE_MODULE_NAMES } from '../tool-catalog';
 import { MEMORY_PI_TOOL_NAMES } from '../memory-tools';
-import { COMPASS_PI_TOOL_NAMES } from '../compass-tools';
 import { BROWSER_PI_TOOL_NAMES } from '../browser-tools';
 import { TEAM_MAIN_PI_TOOL_NAMES, TEAM_AGENT_PI_TOOL_NAMES } from '../team-tools';
 import { CUSTOM_TOOL_NAMES } from '../index';
@@ -10,7 +9,7 @@ import { WEB_TOOLS, PLAN_MODE_EXCLUDED_TOOLS } from '../../pi-models';
 import { TOOL_BROWSER_REQUEST_INPUT } from '../../../../shared/tool-names';
 import { DESIGN_PI_TOOL_NAMES } from '../../../design/rule-set';
 
-const MODULE_NAMES = [...MEMORY_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES, ...BROWSER_PI_TOOL_NAMES];
+const MODULE_NAMES = [...MEMORY_PI_TOOL_NAMES, ...BROWSER_PI_TOOL_NAMES];
 const TEAM_NAMES = [...TEAM_MAIN_PI_TOOL_NAMES, ...TEAM_AGENT_PI_TOOL_NAMES];
 
 describe('FULL_TOOL_CATALOG', () => {
@@ -76,7 +75,7 @@ describe('MEMORY_PI_TOOL_NAMES — Slice 16 new tools', () => {
 });
 
 describe('GATEABLE_MODULE_NAMES', () => {
-  it('equals memory + compass + browser + team coordination tools exactly', () => {
+  it('equals memory + browser + team coordination tools exactly', () => {
     expect([...GATEABLE_MODULE_NAMES].sort()).toEqual([...MODULE_NAMES, ...TEAM_NAMES].sort());
   });
 

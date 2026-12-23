@@ -1010,7 +1010,6 @@ function createWindow(chatBrowserPane: boolean): FakeWindowService {
 
 // Worker file names match the esbuild outfiles in esbuild.config.ts.
 const WORKER_FILES: Readonly<Record<WorkerName, string>> = {
-  compass: 'compass-worker.js',
   usageStats: 'usage-stats-worker.js',
   sentinel: 'sentinel.js',
   processLauncher: 'process-launcher-worker.js',

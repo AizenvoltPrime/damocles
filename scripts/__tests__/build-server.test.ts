@@ -39,7 +39,7 @@ function tree(files: Record<string, string>): string {
 
 describe('the node_modules closure', () => {
   it('takes the desktop externals without Electron, with node-pty, @parcel/watcher off Windows and koffi only on Windows', () => {
-    expect(serverRoots(FAKE_LINUX)).toEqual(expect.arrayContaining(['@parcel/watcher', 'node-pty', 'patchright', 'zod', '@earendil-works/pi-mcp', 'typebox', 'jiti', 'web-tree-sitter', '@vscode/ripgrep']));
+    expect(serverRoots(FAKE_LINUX)).toEqual(expect.arrayContaining(['@parcel/watcher', 'node-pty', 'patchright', 'zod', '@earendil-works/pi-mcp', 'typebox', 'jiti', '@vscode/ripgrep']));
     expect(serverRoots(FAKE_LINUX)).not.toEqual(expect.arrayContaining(['koffi']));
     expect(serverRoots(FAKE_WINDOWS)).toContain('koffi');
     for (const spec of [FAKE_LINUX, FAKE_WINDOWS]) {
@@ -79,7 +79,7 @@ describe('the node_modules closure', () => {
 describe('the package file list', () => {
   const repo = () => tree({
     'package.json': '{"version":"1.0.0"}', 'package.nls.json': '{}', 'package.nls.el.json': '{}', LICENSE: 'MIT', 'THIRD-PARTY-NOTICES.md': '#',
-    'l10n/bundle.l10n.json': '{}', 'resources/shell-integration/shellIntegration-bash.sh': 'x', 'resources/grammars/tree-sitter-go.wasm': 'w',
+    'l10n/bundle.l10n.json': '{}', 'resources/shell-integration/shellIntegration-bash.sh': 'x',
     'resources/icon.png': 'not shipped',
   });
   const dist = () => tree({ 'daemon.js': '1', 'daemon.js.map': '{}', 'core-host.js': '2', 'askpass/askpass.sh': '#!/bin/sh' });
@@ -95,7 +95,7 @@ describe('the package file list', () => {
       'LICENSE', 'THIRD-PARTY-NOTICES.md', 'bin/damocles-server', 'bin/helpers/browser.sh', 'bin/remote-cli/damocles', 'dist/askpass/askpass.sh', 'dist/core-host.js', 'dist/daemon.js',
       'l10n/bundle.l10n.json', 'node_modules/node-pty/lib/index.js', 'node_modules/node-pty/package.json', 'node_modules/node-pty/prebuilds/linux-x64/pty.node',
       'node_modules/zod/index.js', 'node_modules/zod/package.json', 'package.json', 'package.nls.el.json', 'package.nls.json',
-      'resources/grammars/tree-sitter-go.wasm', 'resources/shell-integration/shellIntegration-bash.sh',
+      'resources/shell-integration/shellIntegration-bash.sh',
     ]);
     expect(packageInfo({ spec: FAKE_LINUX, target: 'linux-x64', version: '1.0.0', nodeVersion: '24.22.0', portable: ['node-pty', 'zod'], requirement: null })).toEqual({
       name: 'damocles-server', version: '1.0.0', target: 'linux-x64', node: '24.22.0', externals: selfTestExternals(FAKE_LINUX),
@@ -104,12 +104,11 @@ describe('the package file list', () => {
   });
 
   it('ships the root files with LF whatever line ends the checkout has, Greek UTF-8 intact, and binary files byte for byte', () => {
-    // a PNG signature holds CRLF and its IHDR length a NUL, as a .wasm's magic number does
+    // a PNG signature holds CRLF and its IHDR length a NUL
     const png = '\x89PNG\r\n\x1a\n\0\0\0\rIHDR';
     const root = tree({
       'package.json': '{\r\n"version":"1.0.0"\r\n}\r\n', 'package.nls.json': '{}', 'package.nls.el.json': '{\r\n"a": "Ρυθμίσεις"\r\n}\r\n', LICENSE: 'MIT\r\n', 'THIRD-PARTY-NOTICES.md': '#',
       'l10n/bundle.l10n.json': '{\r\n}', 'resources/shell-integration/shellIntegration.ps1': 'a\r\nb\r\n', 'resources/shell-integration/icon.png': png,
-      'resources/grammars/tree-sitter-go.wasm': '\0asm\r\n',
     });
     const entries = packageEntries({ spec: FAKE_LINUX, distDir: dist(), nodeModules: nodeModules(), root, portable: [] });
     const data = (path: string): string => {
@@ -121,7 +120,6 @@ describe('the package file list', () => {
     expect(['package.json', 'package.nls.el.json', 'LICENSE', 'l10n/bundle.l10n.json', 'resources/shell-integration/shellIntegration.ps1'].map(data))
       .toEqual(['{\n"version":"1.0.0"\n}\n', '{\n"a": "Ρυθμίσεις"\n}\n', 'MIT\n', '{\n}', 'a\nb\n']);
     expect(data('resources/shell-integration/icon.png')).toBe(png);
-    expect(data('resources/grammars/tree-sitter-go.wasm')).toBe('\0asm\r\n');
   });
 
   it('keeps the Windows prebuild without its debug symbols, and adds the .cmd launcher and the damocles command\'s sh forms for Git Bash', () => {

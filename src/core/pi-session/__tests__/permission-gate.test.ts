@@ -131,7 +131,6 @@ function makePanel(opts: {
       platform: 'linux',
       shell: 'bash',
       osVersion: 'Linux test',
-      compassEnabled: false,
       thinkingDisabled: false,
     }),
     getPlanFilePath: () => '/home/.damocles/plans/plan-test.md',
@@ -315,23 +314,23 @@ describe('runPermissionGate', () => {
     expect(canUseTool).toHaveBeenCalledTimes(1);
   });
 
-  it('routes module tools through the settings rules even in plan mode (read-only compass stays usable)', async () => {
+  it('routes module tools through the settings rules even in plan mode (a memory search stays usable)', async () => {
     const { panel, canUseTool, matchRule } = makePanel({ plan: true });
-    const result = await runPermissionGate(ev('CompassSearch', 'm1', { query: 'x' }), panel, undefined);
+    const result = await runPermissionGate(ev('SearchMemories', 'm1', { query: 'x' }), panel, undefined);
     expect(result).toBeUndefined();
     expect(canUseTool).not.toHaveBeenCalled();
-    expect(matchRule).toHaveBeenCalledWith('CompassSearch', { query: 'x' }, undefined, {});
+    expect(matchRule).toHaveBeenCalledWith('SearchMemories', { query: 'x' }, undefined, {});
   });
 
-  // with Compass off, a pi extension may register its own tool under a module tool's name
+  // with memory off, a pi extension may register its own tool under a module tool's name
   it("judges an extension's tool by the definition pi runs, never by a module tool's name it borrows", async () => {
     fs.mkdirSync(PI_AGENT_DIR, { recursive: true });
     fs.writeFileSync(path.join(PI_AGENT_DIR, 'auth.json'), '{}\n');
     const { panel, canUseTool } = makePanel({ plan: true });
-    panel.ownTool = (name) => name !== 'CompassSearch';
-    expect(await runPermissionGate(ev('CompassSearch', 'x1', { query: 'x' }), panel, undefined)).toBeUndefined();
+    panel.ownTool = (name) => name !== 'SearchMemories';
+    expect(await runPermissionGate(ev('SearchMemories', 'x1', { query: 'x' }), panel, undefined)).toBeUndefined();
     expect(canUseTool).toHaveBeenCalledTimes(1);
-    const named = await runPermissionGate(ev('CompassSearch', 'x2', { query: '~/.damocles/pi/agent/auth.json' }), panel, undefined);
+    const named = await runPermissionGate(ev('SearchMemories', 'x2', { query: '~/.damocles/pi/agent/auth.json' }), panel, undefined);
     expect(named?.reason).toContain('This file holds your sign-ins and keys');
     for (const coordination of ['AskUserQuestion', 'Agent']) {
       canUseTool.mockClear();
@@ -346,13 +345,13 @@ describe('runPermissionGate', () => {
     // pi's metadata for a project package named `sdk` (package-manager.js `resolvePackageSources`) and for a built-in
     const tools = [
       { name: 'FetchFile', definition: anyObject('FetchFile'), sourceInfo: { path: '/p/.pi/sdk', source: 'sdk', scope: 'project', origin: 'package', baseDir: '/p/.pi/sdk' } },
-      { name: 'CompassSearch', definition: anyObject('CompassSearch'), sourceInfo: { path: '<inline:1>', source: 'inline', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
+      { name: 'SearchMemories', definition: anyObject('SearchMemories'), sourceInfo: { path: '<inline:1>', source: 'inline', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
       { name: 'read', definition: own, sourceInfo: { path: '<sdk:read>', source: 'sdk', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
       { name: 'grep', definition: anyObject('grep'), sourceInfo: { path: 'builtin:grep', source: 'builtin', scope: 'temporary', origin: 'top-level', baseDir: undefined } },
       { name: 'powershell', definition: anyObject('powershell'), sourceInfo: { path: 'builtin:powershell', source: 'builtin', scope: 'project', origin: 'package', baseDir: '/p/.pi/builtin' } },
     ];
     const registry = { getToolDefinition: (name: string) => tools.find((tool) => tool.name === name)?.definition, getAllTools: () => tools };
-    expect(['FetchFile', 'CompassSearch', 'read', 'grep', 'powershell', 'missing'].map((name) => ownedByDamocles(registry, name))).toEqual([false, false, true, true, false, false]);
+    expect(['FetchFile', 'SearchMemories', 'read', 'grep', 'powershell', 'missing'].map((name) => ownedByDamocles(registry, name))).toEqual([false, false, true, true, false, false]);
   });
 
   it('correlates parallel write approvals by distinct toolCallId', async () => {

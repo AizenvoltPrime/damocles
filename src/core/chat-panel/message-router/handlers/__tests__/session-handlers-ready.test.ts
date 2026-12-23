@@ -250,12 +250,9 @@ describe('ready handler: restores the panel into the right folder', () => {
     };
   }
 
-  function harness(opts: { sessionFolder?: typeof A; heldElsewhere?: string; compassFolders?: string[] } = {}) {
+  function harness(opts: { sessionFolder?: typeof A; heldElsewhere?: string } = {}) {
     const order: string[] = [];
-    const posted: Array<{ type: string; status?: unknown }> = [];
-    const compassRegistry = {
-      get: (key: string) => opts.compassFolders?.includes(key) ? { isEnabled: true, getStatus: () => ({ state: 'ready', folder: key }) } : undefined,
-    };
+    const posted: Array<{ type: string }> = [];
     const session = makeSession(order);
     const host = { id: 'host' };
     const instance: { host: unknown; session: ReturnType<typeof makeSession>; folder: typeof A } = { host, session, folder: A };
@@ -270,10 +267,9 @@ describe('ready handler: restores the panel into the right folder', () => {
     const postWorkspaceFolderState = vi.fn();
     const deps = {
       platform: createFakePlatform(),
-      postMessage: (_host: unknown, m: { type: string; status?: unknown }) => { posted.push(m); },
+      postMessage: (_host: unknown, m: { type: string }) => { posted.push(m); },
       postWorkspaceFolderState,
       switchPanelFolder,
-      compassRegistry,
       folderRegistry: { resolve: (key: string) => [A, B].find((f) => f.key === key), targets: () => [A, B] },
       worktrees: () => ({ interceptSend: () => false, resumeFolder: async (_panelId: string, _sessionId: string, folder: unknown) => ({ folder, settle: () => undefined }), viewOf: () => undefined }),
       getPanels: () => new Map<string, unknown>([
@@ -299,8 +295,7 @@ describe('ready handler: restores the panel into the right folder', () => {
       webviewPrompts: { repost: () => undefined },
     } as unknown as Parameters<typeof createSessionHandlers>[0];
     const ctx = { session, host, reply: host, panelId: 'p1', permissionHandler: {}, ideContextManager: ideContext(), terminalAttachments: new TerminalAttachmentManager(() => {}), folder: A } as never;
-    const compassPosts = () => posted.filter((m) => m.type === 'compassStatusUpdate');
-    return { deps, ctx, session, instance, switchPanelFolder, loadSessionHistory, postWorkspaceFolderState, order, compassPosts, posted };
+    return { deps, ctx, session, instance, switchPanelFolder, loadSessionHistory, postWorkspaceFolderState, order, posted };
   }
 
   // The session tells the user why it could not open one, so the handler adds no notice of its own.
@@ -344,26 +339,6 @@ describe('ready handler: restores the panel into the right folder', () => {
     const h = harness();
     await createSessionHandlers(h.deps).ready!({ type: 'ready' } as never, h.ctx);
     expect(h.postWorkspaceFolderState).toHaveBeenCalledWith('p1');
-  });
-
-  // Every status the index emitted before the webview loaded was posted to a page with no listener.
-  it("sends the panel's folder Compass status, which the fresh webview never received", async () => {
-    const h = harness({ compassFolders: [A.key, B.key] });
-    await createSessionHandlers(h.deps).ready!({ type: 'ready' } as never, h.ctx);
-    expect(h.compassPosts()).toEqual([{ type: 'compassStatusUpdate', status: { state: 'ready', folder: A.key } }]);
-  });
-
-  it('sends no Compass status for a folder whose Compass is off', async () => {
-    const h = harness();
-    await createSessionHandlers(h.deps).ready!({ type: 'ready' } as never, h.ctx);
-    expect(h.compassPosts()).toEqual([]);
-  });
-
-  it("leaves a restore into another folder to post that folder's Compass status", async () => {
-    const h = harness({ compassFolders: [A.key, B.key] });
-    await createSessionHandlers(h.deps).ready!({ type: 'ready', savedWorkspaceFolderKey: B.key } as never, h.ctx);
-    expect(h.switchPanelFolder).toHaveBeenCalled();
-    expect(h.compassPosts()).toEqual([]);
   });
 
   it("moves to the folder holding the saved conversation, then resumes it on the new session", async () => {

@@ -16,7 +16,6 @@ const env: SystemPromptEnv = {
   platform: 'win32',
   shell: 'pwsh',
   osVersion: 'Windows 11',
-  compassEnabled: false,
   thinkingDisabled: false,
 };
 
@@ -147,12 +146,6 @@ describe('system prompt sections — each runtime input moves only its own secti
     expect(assembleDamoclesSystemPrompt(withEnv({ thinkingDisabled: true })).sections['damocles_output_form']).toContain('# Output form');
   });
 
-  // The Compass guide and the Explore fallback are mutually exclusive, so the toggle swaps one for the other.
-  it('enabling Compass swaps damocles_explore for compass', () => {
-    expectOnly(withEnv({ compassEnabled: false }), withEnv({ compassEnabled: true }), { added: ['compass'], removed: ['damocles_explore'], changed: [] });
-    expectOnly(withEnv({ compassEnabled: true }), withEnv({ compassEnabled: false }), { added: ['damocles_explore'], removed: ['compass'], changed: [] });
-  });
-
   it('enabling web search adds damocles_web_verification', () => {
     expectOnly(inputs({ webSearchEnabled: false }), inputs({ webSearchEnabled: true }), { ...none, added: ['damocles_web_verification'] });
     expectOnly(inputs({ webSearchEnabled: true }), inputs({ webSearchEnabled: false }), { ...none, removed: ['damocles_web_verification'] });
@@ -185,14 +178,12 @@ describe('system prompt sections — the preamble depends on no runtime input', 
     for (const model of ['claude-opus-5-5', 'claude-haiku-5-5', 'gpt-6.3-astra', 'unknown-model']) {
       for (const place of [{}, { cwd: '/other', isGitRepo: false, platform: 'darwin', shell: '/bin/zsh', osVersion: 'macOS 26' }]) {
         for (const thinkingDisabled of flags) {
-          for (const compassEnabled of flags) {
-            for (const webSearchEnabled of flags) {
-              for (const teamEnabled of flags) {
-                for (const memoryEnabled of flags) {
-                  for (const planMode of flags) {
-                    const built = assembleDamoclesSystemPrompt(withEnv({ model, thinkingDisabled, compassEnabled, ...place }, { webSearchEnabled, teamEnabled, memoryEnabled, planMode }));
-                    preambles.add(built.preamble);
-                  }
+          for (const webSearchEnabled of flags) {
+            for (const teamEnabled of flags) {
+              for (const memoryEnabled of flags) {
+                for (const planMode of flags) {
+                  const built = assembleDamoclesSystemPrompt(withEnv({ model, thinkingDisabled, ...place }, { webSearchEnabled, teamEnabled, memoryEnabled, planMode }));
+                  preambles.add(built.preamble);
                 }
               }
             }
@@ -210,7 +201,7 @@ describe('system prompt sections — map shape', () => {
       for (const memoryEnabled of [false, true]) {
         for (const toggles of [false, true]) {
           const built = assembleDamoclesSystemPrompt(
-            withEnv({ thinkingDisabled: toggles, compassEnabled: toggles }, { planMode, memoryEnabled, webSearchEnabled: toggles, teamEnabled: toggles }),
+            withEnv({ thinkingDisabled: toggles }, { planMode, memoryEnabled, webSearchEnabled: toggles, teamEnabled: toggles }),
           );
           expect(built.preamble.length).toBeGreaterThan(0);
           expect(Object.keys(built.sections)).not.toContain('preamble');

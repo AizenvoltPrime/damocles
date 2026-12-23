@@ -923,7 +923,6 @@ const SURFACES: Readonly<Record<string, 'trusted' | { readonly exempt: string }>
   'settings/models/LlamaRouterPage.vue': { exempt: OWN_ACTION },
   'settings/sections/VoiceSection.vue': { exempt: OWN_ACTION },
   'settings/SettingsLeaveDialog.vue': { exempt: 'asks about the user\'s own unsaved edits as Settings leaves their page; it only saves or drops them' },
-  'CompassHelpDialog.vue': { exempt: NO_DECISION },
   'ImageLightboxLayer.vue': { exempt: NO_DECISION },
 };
 const ASKS = /data-dock-prompt|<AlertDialog\b|<Dialog(Root)?\b|ConfirmDialogLayout|useTrustedVisibility\(|useDockCardVisibility\(/;

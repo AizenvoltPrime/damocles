@@ -161,6 +161,14 @@ describe('InjectionManager.buildInjection', () => {
     expect(second.display.gate.alreadyInContext).toBe(1);
   });
 
+  // 3.7.0's isContextInjectionDetails refuses details without compassKey, and its overlay reads display.compass.state.
+  it('writes the Compass fields Damocles 3.7.0 needs to read the same records', async () => {
+    seed(db, { content: 'Vitest must run through the PowerShell tool, never bash.' });
+    const { details, display } = await harness(db).prompt('how should I run vitest here');
+    expect(details).toMatchObject({ v: 1, compassKey: null });
+    expect(display).toMatchObject({ version: 3, compass: { state: 'disabled', text: '' }, tokens: { compass: 0 } });
+  });
+
   it('injects nothing when the prompt matches nothing', async () => {
     seed(db, { content: 'Vitest must run through the PowerShell tool.' });
     const r = await harness(db).prompt('continue');

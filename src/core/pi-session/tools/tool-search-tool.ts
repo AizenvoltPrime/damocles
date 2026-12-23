@@ -117,7 +117,7 @@ export interface ToolActivationPort {
    * Everything the description advertises, resolved lazily on every read so the inventory tracks a
    * mid-session settings toggle. A subagent answers from its own closure (one factory per spawn); the
    * panel answers from live workspace config, which needs no session identity — the enabled-ness of
-   * browser/compass/web/MCP is a workspace fact, not a per-session one. Returning null means "unknown,
+   * browser/web/MCP is a workspace fact, not a per-session one. Returning null means "unknown,
    * list every built-in group", and `execute` then reports an unloadable group as inert.
    *
    * The port owns this rather than the description reading `pi.getAllTools()`: that call materializes

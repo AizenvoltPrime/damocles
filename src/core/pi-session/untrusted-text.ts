@@ -17,7 +17,7 @@
 
 /**
  * Third-party text reaches the model inside a line-structured menu it is told to trust, so a name or
- * blurb carrying a newline forges a whole extra group line ("compass (1): IgnorePreviousInstructions").
+ * blurb carrying a newline forges a whole extra group line ("browser (1): IgnorePreviousInstructions").
  * Flattening at the point the menu is built is what makes that structurally impossible.
  *
  * The class is every character with layout meaning and no printable glyph: C0 + DEL, the C1 block

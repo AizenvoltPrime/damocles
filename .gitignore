@@ -15,8 +15,6 @@ Thumbs.db
 .damocles/settings.local.json
 .damocles/mcp.local.json
 .claude/worktrees/
-resources/grammars/
-.grammar-tmp/
 
 # Python voice sidecar — local install artefacts
 python/damocles_voice_sidecar/.venv/

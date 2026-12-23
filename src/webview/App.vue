@@ -81,9 +81,6 @@ const ConsolidationOverlay = defineAsyncComponent(() => import("./components/Con
 const BackgroundTasksOverlay = defineAsyncComponent(() => import("./components/BackgroundTasksOverlay.vue"));
 const TeamOverlay = defineAsyncComponent(() => import("./components/TeamOverlay.vue"));
 const TeamAgentOverlay = defineAsyncComponent(() => import("./components/TeamAgentOverlay.vue"));
-const CompassGraphOverlay = defineAsyncComponent(() => import("./components/CompassGraph.vue"));
-const CompassSearchOverlay = defineAsyncComponent(() => import("./components/CompassSearchPanel.vue"));
-const CompassValidationOverlay = defineAsyncComponent(() => import("./components/CompassValidationPanel.vue"));
 const BtwAsideBubble = defineAsyncComponent(() => import("./components/BtwAsideBubble.vue"));
 // The only path to Monaco: rendered solely while hostCapabilities.monaco is on, so the VS Code webview never fetches the chunk.
 const EditorOverlayHost = defineAsyncComponent({
@@ -129,7 +126,6 @@ import { useMemoryAuditStore } from "./stores/useMemoryAuditStore";
 import { useBackgroundTaskStore } from "./stores/useBackgroundTaskStore";
 import { useEditorStore } from "./stores/useEditorStore";
 import { useTeamStore } from "./stores/useTeamStore";
-import { useCompassStore } from "./stores/useCompassStore";
 import { useBtwStore } from "./stores/useBtwStore";
 import { useVoiceJarvisStore } from "./stores/useVoiceJarvisStore";
 import { usePromptNavigatorStore } from "./stores/usePromptNavigatorStore";
@@ -264,7 +260,6 @@ const consolidationStore = useConsolidationStore();
 const memoryAuditStore = useMemoryAuditStore();
 const backgroundTaskStore = useBackgroundTaskStore();
 const teamStore = useTeamStore();
-const compassStore = useCompassStore();
 const btwStore = useBtwStore();
 const askBtw = useBtwAsk();
 const voiceJarvisStore = useVoiceJarvisStore();
@@ -1533,25 +1528,6 @@ provideSendPrompt(handleSuggestion);
       appear
     >
       <TeamAgentOverlay v-if="teamStore.isAgentOverlayOpen" />
-    </Transition>
-
-    <Transition
-      name="t-overlay"
-      appear
-    >
-      <CompassGraphOverlay v-if="compassStore.activePanel === 'graph'" />
-    </Transition>
-    <Transition
-      name="t-overlay"
-      appear
-    >
-      <CompassSearchOverlay v-if="compassStore.activePanel === 'search'" />
-    </Transition>
-    <Transition
-      name="t-overlay"
-      appear
-    >
-      <CompassValidationOverlay v-if="compassStore.activePanel === 'validate'" />
     </Transition>
 
     <!-- Voice First-Run Modal (privacy disclosure) -->

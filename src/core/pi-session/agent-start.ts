@@ -8,14 +8,13 @@ import {
   buildEnvironmentSection,
   buildModelSection,
   ENVIRONMENT_SECTION,
-  EXPLORE_FALLBACK_SECTION,
+  EXPLORE_SECTION,
   MODEL_SECTION,
   SYSTEM_PROMPT_PREAMBLE,
   THINKING_OFF_SECTION,
   TONE_REMINDER_SECTION,
   WEB_VERIFICATION_SECTION,
 } from './system-prompt';
-import { COMPASS_SYSTEM_PROMPT } from '../compass/system-prompt';
 import { MEMORY_SYSTEM_PROMPT } from '../memory/system-prompt';
 import { log } from '../logger';
 import { getPiCodingAgent } from './pi-loader';
@@ -31,11 +30,9 @@ import { isWebSearchEnabled } from './web-access';
 import { CONTEXT_INJECTION_CUSTOM_TYPE, readLiveInjections } from './live-injections';
 import { isCancelNoteDispatch, nextPromptIndex } from './session-store/prompt-index';
 import { earlierModelRuns } from './session-store/model-runs';
-import { estimateTokens } from '../memory/token-estimate';
-import { escapeAttribute } from '../memory/injection/render';
 import { splitIdeContext } from '@shared/ide-context';
 import { withoutTerminalAttachments } from '../terminal-attachment';
-import type { ContextInjectionDetailsV1, LiveInjections } from '../memory/injection/details';
+import type { LiveInjections } from '../memory/injection/details';
 import type { InjectionBuildResult } from '../memory/managers/injection-manager';
 import type { PanelGateContext, SystemPromptEnv } from './permission-gate';
 
@@ -186,9 +183,7 @@ export interface DamoclesPromptSections {
  */
 export function assembleDamoclesSystemPrompt(i: DamoclesSystemPromptInputs): DamoclesPromptSections {
   const sections: Record<string, string> = {};
-  // pi renders this key as `<compass>`, which `buildAgentPrompt` looks for in an inherited parent prompt.
-  if (i.env.compassEnabled) sections['compass'] = COMPASS_SYSTEM_PROMPT;
-  else sections['damocles_explore'] = EXPLORE_FALLBACK_SECTION;
+  sections['damocles_explore'] = EXPLORE_SECTION;
   if (i.webSearchEnabled) sections['damocles_web_verification'] = WEB_VERIFICATION_SECTION;
   if (i.teamEnabled) sections['damocles_team'] = SESSION_TEAM_RULE;
   if (i.memoryEnabled) sections['damocles_memory'] = MEMORY_SYSTEM_PROMPT;
@@ -309,36 +304,6 @@ async function buildMemoryContext(
 }
 
 /**
- * The Compass status line and its change key. The key leaves out the relative "indexed" age,
- * which changes every minute, so the line is re-sent only when the state itself changes.
- */
-export function buildCompassContext(panel: PanelGateContext): { text: string; key: string } | null {
-  const compass = panel.compassService;
-  if (!compass?.isEnabled) return null;
-  try {
-    const status = compass.getStatus();
-    const lastMs = status.lastIndexedAt;
-    let indexedAgo = 'never';
-    if (lastMs) {
-      const diffMin = Math.floor((Date.now() - lastMs) / 60_000);
-      indexedAgo = diffMin < 1 ? 'just now' : diffMin < 60 ? `${diffMin}m ago` : `${Math.floor(diffMin / 60)}h ago`;
-    }
-    const isStale = lastMs ? Date.now() - lastMs > 30 * 60_000 : false;
-    const failed = status.state === 'error' || status.state === 'failed';
-    const errorText = failed && status.error ? status.error : '';
-    const staleAttr = isStale ? ' stale="true"' : '';
-    const errorAttr = errorText ? ` error="${escapeAttribute(errorText)}"` : '';
-    const key = [status.state, status.nodeCount, status.edgeCount, isStale ? 'stale' : '', errorText].join('|');
-    const xmlTag = `<damocles_compass state="${status.state}" nodes="${status.nodeCount}" edges="${status.edgeCount}" indexed="${indexedAgo}"${staleAttr}${errorAttr}/>`;
-    if (failed) return { text: `${xmlTag}\nCompass is unavailable. Use Glob/Grep for code search.`, key };
-    if (isStale) return { text: `${xmlTag}\nCompass graph is stale (indexed ${indexedAgo}). Verify Compass results with file reads.`, key };
-    return { text: `${xmlTag}\nCompass is ready (${status.nodeCount} entities).`, key };
-  } catch {
-    return null;
-  }
-}
-
-/**
  * The plan-mode change notice for a prompt whose system prompt will not correct what the model was last
  * told about plan mode. Reads the sections `buildAgentStartResult` wrote, so it runs after it.
  */
@@ -362,7 +327,7 @@ export function userPromptOf(event: BeforeAgentStartEvent): string | undefined {
 /**
  * The `before_agent_start` prompt handler for the pi path. Writes the Damocles
  * prompt into `event.systemPromptOptions` (replacing pi's boilerplate, preserving project context) and
- * returns what is new for this prompt (memories, notices, profile, a changed Compass status) as a
+ * returns what is new for this prompt (memories, notices, profile) as a
  * NON-displayed custom message whose `details` record what it carries. Dynamic context goes in the
  * message, never a section, so the cached prefix stays stable. No message when nothing is new.
  * `isLive` answers whether a panel still holds `sessionId`, re-checked after the memory build's await.
@@ -389,11 +354,8 @@ export async function buildAgentStartResult(
 
   const result: BeforeAgentStartEventResult = {};
   const userPrompt = userPromptOf(event);
-  // Memory and Compass context is keyed to a submitted prompt's index; a custom-message run has none.
-  if (userPrompt === undefined) return result;
-  const memoryEnabled = !!panel.memoryService?.isEnabled;
-  const compass = buildCompassContext(panel);
-  if (!memoryEnabled && !compass) return result;
+  // Memory context is keyed to a submitted prompt's index; a custom-message run has none.
+  if (userPrompt === undefined || !panel.memoryService?.isEnabled) return result;
 
   const live = readLiveInjections(sessionManager.buildSessionProjection().messages);
   // pi commits this prompt's user entry only after the handler returns, and adds no prompt before it.
@@ -406,27 +368,17 @@ export async function buildAgentStartResult(
   // A delete during the build detaches every holder first; a write now would recreate the deleted
   // session's injection database.
   if (!isLive()) return result;
-  const compassText = compass && compass.key !== live.compassKey ? compass.text : '';
-  const content = [memory?.text ?? '', compassText].filter((part) => part.length > 0).join('\n\n');
-
-  if (content) {
-    const details: ContextInjectionDetailsV1 = {
-      ...(memory?.details ?? { v: 1, promptIndex, memories: [], notices: [], profile: false, compassKey: null }),
-      compassKey: compassText && compass ? compass.key : null,
-    };
-    result.message = { customType: CONTEXT_INJECTION_CUSTOM_TYPE, content, display: false, details };
+  if (memory?.details) {
+    result.message = { customType: CONTEXT_INJECTION_CUSTOM_TYPE, content: memory.text, display: false, details: memory.details };
   }
 
   if (memory) {
-    // Set after the join so the overlay shows the model's input byte for byte.
+    // The overlay shows the model's input byte for byte.
     const display = memory.display;
-    display.exactText = content;
-    display.compass = compass ? { state: compassText ? 'injected' : 'unchanged', text: compassText } : { state: 'disabled', text: '' };
-    display.tokens.compass = estimateTokens(compassText);
-    display.tokens.total = display.tokens.memories + display.tokens.notices + display.tokens.profile + display.tokens.compass;
+    display.exactText = memory.text;
     panel.postMessage({ type: 'memoryInjectionUpdate', promptIndex, data: display });
     if (sessionId) await panel.memoryService?.persistMemoryInjection(sessionId, promptIndex, display);
   }
-  if (memoryEnabled && !cancelNote) panel.postMessage({ type: 'contextInjectionComplete', promptIndex });
+  if (!cancelNote) panel.postMessage({ type: 'contextInjectionComplete', promptIndex });
   return result;
 }

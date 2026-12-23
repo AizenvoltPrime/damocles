@@ -105,7 +105,6 @@ function panel(evaluate: 'allow' | 'deny', plan = false): PanelGateContext {
       platform: 'linux',
       shell: 'bash',
       osVersion: 'Linux test',
-      compassEnabled: false,
       thinkingDisabled: false,
     }),
     getPlanFilePath: () => '/home/.damocles/plans/plan-test.md',
@@ -621,7 +620,7 @@ describe('checkpoint handlers never hold pi', () => {
 
 /**
  * The panel's ToolSearch inventory scope. This is the wiring layer, and it is the layer where the
- * assumption "the panel cannot know what is enabled" was wrong: enabled-ness (browser/compass/MCP/
+ * assumption "the panel cannot know what is enabled" was wrong: enabled-ness (browser/web/MCP/
  * `tools.disabled`) is a WORKSPACE fact, so any registered panel answers it correctly and the
  * description getter needs no session id at all.
  */
@@ -686,19 +685,19 @@ describe('ToolSearch inventory scope (panel wiring)', () => {
 
     const description = tool()!.description;
     expect(description).toContain('BrowserOpen');
-    expect(description).not.toContain('compass');
-    expect(description).not.toContain('CompassSearch');
+    expect(description).not.toContain('web (');
+    expect(description).not.toContain('WebFetch');
   });
 
   it('tracks a mid-session toggle, because the scope is read per description access', () => {
     const { pi, tool } = piCapturingToolSearch();
-    let names = ['BrowserOpen', 'CompassSearch'];
+    let names = ['BrowserOpen', 'WebFetch'];
     const panel = { deferrableTools: () => ({ names, loaded: new Set<string>(), mcpGroups: new Map() }) } as unknown as PanelGateContext;
     createDamoclesExtensionFactory(readerOf(panel), noCheckpoints())(pi as never);
 
-    expect(tool()!.description).toContain('CompassSearch');
+    expect(tool()!.description).toContain('WebFetch');
     names = ['BrowserOpen'];
-    expect(tool()!.description).not.toContain('CompassSearch');
+    expect(tool()!.description).not.toContain('WebFetch');
   });
 
   it('lists everything when no panel has registered yet (nothing to scope to)', () => {
@@ -706,7 +705,7 @@ describe('ToolSearch inventory scope (panel wiring)', () => {
     createDamoclesExtensionFactory(reader(), noCheckpoints())(pi as never);
 
     expect(tool()!.description).toContain('BrowserOpen');
-    expect(tool()!.description).toContain('CompassSearch');
+    expect(tool()!.description).toContain('WebFetch');
     // "Everything" means every built-in group, `web` included — the fail-open policy. With no panel there
     // is no inventory to scope to, and hiding a group would make a loadable tool undiscoverable.
     expect(tool()!.description).toContain('WebSearch');
@@ -722,24 +721,24 @@ describe('ToolSearch inventory scope (panel wiring)', () => {
    */
   it('publishes a republish callback that re-materializes the description', () => {
     const { pi, wraps } = piCapturingToolSearch();
-    let names = ['BrowserOpen', 'CompassSearch'];
+    let names = ['BrowserOpen', 'WebFetch'];
     const panel = { deferrableTools: () => ({ names, loaded: new Set<string>(), mcpGroups: new Map() }) } as unknown as PanelGateContext;
     let republish: (() => void) | undefined;
     createDamoclesExtensionFactory(readerOf(panel), noCheckpoints(), undefined, (_pi, fn) => { republish = fn ?? undefined; return () => {}; })(pi as never);
 
     expect(wraps()).toHaveLength(1);
-    expect(wraps()[0]).toContain('CompassSearch');
+    expect(wraps()[0]).toContain('WebFetch');
 
     // A toggle changes the inventory but CANNOT change what pi already froze.
     names = ['BrowserOpen'];
     expect(wraps()).toHaveLength(1);
-    expect(wraps()[0]).toContain('CompassSearch');
+    expect(wraps()[0]).toContain('WebFetch');
 
     republish!();
 
     // A second wrap exists, and it reflects the inventory as of now — this is the whole fix.
     expect(wraps()).toHaveLength(2);
-    expect(wraps()[1]).not.toContain('CompassSearch');
+    expect(wraps()[1]).not.toContain('WebFetch');
     expect(wraps()[1]).toContain('BrowserOpen');
   });
 
@@ -986,7 +985,7 @@ describe('ToolSearch inventory scope (panel wiring)', () => {
       });
       runtime = folder;
       const { pi, wraps, emit } = piCapturingToolSearch();
-      let names = ['BrowserOpen', 'CompassSearch'];
+      let names = ['BrowserOpen', 'WebFetch'];
       const panel = { deferrableTools: () => ({ names, loaded: new Set<string>(), mcpGroups: new Map() }) } as unknown as PanelGateContext;
 
       createDamoclesExtensionFactory(
@@ -997,14 +996,14 @@ describe('ToolSearch inventory scope (panel wiring)', () => {
       )(pi as never);
 
       // Ordering, not just identity: each wrap must carry the inventory as of the moment it happened.
-      // The factory-time publish froze the compass entry; the runtime-driven republish must not.
+      // The factory-time publish froze the web entry; the runtime-driven republish must not.
       expect(wraps()).toHaveLength(1);
-      expect(wraps()[0]).toContain('CompassSearch');
+      expect(wraps()[0]).toContain('WebFetch');
 
       names = ['BrowserOpen'];
       folder.republishToolSearch();
       expect(wraps()).toHaveLength(2);
-      expect(wraps()[1]).not.toContain('CompassSearch');
+      expect(wraps()[1]).not.toContain('WebFetch');
       expect(wraps()[1]).toContain('BrowserOpen');
 
       await emit('session_shutdown', { type: 'session_shutdown', reason: 'reload' });

@@ -121,12 +121,12 @@ describe('a daemon\'s core cannot write client files or change client credential
     const machineFile = path.join(dir, 'home', '.damocles', 'settings.json');
     const fake = createFakePlatform();
     const remote = createFakeRemoteHost();
-    const clientUser = { 'damocles.pinnedHeaderHidden': false, 'damocles.compass.enabled': false, 'damocles.tools.disabled': ['A'] };
+    const clientUser = { 'damocles.pinnedHeaderHidden': false, 'damocles.design.enabled': false, 'damocles.tools.disabled': ['A'] };
     const settings = new DesktopSettingsStore({
       userFile: machineFile,
       contributed: parseContributedConfiguration({ contributes: { configuration: { properties: {
         'damocles.pinnedHeaderHidden': { default: false, scope: 'application' },
-        'damocles.compass.enabled': { default: false },
+        'damocles.design.enabled': { default: false },
         'damocles.tools.disabled': { default: [] },
       } } } }),
       fileWatchers: fake.fileWatchers,
@@ -146,7 +146,7 @@ describe('a daemon\'s core cannot write client files or change client credential
     const ctx = { host, reply: host, panelId: 'panel-1', folder: { fsPath: dir } } as unknown as HandlerContext;
     const messages = [
       { type: 'setPinnedHeaderHidden', hidden: true },
-      { type: 'toggleToolGroup', group: 'compass', enabled: true },
+      { type: 'toggleToolGroup', group: 'design', enabled: true },
       { type: 'toggleTool', toolName: 'B', enabled: false },
     ] as WebviewToExtensionMessage[];
     const chatRoutes = createSettingsHandlers(deps);
@@ -155,13 +155,13 @@ describe('a daemon\'s core cannot write client files or change client credential
       await chatRoutes[message.type]!(message, ctx);
       await remoteChatRoutes[message.type]!(message, { host });
     }
-    const keys = ['damocles.pinnedHeaderHidden', 'damocles.compass.enabled', 'damocles.tools.disabled'];
+    const keys = ['damocles.pinnedHeaderHidden', 'damocles.design.enabled', 'damocles.tools.disabled'];
     expect(posted.filter((message) => message.type === 'settingWriteResult')).toEqual(keys.flatMap((key) => [
       expect.objectContaining({ key, ok: false }),
       expect.objectContaining({ key, ok: false }),
     ]));
     expect(fs.existsSync(machineFile)).toBe(false);
-    expect(clientUser).toEqual({ 'damocles.pinnedHeaderHidden': false, 'damocles.compass.enabled': false, 'damocles.tools.disabled': ['A'] });
+    expect(clientUser).toEqual({ 'damocles.pinnedHeaderHidden': false, 'damocles.design.enabled': false, 'damocles.tools.disabled': ['A'] });
     for (const relay of [remote.remote.credentials, remote.remote.memoryApply, remote.remote.mcpCall, remote.remote.browserTool]) expect(relay).not.toHaveBeenCalled();
     settingsManager.dispose();
     settings.dispose();

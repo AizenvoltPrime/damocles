@@ -297,24 +297,6 @@ function specialCards(now: number) {
   };
 }
 
-function compassSample() {
-  const node = (id: number, kind: string, name: string, file: string, community: number) => ({ id, kind, name, qualified_name: `${file}::${name}`, file_path: `C:/repo/${file}`, line_start: 4 + id, line_end: 20 + id, language: 'typescript', community_id: community });
-  const nodes = [node(1, 'File', 'auth.ts', 'src/routes/auth.ts', 1), node(2, 'Function', 'login', 'src/routes/auth.ts', 1), node(3, 'Function', 'issueSession', 'src/auth/session.ts', 2), node(4, 'Class', 'RateLimiter', 'src/auth/limiter.ts', 2), node(5, 'Test', 'login rejects', 'test/auth.spec.ts', 1)];
-  const edge = (id: number, kind: string, a: number, b: number) => ({ id, kind, source_qualified: nodes[a - 1]!.qualified_name, target_qualified: nodes[b - 1]!.qualified_name, file_path: nodes[a - 1]!.file_path });
-  return {
-    graph: { nodes, edges: [edge(1, 'CONTAINS', 1, 2), edge(2, 'CALLS', 2, 3), edge(3, 'CALLS', 2, 4), edge(4, 'TESTED_BY', 2, 5)], communities: [{ id: 1, name: 'routes', size: 3 }, { id: 2, name: 'auth', size: 2 }] },
-    search: nodes.slice(1).map((n) => ({ node: n, score: 1 })),
-    validation: {
-      timestamp: Date.now(), durationMs: 42, totalIssues: 2,
-      issues: [
-        { category: 'Unresolved imports', severity: 'warning', count: 3, description: 'Imports Compass could not resolve to a file.', entities: ['src/a.ts → ./missing', 'src/b.ts → lodash/fp'], truncated: false },
-        { category: 'Orphan nodes', severity: 'info', count: 1, description: 'Nodes with no edges.', entities: ['src/util/noop.ts'], truncated: false },
-      ],
-      summary: { nodeCount: 1284, edgeCount: 3120, fileCount: 211, communityCount: 14, edgeToNodeRatio: 2.43, workspaceFileCount: 230, coveragePercent: 92 },
-    },
-  };
-}
-
 test('restyled cards and overlays without a reference counterpart', async ({ home, launch }, testInfo) => {
   test.setTimeout(600_000);
   const stub = await startOpenAIStub();
@@ -343,35 +325,6 @@ test('restyled cards and overlays without a reference counterpart', async ({ hom
     await expect(tab.getByTestId('diff-overlay')).toBeVisible();
     await shoot(app, tab, testInfo, 'diff');
     await tab.keyboard.press('Escape');
-
-    const compass = compassSample();
-    await tab.mouse.click(450, 260);
-    await withStores(tab, "const s = store('compass'); s.searchQuery = 'login'; s.searchResults = arg; s.setActivePanel('search');", compass.search);
-    await expect(tab.getByTestId('compass-search')).toBeVisible();
-    await shoot(app, tab, testInfo, 'compass-search');
-    await tab.keyboard.press('Escape');
-
-    await tab.mouse.click(450, 260);
-    await withStores(tab, "const s = store('compass'); s.setValidationResult(arg); s.setActivePanel('validate');", compass.validation);
-    await tab.getByRole('button', { name: /Unresolved imports/ }).click();
-    await shoot(app, tab, testInfo, 'compass-validation');
-    await tab.keyboard.press('Escape');
-
-    await tab.mouse.click(450, 260);
-    await withStores(tab, "const s = store('compass'); s.setActivePanel('graph');");
-    await withStores(tab, "store('compass').setGraphData(arg);", compass.graph);
-    await expect(tab.locator('path.node-shape')).toHaveCount(compass.graph.nodes.length);
-    await settled(tab);
-    // A mouse press inside the overlay, as a user's would be, so the capture shows mouse focus.
-    await tab.getByRole('dialog').last().locator('h2').click();
-    await shoot(app, tab, testInfo, 'compass-graph');
-    await tab.getByTestId('compass-edge-filter').click();
-    await shoot(app, tab, testInfo, 'compass-edge-filter');
-    await tab.keyboard.press('Escape');
-    await pointerFirst(tab);
-    await withStores(tab, "store('compass').setHelpOpen(true);");
-    await shoot(app, tab, testInfo, 'compass-help');
-    await withStores(tab, "store('compass').setHelpOpen(false); store('compass').setActivePanel(null);");
 
     // A 2x2 PNG: the lightbox frames whatever image a steer carried.
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DwnwEIGP6DMQMDAwBPAQf/lxmF8QAAAABJRU5ErkJggg==';

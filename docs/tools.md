@@ -2,7 +2,7 @@
 
 This page covers the optional tool groups that are not covered elsewhere (web tools, image generation, and GitHub and GitLab), how deferred tool loading keeps unused tools out of the prompt, and the Tools panel.
 
-The browser, Compass and MCP tools have their own pages: [Browser](browser.md), [Compass](compass.md) and [MCP servers](mcp.md).
+The browser and MCP tools have their own pages: [Browser](browser.md) and [MCP servers](mcp.md).
 
 ## Order of tool calls in one reply
 
@@ -92,7 +92,7 @@ In a main chat of the desktop app, the agent can read and change this computer's
 
 ## Deferred tool loading
 
-The browser, Compass, web, GitHub and GitLab, theme, artifact, and MCP tools, and the MCP resource tools (group `mcp_resources`), start registered but **inactive**, so their schemas are not in the prompt on turn one. A conversation that never touches them never pays for them. The resource tools are the one exception to deferral: when a resource server is set to Always loaded, all three are declared from the first turn.
+The browser, web, GitHub and GitLab, theme, artifact, and MCP tools, and the MCP resource tools (group `mcp_resources`), start registered but **inactive**, so their schemas are not in the prompt on turn one. A conversation that never touches them never pays for them. The resource tools are the one exception to deferral: when a resource server is set to Always loaded, all three are declared from the first turn.
 
 The agent loads a group on demand with the always-active `ToolSearch` tool, and the tools are callable from its next step. The menu it reads is built from live workspace configuration, so a subsystem you disable mid-session drops out of it rather than staying advertised. When the agent asks for a group it cannot load, or for a tool of one, ToolSearch names why: the setting that is off (in a chat on a remote host, the theme tools' switch on your computer), the tools listed in `damocles.tools.disabled`, a design chat's tool rules, a host without such tools, or the missing service (for images, the model or key). A subagent or team member is also told that a change you make reaches only agents started after it.
 
@@ -100,4 +100,4 @@ What this saves depends on your provider: a tool never loaded always costs nothi
 
 ## Tools panel
 
-A status panel lists every agent tool grouped by subsystem (core, memory, compass, browser, web, image, GitHub and GitLab, Themes and Artifacts on desktop, design), each with a per-tool enable switch and a per-subsystem master switch. Core built-ins are locked on; the other groups' tools toggle. The GitHub and GitLab group shows as unavailable until an account is signed in; in a chat on a remote host, while Damocles is still reading the accounts of your computer, it says so instead. It opens from the Tools button in the chat header (in its More menu when the panel is narrow).
+A status panel lists every agent tool grouped by subsystem (core, memory, browser, web, image, GitHub and GitLab, Themes and Artifacts on desktop, design), each with a per-tool enable switch and a per-subsystem master switch. Core built-ins are locked on; the other groups' tools toggle. The GitHub and GitLab group shows as unavailable until an account is signed in; in a chat on a remote host, while Damocles is still reading the accounts of your computer, it says so instead. It opens from the Tools button in the chat header (in its More menu when the panel is narrow).

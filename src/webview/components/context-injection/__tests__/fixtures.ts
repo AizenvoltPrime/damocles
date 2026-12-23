@@ -58,7 +58,7 @@ export function display(overrides: Partial<MemoryInjectionDisplay> = {}): Memory
     notices: [],
     carried: [carried()],
     profile: { state: 'inContext', tokens: 0, text: '' },
-    compass: { state: 'unchanged', text: '' },
+    compass: { state: 'disabled', text: '' },
     query: {
       terms: ['vitest', 'powershell'],
       dropped: [
@@ -69,7 +69,7 @@ export function display(overrides: Partial<MemoryInjectionDisplay> = {}): Memory
       files: [],
     },
     gate: { considered: 40, passed: 3, unmatchedSkipped: 30, alreadyInContext: 5, overBudget: 1, preferencesDeferred: 1 },
-    tokens: { memories: 120, notices: 10, profile: 0, compass: 20, total: 150, budget: 2000 },
+    tokens: { memories: 120, notices: 10, profile: 20, compass: 0, total: 150, budget: 2000 },
     storeCounts: { session: 2, project: 30, global: 10, observations: 58, total: 100 },
     rerankApplied: false,
     exactText: '<damocles_memory>…</damocles_memory>',

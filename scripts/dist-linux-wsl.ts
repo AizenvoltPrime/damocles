@@ -13,7 +13,7 @@ const MANIFEST_NAME = '.dist-linux-wsl-manifest.tmp';
 const BUILD_TIMEOUT_MS = 60 * 60_000;
 const PROBE_TIMEOUT_MS = 60_000;
 // Gitignored build assets; copying them saves the fetch.
-const UNTRACKED_ASSET_DIRS = ['resources/grammars', 'python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake'];
+const UNTRACKED_ASSET_DIRS = ['python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake'];
 const ARCH_BY_UNAME: Record<string, 'x64' | 'arm64'> = { x86_64: 'x64', aarch64: 'arm64' };
 
 const USAGE = `Usage: npm run dist:linux-wsl -- [--distro <name>]

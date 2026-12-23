@@ -137,7 +137,6 @@
         "worktrees": "Updating chat worktrees",
         "repair": "Re-linking chat worktrees",
         "memory": "Moving memories",
-        "compass": "Clearing the code index",
         "hostState": "Moving settings",
         "other": "Moving"
       },

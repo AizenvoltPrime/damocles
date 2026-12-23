@@ -850,7 +850,6 @@
     "groupSwitch": "Enable {group} tools",
     "group": {
       "memory": "Memory",
-      "compass": "Compass",
       "browser": "Browser",
       "web": "Web",
       "image": "Image",
@@ -1154,8 +1153,7 @@
     },
     "promptSection": {
       "preamble": "Preamble",
-      "compass": "Compass",
-      "damocles_explore": "Explore fallback",
+      "damocles_explore": "Codebase exploration",
       "damocles_web_verification": "Web verification",
       "damocles_team": "Teams",
       "damocles_memory": "Memory",
@@ -1281,7 +1279,7 @@
       }
     },
     "formula": {
-      "tokensAdded": "memories + notices + profile + Compass status. The budget caps newly matched memories only; pinned, chat and preference memories, notices and the profile have budgets of their own.",
+      "tokensAdded": "memories + notices + profile. The budget caps newly matched memories only; pinned, chat and preference memories, notices and the profile have budgets of their own.",
       "newMemories": "Memories whose text was sent for the first time with this prompt: matches that passed the relevance gate, plus pinned, chat, preference and mentioned memories.",
       "carried": "Memories sent with an earlier prompt that the model can still see. They are not sent again.",
       "notices": "Superseded, edited or forgotten memories announced to the model with this prompt, at most 10 per prompt.",
@@ -1375,11 +1373,6 @@
       "high": "directly relevant",
       "medium": "partially relevant",
       "low": "unrelated"
-    },
-    "compass": {
-      "label": "Compass status",
-      "unchanged": "Unchanged since an earlier prompt, so not sent again",
-      "disabled": "Compass is off"
     }
   },
   "planApproval": {
@@ -1912,26 +1905,6 @@
     "hidePinnedAria": "Hide pinned user-message header",
     "showPinnedTitle": "Show pinned header",
     "showPinnedAria": "Show pinned user-message header"
-  },
-  "compassIndicator": {
-    "title": "Compass Knowledge Graph",
-    "graph": "Graph",
-    "search": "Search"
-  },
-  "compassValidation": {
-    "title": "Graph Validation",
-    "revalidate": "Re-validate",
-    "running": "Running validation checks…",
-    "healthy": "All checks passed, graph is healthy",
-    "checkedIn": "Checked in {ms}ms",
-    "nodes": "Nodes",
-    "edges": "Edges",
-    "ratio": "Ratio",
-    "coverage": "Coverage",
-    "andMore": "…and more",
-    "validate": "Validate",
-    "buildingProgress": "Building {current} / {total} files…",
-    "reindexing": "Reindexing…"
   },
   "authBanner": {
     "independenceNote": "Damocles has its own sign-in, independent from the Claude Code CLI. Signing in or out here won't affect your CLI authentication.",
@@ -2645,87 +2618,6 @@
   "remoteImage": {
     "label": "🖼️ image from {host}, click to load",
     "unknownHost": "remote host"
-  },
-  "compass": {
-    "edgeKind": {
-      "CALLS": "Calls",
-      "IMPORTS_FROM": "Imports from",
-      "INHERITS": "Inherits",
-      "IMPLEMENTS": "Implements",
-      "CONTAINS": "Contains",
-      "TESTED_BY": "Tested by",
-      "DEPENDS_ON": "Depends on",
-      "REFERENCES": "References"
-    },
-    "nodeKind": {
-      "File": "File",
-      "Class": "Class",
-      "Function": "Function",
-      "Type": "Type",
-      "Test": "Test"
-    },
-    "edgeFilter": {
-      "trigger": "Filter edges ({visible}/{total})",
-      "title": "Edge filters",
-      "all": "All",
-      "none": "None"
-    },
-    "help": {
-      "title": "Compass keyboard shortcuts",
-      "description": "Keyboard shortcuts and graph legend reference.",
-      "shortcuts": "Shortcuts",
-      "nodeLegend": "Node legend",
-      "edgeLegend": "Edge legend",
-      "enterFocus": "Enter graph focus",
-      "exitFocus": "Exit graph focus",
-      "moveFocus": "Move focus to nearest node",
-      "openFile": "Open file at line",
-      "clearSelection": "Clear selection / close dialog",
-      "openHelp": "Open this dialog",
-      "fit": "Fit graph to view",
-      "refresh": "Refresh graph"
-    },
-    "search": {
-      "title": "Compass Search",
-      "placeholder": "Search code entities by name…",
-      "all": "All",
-      "searching": "Searching…",
-      "noResults": "No results found",
-      "hint": "Search code entities by name, qualified name, or file path",
-      "kindFilter": "Filter by kind"
-    },
-    "graph": {
-      "title": "Knowledge Graph",
-      "counts": "{nodes} nodes, {edges} edges",
-      "allCommunities": "All communities",
-      "fit": "Fit",
-      "refresh": "Refresh",
-      "blastRadiusActive": "Blast radius overlay active: {count} impacted nodes",
-      "loading": "Loading graph…"
-    },
-    "indicator": {
-      "error": "Graph error",
-      "indexingFiles": "Indexing {count}…",
-      "indexing": "Indexing…",
-      "nodes": "{count} nodes",
-      "never": "Never",
-      "justNow": "Just now",
-      "minutesAgo": "{n} min ago",
-      "hoursAgo": "{n} hr ago",
-      "daysAgo": "{n}d ago",
-      "state": "State",
-      "ready": "Ready",
-      "indexingState": "Indexing",
-      "idle": "Idle",
-      "files": "Files",
-      "communities": "Communities",
-      "indexed": "Indexed",
-      "readOnly": "Read only",
-      "readOnlyNotice": "A newer Damocles updated this index, so this version can only read it. Update Damocles to rebuild it.",
-      "reindex": "Reindex",
-      "retry": "Retry",
-      "access": "Access"
-    }
   },
   "consolidation": {
     "lastFailed": "Last consolidation failed",
@@ -3523,10 +3415,6 @@
       "memoryInjectRerank": {
         "label": "Rank memories with the judge",
         "description": "When two or more memories match a prompt, the Memory judge ranks them before it is sent. Adds up to 4 seconds and one or more judge requests to that prompt."
-      },
-      "compass": {
-        "label": "Compass",
-        "description": "Index the code so the agent can search symbols and trace their impact."
       },
       "browser": {
         "label": "Browser",

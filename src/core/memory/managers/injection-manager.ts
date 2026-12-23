@@ -243,7 +243,7 @@ export interface BuildInjectionArgs {
 export interface InjectionBuildResult {
   /** Profile plus `<damocles_memory>` block; '' when nothing new is sent. */
   text: string;
-  /** Null exactly when `text` is ''. `compassKey` is left null for the caller to fill. */
+  /** Null exactly when `text` is ''. */
   details: ContextInjectionDetailsV1 | null;
   display: MemoryInjectionDisplay;
   /** Mentioned ids that resolved to a memory; they count as retrievals. */

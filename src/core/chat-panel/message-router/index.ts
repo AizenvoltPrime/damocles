@@ -6,7 +6,6 @@ import type { SettingsManager } from "../settings-manager";
 import type { WorkspaceManager } from "../workspace-manager";
 import type { MemoryService } from "../../memory";
 import type { BrowserService } from "../../browser";
-import type { CompassRegistry } from "../../compass/compass-registry";
 import type { VoiceService } from "../../voice/service";
 import type { WebviewToExtensionMessage, ExtensionToWebviewMessage } from "../../../shared/types/messages";
 import type { AttachedView, HostInstance, ViewJoinGate } from "../types";
@@ -45,7 +44,6 @@ export interface MessageRouterConfig {
   subscriptions: Disposable[];
   memoryService: MemoryService;
   browserService?: BrowserService;
-  compassRegistry?: CompassRegistry;
   voiceService?: VoiceService;
   usageStatsService: HandlerDependencies["usageStatsService"];
   folderRegistry: HandlerDependencies["folderRegistry"];
@@ -88,7 +86,6 @@ export class MessageRouter {
       setLanguagePreference: (locale: string) => this.setLanguagePreference(config.platform, locale),
       memoryService: config.memoryService,
       ...(config.browserService ? { browserService: config.browserService } : {}),
-      ...(config.compassRegistry ? { compassRegistry: config.compassRegistry } : {}),
       ...(config.voiceService ? { voiceService: config.voiceService } : {}),
       usageStatsService: config.usageStatsService,
       folderRegistry: config.folderRegistry,

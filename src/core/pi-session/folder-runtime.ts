@@ -117,7 +117,7 @@ export interface PiCreateSubagentSessionOptions {
   thinkingLevel?: ThinkingLevel;
   /** Resolved Damocles active-set tool names (mixed-case; see resolveAgentToolset). */
   tools: string[];
-  /** Damocles custom tool definitions (Edit, PowerShell, Task tools, memory/compass/browser). */
+  /** Damocles custom tool definitions (Edit, PowerShell, Task tools, memory/browser). */
   customTools: ToolDefinition[];
   /** pi built-in tool names to exclude (always ['edit'] — replaced by the custom Edit). */
   excludeTools?: string[];
@@ -1067,7 +1067,7 @@ export class FolderRuntime {
     // before its first tool call: the gate of `opts.extensionFactory` reads which tools are Damocles' from this registry
     bindSessionRegistry(session);
 
-    // Seed the deferred baseline: browser/compass/web AND this agent's frozen `mcp__*` set start
+    // Seed the deferred baseline: browser/web AND this agent's frozen `mcp__*` set start
     // INACTIVE, ToolSearch loads them on demand.
     // Post-construction and not a create-time option because `CreateAgentSessionFromServicesOptions`
     // exposes only `tools`/`excludeTools`/`noTools`/`customTools` — `initialActiveToolNames` exists
@@ -1075,7 +1075,7 @@ export class FolderRuntime {
     // that field from `options.tools` itself). `setActiveToolsByName` is therefore the correct seam.
     //
     // The deferred names MUST stay in `opts.tools`: pi turns `options.tools` into its allowlist and
-    // `_refreshToolRegistry` filters the REGISTRY by it. Dropping browser/compass/web from `tools:`
+    // `_refreshToolRegistry` filters the REGISTRY by it. Dropping browser/web from `tools:`
     // removes it from the registry entirely, and `setActiveToolsByName` silently ignores unknown names,
     // so it could never be brought back. An `mcp__*` name left out of `tools:` is unregistered when
     // `tools:` names any `mcp__` entry; otherwise pi keeps it registered, but `_isActivatable` refuses a
@@ -1100,7 +1100,7 @@ export class FolderRuntime {
     // anything calling `session.reload()`), re-apply this baseline after it.
     //
     // Gated on ToolSearch being REGISTERED, not merely allowed: the subagent factory registers it
-    // fail-soft, so a registration that threw would otherwise strip every browser/compass/web tool from the
+    // fail-soft, so a registration that threw would otherwise strip every browser/web tool from the
     // active set while deleting the only mechanism that could bring them back — a permanent, silent
     // capability loss for the agent's whole lifetime. Deferral is only ever safe when the loader
     // actually exists. This also covers the empty-deferrable case (the factory skips registration).

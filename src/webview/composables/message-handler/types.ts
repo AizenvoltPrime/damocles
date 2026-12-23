@@ -19,7 +19,6 @@ import type { useSubscriptionUsageStore } from "@/stores/useSubscriptionUsageSto
 import type { useElicitationStore } from "@/stores/useElicitationStore";
 import type { useBtwStore } from "@/stores/useBtwStore";
 import type { useBackgroundTaskStore } from "@/stores/useBackgroundTaskStore";
-import type { useCompassStore } from "@/stores/useCompassStore";
 import type { useTeamStore } from "@/stores/useTeamStore";
 import type { useVoiceJarvisStore } from "@/stores/useVoiceJarvisStore";
 import type { usePromptNavigatorStore } from "@/stores/usePromptNavigatorStore";
@@ -44,7 +43,6 @@ export interface StoreContext {
   elicitationStore: ReturnType<typeof useElicitationStore>;
   btwStore: ReturnType<typeof useBtwStore>;
   backgroundTaskStore: ReturnType<typeof useBackgroundTaskStore>;
-  compassStore: ReturnType<typeof useCompassStore>;
   teamStore: ReturnType<typeof useTeamStore>;
   voiceJarvisStore: ReturnType<typeof useVoiceJarvisStore>;
   promptNavigatorStore: ReturnType<typeof usePromptNavigatorStore>;

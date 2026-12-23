@@ -616,7 +616,7 @@ interface ServerInstall {
 function runtimeProblem(): string | undefined {
   const major = Number(process.versions.node.split('.')[0]);
   if (major !== 24) return `Damocles needs Electron's Node 24 runtime, but this build runs Node ${process.versions.node}.`;
-  if (process.getBuiltinModule('node:sqlite') === undefined) return 'The node:sqlite module is not available in this Electron build, and memory, usage and Compass need it.';
+  if (process.getBuiltinModule('node:sqlite') === undefined) return 'The node:sqlite module is not available in this Electron build, and memory and usage need it.';
   return undefined;
 }
 
@@ -2137,7 +2137,6 @@ class DesktopApp {
         resourceRoot: appPaths.resourceRoot,
         unpackedRoot: appPaths.unpackedRoot,
         workers: {
-          compass: worker('compass'),
           usageStats: worker('usageStats'),
           sentinel: worker('sentinel'),
           processLauncher: worker('processLauncher'),

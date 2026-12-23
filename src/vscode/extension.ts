@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { ChatPanelProvider, flushCoreWrites } from "../core/chat-panel";
 import { SidebarViewProvider } from "./panels/sidebar-view-provider";
 import { restoredWorkspaceFolderKey } from "../shared/restored-folder-key";
+import { removeCompassIndex } from "../core/compass-index-removal";
 import { installLogSink, log, showLog } from "../core/logger";
 import { installPlatform } from "../core/platform-host";
 import { createLauncherPool, installProcessLauncher, lockThreadSpawns } from "../core/process-launcher";
@@ -13,7 +14,6 @@ import type { Platform } from "../platform/platform";
 import { followCredentialFoldersAtStart } from "../core/control-files";
 import { createVsCodePlatform } from "./platform";
 import { wrapBrowserPanel, wrapChatPanel } from "./panels/webview-hosts";
-import { CompassViews } from "./compass/compass-views";
 import { markActivationStart, markSinceActivation, timed } from "../core/perf";
 import { createVoiceStatusBarItem } from "./voice/status-bar";
 import { setupAutoDisable } from "../core/voice/auto-disable";
@@ -101,7 +101,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   chatPanelProvider = timed("activate.provider", () => new ChatPanelProvider(platform, {
     subscriptions: context.subscriptions,
-    createCompassViews: (options) => new CompassViews(platform, options),
   }));
 
   registerRelocationOffer(context, chatPanelProvider.getProjectRelocations());
@@ -202,7 +201,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       log(`[Checkpoints] maintenance sweep threw unexpectedly: ${err instanceof Error ? err.message : String(err)}`);
     });
   };
-  const initial = setTimeout(runSweep, 20_000); // deferred so it never competes with activation
+  // deferred so it never competes with activation
+  const initial = setTimeout(() => {
+    runSweep();
+    void removeCompassIndex();
+  }, 20_000);
   initial.unref?.();
   const timer = setInterval(runSweep, MAINTENANCE_INTERVAL_MS);
   timer.unref?.();

@@ -66,7 +66,7 @@ describe('SETTINGS_VIEW lists', () => {
     for (const forbidden of [
       'ready', 'log', 'sendMessage', 'queueMessage', 'resumeSession', 'clearSession', 'interrupt', 'cancelSession', 'rewindToMessage',
       'approveEdit', 'answerQuestion', 'answerForm', 'approvePlan', 'approveSkill', 'answerElicitation',
-      'openFile', 'openRewindDiff', 'openSessionLog', 'openAgentLog', 'bindPlanToSession', 'requestPlanFileCandidates', 'compassNavigateToNode', 'openBrowser',
+      'openFile', 'openRewindDiff', 'openSessionLog', 'openAgentLog', 'bindPlanToSession', 'requestPlanFileCandidates', 'openBrowser',
       'mentionDropped', 'setLanguagePreference', 'setProjectTrusted', 'deleteSession',
       'stopSubagent', 'cancelTeam',
     ]) expect(requests).not.toContain(forbidden);

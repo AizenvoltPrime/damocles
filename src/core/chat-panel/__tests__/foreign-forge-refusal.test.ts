@@ -67,7 +67,6 @@ function provider() {
   const platform = installFakePlatform({ folders: [{ fsPath: fakeWorkspace, name: "workspace" }] });
   const chat = new ChatPanelProvider(platform, {
     subscriptions,
-    createCompassViews: () => ({ register: () => {}, setActive: () => {}, dispose: () => {} }),
     forge: forge as unknown as ForgeService,
   });
   chat.foreignViewAttached("remote-view", { postMessage: vi.fn(async () => true) } as unknown as PanelHost);

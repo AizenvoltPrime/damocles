@@ -66,8 +66,8 @@ describe('the folder card', () => {
     const bar = wrapper.get('[data-testid="project-locate-bar"]');
     expect(bar.attributes('role')).toBe('progressbar');
     expect(bar.attributes('aria-label')).toBe('Moving chats: 2 of 5 chats');
-    // sessions is the second of eight steps, two fifths through
-    expect(bar.attributes('data-percent')).toBe(String(Math.round(((1 + 2 / 5) / 8) * 100)));
+    // sessions is the second of seven steps, two fifths through
+    expect(bar.attributes('data-percent')).toBe(String(Math.round(((1 + 2 / 5) / 7) * 100)));
     expect(bar.classes()).toContain('motion-reduce:*:transition-none');
     expect(shown(wrapper, 'project-locate-from')).toBe('From/w/alpha');
     expect(shown(wrapper, 'project-locate-to')).toBe(`To${TO}`);
@@ -209,7 +209,7 @@ describe('the folder card', () => {
   it('shows an indeterminate bar for a step this app does not know, never 0 or the last step\'s share', async () => {
     const { wrapper } = mountCard({ ...BASE, relocation: RUNNING });
     const bar = () => wrapper.get('[data-testid="project-locate-bar"]');
-    expect(bar().attributes('aria-valuenow')).toBe(String(Math.round(((1 + 2 / 5) / 8) * 100)));
+    expect(bar().attributes('aria-valuenow')).toBe(String(Math.round(((1 + 2 / 5) / 7) * 100)));
     await wrapper.setProps({ project: { ...BASE, relocation: { ...RUNNING, step: 'newerStep' as typeof RUNNING.step } } });
     expect([bar().attributes('aria-valuenow'), bar().attributes('data-state'), bar().attributes('data-percent')]).toEqual([undefined, 'indeterminate', undefined]);
     expect(bar().classes()).toContain('d-sweep-bar');

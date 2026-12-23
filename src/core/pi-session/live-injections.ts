@@ -9,7 +9,7 @@ export const CONTEXT_INJECTION_CUSTOM_TYPE = 'damocles-context-injection';
 
 /**
  * Fold the injection messages of a session projection (exactly what the model will be sent) into
- * the memories, profile and Compass status it already carries. Reads `details` only, never the text,
+ * the memories and profile it already carries. Reads `details` only, never the text,
  * because a memory quoting another id would otherwise make that id look injected. Messages without
  * valid details (other custom types, sessions recorded before details existed) are ignored.
  */
@@ -30,7 +30,6 @@ export function readLiveInjections(messages: readonly unknown[]): LiveInjections
       live.memories.set(item.id, { hash: item.hash, tier: item.tier, promptIndex: details.promptIndex });
     }
     if (details.profile) live.profileInContext = true;
-    if (details.compassKey !== null) live.compassKey = details.compassKey;
   }
   return live;
 }

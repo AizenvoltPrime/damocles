@@ -18,10 +18,6 @@ describe('VS Code AppPaths resolves the paths the extension used before AppPaths
     expect(paths.unpackedRoot).toBe(EXT);
   });
 
-  it('compass worker: compass/index.ts joined extensionPath, dist, compass-worker.js', () => {
-    expect(paths.workerEntry('compass')).toBe(path.join(EXT, 'dist', 'compass-worker.js'));
-  });
-
   it('usage stats worker: chat-panel/index.ts joined extensionUri.fsPath, dist, usage-stats-worker.js', () => {
     expect(paths.workerEntry('usageStats')).toBe(path.join(EXT, 'dist', 'usage-stats-worker.js'));
   });
@@ -57,7 +53,7 @@ describe('VS Code AppPaths resolves the paths the extension used before AppPaths
 
   it('every worker entry is an outfile esbuild.config.ts writes', () => {
     const outfiles = EXTENSION_BUNDLES.map((bundle) => bundle.outfile);
-    for (const name of ['compass', 'usageStats', 'sentinel', 'processLauncher', 'memoryIntegrity', 'sessionMetaIndex', 'voiceExtract', 'diff'] as const) {
+    for (const name of ['usageStats', 'sentinel', 'processLauncher', 'memoryIntegrity', 'sessionMetaIndex', 'voiceExtract', 'diff'] as const) {
       expect(outfiles).toContain(path.relative(EXT, paths.workerEntry(name)).split(path.sep).join('/'));
     }
   });
@@ -72,7 +68,7 @@ describe('VS Code AppPaths resolves the paths the extension used before AppPaths
       workspaceState: {},
       extension: { packageJSON: { version: '9.9.9' } },
     } as unknown as vscode.ExtensionContext;
-    expect(createVsCodePlatform(context).paths.workerEntry('compass')).toBe(paths.workerEntry('compass'));
+    expect(createVsCodePlatform(context).paths.workerEntry('usageStats')).toBe(paths.workerEntry('usageStats'));
   });
 
   it('names the extension folder as a program folder only when installed, since a development host runs from a project', () => {
@@ -98,7 +94,7 @@ describe('VS Code AppPaths resolves the paths the extension used before AppPaths
 
   it('the fake platform resolves the same layout for the same root', () => {
     const fake = createFakePlatform({ appRoot: EXT }).paths;
-    for (const name of ['compass', 'usageStats', 'sentinel', 'processLauncher', 'memoryIntegrity', 'sessionMetaIndex', 'voiceExtract', 'diff'] as const) {
+    for (const name of ['usageStats', 'sentinel', 'processLauncher', 'memoryIntegrity', 'sessionMetaIndex', 'voiceExtract', 'diff'] as const) {
       expect(fake.workerEntry(name)).toBe(paths.workerEntry(name));
     }
     expect([fake.resourceRoot, fake.unpackedRoot]).toEqual([paths.resourceRoot, paths.unpackedRoot]);

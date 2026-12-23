@@ -98,7 +98,7 @@ test('D52: popups over the focused app window, captured from the primary screen'
     url: NOTIFIER_URL,
     channel: OVERLAY_CHANNELS.toast,
     list: [
-      toast('s-done', { kind: 'done', chat: { project: { key: 'damocles', name: 'damocles' }, title: 'Compass: index Vue SFC' }, durationMs: 252_000 }),
+      toast('s-done', { kind: 'done', chat: { project: { key: 'damocles', name: 'damocles' }, title: 'Search: index Vue files' }, durationMs: 252_000 }),
       toast('s-approval', { kind: 'approval', chat: { project: { key: 'acme', name: 'acme' }, title: 'Rate-limit the /login route' }, summary: 'edit src/routes/auth.ts (+7 lines).' }),
     ],
   });
@@ -162,7 +162,7 @@ test('D52 desktop popups in Dark and Light, and the taskbar badges 1, 4 and 9+',
     url: NOTIFIER_URL,
     channel: OVERLAY_CHANNELS.toast,
     list: [
-      toast('s-done', { kind: 'done', chat: { project: { key: 'damocles', name: 'damocles' }, title: 'Compass: index Vue SFC' }, durationMs: 252_000 }),
+      toast('s-done', { kind: 'done', chat: { project: { key: 'damocles', name: 'damocles' }, title: 'Search: index Vue files' }, durationMs: 252_000 }),
       toast('s-question', { kind: 'question', chat: { project: { key: 'bks', name: 'bookshelf' }, title: 'OCR pipeline retries' }, summary: 'Retry on 5xx responses too, or only on timeouts?' }),
       toast('s-approval', { kind: 'approval', chat, summary: 'edit src/routes/auth.ts (+7 lines).' }),
     ],

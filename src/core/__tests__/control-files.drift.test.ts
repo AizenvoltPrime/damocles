@@ -22,7 +22,7 @@ import { localProfileDir, remoteProfilesDir } from '../browser/profile-dirs';
 import { MEMORY_OUTBOX_DIR } from '../memory/memory-outbox';
 import { memoryDatabaseFiles } from '../memory/database';
 import { injectionDatabaseDir } from '../memory/injection-database';
-import { compassIndexRoot } from '../compass/util';
+import { compassIndexRoot } from '../compass-index-removal';
 import { DEFAULT_RUNTIME_DIR } from '../voice/runtime-dir';
 import { personalConfigRoot } from '../worktrees/personal-config';
 import { REGISTRY_FILE } from '../worktrees/registry';
@@ -357,7 +357,7 @@ const SOURCES: readonly Source[] = [
   { source: 'memory/memory-outbox.MEMORY_OUTBOX_DIR', class: 'state', paths: () => [MEMORY_OUTBOX_DIR] },
   { source: 'memory/database.memoryDatabaseFiles', class: 'state', paths: () => memoryDatabaseFiles() },
   { source: 'memory/injection-database.injectionDatabaseDir', class: 'state', paths: () => [injectionDatabaseDir()] },
-  { source: 'compass/util.compassIndexRoot', class: 'state', paths: () => [compassIndexRoot()] },
+  { source: 'compass-index-removal.compassIndexRoot', class: 'state', paths: () => [compassIndexRoot()] },
   { source: 'session-file-path.sessionsRootIn', class: 'state', paths: () => [sessionsRootIn(PI_AGENT_DIR)] },
   { source: 'session-file-path.piModelsStorePathIn', class: 'state', paths: () => [piModelsStorePathIn(PI_AGENT_DIR)] },
   { source: 'session-file-path.sessionLeaseDirIn', class: 'state', paths: () => [sessionLeaseDirIn(paths.DAMOCLES_HOME_DIR)] },

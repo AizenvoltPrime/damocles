@@ -7,7 +7,7 @@ on:
     - cron: '23 3 * * *'
   workflow_call:
     inputs:
-      # The caller's run has the grammars and wake models as the fetched-assets artifact (release.yml verify).
+      # The caller's run has the wake models as the fetched-assets artifact (release.yml verify).
       fetched-assets:
         type: boolean
         default: false
@@ -47,6 +47,7 @@ jobs:
         if: ${{ inputs.fetched-assets }}
         with:
           name: fetched-assets
+          path: python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake
 
       - name: Install and start the OpenSSH server
         timeout-minutes: 15
@@ -136,6 +137,7 @@ jobs:
         if: ${{ inputs.fetched-assets }}
         with:
           name: fetched-assets
+          path: python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake
 
       # Remote Login is macOS's sshd; launchctl starts it without the Full Disk Access systemsetup needs.
       - name: Enable Remote Login

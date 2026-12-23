@@ -73,7 +73,6 @@ interface Harness {
 async function harness(): Promise<Harness> {
   const provider = new ChatPanelProvider(platform, {
     subscriptions: [],
-    createCompassViews: () => ({ register: () => {}, setActive: () => {}, dispose: () => {} }),
   });
   const internals = provider as unknown as {
     settingsManager: { loadMcpConfig: () => Promise<void>; getLocalMcpUnignored?: () => boolean };

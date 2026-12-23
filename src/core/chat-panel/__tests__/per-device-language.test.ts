@@ -56,7 +56,6 @@ function chatTwoDevicesShow() {
   Object.assign(platform, { remote: host.remote });
   const provider = new ChatPanelProvider(platform, {
     subscriptions,
-    createCompassViews: () => ({ register: () => {}, setActive: () => {}, dispose: () => {} }),
   });
   const panelManager = provider.getPanelManager();
   const views = new Map<string, Posted[]>([["view-a", []], ["view-b", []]]);

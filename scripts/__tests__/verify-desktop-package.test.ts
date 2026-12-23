@@ -1006,7 +1006,6 @@ describe('verifyPackage', () => {
     const unpacked = join(resources, 'app.asar.unpacked');
     put(join(repoRoot, 'package.json'), JSON.stringify({ version: '2.36.0' }));
     put(join(repoRoot, 'CHANGELOG.md'), CHANGELOG);
-    put(join(repoRoot, 'resources', 'grammars', 'tree-sitter-go.wasm'), 'go-grammar');
     put(join(repoRoot, 'resources', 'themes', 'damocles-paper', 'theme.json'), '{}');
     for (const file of ASKPASS_SCRIPTS) put(join(repoRoot, 'resources', 'askpass', file));
     const credentialHelper: Record<string, string> = { 'git-credential-relay.sh': '#!/bin/sh\nexec node\n', 'git-credential-relay.cmd': '@echo off\r\nsetlocal DisableDelayedExpansion\r\nnode\r\n' };
@@ -1021,7 +1020,6 @@ describe('verifyPackage', () => {
     const target = { win32: 'win32-x64', darwin: 'darwin-arm64', linux: 'linux-x64' }[platform];
     const unpackedFiles = [
       'dist/package.json',
-      'dist/compass-worker.js',
       'dist/usage-stats-worker.js',
       'dist/sentinel.js',
       'dist/process-launcher-worker.js',
@@ -1039,7 +1037,6 @@ describe('verifyPackage', () => {
       'dist/askpass-main.js',
       ...ASKPASS_SCRIPTS.map((file) => `dist/askpass/${file}`),
       'dist/cli.js',
-      'resources/grammars/tree-sitter-go.wasm',
       ...SHELL_INTEGRATION_FILES.map((file) => `resources/shell-integration/${file}`),
       'python/damocles_voice_sidecar/damocles_voice_sidecar/__main__.py',
       'python/damocles_voice_sidecar/damocles_voice_sidecar/models/MODEL_MANIFEST.json',
@@ -1048,7 +1045,6 @@ describe('verifyPackage', () => {
         .filter((variant) => variant.pbsTriple === VOICE_RUNTIME_PLATFORMS.find((entry) => entry.platform === platform)!.pbsTriple)
         .flatMap((variant) => [buildLockName(variant), packagesLockName(variant)])
         .map((name) => `python/damocles_voice_sidecar/locks/${name}`),
-      'node_modules/web-tree-sitter/tree-sitter.wasm',
       'node_modules/koffi/package.json',
       'node_modules/@devcontainers/cli/devcontainer.js',
       `node_modules/@vscode/ripgrep-${target}/bin/${platform === 'win32' ? 'rg.exe' : 'rg'}`,
@@ -1083,7 +1079,6 @@ describe('verifyPackage', () => {
       // the deb and rpm electron-builder writes beside the unpacked app
       for (const name of LINUX_PACKAGES) put(join(root, name));
     }
-    put(join(unpacked, 'resources', 'grammars', 'tree-sitter-go.wasm'), 'go-grammar');
     for (const [file, content] of Object.entries(WAKE_FILES)) put(join(unpacked, 'python', 'damocles_voice_sidecar', 'damocles_voice_sidecar', 'models', 'wake', file), content);
     const packed: Record<string, string> = {
       'package.json': JSON.stringify({ name: 'damocles', version: '2.36.0', main: 'dist/desktop/main.js', type: 'commonjs', ...manifest }),
@@ -1179,14 +1174,13 @@ describe('verifyPackage', () => {
     expect(failures(results)).toEqual(['unpacked globs', 'worker pty-host.js', 'node-pty trimmed']);
   });
 
-  it('fails a grammar that differs from the repo, a missing worker and a missing update feed', async () => {
+  it('fails a missing worker and a missing update feed', async () => {
     const { repoRoot, app, unpacked } = fakeApp('win32');
-    put(join(unpacked, 'resources', 'grammars', 'tree-sitter-go.wasm'), 'stale');
     rmSync(join(unpacked, 'dist', 'sentinel.js'));
     rmSync(join(app, 'resources', 'app-update.yml'));
     const results: Result[] = await verifyPackage({ platform: 'win32', arch: 'x64', app, repoRoot, readFuseWire: async () => EXPECTED_WIRE });
     // The removed worker also leaves its ASAR_UNPACK glob matching nothing.
-    expect(failures(results)).toEqual(['unpacked globs', 'worker sentinel.js', 'grammars', 'app-update.yml']);
+    expect(failures(results)).toEqual(['unpacked globs', 'worker sentinel.js', 'app-update.yml']);
   });
 
   it('fails a packaged askpass script that differs from resources/askpass, as a stale dist/askpass would', async () => {

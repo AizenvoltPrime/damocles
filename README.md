@@ -37,7 +37,6 @@ Damocles is also a VS Code extension. The extension runs the same agent, chat an
 - **Permissions**: per-panel modes, YOLO, and allow, deny and ask rules compatible with Claude Code's settings files; credentials and the files that grant permissions stay guarded in every mode. See [Permissions](docs/permissions.md).
 - **Hooks**: your own commands before and after tools, on prompt submit, on completion and when approval is needed. See [Hooks](docs/hooks.md).
 - **Persistent memory**: facts, preferences, episodes and observations in SQLite, extracted automatically and injected when relevant. See [Persistent memory](docs/persistent-memory.md).
-- **Compass**: an opt-in tree-sitter code graph with search, blast radius, review context and dead-code tools. See [Compass](docs/compass.md).
 - **Browser**: a Patchright browser the agent drives, on by default and shown in editor tabs. See [Browser](docs/browser.md).
 - **MCP**: servers from eight config sources, with per-tool exposure, resources, OAuth and elicitation. See [MCP servers](docs/mcp.md).
 - **Web tools, image generation and GitHub and GitLab tools**: key-free web search and fetch, on by default, an opt-in `GenerateImage`, the agent's CI, merge request and issue tools on the desktop app, and deferred tool loading. See [Tools](docs/tools.md).
@@ -53,7 +52,7 @@ Damocles is also a VS Code extension. The extension runs the same agent, chat an
 - For Claude models: a Claude subscription (Pro, Max, Team, Enterprise) **or** an `ANTHROPIC_API_KEY`. See [Authentication](#authentication)
 - For GPT models: a ChatGPT subscription **or** an OpenAI API key
 - For StepFun / DeepSeek / MiniMax / xAI / Kimi Code / Meta models: the respective provider API key or sign-in (set in their Settings panels)
-- **Supported platforms**: Windows, macOS, and Linux. Memory and Compass use Node's built-in `node:sqlite` (no native modules or WASM), so there is nothing to compile per platform. Voice's wake-word mode and spoken replies run a separate Python sidecar on Windows x64, Linux x64 and macOS arm64 only (see the [voice guide](docs/voice-jarvis-mode.md))
+- **Supported platforms**: Windows, macOS, and Linux. Memory uses Node's built-in `node:sqlite` (no native modules or WASM), so there is nothing to compile per platform. Voice's wake-word mode and spoken replies run a separate Python sidecar on Windows x64, Linux x64 and macOS arm64 only (see the [voice guide](docs/voice-jarvis-mode.md))
 
 ## Installation
 
@@ -178,7 +177,6 @@ macOS builds are signed ad hoc, and Linux packages are not signed. The procedure
 | [Permissions](docs/permissions.md) | Permission modes, YOLO, control files and allow, deny and ask rules |
 | [Hooks](docs/hooks.md) | `hooks.json` format, events, the stdin and stdout contract and examples |
 | [Persistent memory](docs/persistent-memory.md) | Memory kinds and scopes, extraction, injection, judges, tools and panels |
-| [Compass](docs/compass.md) | The workspace knowledge graph and its tools |
 | [Browser](docs/browser.md) | The integrated browser, its agent tools and limits |
 | [MCP servers](docs/mcp.md) | Config sources, fields, tool exposure, resources, OAuth and elicitation |
 | [Tools](docs/tools.md) | Web tools, image generation, the GitHub and GitLab tools, the theme tools, the artifact tools, deferred tool loading and the Tools panel |

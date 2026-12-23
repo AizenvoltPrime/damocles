@@ -26,7 +26,6 @@ const STEP_LABELS: Readonly<Record<RelocationStepName, string>> = {
   worktrees: 'projects.locate.step.worktrees',
   repair: 'projects.locate.step.repair',
   memory: 'projects.locate.step.memory',
-  compass: 'projects.locate.step.compass',
   hostState: 'projects.locate.step.hostState',
 };
 const STEPS = Object.keys(STEP_LABELS);

@@ -105,10 +105,10 @@ SOFTWARE.
 
 ## Code Review Graph
 
-The compass module (`src/core/compass/`) v2 rewrite (v1.7.0) is a TypeScript port of the code-review-graph Python project's architecture: SQLite schema, AST extraction pipeline, impact analysis via BFS, execution flow tracing, community detection, FTS5 search, and incremental update strategy.
+The memory module's store (`src/core/memory/`) ports the graph storage mechanics of the code-review-graph Python project.
 
 - **Source**: https://github.com/tirth8205/code-review-graph
-- **Ported patterns**: SQLite graph schema (nodes/edges/flows/communities tables), FTS5 content-sync triggers, recursive impact traversal, git-based incremental updates, risk scoring factors, flow criticality formula, Louvain community detection pipeline, Vue SFC script block extraction, tsconfig path alias resolution
+- **Ported patterns**: SQLite graph schema (an edges table beside the entries), FTS5 content-sync triggers
 
 ```
 MIT License
@@ -1923,7 +1923,7 @@ SGLang mark (Copyright 2023-2024 SGLang Team).
 
 ## Supermemory
 
-The memory module (`src/core/memory/`) revamp is a conceptual, local-first reimplementation inspired by supermemory's published memory model. No supermemory code was incorporated; its core engine is closed-source and was not used; the graph storage mechanics are ported separately from code-review-graph (see Compass), and this implementation uses no embeddings or vector store.
+The memory module (`src/core/memory/`) revamp is a conceptual, local-first reimplementation inspired by supermemory's published memory model. No supermemory code was incorporated; its core engine is closed-source and was not used; the graph storage mechanics are ported separately from code-review-graph (see Code Review Graph), and this implementation uses no embeddings or vector store.
 
 - **Source**: https://github.com/supermemoryai/supermemory
 - **Inspired concepts** (ideas / data-model only, not code): fact-over-fact graph with `updates`/`extends`/`derives` relation semantics and version chains, temporal forgetting (`forget_after`/`forgotten`/`forget_reason`), content-hash deduplication with repetition strengthening, and the static/dynamic user-profile split.

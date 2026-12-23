@@ -1,8 +1,6 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { asarFiles, readAsarHeader } from '../../scripts/asar-archive.ts';
 import { DESKTOP_FONT_FILES, DESKTOP_FONT_LICENSES } from '../../src/desktop/main/desktop-fonts';
@@ -18,25 +16,6 @@ import { closeSettingsModal } from './support/settings';
 import { overlayPage, popupPage, popupToasts, shellPage } from './support/shell';
 import { activeTerminal, echoCommand, runInTerminal, terminalText, useTestProfile } from './support/terminal';
 import { chatInput, hostMessages, listedSessionIds, postFromWebview, recordHostMessages } from './support/ui';
-
-// One file per bundled tree-sitter grammar whose extraction has no fallback, each defining a symbol named probe_<language>.
-const GRAMMAR_SAMPLES: Record<string, string> = {
-  'probe.py': 'def probe_python():\n    return 1\n',
-  'probe.js': 'function probe_javascript() { return 1; }\n',
-  'probe.ts': 'export function probe_typescript(): number { return 1; }\n',
-  'probe.tsx': 'export function probe_tsx() { return <div />; }\n',
-  'probe.go': 'package main\n\nfunc probe_go() int { return 1 }\n',
-  'probe.rs': 'fn probe_rust() -> i32 { 1 }\n',
-  'Probe.java': 'class Probe { int probe_java() { return 1; } }\n',
-  'probe.c': 'int probe_c(void) { return 1; }\n',
-  'probe.cpp': 'int probe_cpp() { return 1; }\n',
-  'probe.rb': 'def probe_ruby\n  1\nend\n',
-  'Probe.cs': 'class Probe { int probe_csharp() { return 1; } }\n',
-  'probe.kt': 'fun probe_kotlin(): Int = 1\n',
-  'probe.scala': 'object Probe { def probe_scala(): Int = 1 }\n',
-  'probe.php': '<?php\nfunction probe_php() { return 1; }\n',
-  'Probe.vue': '<script setup lang="ts">\nfunction probe_vue(): number { return 1; }\n</script>\n',
-};
 
 // The overlay's preload and page, the artifact page preload, the desktop fonts with their OFL texts, and the Material file
 // icons with their licence, which ship only in the desktop build.
@@ -68,24 +47,6 @@ const execFileAsync = promisify(execFile);
 function seedTrustedProject(h: HermeticHome): void {
   fs.writeFileSync(path.join(h.userData, 'projects.json'), JSON.stringify({ version: 1, projects: [h.project] }));
   fs.writeFileSync(path.join(h.userData, 'trusted-folders.json'), JSON.stringify({ version: 1, folders: [h.project] }));
-}
-
-/** Sample files that have at least one parsed symbol (not just a File node) in the project's Compass index. */
-function parsedSamples(h: HermeticHome): string[] {
-  const hash = createHash('sha256').update(h.project).digest('hex').slice(0, 12);
-  const dbPath = path.join(h.damoclesDir, 'compass', hash, 'graph.db');
-  if (!fs.existsSync(dbPath)) return [];
-  const db = new DatabaseSync(dbPath, { readOnly: true });
-  try {
-    const rows = db.prepare("SELECT DISTINCT file_path FROM nodes WHERE kind <> 'File' AND name LIKE 'probe%'").all() as { file_path: string }[];
-    return rows.map((row) => path.basename(row.file_path)).sort();
-  } catch (err) {
-    // The worker creates the schema on its first write; until then the file can exist without the table.
-    if (err instanceof Error && /no such table/.test(err.message)) return [];
-    throw err;
-  } finally {
-    db.close();
-  }
 }
 
 /** Command lines of running shell sentinels whose environment carries this test's home, so parallel tests never count. */
@@ -122,14 +83,14 @@ function checkpointRepos(h: HermeticHome): string[] {
     .map((entry) => entry.parentPath);
 }
 
-test('bundled assets resolve: first window, overlay, fonts, pi chat, shell, ripgrep, git, compass grammars, usage stats, memory integrity and session index workers, voice package, data home', async ({ home, launch }) => {
+test('bundled assets resolve: first window, overlay, fonts, pi chat, shell, ripgrep, git, usage stats, memory integrity and session index workers, voice package, data home', async ({ home, launch }) => {
   test.setTimeout(300_000);
   const stub = await startOpenAIStub();
   try {
     seedStubModel(home, stub.baseUrl);
     seedTrustedProject(home);
-    writeUserSettings(home, { 'damocles.compass.enabled': true, 'damocles.dangerouslySkipPermissions': true });
-    for (const [name, source] of Object.entries(GRAMMAR_SAMPLES)) fs.writeFileSync(path.join(home.project, name), source);
+    writeUserSettings(home, { 'damocles.dangerouslySkipPermissions': true });
+    fs.writeFileSync(path.join(home.project, 'index.ts'), 'export const one = 1;\n');
 
     const desktop = await launch();
     const { app } = desktop;
@@ -179,11 +140,7 @@ test('bundled assets resolve: first window, overlay, fonts, pi chat, shell, ripg
         const files = (replies.at(-1)?.files ?? []) as { relativePath: string }[];
         return files.map((file) => file.relativePath);
       })
-      .toEqual(expect.arrayContaining(['probe.py', 'Probe.vue', 'written-by-agent.txt']));
-
-    // The compass worker loads every grammar from the unpacked resources and indexes the project.
-    await postFromWebview(tab, { type: 'compassSearch', query: 'probe' });
-    await expect.poll(() => parsedSamples(home), { timeout: 120_000, intervals: [1_000] }).toEqual(Object.keys(GRAMMAR_SAMPLES).sort());
+      .toEqual(expect.arrayContaining(['index.ts', 'written-by-agent.txt']));
 
     // The usage stats worker builds its index from the session files the chat wrote.
     const requestId = 'packaged-usage';

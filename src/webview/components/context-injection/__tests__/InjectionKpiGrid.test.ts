@@ -57,13 +57,19 @@ describe('InjectionKpiGrid', () => {
   });
 
   it('shows the recorded total and each recorded token part behind it', async () => {
-    const wrapper = mountGrid(display({ tokens: { memories: 1120, notices: 10, profile: 300, compass: 20, total: 1450, budget: 2000 } }));
+    const wrapper = mountGrid(display({ tokens: { memories: 1120, notices: 10, profile: 320, total: 1450, budget: 2000 } }));
     expect(card(wrapper, 'tokensAdded').value).toBe('1,450');
     expect(card(wrapper, 'tokensAdded').note).toBe('Budget for new matches: 2,000');
 
     const popover = await openPopover(wrapper, 'tokensAdded');
-    expect(popover.querySelector('[data-kpi-formula]')?.textContent).toContain('memories + notices + profile + Compass status');
-    expect(['memories', 'notices', 'profile', 'compass', 'budget'].map((id) => detail(popover, id))).toEqual(['1,120', '10', '300', '20', '2,000']);
+    expect(popover.querySelector('[data-kpi-formula]')?.textContent).toContain('memories + notices + profile.');
+    expect(['memories', 'notices', 'profile', 'budget'].map((id) => detail(popover, id))).toEqual(['1,120', '10', '320', '2,000']);
+    expect(popover.querySelector('[data-kpi-detail="compass"]')).toBeNull();
+  });
+
+  it('names the Compass part of a total an older version recorded with one', async () => {
+    const popover = await openPopover(mountGrid(display({ tokens: { memories: 100, notices: 0, profile: 0, compass: 20, total: 120, budget: 2000 } })), 'tokensAdded');
+    expect(detail(popover, 'compass')).toBe('20');
   });
 
   it('counts new memories by tier and shows the gate counters behind them', async () => {
@@ -88,7 +94,7 @@ describe('InjectionKpiGrid', () => {
   it('uses the singular for one notice token', () => {
     const wrapper = mountGrid(display({
       notices: [{ kind: 'edited', id: 'x', title: null, snippet: 's', replacementId: null, tokens: 1 }],
-      tokens: { memories: 0, notices: 1, profile: 0, compass: 0, total: 1, budget: 2000 },
+      tokens: { memories: 0, notices: 1, profile: 0, total: 1, budget: 2000 },
     }));
     expect(card(wrapper, 'notices').note).toBe('1 token');
   });

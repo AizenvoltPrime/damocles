@@ -44,7 +44,7 @@ const kpis = computed<Kpi[]>(() => {
         row('memories', t('contextInjection.kpi.part.memories'), d.tokens.memories),
         row('notices', t('contextInjection.kpi.part.notices'), d.tokens.notices),
         row('profile', t('contextInjection.kpi.part.profile'), d.tokens.profile),
-        row('compass', t('contextInjection.kpi.part.compass'), d.tokens.compass),
+        ...(d.tokens.compass ? [row('compass', t('contextInjection.kpi.part.compass'), d.tokens.compass)] : []),
         row('budget', t('contextInjection.kpi.part.budget'), d.tokens.budget),
       ],
     },

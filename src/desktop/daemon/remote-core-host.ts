@@ -29,7 +29,6 @@ export const MAX_DETACHED_LANGUAGES = 64;
 
 // the esbuild outfiles under dist/, as main's app paths name them
 export const WORKER_BUNDLES: Readonly<Record<WorkerName, string>> = {
-  compass: 'compass-worker.js',
   usageStats: 'usage-stats-worker.js',
   sentinel: 'sentinel.js',
   processLauncher: 'process-launcher-worker.js',

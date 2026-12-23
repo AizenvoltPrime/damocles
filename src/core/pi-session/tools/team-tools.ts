@@ -505,7 +505,7 @@ export const MAX_FINGERPRINTED_FILES = 2_000;
  * unreadable file is not silently indistinguishable from a directory entry.
  *
  * Git runs the repository's own config (`core.fsmonitor`, filter drivers) as commands, so an untrusted
- * folder gets no git process at all, and a trusted one still overrides `core.fsmonitor` as Compass does.
+ * folder gets no git process at all, and a trusted one still overrides `core.fsmonitor`.
  *
  * Fail-soft by contract: an untrusted or non-git cwd, or any git error, yields `UNVERIFIABLE_FINGERPRINT` rather than
  * throwing, so recording never breaks an agent's turn. Fail-soft means VISIBLY degraded. Exceeding

@@ -52,6 +52,20 @@ describe('a tool group\'s glyph', () => {
   });
 });
 
+describe('a Compass tool call of an older chat', () => {
+  const compass = (name: string, input: Record<string, unknown>): VueWrapper => card({ id: 't-c', name, input, status: 'completed', result: 'AuthManager (src/auth.ts:10)' });
+
+  it('keeps its glyph and says what it asked', () => {
+    const query = compass('CompassQuery', { pattern: 'callers_of', target: 'AuthManager' });
+    expect(headerPaths(query)).toContain('compass');
+    expect(query.text()).toContain('CompassQuery');
+    expect(query.text()).toContain('callers_of → AuthManager');
+    expect(compass('CompassSearch', { query: 'AuthManager' }).text()).toContain('AuthManager');
+    expect(compass('CompassBlastRadius', { changed_files: ['src/auth.ts'] }).text()).toContain('src/auth.ts');
+    expect(compass('CompassReviewContext', { changed_files: ['a.ts', 'b.ts'] }).text()).toContain(i18n.global.t('toolCall.inputFiles', { n: 2 }));
+  });
+});
+
 describe('a cancelled tool call', () => {
   const cancelled: ToolCall = {
     id: 't-1',

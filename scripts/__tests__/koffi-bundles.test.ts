@@ -55,7 +55,7 @@ const WITHOUT_KOFFI = ALL_BUNDLES.filter((options) => !(options.external ?? []).
 
 describe('koffi stays out of every bundle that does not keep it external', () => {
   it('covers the workers that import the path functions', () => {
-    expect(WITHOUT_KOFFI.map(([outfile]) => outfile)).toEqual(expect.arrayContaining(['dist/session-meta-index-worker.js', 'dist/compass-worker.js']));
+    expect(WITHOUT_KOFFI.map(([outfile]) => outfile)).toEqual(expect.arrayContaining(['dist/session-meta-index-worker.js', 'dist/diff-worker.js']));
   });
 
   it.each(WITHOUT_KOFFI)('%s reaches no koffi loader', async (_outfile, entry) => {

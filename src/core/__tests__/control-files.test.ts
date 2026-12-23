@@ -21,7 +21,7 @@ import { MCP_METADATA_CACHE_DIR, MCP_NPX_CACHE_PATH, MCP_OAUTH_DIR, MCP_PACKAGES
 import { getFolderRepoDir, getGitDir, getRepoDir } from '../pi-session/checkpoints/resolver';
 import { sessionLeasePath } from '../pi-session/session-store/session-lease';
 import { MEMORY_OUTBOX_DIR } from '../memory/memory-outbox';
-import { compassIndexPath } from '../compass/util';
+import { compassIndexRoot } from '../compass-index-removal';
 import { CODEX_CONFIG_PATH, DAMOCLES_MCP_CONFIG_PATH, localMcpConfigPath, PI_MCP_CONFIG_PATH, piProjectMcpConfigPath } from '../chat-panel/settings-manager/managers/mcp-config-import';
 import { installFakePlatform } from '../../__mocks__/fake-platform';
 import { englishText } from '../../shared/localized-text';
@@ -103,7 +103,7 @@ describe('state', () => {
     ['the folder identities', FOLDER_IDENTITIES_PATH],
     ['the memory outbox', path.join(MEMORY_OUTBOX_DIR, 'a.json')],
     ['the memory database', path.join(DAMOCLES_HOME_DIR, 'memory.v3.db')],
-    ['the compass database', compassIndexPath(PROJECT)],
+    ['a compass index an older version left', path.join(compassIndexRoot(), '0123456789ab', 'graph.db')],
     ['a pi session file', path.join(PI_AGENT_DIR, 'sessions', '--c--p--', 'a.jsonl')],
     ['pi\'s catalog cache', path.join(PI_AGENT_DIR, 'models-store.json')],
     ['the desktop logs folder', path.join(PRIVATE_DATA, 'logs')],

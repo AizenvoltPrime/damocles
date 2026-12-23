@@ -105,9 +105,6 @@ export function createViewJoin(deps: HandlerDependencies): (ctx: HandlerContext,
     gate.post({ type: "languageChange", locale: getLanguagePreference(ctx.reply.clientId) });
     postVoiceRuntimeStatus(deps, ctx.reply);
     deps.postWorkspaceFolderState(ctx.panelId);
-    // A status posted before the view joined never reached it, and a page merged into the panel shows its old panel's folder's.
-    const compass = deps.compassRegistry?.get(ctx.folder.key);
-    if (compass?.isEnabled) gate.post({ type: "compassStatusUpdate", status: compass.getStatus() });
 
     await replayLiveConversation(deps, ctx.panelId, ctx.reply, gate);
     try {
@@ -232,9 +229,6 @@ export function createSessionHandlers(deps: HandlerDependencies): Partial<Handle
         };
 
         if (live) {
-          // A status posted before `ready` never reached the webview.
-          const compass = deps.compassRegistry?.get(ctx.folder.key);
-          if (compass?.isEnabled) postMessage(ctx.reply, { type: "compassStatusUpdate", status: compass.getStatus() });
           // however the live replay ends, the session the panel holds then posts the page its worktree state again
           placeSignaled = true;
           await deps.withViewGate(ctx.host, ctx.viewKey, (gate) => replayLiveConversation(deps, ctx.panelId, ctx.reply, gate));
@@ -363,9 +357,6 @@ export function createSessionHandlers(deps: HandlerDependencies): Partial<Handle
             await deps.switchPanelFolder(ctx.panelId, target, "restore", async (instance) => { resumed = await resumeSaved(instance); });
             route = resumed ? "switch" : "fresh";
           } else {
-            // A status posted before `ready` never reached the webview; a switch posts its target folder's status itself.
-            const compass = deps.compassRegistry?.get(ctx.folder.key);
-            if (compass?.isEnabled) postMessage(ctx.reply, { type: "compassStatusUpdate", status: compass.getStatus() });
             route = (await resumeSaved(ctx)) ? "restore" : "fresh";
           }
           // The holder's join posts the merged views the conversation, the lists and the models.

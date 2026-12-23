@@ -19,8 +19,6 @@ import { MemoryService } from "../memory";
 import { folderTrust, ProjectRelocations } from "../project-relocation";
 import { currentRelocations } from "../project-relocation/current";
 import { BrowserService, PickCancelledError } from "../browser";
-import type { CompassService } from "../compass";
-import { CompassRegistry } from "../compass/compass-registry";
 import { VoiceService } from "../voice/service";
 import { UsageStatsService } from "../usage-stats";
 import { OPENAI_KEY_MOVED_MARKER_PATH, SESSION_META_CACHE_DIR, SUBCALL_USAGE_LEDGER_PATH, USAGE_INDEX_DB_PATH } from "../paths";
@@ -40,15 +38,12 @@ import { openaiAuthStatusMessage } from "./message-router/handlers/openai-handle
 import { MODEL_PICKER_SETTING } from "../../shared/model-vendor";
 import { SessionMetaIndex } from "../pi-session/session-store";
 import { WorkspaceFolderRegistry } from "../workspace-folders/folder-registry";
-import type { FolderTarget } from "../workspace-folders/folder-registry";
-import type { CompassViewsHandle, CompassViewsOptions } from "./types";
 import type { ChatSession } from "../chat-session";
 import type { ExtensionToWebviewMessage, WebviewToExtensionMessage } from "../../shared/types/messages";
 import { errorTextOf, headlineOf, l } from "../l10n";
 import type { LocalizedText } from "../../shared/localized-text";
 import type { ClientModelVerdicts, ClientModelsSource, LocatedDefinition } from "../../shared/user-models";
 import { log } from "../logger";
-import { perfSpan } from "../perf";
 import { checkpointMaxFileSizeBytes } from "../pi-session/checkpoint-service";
 import { allJsonConfigWritesSettled } from "../config/json-config-write";
 import { readNoticeSettings } from "../config/chat-settings";
@@ -108,7 +103,6 @@ function forgeRefusedMessage(call: ForgeCall, answer: ForgeToolAnswer & { readon
 export interface ChatPanelHostDeps {
   /** Disposed when the extension deactivates. */
   subscriptions: Disposable[];
-  createCompassViews: (options: CompassViewsOptions) => CompassViewsHandle;
   /** Git hosting accounts: only this computer's desktop core runs them. */
   forge?: ForgeService;
   /** A desktop core's reader of a chat's repository for the GitHub and GitLab tools; absent: chats have none. */
@@ -139,8 +133,6 @@ export class ChatPanelProvider {
   private readonly messageRouter: MessageRouter;
   private readonly memoryService: MemoryService;
   private readonly browserService: BrowserService;
-  private readonly compassRegistry: CompassRegistry;
-  private readonly compassViews: CompassViewsHandle;
   private readonly voiceService: VoiceService;
   private readonly usageStatsService: UsageStatsService;
   private readonly folderRegistry: WorkspaceFolderRegistry;
@@ -372,28 +364,6 @@ export class ChatPanelProvider {
       notifications: platform.notifications,
       aliases: () => currentRelocations().aliases,
     });
-    this.compassRegistry = new CompassRegistry({ platform });
-    this.compassRegistry.onStatusChange((folderKey, status) => {
-      this.postToFolderPanels(folderKey, { type: "compassStatusUpdate", status });
-    });
-    this.compassRegistry.onProgress((folderKey, event) => {
-      this.postToFolderPanels(folderKey, {
-        type: "compassBuildProgress",
-        current: event.current,
-        total: event.total,
-        phase: event.phase,
-      });
-    });
-    this.compassViews = hostDeps.createCompassViews({
-      viewsFolder: () => this.folderRegistry.defaultTarget().fsPath,
-      acquireActive: () => {
-        const service = this.compassFor(this.compassViewsTarget().key);
-        this.refreshCompassViews();
-        return service;
-      },
-    });
-    this.compassViews.register();
-    this.compassRegistry.onDidChangeServices(() => this.refreshCompassViews());
     this.browserService.onElementPickedFromToolbar((element, chat) => {
       const message = { type: 'browserElementPicked', element } as const;
       if (!this.postToChat(chat, message)) {
@@ -433,7 +403,6 @@ export class ChatPanelProvider {
       addOrUpdateSession: (sessionId, folderKey) => this.storageManager.addOrUpdateSession(sessionId, folderKey),
       getMemoryService: () => this.memoryService,
       getRawBrowserService: () => this.browserService,
-      getCompassService: (folderKey) => this.startCompassFor(folderKey),
       onAssistantTextFinal: (text, panelId) => this.dispatchTtsForReply(text, panelId),
       forgeTools: (panelId, host) => this.forgeToolsFor(panelId, host),
       // a daemon's core builds no theme store: its chats' tools reach the turn's device through the relay
@@ -461,7 +430,6 @@ export class ChatPanelProvider {
       subscriptions: this.subscriptions,
       memoryService: this.memoryService,
       browserService: this.browserService,
-      compassRegistry: this.compassRegistry,
       voiceService: this.voiceService,
       usageStatsService: this.usageStatsService,
       folderRegistry: this.folderRegistry,
@@ -509,8 +477,6 @@ export class ChatPanelProvider {
             },
           },
         );
-        // The session start may have started this folder's index before the panel joined the map.
-        for (const msg of this.compassStatusMessages(folder.key)) this.panelManager.postMessage(host, msg);
         // Live MCP status: push fresh runtime status to this panel whenever a server connects/disconnects,
         // so the panel reflects connecting → connected automatically (no manual refresh).
         session.setMcpStatusListener(() => {
@@ -530,16 +496,13 @@ export class ChatPanelProvider {
       cleanupPanelModel: (panelId) => this.settingsManager.cleanupPanelModel(panelId),
       cleanupPanelThinking: (panelId) => this.settingsManager.cleanupPanelThinking(panelId),
       sendThinkingForPanel: (host, panelId, folder) => this.settingsManager.sendThinkingForPanel(host, panelId, folder),
-      getInitialMessages: (folder) => this.compassStatusMessages(folder.key),
       describeSkill: (name, folder) => this.workspaceManager.describeSkill(name, folder),
-      onActivePanelChanged: () => this.refreshCompassViews(),
       sendFolderState: async (instance) => {
         // stops the @ list of the folder the panel left before anything here can wait on the new one
         this.workspaceManager.listingSignal(instance, instance.folder);
         await this.workspaceManager.sendCustomSlashCommands(instance.host, instance.folder);
         this.settingsManager.sendToolStatus(instance.session, instance.host);
         this.settingsManager.sendMcpConfig(instance.host, instance.folder.key);
-        for (const msg of this.compassStatusMessages(instance.folder.key)) this.panelManager.postMessage(instance.host, msg);
         // The webview keeps the @-mention file list it already loaded until a new list replaces it.
         await this.workspaceManager.sendWorkspaceFiles(instance);
       },
@@ -566,7 +529,6 @@ export class ChatPanelProvider {
 
     // A removed folder's resources are released by `releaseFolder`, once no session runs there.
     this.subscriptions.push(this.folderRegistry.onDidChange(({ added, removed, relabelled }) => {
-      this.refreshCompassViews();
       if (added.length === 0 && removed.length === 0 && !relabelled) return;
       if (added.length > 0) void this.relocations.recordIdentities();
       this.memoryService.setWorkspaceRoots(this.folderRegistry.targets().map((t) => t.fsPath));
@@ -609,14 +571,6 @@ export class ChatPanelProvider {
         });
       },
     }).catch((err: unknown) => log("[ChatPanelProvider] OpenAI key-moved notice failed: %s", err instanceof Error ? err.message : String(err)));
-
-    // A single-folder window indexes its folder at startup, before any panel targets it.
-    if (!this.folderRegistry.isMultiRoot) {
-      const compassSpan = perfSpan("compass.startFor");
-      const compass = this.startCompassFor(this.folderRegistry.defaultTarget().key);
-      compassSpan.end({ enabled: compass?.isEnabled ?? false });
-    }
-    this.refreshCompassViews();
 
     this.settingsManager.setOnMcpConfigChange(() => this.refeedMcpPanels());
 
@@ -826,29 +780,11 @@ export class ChatPanelProvider {
   private async releaseFolder(key: string): Promise<void> {
     const steps: Array<() => unknown> = [
       () => this.workspaceManager.disposeFolder(key),
-      () => this.compassRegistry.release(key),
       () => (PiRuntime.exists ? PiRuntime.get().disposeFolder(key) : undefined),
     ];
     for (const result of await Promise.allSettled(steps.map(async (step) => step()))) {
       if (result.status === "rejected") log("[ChatPanelProvider] releasing folder %s failed: %O", key, result.reason);
     }
-  }
-
-  private compassStatusMessages(folderKey: string): ExtensionToWebviewMessage[] {
-    const service = this.compassFor(folderKey);
-    return service?.isEnabled ? [{ type: "compassStatusUpdate", status: service.getStatus() }] : [];
-  }
-
-  /** The folder's Compass service, created without a worker; null for a folder that is not open or has no project. */
-  private compassFor(folderKey: string): CompassService | null {
-    const target = this.folderRegistry.resolve(folderKey);
-    return target ? this.compassRegistry.acquire(target) : null;
-  }
-
-  /** As `compassFor`, and starts the folder's worker when Compass is enabled in a trusted window. */
-  private startCompassFor(folderKey: string): CompassService | null {
-    const target = this.folderRegistry.resolve(folderKey);
-    return target ? this.compassRegistry.start(target) : null;
   }
 
   /** Post to the open chat panel hosted by `chat`; false when no open panel has that host. */
@@ -1017,24 +953,6 @@ export class ChatPanelProvider {
       return forEachDevice(remote, host, (target) => send(newest(target.clientId), (message) => this.panelManager.postMessage(target, message)));
     });
     return Promise.all(sends).then(() => undefined);
-  }
-
-  private postToFolderPanels(folderKey: string, message: ExtensionToWebviewMessage): void {
-    for (const [, instance] of this.panelManager.getPanels()) {
-      if (instance.folder.key === folderKey) this.panelManager.postMessage(instance.host, message);
-    }
-  }
-
-  /** The last-focused panel's folder, or the default target when no panel has been focused. */
-  private compassViewsTarget(): FolderTarget {
-    return this.panelManager.getActivePanelFolder() ?? this.folderRegistry.defaultTarget();
-  }
-
-  private refreshCompassViews(): void {
-    // The views never create a service themselves, so a folder no panel targets starts no worker.
-    const target = this.compassViewsTarget();
-    const service = this.compassRegistry.get(target.key) ?? null;
-    this.compassViews.setActive(service, this.folderRegistry.isMultiRoot ? target.label : undefined);
   }
 
   private dispatchTtsForReply(text: string, panelId: string): void {
@@ -1223,8 +1141,6 @@ export class ChatPanelProvider {
     // No relocation step starts after this; a step in flight uses the session index, which closes once it ends.
     this.relocations.dispose();
     const storageClosed = this.storageManager.dispose(this.relocations.whenIdle());
-    this.compassViews.dispose();
-    this.compassRegistry.dispose().catch((err: unknown) => log("[ChatPanelProvider] compass dispose error: %O", err));
     const memoryClosed = this.memoryService.dispose();
     const browserClosed = this.browserService.dispose().catch((err: unknown) => log('[ChatPanelProvider] browser dispose error: %O', err));
     this.workspaceManager.dispose();

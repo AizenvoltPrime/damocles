@@ -808,7 +808,7 @@ describe('Delete with the worktree\'s chats', () => {
   ])('deletes the chats when %s, since the worktree is removed', async (_name, stopped) => {
     worktreeChats = chats(2);
     dialogAnswers = [remove(true)];
-    H.removeError = new Error('Could not delete the Compass index');
+    H.removeError = new Error('Could not delete the checkpoint data');
     H.engineStopped = stopped;
     H.beforeRemoveError = () => {
       record = { ...record, deletedAt: 5 };

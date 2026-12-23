@@ -17,7 +17,6 @@ export const EXTENSION_EXTERNALS = [
   // sync-vscodeignore.ts skips `node:`-prefixed entries when deriving the VSIX allowlist.
   'node:sqlite',
   'zod',
-  'web-tree-sitter',
   '@vscode/ripgrep',
   // pi agent harness — pure ESM with import.meta(.resolve); must stay external and ship as real
   // node_modules, loaded only via dynamic import() from CJS (blocker B2).

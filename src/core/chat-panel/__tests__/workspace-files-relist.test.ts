@@ -45,7 +45,6 @@ afterAll(() => {
 function attachedPanel(): { provider: ChatPanelProvider; lists: () => string[][] } {
   const provider = new ChatPanelProvider(platform, {
     subscriptions: [],
-    createCompassViews: () => ({ register: () => {}, setActive: () => {}, dispose: () => {} }),
   });
   const posted: ExtensionToWebviewMessage[] = [];
   const panels = (provider as unknown as { panelManager: { getPanels: () => Map<string, unknown> } }).panelManager.getPanels();

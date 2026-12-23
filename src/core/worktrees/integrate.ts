@@ -3,7 +3,6 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { MAX_CLI_LENGTH, revision, splitInChunks, type GitRunner } from '../scm/git-runner';
-import { compassIndexPath } from '../compass/util';
 import { l, verbatim } from '../l10n';
 import { LocalizedError, type LocalizedText } from '../../shared/localized-text';
 import { log } from '../logger';
@@ -492,8 +491,8 @@ export class WorktreeRemoveError extends Error {
 }
 
 /**
- * D33 Delete, after the host closed everything that runs there (rule 14): `git worktree remove`, then the worktree's Compass
- * index and checkpoint data, then the branch when asked. A failure keeps the record live and names the path.
+ * D33 Delete, after the host closed everything that runs there (rule 14): `git worktree remove`, then the worktree's
+ * checkpoint data, then the branch when asked. A failure keeps the record live and names the path.
  */
 export interface RemoveOptions {
   readonly deleteBranch: boolean;
@@ -614,7 +613,6 @@ export async function removeWorktree(
   await registry.markDeleted(live.id);
   // The worktree is gone by now, so an empty folder left in place is only logged.
   await registry.removeEmptyProjectFolder(live).catch((err: unknown) => log(`[worktrees] Could not remove the empty folder of ${live.worktreeRoot}: ${gitMessage(err)}`));
-  await fs.rm(path.dirname(compassIndexPath(live.workingFolder)), { recursive: true, force: true });
   // its own folder repo only: a recursive remove never follows a relocation binding, which no working folder gets
   await fs.rm(getFolderRepoDir(folderIdFor(live.workingFolder)), { recursive: true, force: true });
   if (!options.deleteBranch) return {};

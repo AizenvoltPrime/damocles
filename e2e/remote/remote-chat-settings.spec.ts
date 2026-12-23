@@ -120,21 +120,27 @@ test('a remote chat\'s pin and Tools switches save this computer\'s user setting
     expect(readUserSettings(home)['damocles.pinnedHeaderHidden']).toBe(true);
     expect(await hostSettings(fixture)).not.toHaveProperty(['damocles.pinnedHeaderHidden']);
 
-    // Compass on: written here, and the remote session's own Tools status turns its tools on
+    // Team off and on again: each written here, and the remote session's own Tools status follows it
     let panel = await openToolsPanel(tab);
-    const compass = groupSwitch(panel, 'compass', 'Compass');
-    await expect(compass).toHaveAttribute('aria-checked', 'false');
-    await compass.click();
-    await expect(compass).toHaveAttribute('aria-checked', 'true');
-    const compassWrites = await expectWriteLanded(tab, 'damocles.compass.enabled', 0);
-    expect(readUserSettings(home)['damocles.compass.enabled']).toBe(true);
-    expect(await hostSettings(fixture)).not.toHaveProperty(['damocles.compass.enabled']);
-    await expectRemoteToolStatus(tab, (snapshot) => groupEnabled(snapshot, 'compass') === true
-      && snapshot.tools.some((tool) => tool.group === 'compass' && tool.enabled));
+    const team = groupSwitch(panel, 'team', 'Team');
+    await expect(team).toHaveAttribute('aria-checked', 'true');
+    await team.click();
+    await expect(team).toHaveAttribute('aria-checked', 'false');
+    const offWrites = await expectWriteLanded(tab, 'damocles.team.enabled', 0);
+    expect(readUserSettings(home)['damocles.team.enabled']).toBe(false);
+    expect(await hostSettings(fixture)).not.toHaveProperty(['damocles.team.enabled']);
+    await expectRemoteToolStatus(tab, (snapshot) => groupEnabled(snapshot, 'team') === false
+      && !snapshot.tools.some((tool) => tool.group === 'team' && tool.enabled));
+    await team.click();
+    await expect(team).toHaveAttribute('aria-checked', 'true');
+    const teamWrites = await expectWriteLanded(tab, 'damocles.team.enabled', offWrites);
+    expect(readUserSettings(home)['damocles.team.enabled']).toBe(true);
+    await expectRemoteToolStatus(tab, (snapshot) => groupEnabled(snapshot, 'team') === true
+      && snapshot.tools.some((tool) => tool.group === 'team' && tool.enabled));
 
     // one tool off: the per-tool list is written here too
-    await groupCard(panel, 'compass').getByRole('button', { expanded: false }).click();
-    const toolSwitch = groupCard(panel, 'compass').getByTestId('tools-row').first().getByRole('switch');
+    await groupCard(panel, 'team').getByRole('button', { expanded: false }).click();
+    const toolSwitch = groupCard(panel, 'team').getByTestId('tools-row').first().getByRole('switch');
     await expect(toolSwitch).toHaveAttribute('aria-checked', 'true');
     await toolSwitch.click();
     await expect(toolSwitch).toHaveAttribute('aria-checked', 'false');
@@ -184,19 +190,19 @@ test('a remote chat\'s pin and Tools switches save this computer\'s user setting
     }
     expect(readUserSettings(home)).not.toHaveProperty(['damocles.pi.webSearch.enabled']);
 
-    // the host away: Compass off still saves here, and the remote chat applies it once main republishes clientUser
+    // the host away: Team off still saves here, and the remote chat applies it once main republishes clientUser
     await hideSidebar(app);
     target.proxy.refuse();
     await expect(tab.getByTestId('chat-connection-banner')).toBeVisible({ timeout: 30_000 });
-    await compass.click();
-    await expect(compass).toHaveAttribute('aria-checked', 'false');
-    await expectWriteLanded(tab, 'damocles.compass.enabled', compassWrites);
-    expect(readUserSettings(home)['damocles.compass.enabled']).toBe(false);
-    expect(groupEnabled((await lastToolStatus(tab))!, 'compass')).toBe(true);
+    await team.click();
+    await expect(team).toHaveAttribute('aria-checked', 'false');
+    await expectWriteLanded(tab, 'damocles.team.enabled', teamWrites);
+    expect(readUserSettings(home)['damocles.team.enabled']).toBe(false);
+    expect(groupEnabled((await lastToolStatus(tab))!, 'team')).toBe(true);
     target.proxy.restore();
     await expect(tab.getByTestId('chat-connection-banner')).toBeHidden({ timeout: 120_000 });
-    await expectRemoteToolStatus(tab, (snapshot) => groupEnabled(snapshot, 'compass') === false);
-    await expect(compass).toHaveAttribute('aria-checked', 'false');
+    await expectRemoteToolStatus(tab, (snapshot) => groupEnabled(snapshot, 'team') === false);
+    await expect(team).toHaveAttribute('aria-checked', 'false');
     await tab.keyboard.press('Escape');
     // only the read-only file's failure toasted
     expect(await failureNotices(tab)).toHaveLength(1);
@@ -204,7 +210,7 @@ test('a remote chat\'s pin and Tools switches save this computer\'s user setting
     // every one of the three went to this computer's core, the one sent while the host was away included
     await expect.poll(() => SETTING_MESSAGES.filter((type) => mainLog(home).includes(routedLine(type, authority))), { timeout: 30_000 }).toEqual([...SETTING_MESSAGES]);
     // a daemon's core refuses these writes with an error line, so a message that reached it would show there
-    expect(await targetCoreLog(fixture)).not.toMatch(/Error saving damocles\.(pinnedHeaderHidden|compass\.enabled|pi\.webSearch\.enabled|tools\.disabled)/);
+    expect(await targetCoreLog(fixture)).not.toMatch(/Error saving damocles\.(pinnedHeaderHidden|team\.enabled|pi\.webSearch\.enabled|tools\.disabled)/);
     await first.close();
     const log = logBeforeQuit(home);
     for (const type of SETTING_MESSAGES) expect(log).not.toContain(failedLine(type, authority));

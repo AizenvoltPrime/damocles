@@ -6,8 +6,7 @@ import { log } from './logger';
 export type SharedStore =
   | { kind: 'memory' }
   | { kind: 'memoryInjection' }
-  | { kind: 'usage'; dbPath: string }
-  | { kind: 'compass'; folder: string };
+  | { kind: 'usage'; dbPath: string };
 
 const noticed = new Set<string>();
 
@@ -19,16 +18,12 @@ function storeName(store: SharedStore): LocalizedText {
       return l('the memory injection records');
     case 'usage':
       return l('the usage index');
-    case 'compass':
-      return l('the Compass index of {0}', store.folder);
   }
 }
 
-/** One notice per store: a Compass index per folder and the usage index per file. */
+/** One notice per store: the usage index per file. */
 function noticeKey(store: SharedStore): string {
   switch (store.kind) {
-    case 'compass':
-      return `compass:${store.folder}`;
     case 'usage':
       return `usage:${store.dbPath}`;
     default:

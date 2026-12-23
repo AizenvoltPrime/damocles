@@ -54,7 +54,6 @@ import type {
 } from './memory-audit';
 
 import type { VoiceProvider, VoiceConfig, VoiceMode, VoiceRuntimeStatus } from './voice';
-import type { CompassIndexStatus, CompassGraphData, CompassSearchResult, CompassBlastRadiusResult, CompassNodeKind, CompassValidationResult } from './compass';
 import type { ToolsSnapshot, ToolGroup } from './tools';
 import type { WorkspaceFolderInfo } from './workspace-folders';
 import type { SettingsAccountId, SettingsSectionId } from '../settings-sections';
@@ -434,13 +433,6 @@ export type WebviewToExtensionMessage =
   | { type: "deleteArtifact"; artifactId: string }
   /** Opens the project's gallery tab in the editor; core answers `artifactGalleryOpened` once it is open. */
   | { type: "openArtifactGallery" }
-  | { type: "requestCompassReindex" }
-  | { type: "compassSearch"; query: string; kind?: CompassNodeKind; limit?: number }
-  | { type: "compassRequestGraph"; communityId?: number; maxNodes?: number }
-  | { type: "compassNavigateToNode"; filePath: string; line: number }
-  | { type: "compassRequestBlastRadius"; filePath: string; line: number }
-  | { type: "compassDismissBlastRadius" }
-  | { type: "compassRequestValidation" }
   | { type: "setExploreModel"; model: string }
   | { type: "setExploreEffort"; effort: EffortLevel | null }
   | { type: "setOpenAIApiKey"; key: string; requestId: string }
@@ -1301,13 +1293,6 @@ export type ExtensionToWebviewMessage =
   /** How far the flash check of a wallpaper an open install card lists is, 0 to 1, while it runs. */
   | { type: "themeInstallProgress"; promptId: string; sha256: string; fraction: number }
   | { type: "themeInstallClosed"; promptId: string }
-  | { type: "compassStatusUpdate"; status: CompassIndexStatus }
-  | { type: "compassBuildProgress"; current: number; total: number; phase: 'build' | 'postprocess' | 'serialize' }
-  | { type: "compassSearchResults"; results: CompassSearchResult[] }
-  | { type: "compassGraphData"; data: CompassGraphData }
-  | { type: "compassBlastRadiusData"; data: CompassBlastRadiusResult }
-  | { type: "compassBlastRadiusDismissed" }
-  | { type: "compassValidationResult"; data: CompassValidationResult }
   | { type: "openaiAuthStatusChanged"; status: { chatgpt: { signedIn: boolean; expiresAt?: number }; codex: { signedIn: boolean; expiresAt?: number }; apikey: { configured: boolean } }; preferApiKey: boolean; active?: ProviderCredentialActive }
   | { type: "setOpenAIApiKeyAck"; requestId: string; ok: boolean; validated?: boolean; modelCount?: number; warning?: LocalizedText; error?: LocalizedText }
   | { type: "clearOpenAIApiKeyAck"; requestId: string; ok: boolean; error?: LocalizedText }

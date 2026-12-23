@@ -19,7 +19,6 @@ import EmptyState from '@/components/EmptyState.vue';
 import { useForgeRefusalStore } from '@/stores/useForgeRefusalStore';
 import { i18n } from '@/i18n';
 import { useTeamStore } from '@/stores/useTeamStore';
-import { useCompassStore } from '@/stores/useCompassStore';
 import { useBackgroundTaskStore } from '@/stores/useBackgroundTaskStore';
 import { CHARACTER_STATES, type CharacterState, type CharacterView, type ShownCharacters } from '@shared/themes/characters';
 import { EFFORT_BADGE_LEVELS } from '@shared/effort-badge';
@@ -318,8 +317,7 @@ describe('composer status hooks', () => {
 
   it('puts each hook, with each context band and run status, inside the composerStatus scope roots, its indicators showing', () => {
     setActivePinia(createPinia());
-    // the Compass, background-task and team indicators render inside the root, so their markup is checked too
-    useCompassStore().updateStatus({ state: 'ready', fileCount: 12, nodeCount: 340, edgeCount: 900, communityCount: 4, flowCount: 0, lastIndexedAt: null });
+    // the background-task and team indicators render inside the root, so their markup is checked too
     useBackgroundTaskStore().handleTaskStarted({ taskId: 'b1', toolUseId: 'u1', description: 'npm test', status: 'running' });
     useTeamStore().$patch({ teams: { t1: { teamId: 't1', status: 'running' } } });
     const { warning, soft, hard } = contextWarningBands(useSettingsStore().currentSettings.autoCompact.triggerPercent);
@@ -341,7 +339,7 @@ describe('composer status hooks', () => {
     expectHooks('composerStatus', seen);
     expectNoneOutside(['composerStatus']);
     expect([...document.querySelectorAll('[data-theme-scope~="composerStatus"] [data-context-band]')].map((part) => part.getAttribute('data-part'))).toEqual(['context', 'context', 'context', 'context']);
-    for (const indicator of ['composer-compass', 'composer-background', 'composer-team']) {
+    for (const indicator of ['composer-background', 'composer-team']) {
       expect(document.querySelectorAll(`[data-theme-scope~="composerStatus"] [data-testid="${indicator}"]`), indicator).toHaveLength(4);
     }
   });

@@ -21,7 +21,7 @@ export interface CloseWorktreeDeps {
   readonly rootsChanged: () => void;
   // settles once the root's formatter host has exited: Windows refuses to remove a live process's working folder
   readonly releaseFormatter: (rootKey: string) => Promise<void>;
-  // settles once core released the working folder (its runtime, project MCP servers, watchers and Compass)
+  // settles once core released the working folder (its runtime, project MCP servers and watchers)
   readonly whenFolderReleased: () => Promise<void>;
 }
 

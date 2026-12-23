@@ -551,6 +551,22 @@ describe('reconstructMessages — forge cards', () => {
   });
 });
 
+describe('reconstructMessages — a chat of a version with Compass', () => {
+  it('keeps its Compass tool calls and shows neither its status message nor its prompt section', () => {
+    const { messages } = reconstructMessages([
+      systemMsg('sys', { compass: 'Compass is a workspace knowledge graph' }),
+      { id: 'ctx', type: 'custom_message', customType: 'damocles-context-injection', content: '<damocles_compass state="ready" nodes="12" edges="30" indexed="just now"/>\nCompass is ready (12 entities).', display: false, details: { v: 1, promptIndex: 0, memories: [], notices: [], profile: false, compassKey: 'ready|12|30||' } } as unknown as SessionEntry,
+      userMsg('u1', 'who calls it?'),
+      { id: 'a1', type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'CompassQuery', arguments: { pattern: 'callers_of', target: 'AuthManager' } }] } } as unknown as SessionEntry,
+      { id: 'r1', type: 'message', message: { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'login (src/auth.ts:10)' }] } } as unknown as SessionEntry,
+    ]);
+    const tools = messages.flatMap((message) => (message.kind === 'assistant' ? message.tools : []));
+    expect(tools).toEqual([expect.objectContaining({ name: 'CompassQuery', input: { pattern: 'callers_of', target: 'AuthManager' }, result: 'login (src/auth.ts:10)' })]);
+    expect(JSON.stringify(messages)).not.toContain('damocles_compass');
+    expect(JSON.stringify(messages)).not.toContain('knowledge graph');
+  });
+});
+
 describe('loadPiSessionHistory — cost notices', () => {
   beforeEach(() => {
     hoisted.branch = [];

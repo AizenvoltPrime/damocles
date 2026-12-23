@@ -23,7 +23,7 @@ const KILL_AFTER_S = 30;
 // GNU timeout's exit status when the command ran past its deadline.
 const TIMED_OUT_STATUS = 124;
 // Gitignored build assets; copying them saves the fetch.
-const UNTRACKED_ASSET_DIRS = ['resources/grammars', 'python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake'];
+const UNTRACKED_ASSET_DIRS = ['python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake'];
 // Never copied even when a file under them is tracked: the distro installs and builds its own.
 const EXCLUDED_ROOTS = /^(node_modules|dist[^/]*)\//;
 // release.yml's Linux step; the worker count comes from playwright.desktop.config.ts.

@@ -64,8 +64,6 @@ async function main(): Promise<void> {
   const targets = Object.keys(SERVER_TARGETS);
   const cache = join(packagedUserData(), 'server-cache', version);
   const npm = npmCliPath();
-  // build-server.ts packs resources/grammars, which only fetch:grammars writes
-  run(process.execPath, [npm, 'run', 'fetch:grammars']);
   const nodeVersion = serverNodeVersion();
   // --all builds the daemon bundles once for the six non-Alpine targets; each Alpine target takes its own node-pty
   const buildServer = join(ROOT, 'scripts', 'build-server.ts');

@@ -453,31 +453,6 @@
         "default": "",
         "description": "Reasoning effort for reviewer role specialists. Leave empty to use the model default. Efforts unsupported by the resolved model are ignored."
       },
-      "damocles.compass.enabled": {
-        "type": "boolean",
-        "default": false,
-        "description": "Enable workspace knowledge graph (Compass) for structural code queries"
-      },
-      "damocles.compass.excludePatterns": {
-        "type": "array",
-        "items": {
-          "type": "string"
-        },
-        "default": [],
-        "description": "Regex patterns for files to exclude from Compass indexing"
-      },
-      "damocles.compass.autoReindex": {
-        "type": "boolean",
-        "default": true,
-        "description": "Automatically reindex when files change"
-      },
-      "damocles.compass.blastRadiusDepth": {
-        "type": "number",
-        "default": 2,
-        "minimum": 1,
-        "maximum": 5,
-        "description": "Maximum traversal depth for blast radius analysis"
-      },
       "damocles.voice.provider": {
         "type": "string",
         "default": "openai-whisper",
@@ -2435,32 +2410,6 @@
         ],
         "default": "",
         "description": "Reasoning effort for reviewer role specialists. Leave empty to use the model default. Efforts unsupported by the resolved model are ignored."
-      },
-      "damocles.compass.enabled": {
-        "not": {},
-        "errorMessage": "damocles.compass.enabled applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.",
-        "doNotSuggest": true,
-        "description": "damocles.compass.enabled applies from user settings only (~/.damocles/settings.json); a project or local settings file cannot set it.\n\nEnable workspace knowledge graph (Compass) for structural code queries"
-      },
-      "damocles.compass.excludePatterns": {
-        "type": "array",
-        "items": {
-          "type": "string"
-        },
-        "default": [],
-        "description": "Regex patterns for files to exclude from Compass indexing"
-      },
-      "damocles.compass.autoReindex": {
-        "type": "boolean",
-        "default": true,
-        "description": "Automatically reindex when files change"
-      },
-      "damocles.compass.blastRadiusDepth": {
-        "type": "number",
-        "default": 2,
-        "minimum": 1,
-        "maximum": 5,
-        "description": "Maximum traversal depth for blast radius analysis"
       },
       "damocles.voice.provider": {
         "type": "string",

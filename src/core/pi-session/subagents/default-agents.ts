@@ -10,7 +10,7 @@
  * plan (§4.9: provider-matched cheap model, overridable); `general-purpose` inherits the parent model.
  *
  * The Explore/Plan capability sentence says "additional tool groups", never which ones. The deferred
- * group list is dynamic (web, browser, compass, MCP servers that exist only in this deployment), and
+ * group list is dynamic (web, browser, MCP servers that exist only in this deployment), and
  * `ToolSearch`'s own description already enumerates exactly what THIS session can load, so naming
  * them here would duplicate a live list into static prose that goes stale group by group. It also
  * keeps the surrounding capability enumeration honest: dropping the clause instead would read as "no

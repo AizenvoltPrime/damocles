@@ -56,7 +56,7 @@ Engine and sessions:
 Tools and permissions:
 - Every tool call goes through `permission-gate.ts`. Runtime blocks use `formatPolicyBlockReason`; only a real user rejection uses `formatDenyReason`. A check that cannot decide blocks ("Permissions and plan mode").
 - `Write` is the only text-file creation path; `Edit` cannot create.
-- Deferred tool groups (Browser, Compass, Web, Image, forge, theme, Artifacts, MCP) load only through `ToolSearch`: never name one in a prompt without a `ToolSearch` step, and pass every deferral site `deferrableToolNames()` ("Deferred tools / ToolSearch").
+- Deferred tool groups (Browser, Web, Image, forge, theme, Artifacts, MCP) load only through `ToolSearch`: never name one in a prompt without a `ToolSearch` step, and pass every deferral site `deferrableToolNames()` ("Deferred tools / ToolSearch").
 - A custom tool named like a pi built-in (`bash`, `grep`, `find`, `write`, `ls`, `read`) replaces it: keep the exact lowercase name and add no `excludeTools` entry.
 - The shell process-lifetime path has no timer or process-table read; `createShellJob` stays the first statement after `spawn` ("Shell cancellation and process lifetime").
 - The MCP client is `@earendil-works/pi-mcp`; never load pi's built-in MCP extension. Nested agents get MCP as `customTools` frozen at spawn.

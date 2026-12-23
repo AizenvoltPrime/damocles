@@ -3,7 +3,7 @@ import { CONTEXT_INJECTION_CUSTOM_TYPE, readLiveInjections } from '../live-injec
 import type { ContextInjectionDetailsV1 } from '../../memory/injection/details';
 
 function details(over: Partial<ContextInjectionDetailsV1> = {}): ContextInjectionDetailsV1 {
-  return { v: 1, promptIndex: 0, memories: [], notices: [], profile: false, compassKey: null, ...over };
+  return { v: 1, promptIndex: 0, memories: [], notices: [], profile: false, ...over };
 }
 
 function injection(d: unknown, customType = CONTEXT_INJECTION_CUSTOM_TYPE): unknown {
@@ -11,22 +11,29 @@ function injection(d: unknown, customType = CONTEXT_INJECTION_CUSTOM_TYPE): unkn
 }
 
 describe('readLiveInjections', () => {
-  it('folds memories, profile presence and the newest compass key', () => {
+  it('folds memories and profile presence', () => {
     const live = readLiveInjections([
       { role: 'user', content: 'hi', timestamp: 0 },
-      injection(details({ promptIndex: 0, memories: [{ id: 'a', hash: 'h1', tier: 'full' }], profile: true, compassKey: 'k1' })),
+      injection(details({ promptIndex: 0, memories: [{ id: 'a', hash: 'h1', tier: 'full' }], profile: true })),
       injection(details({ promptIndex: 1, memories: [{ id: 'b', hash: 'h2', tier: 'compact' }] })),
-      injection(details({ promptIndex: 2, compassKey: 'k2' })),
     ]);
     expect([...live.memories.keys()]).toEqual(['a', 'b']);
     expect(live.memories.get('b')).toEqual({ hash: 'h2', tier: 'compact', promptIndex: 1 });
     expect(live.profileInContext).toBe(true);
-    expect(live.compassKey).toBe('k2');
+  });
+
+  it('reads the details older versions recorded with a Compass key beside the memories', () => {
+    const live = readLiveInjections([
+      injection({ ...details({ memories: [{ id: 'a', hash: 'h1', tier: 'full' }] }), compassKey: 'ready|12|30||' }),
+      injection({ ...details({ promptIndex: 1, memories: [{ id: 'b', hash: 'h2', tier: 'full' }], profile: true }), compassKey: null }),
+    ]);
+    expect([...live.memories.keys()]).toEqual(['a', 'b']);
+    expect(live.profileInContext).toBe(true);
   });
 
   it('ignores invalid details and other custom types', () => {
     const live = readLiveInjections([
-      injection({ v: 2, promptIndex: 0, memories: [{ id: 'x', hash: 'h', tier: 'full' }], notices: [], profile: true, compassKey: null }),
+      injection({ v: 2, promptIndex: 0, memories: [{ id: 'x', hash: 'h', tier: 'full' }], notices: [], profile: true }),
       injection(details({ memories: [{ id: 'y', hash: 'h', tier: 'huge' as never }] })),
       injection(undefined),
       injection(details({ memories: [{ id: 'z', hash: 'h', tier: 'full' }], profile: true }), 'other-type'),

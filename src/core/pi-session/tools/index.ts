@@ -2,7 +2,6 @@ import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { PiCodingAgentModule } from '../pi-loader';
 import type { PermissionHandler } from '../../permission-handler';
 import type { MemoryService } from '../../memory';
-import type { CompassService } from '../../compass';
 import type { SessionBrowser } from '../../session-types';
 import type { RemoteHost } from '../../../platform/remote-host';
 import {
@@ -47,7 +46,6 @@ import { createDesignParityTool, type DesignParityDeps } from '../../design/tool
 import type { DesignRuleSet } from '../../design/rule-set';
 import { createStartDesignTool, type StartDesignDeps } from '../../design/tools/start-design';
 import { buildMemoryPiTools, MEMORY_PI_TOOL_NAMES } from './memory-tools';
-import { buildCompassPiTools, COMPASS_PI_TOOL_NAMES } from './compass-tools';
 import { buildBrowserPiTools, BROWSER_PI_TOOL_NAMES } from './browser-tools';
 import { abortableTool } from './abortable-tool';
 import { createGenerateImageTool, type ImageToolDeps } from './image-tools';
@@ -96,8 +94,6 @@ export interface CustomToolDeps {
   shellJob: SessionJob | undefined;
   /** Wired only when the panel's memory service is present (enabled-check is applied here). */
   memoryService?: MemoryService;
-  /** Wired only when the panel's compass service is present. */
-  compassService?: CompassService;
   /** The session's browser and the chat panel the agent runs in, which owns every page the agent opens (`SessionOptions.browser`). */
   browser?: SessionBrowser;
   /** The browser scope id this agent's browser tools bind to: the chat's human scope (main agent + human)
@@ -193,7 +189,6 @@ export interface CustomToolDeps {
  */
 export interface ModuleToolNameDeps {
   memoryService?: MemoryService;
-  compassService?: CompassService;
   /** The live `damocles.browser.enabled` read, computed by the caller (PiSession). */
   browserEnabled: boolean;
   /** `damocles.imageGeneration.enabled` AND `imageAvailability(...).available`, computed by the caller. */
@@ -238,7 +233,7 @@ export const CUSTOM_TOOL_NAMES: readonly string[] = [
  * file reads take the file's mutation queue slot.
  */
 export function buildCustomTools(deps: CustomToolDeps): ToolDefinition[] {
-  const { pi, cwd, permissionHandler, getShellOptions, allowedNetworkHosts, shellCancel, deliverUserNote, shellJob, memoryService, compassService, browser, browserScopeId, browserRelay, browserServedFiles, getSessionId, getPlanFilePath, subagentManager, userInput, teamService, imageGeneration, isTeamEnabled, mcpResources, design, nested } = deps;
+  const { pi, cwd, permissionHandler, getShellOptions, allowedNetworkHosts, shellCancel, deliverUserNote, shellJob, memoryService, browser, browserScopeId, browserRelay, browserServedFiles, getSessionId, getPlanFilePath, subagentManager, userInput, teamService, imageGeneration, isTeamEnabled, mcpResources, design, nested } = deps;
   const nestedDesign = nested?.design;
   // Bound here because this is the only place that knows which agent the tools being built run in.
   const cancelRegistry = shellCancel.forContext(deliverUserNote);
@@ -268,9 +263,6 @@ export function buildCustomTools(deps: CustomToolDeps): ToolDefinition[] {
   // what lets a subsystem toggled ON mid-conversation activate live (it has tools ready to activate).
   if (memoryService) {
     tools.push(...buildMemoryPiTools({ pi, memoryService, getSessionId, workspace: identityFolder(cwd) }));
-  }
-  if (compassService) {
-    tools.push(...buildCompassPiTools({ pi, compassService }));
   }
   if (browser) {
     const { service: browserService, chat: browserChat } = browser;
@@ -376,14 +368,13 @@ export function buildCustomTools(deps: CustomToolDeps): ToolDefinition[] {
 
 /**
  * The names of the ACTIVE in-process MCP module tools, so the active tool set can include them. Each
- * subsystem contributes its names only when LIVE-enabled: memory/compass via their `isEnabled` getter,
+ * subsystem contributes its names only when LIVE-enabled: memory via its `isEnabled` getter,
  * browser via the `damocles.browser.enabled` read the caller passes in. The per-tool disabled set is
  * subtracted by the caller (`PiSession.fullActiveToolNames`).
  */
 export function moduleToolNames(deps: ModuleToolNameDeps): string[] {
   const names: string[] = [];
   if (deps.memoryService?.isEnabled) names.push(...MEMORY_PI_TOOL_NAMES);
-  if (deps.compassService?.isEnabled) names.push(...COMPASS_PI_TOOL_NAMES);
   if (deps.browserEnabled) names.push(...BROWSER_PI_TOOL_NAMES);
   if (deps.imageEligible) names.push(...IMAGE_PI_TOOL_NAMES);
   if (deps.forgeEligible) names.push(...FORGE_PI_TOOL_NAMES);

@@ -73,7 +73,6 @@ function panelStub(): PanelGateContext {
       platform: 'linux',
       shell: 'bash',
       osVersion: 'Linux test',
-      compassEnabled: false,
       thinkingDisabled: false,
     }),
     getPlanFilePath: () => '/plans/plan-cafe.md',

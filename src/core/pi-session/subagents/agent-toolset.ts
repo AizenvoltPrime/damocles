@@ -11,7 +11,7 @@
  *  - `*` / `all` / omitted (builtinToolNames === undefined) → mirror the parent's full active set
  *  - an explicit list is intersected with the parent's available set: EVERY named tool only resolves
  *    when it is actually active in the panel. This matters most for switchable tools (web search/fetch,
- *    memory/compass/browser), but applies to all — a tool the panel has disabled (e.g. `write`) is
+ *    memory/browser), but applies to all — a tool the panel has disabled (e.g. `write`) is
  *    dropped even if the agent names it, matching the `*`-inherit case and the panel's own gating
  *  - ToolSearch is always added when the parent has it — it is a capability of the harness, not a tool
  *    an agent opts into, the exact converse of the strip-rules below. Added after the explicit-list
@@ -33,7 +33,7 @@
  *  - `readOnlyToolset` decides `readOnly` and removes `NESTED_WRITE_ONLY_TOOLS` from a read-only agent
  *
  * `excludeTools: ['edit']` is applied separately at session creation (PI_EXCLUDED_TOOLS); the customTools
- * (Edit, PowerShell, Task tools, memory/compass/browser) are built and passed separately by the caller.
+ * (Edit, PowerShell, Task tools, memory/browser) are built and passed separately by the caller.
  */
 
 import {

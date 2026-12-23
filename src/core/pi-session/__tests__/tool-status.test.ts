@@ -1,14 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import type { MemoryService } from '../../memory';
-import type { CompassService } from '../../compass';
 import { PI_NATIVE_ACTIVE_TOOLS, WEB_TOOLS } from '../pi-models';
 import { CUSTOM_TOOL_NAMES } from '../tools';
 import { TEAM_MAIN_PI_TOOL_NAMES } from '../tools/team-tools';
 import { MEMORY_PI_TOOL_NAMES, MEMORY_WRITE_PI_TOOL_NAMES } from '../tools/memory-tools';
 import { BROWSER_PI_TOOL_NAMES, DESIGN_BROWSER_TOOL_NAMES } from '../tools/browser-tools';
-import { COMPASS_PI_TOOL_NAMES } from '../tools/compass-tools';
 import { TOOL_TOOL_SEARCH, TOOL_GENERATE_IMAGE, MCP_RESOURCE_TOOL_NAMES } from '../../../shared/tool-names';
-import { fullActiveToolNames, activeToolNamesWithDeferral, buildToolStatus, type ToolStatusDeps } from '../tool-status';
+import { fullActiveToolNames, activeToolNamesWithDeferral, buildToolStatus, deferredToolExclusions, type ToolStatusDeps } from '../tool-status';
 import { deferredToolNames, loadableToolNames } from '../tools/deferred-tools';
 import { DESIGN_PI_TOOL_NAMES, designRuleSet } from '../../design/rule-set';
 import { readContributedConfiguration } from '../../config/read-contributed-configuration';
@@ -35,7 +33,6 @@ function group(snap: ReturnType<typeof buildToolStatus>, name: string): ReturnTy
 
 const memEnabled = { isEnabled: true } as unknown as MemoryService;
 const memDisabled = { isEnabled: false } as unknown as MemoryService;
-const compassEnabled = { isEnabled: true } as unknown as CompassService;
 
 function deps(overrides: Partial<ToolStatusDeps>): ToolStatusDeps {
   return {
@@ -127,17 +124,16 @@ describe('activeToolNamesWithDeferral', () => {
     teamEnabled: true,
     teamAvailable: true,
     memoryService: memEnabled,
-    compassService: compassEnabled,
     browserAvailable: true,
     browserEnabled: true,
     mcpEnabled: true,
     mcpToolNames: MCP_NAMES,
     mcpDeferrableToolNames: MCP_NAMES,
   };
-  const DEFERRABLE = [...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES, ...WEB_TOOLS, ...MCP_NAMES];
+  const DEFERRABLE = [...BROWSER_PI_TOOL_NAMES, ...WEB_TOOLS, ...MCP_NAMES];
   const none = new Set<string>();
 
-  it('with nothing activated, drops exactly the browser/compass/web/MCP names and keeps everything else', () => {
+  it('with nothing activated, drops exactly the browser/web/MCP names and keeps everything else', () => {
     const d = deps(everything);
     const active = activeToolNamesWithDeferral(d, none);
 
@@ -172,10 +168,8 @@ describe('activeToolNamesWithDeferral', () => {
     const second = activeToolNamesWithDeferral(after, activated);
     for (const n of BROWSER_PI_TOOL_NAMES) expect(second, n).toContain(n);
     expect(second).toContain(nth(MEMORY_PI_TOOL_NAMES, 0)); // proves the recompute read the new snapshot, not a cache
-    // Compass stayed unactivated through both — activation is per-name, never "all deferred tools".
-    for (const n of COMPASS_PI_TOOL_NAMES) expect(second, n).not.toContain(n);
-    // And the new group behaves like the other deferred ones under the same recompute: eligible
-    // throughout (`webEnabled` is on in `everything`) yet never active, because nothing activated it.
+    // Web stayed unactivated through both, though eligible throughout (`webEnabled` is on in `everything`):
+    // activation is per-name, never "all deferred tools".
     for (const n of WEB_TOOLS) expect(second, n).not.toContain(n);
   });
 
@@ -201,9 +195,9 @@ describe('activeToolNamesWithDeferral', () => {
     const active = activeToolNamesWithDeferral(deps({ ...everything, browserEnabled: false }), activated);
     for (const n of BROWSER_PI_TOOL_NAMES) expect(active, n).not.toContain(n);
     // The rest of the session is untouched — this is a targeted drop, not a reset of the loaded set.
-    const stillActivated = new Set([...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES]);
-    const withCompass = activeToolNamesWithDeferral(deps({ ...everything, browserEnabled: false }), stillActivated);
-    for (const n of COMPASS_PI_TOOL_NAMES) expect(withCompass, n).toContain(n);
+    const stillActivated = new Set([...BROWSER_PI_TOOL_NAMES, ...WEB_TOOLS]);
+    const withWeb = activeToolNamesWithDeferral(deps({ ...everything, browserEnabled: false }), stillActivated);
+    for (const n of WEB_TOOLS) expect(withWeb, n).toContain(n);
   });
 
   it('never resurrects a tool the user disabled via damocles.tools.disabled, even when activated', () => {
@@ -239,6 +233,13 @@ describe('activeToolNamesWithDeferral', () => {
     expect(activeToolNamesWithDeferral(d, new Set([TOOL_GENERATE_IMAGE]))).toContain(TOOL_GENERATE_IMAGE);
   });
 
+  it('ignores a name in damocles.tools.disabled that no tool has, as the ones Compass left there', () => {
+    const left = deps({ ...everything, disabled: new Set(['CompassSearch', 'CompassQuery']) });
+    expect(fullActiveToolNames(left)).toEqual(fullActiveToolNames(deps(everything)));
+    expect(buildToolStatus(left)).toEqual(buildToolStatus(deps(everything)));
+    expect(deferredToolExclusions(left).size).toBe(0);
+  });
+
   it('defers MCP names too, and activates one by exact name without pulling in its siblings', () => {
     const d = deps(everything);
     expect(activeToolNamesWithDeferral(d, none)).not.toContain(nth(MCP_NAMES, 0));
@@ -254,8 +255,8 @@ describe('buildToolStatus', () => {
     // guard so a future extraction can't quietly omit a subsystem and still pass every other test.
     const snap = buildToolStatus(deps({}));
     const groups = snap.groups.map((g) => g.group).sort();
-    expect(groups).toEqual(['browser', 'compass', 'core', 'design', 'image', 'memory', 'subagents', 'team', 'web']);
-    expect(snap.groups).toHaveLength(9);
+    expect(groups).toEqual(['browser', 'core', 'design', 'image', 'memory', 'subagents', 'team', 'web']);
+    expect(snap.groups).toHaveLength(8);
   });
 
   it('reports the image group like the browser group: the master switch, availability and the reason it is unavailable', () => {
@@ -267,10 +268,9 @@ describe('buildToolStatus', () => {
 
   it('marks group masters from the deps flags', () => {
     const snap = buildToolStatus(
-      deps({ memoryService: memEnabled, compassService: compassEnabled, webEnabled: true, teamEnabled: true, teamAvailable: true }),
+      deps({ memoryService: memEnabled, webEnabled: true, teamEnabled: true, teamAvailable: true }),
     );
     expect(group(snap, 'memory').enabled).toBe(true);
-    expect(group(snap, 'compass').enabled).toBe(true);
     expect(group(snap, 'web').enabled).toBe(true);
     expect(group(snap, 'team').enabled).toBe(true);
     expect(group(snap, 'core').enabled).toBe(true);
@@ -366,7 +366,7 @@ describe('buildToolStatus: switches the host\'s own settings file holds', () => 
   it('marks a group setOnHost and the tool list toolsSetOnHost only for a key whose machineValue is set', () => {
     const snap = buildToolStatus(deps({ hostSettings: hostFile({ 'damocles.browser.enabled': true, 'damocles.tools.disabled': [] }) }));
     expect(group(snap, 'browser').setOnHost).toBe(true);
-    for (const name of ['memory', 'compass', 'web', 'image', 'team', 'subagents', 'core']) expect(group(snap, name), name).not.toHaveProperty('setOnHost');
+    for (const name of ['memory', 'web', 'image', 'team', 'subagents', 'core']) expect(group(snap, name), name).not.toHaveProperty('setOnHost');
     expect(snap.toolsSetOnHost).toBe(true);
   });
 

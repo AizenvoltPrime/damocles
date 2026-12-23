@@ -28,7 +28,6 @@ let subscriptions: Disposable[];
 function replayModelReasons(): () => Promise<ModelReasonsLookup | undefined> {
   const provider = new ChatPanelProvider(installFakePlatform({ folders: [{ fsPath: fakeWorkspace, name: "workspace" }] }), {
     subscriptions,
-    createCompassViews: () => ({ register: () => {}, setActive: () => {}, dispose: () => {} }),
   });
   return (provider as unknown as { historyManager: { modelReasons: () => Promise<ModelReasonsLookup | undefined> } }).historyManager.modelReasons;
 }

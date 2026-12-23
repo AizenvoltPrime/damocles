@@ -49,7 +49,6 @@ describe("ChatPanelProvider.dispose", () => {
     const platform = installFakePlatform({ folders: [{ fsPath: fakeWorkspace, name: "workspace" }] });
     const provider = new ChatPanelProvider(platform, {
       subscriptions,
-      createCompassViews: () => ({ register: () => {}, setActive: () => {}, dispose: () => {} }),
     });
     const internals = provider as unknown as Internals;
     let endRun!: () => void;

@@ -414,7 +414,7 @@ function systemToolsSection(
     .flatMap((name) => toolRow(toolsByName.get(name), name));
 }
 
-/** The eligible browser + compass + web tools, each badged with whether `ToolSearch` has loaded it. */
+/** The eligible browser + web tools, each badged with whether `ToolSearch` has loaded it. */
 function deferredBuiltinToolsSection(
   activeNames: ReadonlySet<string>,
   toolsByName: ReadonlyMap<string, ToolInfo>,

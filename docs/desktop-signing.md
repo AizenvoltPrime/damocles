@@ -73,7 +73,7 @@ One electron-builder behavior shapes every step below: it writes `resources/app-
    node scripts/verify-desktop-package.ts --platform win32 --arch arm64 --app signed/arm64 --installer-dir dist-desktop
    ```
 
-   Each build runs with `DEBUG=electron-builder` and is followed by `scripts/verify-desktop-package.ts`, proving signing left the fuse wire, the tree and `app-update.yml` untouched and that the installer associates `.damocles-artifact` and `.damocles-design` files (its NSIS script in `builder-debug.yml`, which the next build replaces). The job first downloads `verify`'s `fetched-assets` artifact, because the check compares the apps' grammars and wake models with the repository's.
+   Each build runs with `DEBUG=electron-builder` and is followed by `scripts/verify-desktop-package.ts`, proving signing left the fuse wire, the tree and `app-update.yml` untouched and that the installer associates `.damocles-artifact` and `.damocles-design` files (its NSIS script in `builder-debug.yml`, which the next build replaces). The job first downloads `verify`'s `fetched-assets` artifact, because the check compares the apps' wake models with the repository's.
 
    `--prepackaged` does not write `app-update.yml`; the signed directory keeps the one step 1 wrote, because it is not a PE file.
 

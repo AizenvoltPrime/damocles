@@ -39,7 +39,6 @@ const MODEL = "the model's, a subagent's or a tool's own words, which the model 
 const USER = "the user's own text, given back as written";
 const THIRD_PARTY = 'text another program wrote: an MCP server, a pi extension, a provider, a model catalog, a web page, a GitHub or GitLab server, git or the file system';
 const NAME = 'a name or title of a file, folder, model, session or memory, or a description the user wrote for an agent, command or skill';
-const COMPASS = "Compass's index data, which its tools give the model in English too";
 const CODE = 'a code or raw error text the view words itself or shows beside its own words';
 
 const ALLOWED: Readonly<Record<string, string>> = {
@@ -166,9 +165,6 @@ const ALLOWED: Readonly<Record<string, string>> = {
   'ExtensionToWebviewMessage[type="browserElementPicked"].element.consoleMessages[].text': THIRD_PARTY,
   'ExtensionToWebviewMessage[type="btwComplete"].text': MODEL,
   'ExtensionToWebviewMessage[type="btwStreaming"].text': MODEL,
-  'ExtensionToWebviewMessage[type="compassGraphData"].data.communities[].description': COMPASS,
-  'ExtensionToWebviewMessage[type="compassStatusUpdate"].status.error': THIRD_PARTY,
-  'ExtensionToWebviewMessage[type="compassValidationResult"].data.issues[].description': COMPASS,
   'ExtensionToWebviewMessage[type="composerAppend"].text': USER,
   'ExtensionToWebviewMessage[type="consolidationProgress"].event.meta.reason': CODE,
   'ExtensionToWebviewMessage[type="consolidationResult"].result.failure.detail': CODE,

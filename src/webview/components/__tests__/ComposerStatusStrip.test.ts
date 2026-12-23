@@ -5,7 +5,6 @@ import { setActivePinia, createPinia } from 'pinia';
 import type { SessionStats as Stats } from '@shared/types/session';
 import ComposerStatusStrip from '../composer/ComposerStatusStrip.vue';
 import { useSettingsStore } from '@/stores/useSettingsStore';
-import { useCompassStore } from '@/stores/useCompassStore';
 import { useBackgroundTaskStore } from '@/stores/useBackgroundTaskStore';
 import { useTeamStore } from '@/stores/useTeamStore';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -139,7 +138,6 @@ describe('ComposerStatusStrip', () => {
 
 describe('the strip on a narrow panel', () => {
   it('keeps turns, cost and the session log out of the group that clips, and the pills keep their names', () => {
-    useCompassStore().updateStatus({ state: 'ready', fileCount: 12, nodeCount: 340, edgeCount: 900, communityCount: 4, flowCount: 0, lastIndexedAt: null });
     useBackgroundTaskStore().handleTaskStarted({ taskId: 'b1', toolUseId: 'u1', description: 'npm test', status: 'running' });
     useTeamStore().$patch({ teams: { t1: { teamId: 't1', status: 'running' } } });
     const wrapper = mountStrip(stats());
@@ -150,7 +148,7 @@ describe('the strip on a narrow panel', () => {
     expect(right.classes()).toContain('shrink-0');
     expect(right.find('[data-testid="composer-open-log"]').exists()).toBe(true);
     expect(right.text()).toContain('$0.75');
-    for (const pill of ['composer-compass', 'composer-background', 'composer-team']) {
+    for (const pill of ['composer-background', 'composer-team']) {
       const found = left.get(`[data-testid="${pill}"]`);
       // Below the 720px fold a pill shows only its icon; its label stays as its accessible name.
       expect(found.find('[class*="@max-[43rem]:sr-only"]').text(), pill).not.toBe('');

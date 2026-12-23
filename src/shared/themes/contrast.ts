@@ -108,7 +108,7 @@ function surfacePairs(kind: LookKind): ContrastPair[] {
   return [
     ...each('text', [...TEXT_TOKENS, ...SYNTAX_TOKENS], SURFACES.map(opaque)),
     // The composer's status strip has no surface of its own: it sits on the chat pane's background, and its label color is
-    // also the text of the Compass and background-task pills, which paint --d-hover.
+    // also the text of the background-task pill, which paints --d-hover.
     ...each('text', Object.keys(STATUS_TOKENS) as TokenName[], [opaque('--d-bg')]),
     ...each('hover-text', ['--d-status-text'], [opaque('--d-hover')]),
     // The run status row and thinking blocks sit on the chat pane's background too; a thinking block's button paints --d-hover

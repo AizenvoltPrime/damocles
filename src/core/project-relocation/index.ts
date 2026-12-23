@@ -33,7 +33,6 @@ import { movedFromCandidates } from './moved-from';
 import { chatWorktreeOwner, planWorktrees, runPreflight, type ChatHold, type PreflightDeps } from './preflight';
 import { runArtifactsStep } from './steps/artifacts';
 import { runCheckpointsStep } from './steps/checkpoints';
-import { runCompassStep } from './steps/compass';
 import { runHostStateStep, type HostStateTargets } from './steps/host-state';
 import { runMemoryStep, type MemoryRelocation } from './steps/memory';
 import { STEP_DONE } from './steps/outcome';
@@ -150,7 +149,6 @@ export class ProjectRelocations implements Disposable {
         if (earlier !== undefined) return { kind: 'waiting', failure: { code: 'earlierMove', params: { path: earlier } } };
         return runMemoryStep(record.folders, deps.memory, (folder) => this.laterPathOf(record, folder));
       },
-      compass: ({ record }) => runCompassStep(moved(record), deps.log),
       hostState: ({ record }) => runHostStateStep(moved(record), deps.hostState),
     };
     this.engine = new RelocationEngine({ store: this.store, steps, ...(deps.lockDir !== undefined ? { lockDir: deps.lockDir } : {}), log: deps.log, onChange: () => this.emit() });

@@ -79,7 +79,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # npm test, so pretest fetches the grammars and wake models; test homes leave the slow OS disk C: (docs/release.md
+      # npm test, so pretest fetches the wake models; test homes leave the slow OS disk C: (docs/release.md
       # "Desktop end-to-end suite").
       - name: Windows unit tests
         env:
@@ -111,7 +111,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Fetch the grammars and wake models
+      - name: Fetch the wake models
         run: npm run fetch:assets
 
       # The electron package has no install script and downloads its binary on first require.
@@ -144,7 +144,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # What the ssh shards share, built once: the grammars and wake models, the Linux and Alpine server packages with the dev
+  # What the ssh shards share, built once: the wake models, the Linux and Alpine server packages with the dev
   # manifest, and the reference server package.
   ssh-build:
     needs: checks
@@ -173,15 +173,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # The only download of the grammars and wake models for the ssh jobs; the shards and the reference tree reuse them.
-      - name: Fetch the grammars and wake models
+      # The only download of the wake models for the ssh jobs; the shards reuse them.
+      - name: Fetch the wake models
         run: npm run fetch:assets
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fetched-assets
           path: |
-            resources/grammars/*.wasm
             python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake/*.onnx
             python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake/tokens.txt
             python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake/bpe.model
@@ -251,6 +250,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fetched-assets
+          path: python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake
 
       # The packages land in dist/server-packages and their manifest in dist/desktop, where the dev app reads them.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -334,6 +334,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fetched-assets
+          path: python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

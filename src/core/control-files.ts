@@ -40,7 +40,7 @@ import { localProfileDir, remoteProfilesDir } from './browser/profile-dirs';
 import { MEMORY_OUTBOX_DIR } from './memory/memory-outbox';
 import { memoryDatabaseFiles } from './memory/database';
 import { injectionDatabaseDir } from './memory/injection-database';
-import { compassIndexRoot } from './compass/util';
+import { compassIndexRoot } from './compass-index-removal';
 import { initPiLoader, type PiCodingAgentModule } from './pi-session/pi-loader';
 import { piBinDir } from './pi-session/pi-bin-dir';
 import { DEFAULT_RUNTIME_DIR } from './voice/runtime-dir';

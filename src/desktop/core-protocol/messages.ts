@@ -3181,7 +3181,6 @@ export const parseCoreInit: Parser<CoreInit> = obj({
     resourceRoot: filePath,
     unpackedRoot: filePath,
     workers: obj({
-      compass: filePath,
       usageStats: filePath,
       sentinel: filePath,
       processLauncher: filePath,

@@ -611,7 +611,7 @@ describe('settingWriteResult', () => {
 describe('a chat tool switch and the pin', () => {
   const USER_FILE = '/home/me/.damocles/settings.json';
   const messages = [
-    { message: { type: 'toggleToolGroup', group: 'compass', enabled: false }, key: 'damocles.compass.enabled', failure: 'Failed to save tool group setting: {0}' },
+    { message: { type: 'toggleToolGroup', group: 'browser', enabled: false }, key: 'damocles.browser.enabled', failure: 'Failed to save tool group setting: {0}' },
     { message: { type: 'toggleTool', toolName: 'web_search', enabled: false }, key: 'damocles.tools.disabled', failure: 'Failed to save tool setting: {0}' },
     { message: { type: 'setPinnedHeaderHidden', hidden: true }, key: 'damocles.pinnedHeaderHidden', failure: 'Failed to save pinned header setting: {0}' },
   ] as const;

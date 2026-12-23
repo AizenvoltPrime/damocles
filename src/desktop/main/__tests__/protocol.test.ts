@@ -80,7 +80,7 @@ describe('resolveAppRequest', () => {
     'app://damocles/webview/%2fetc%2fpasswd',
     'app://damocles/webview',
     'app://damocles/webview/',
-    'app://damocles/resources/grammars/tree-sitter.wasm',
+    'app://damocles/resources/shell-integration/shellIntegration.ps1',
     'app://damocles/package.json',
     'app://damocles/dist/extension.js',
     'app://other/webview/assets/index.js',

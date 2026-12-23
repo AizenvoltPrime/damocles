@@ -7,7 +7,6 @@ import type { SessionStats } from '@shared/types/session';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { MENU_CONTENT, MENU_ITEM } from '@/components/chat-header/menuStyles';
 import TeamIndicator from '@/components/TeamIndicator.vue';
-import CompassIndicator from '@/components/CompassIndicator.vue';
 import BackgroundTasksIndicator from '@/components/BackgroundTasksIndicator.vue';
 import { useSessionStore, useSettingsStore } from '@/stores';
 import { usePlatformBridge } from '@/composables/usePlatformBridge';
@@ -194,7 +193,6 @@ function formatNumber(num: number): string {
           />{{ t('stats.cacheHit', { pct: cacheHitPercent(cacheHitRate) }) }}
         </span>
 
-        <CompassIndicator />
         <BackgroundTasksIndicator @click="emit('openBackgroundTasks')" />
         <TeamIndicator />
       </div>

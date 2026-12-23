@@ -39,7 +39,6 @@ function makeManager(): SessionManager {
     setupSessionWatcher: setupWatcher,
     addOrUpdateSession: addOrUpdate,
     getMemoryService: () => memoryService,
-    getCompassService: () => null,
     getBrowserService: () => null,
     getRawBrowserService: () => ({}),
     platform: createFakePlatform(),

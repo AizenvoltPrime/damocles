@@ -43,7 +43,6 @@ describe("the panel's model is the one its session committed", () => {
       conversationCleared: vi.fn(),
       postMessage: vi.fn(),
       getMemoryService: () => null,
-      getCompassService: () => null,
       getRawBrowserService: () => ({}),
       platform: createFakePlatform(),
     } as unknown as SessionManagerConfig);
@@ -72,7 +71,6 @@ describe("the panel's model is the one its session committed", () => {
       conversationCleared: vi.fn(),
       postMessage: vi.fn(),
       getMemoryService: () => null,
-      getCompassService: () => null,
       getRawBrowserService: () => ({}),
       platform: createFakePlatform(),
     } as unknown as SessionManagerConfig);
@@ -140,7 +138,6 @@ describe("the panel's model is the one its session committed", () => {
       conversationCleared: vi.fn(),
       postMessage: vi.fn(),
       getMemoryService: () => null,
-      getCompassService: () => null,
       getRawBrowserService: () => ({}),
       platform: createFakePlatform(),
     } as unknown as SessionManagerConfig);

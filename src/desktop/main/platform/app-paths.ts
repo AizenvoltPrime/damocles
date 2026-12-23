@@ -3,7 +3,6 @@ import type { AskpassPaths } from '../../../core/scm/askpass/askpass-server';
 import type { AppPaths, WorkerName } from '../../../platform/app-paths';
 
 const WORKER_BUNDLES: Readonly<Record<WorkerName, string>> = {
-  compass: 'compass-worker.js',
   usageStats: 'usage-stats-worker.js',
   sentinel: 'sentinel.js',
   processLauncher: 'process-launcher-worker.js',

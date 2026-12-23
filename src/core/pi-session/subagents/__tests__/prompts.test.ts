@@ -138,7 +138,7 @@ describe('buildAgentPrompt', () => {
     expect(replace).not.toContain('This section overrides any turn-ending cadence');
   });
 
-  // Capability gate, like compassBlock: Explore and Plan hold no write tool, so a comment policy and a
+  // Capability gate: Explore and Plan hold no write tool, so a comment policy and a
   // test cadence would be tokens they cannot act on. Append-mode agents inherit both from the panel.
   it('replace mode carries the comment and test rules only for an agent that writes files', () => {
     const writer = buildAgentPrompt(cfg({ systemPrompt: 'BODY' }), '/ws', ENV, undefined, { writesFiles: true });

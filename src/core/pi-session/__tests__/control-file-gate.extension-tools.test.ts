@@ -62,7 +62,7 @@ describe("a pi extension's tool, whose strings may name files it opens", () => {
   });
 
   it('is judged as an extension\'s, whatever its name, when Damocles did not register it', async () => {
-    expect(await controlFileVerdict('CompassSearch', { query: '~/.damocles/pi/agent/auth.json' }, project, { mcpReadOnly: false, foreign: true })).toMatchObject({ block: { kind: 'credential' } });
+    expect(await controlFileVerdict('SearchMemories', { query: '~/.damocles/pi/agent/auth.json' }, project, { mcpReadOnly: false, foreign: true })).toMatchObject({ block: { kind: 'credential' } });
     expect(await controlFileVerdict('Read', { file_path: 'a.txt', notes: '~/.damocles/pi/agent/auth.json' }, project, { mcpReadOnly: false, foreign: true })).toMatchObject({ block: { kind: 'credential' } });
   });
 });

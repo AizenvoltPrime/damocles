@@ -19,26 +19,7 @@ export const window = {
     dispose: () => {},
   }),
   registerTreeDataProvider: () => ({ dispose: () => {} }),
-  createTreeView: (id: string, options: { treeDataProvider: unknown }) => ({
-    id,
-    treeDataProvider: options.treeDataProvider,
-    description: undefined as string | undefined,
-    dispose: () => {},
-  }),
-  createQuickPick: () => ({
-    placeholder: '',
-    matchOnDescription: false,
-    items: [],
-    selectedItems: [],
-    onDidChangeValue: () => ({ dispose: () => {} }),
-    onDidAccept: () => ({ dispose: () => {} }),
-    onDidHide: () => ({ dispose: () => {} }),
-    show: () => {},
-    dispose: () => {},
-  }),
-  createTextEditorDecorationType: () => ({ dispose: () => {} }),
   onDidChangeActiveTextEditor: () => ({ dispose: () => {} }),
-  onDidChangeVisibleTextEditors: () => ({ dispose: () => {} }),
   onDidChangeTextEditorSelection: () => ({ dispose: () => {} }),
   showInputBox: () => Promise.resolve(undefined),
   showQuickPick: () => Promise.resolve(undefined),
@@ -48,7 +29,6 @@ export const window = {
     onDidChangeTabs: () => ({ dispose: () => {} }),
     close: () => Promise.resolve(true),
   },
-  visibleTextEditors: [],
   activeTextEditor: undefined,
   createWebviewPanel: (
     _viewType: string,
@@ -430,36 +410,6 @@ export const ExtensionMode = {
   Test: 3,
 } as const;
 
-export const TreeItemCollapsibleState = {
-  None: 0,
-  Collapsed: 1,
-  Expanded: 2,
-} as const;
-
-export class TreeItem {
-  label: string | undefined;
-  description: string | undefined;
-  tooltip: string | undefined;
-  iconPath: unknown;
-  contextValue: string | undefined;
-  command: unknown;
-  collapsibleState: number;
-  constructor(label: string | unknown, collapsibleState?: number) {
-    this.label = typeof label === 'string' ? label : undefined;
-    this.collapsibleState = collapsibleState ?? 0;
-  }
-}
-
-export class ThemeIcon {
-  id: string;
-  constructor(id: string) { this.id = id; }
-}
-
-export class ThemeColor {
-  id: string;
-  constructor(id: string) { this.id = id; }
-}
-
 export class Range {
   start: { line: number; character: number };
   end: { line: number; character: number };
@@ -467,11 +417,6 @@ export class Range {
     this.start = { line: startLine, character: startChar };
     this.end = { line: endLine, character: endChar };
   }
-}
-
-export class MarkdownString {
-  value: string;
-  constructor(value?: string) { this.value = value ?? ''; }
 }
 
 export const ProgressLocation = {
@@ -483,13 +428,6 @@ export const ProgressLocation = {
 export const StatusBarAlignment = {
   Left: 1,
   Right: 2,
-} as const;
-
-export const OverviewRulerLane = {
-  Left: 1,
-  Center: 2,
-  Right: 4,
-  Full: 7,
 } as const;
 
 export const commands = {

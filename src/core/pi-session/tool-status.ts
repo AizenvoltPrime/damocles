@@ -2,7 +2,6 @@ import { TOOL_GROUP_SETTINGS, TOOLS_DISABLED_SETTING, type ToolsSnapshot, type T
 import type { SettingsStore } from '../../platform/settings-store';
 import type { ImageAvailability } from './tools/image-tools';
 import type { MemoryService } from '../memory';
-import type { CompassService } from '../compass';
 import { PI_NATIVE_ACTIVE_TOOLS, WEB_TOOLS } from './pi-models';
 import { CUSTOM_TOOL_NAMES, moduleToolNames } from './tools';
 import { TEAM_MAIN_PI_TOOL_NAMES } from './tools/team-tools';
@@ -34,8 +33,6 @@ export interface ToolStatusDeps {
   teamAvailable: boolean;
   /** `this.options.memoryService`. */
   memoryService?: MemoryService;
-  /** `this.options.compassService`. */
-  compassService?: CompassService;
   /** `this.options.browser` is set: the session has a browser and a chat for its pages. */
   browserAvailable: boolean;
   /** `this.isBrowserEnabled()`. */
@@ -120,7 +117,6 @@ export function fullActiveToolNames(deps: ToolStatusDeps): string[] {
     ...(deps.teamAvailable && deps.teamEnabled ? TEAM_MAIN_PI_TOOL_NAMES : []),
     ...moduleToolNames({
       ...(deps.memoryService ? { memoryService: deps.memoryService } : {}),
-      ...(deps.compassService ? { compassService: deps.compassService } : {}),
       browserEnabled: deps.browserAvailable && deps.browserEnabled,
       imageEligible: deps.imageEnabled && deps.imageAvailability.available,
       forgeEligible: deps.forgeAvailable && deps.forgeEnabled,
@@ -150,7 +146,7 @@ function toolExclusion(name: string, deps: Pick<ToolStatusDeps, 'disabled' | 'de
 }
 
 /**
- * The live active set: the eligible universe with the deferrable tools (browser + compass + web + image + forge + deferred MCP) held
+ * The live active set: the eligible universe with the deferrable tools (browser + web + image + forge + deferred MCP) held
  * back until `ToolSearch` activates them. The union is computed HERE, from a freshly-derived eligible
  * set, which is what keeps eligibility authoritative: disabling the browser subsystem drops its tools
  * on the next recompute even though `activated` still names them. The activated set is a preference,
@@ -172,7 +168,6 @@ export function deferredGroupInert(group: BuiltinDeferredGroup, deps: ToolStatus
   const gate = ((): ToolGroupInertReason | undefined => {
     switch (group) {
       case 'browser': return deps.browserAvailable ? switched(deps.browserEnabled, TOOL_GROUP_SETTINGS.browser) : { kind: 'host' };
-      case 'compass': return deps.compassService ? switched(deps.compassService.isEnabled, TOOL_GROUP_SETTINGS.compass) : { kind: 'host' };
       case 'web': return switched(deps.webEnabled, TOOL_GROUP_SETTINGS.web);
       case 'image': return switched(deps.imageEnabled, TOOL_GROUP_SETTINGS.image);
       case 'forge': return deps.forgeAvailable ? switched(deps.forgeEnabled, TOOL_GROUP_SETTINGS.forge) : { kind: 'host' };
@@ -247,7 +242,6 @@ export function buildToolStatus(deps: ToolStatusDeps): ToolsSnapshot {
   const groupEnabled: Record<ToolGroup, boolean> = {
     core: true,
     memory: !!deps.memoryService?.isEnabled,
-    compass: !!deps.compassService?.isEnabled,
     browser: deps.browserEnabled,
     web: deps.webEnabled,
     image: deps.imageEnabled,
@@ -261,7 +255,6 @@ export function buildToolStatus(deps: ToolStatusDeps): ToolsSnapshot {
   const heldOnHost = (key: string): boolean => deps.hostSettings?.inspect(key).machineValue !== undefined;
   const entries: ToolGroupStatus[] = [
     { group: 'memory', enabled: groupEnabled.memory, available: !!deps.memoryService },
-    { group: 'compass', enabled: groupEnabled.compass, available: !!deps.compassService },
     { group: 'browser', enabled: groupEnabled.browser, available: deps.browserAvailable },
     { group: 'web', enabled: groupEnabled.web, available: true },
     {

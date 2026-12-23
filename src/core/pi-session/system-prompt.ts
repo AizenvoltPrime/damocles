@@ -148,8 +148,7 @@ When you present three or more findings, options, risks, decisions, questions, o
 
 Don't tag ordered steps, file lists, or anything read straight through, and never tag a short answer.`;
 
-/** Only while Compass is off; with it on, the `compass` section covers broad exploration. */
-export const EXPLORE_FALLBACK_SECTION = `For broad codebase exploration or research spanning more than 3 queries, spawn Agent with subagent_type=Explore; otherwise use Glob/Grep directly.`;
+export const EXPLORE_SECTION = `For broad codebase exploration or research spanning more than 3 queries, spawn Agent with subagent_type=Explore; otherwise use Glob/Grep directly.`;
 
 // The two cheaper delivery rungs stay here because `.claude/commands/check.md` points at this section;
 // the team rung is the `damocles_team` section, present only while `create_team` is in the toolset.

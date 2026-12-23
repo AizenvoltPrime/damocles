@@ -4,7 +4,7 @@ import type { McpClientManager } from '../mcp/mcp-client-manager';
 import type { AgentRegistry } from '../subagents/agent-types';
 import { buildContextUsage, estimateToolTokens, type ContextUsageDeps } from '../context-usage';
 import { BROWSER_PI_TOOL_NAMES } from '../tools/browser-tools';
-import { COMPASS_PI_TOOL_NAMES } from '../tools/compass-tools';
+import { IMAGE_PI_TOOL_NAMES } from '../tools/image-tool-specs';
 import { WEB_PI_TOOL_NAMES } from '../web-access/web-tool-specs';
 
 /**
@@ -327,7 +327,7 @@ describe('buildContextUsage — independent section degradation', () => {
 
 const BROWSER_A = BROWSER_PI_TOOL_NAMES[0]!;
 const BROWSER_B = BROWSER_PI_TOOL_NAMES[1]!;
-const COMPASS_A = COMPASS_PI_TOOL_NAMES[0]!;
+const IMAGE_A = IMAGE_PI_TOOL_NAMES[0]!;
 const WEB_A = WEB_PI_TOOL_NAMES[0]!;
 
 describe('estimateToolTokens — the single cost formula', () => {
@@ -368,12 +368,12 @@ describe('buildContextUsage — systemTools + deferredBuiltinTools sections', ()
         tool('Bash', 'Run a shell command', { command: 'string' }),
         tool('ToolSearch', 'Find tools'),
         tool(BROWSER_A, 'Open a URL', { url: 'string' }),
-        tool(COMPASS_A, 'Find code entities', { query: 'string' }),
+        tool(IMAGE_A, 'Draw a new picture', { query: 'string' }),
       ],
     });
 
   it('rows the active non-MCP, non-deferrable tools with their real per-tool cost', () => {
-    const data = buildContextUsage(session(), undefined, deps({ eligibleToolNames: [BROWSER_A, COMPASS_A] }));
+    const data = buildContextUsage(session(), undefined, deps({ eligibleToolNames: [BROWSER_A, IMAGE_A] }));
     expect(data.systemTools).toEqual([
       { name: 'Read', tokens: 8 },
       { name: 'Bash', tokens: 10 },
@@ -434,21 +434,21 @@ describe('buildContextUsage — systemTools + deferredBuiltinTools sections', ()
   });
 
   it('lists only the deferrable built-ins this panel is ELIGIBLE for', () => {
-    const data = buildContextUsage(session(), undefined, deps({ eligibleToolNames: [BROWSER_A, COMPASS_A] }));
+    const data = buildContextUsage(session(), undefined, deps({ eligibleToolNames: [BROWSER_A, IMAGE_A] }));
     expect(data.deferredBuiltinTools).toEqual([
       { name: BROWSER_A, tokens: 7, isLoaded: false },
-      { name: COMPASS_A, tokens: 10, isLoaded: false },
+      { name: IMAGE_A, tokens: 10, isLoaded: false },
     ]);
   });
 
   // The badge flip is the slice's demoable acceptance criterion: same fixture, only the active set
   // moves, and the tokens must travel from `Tools (deferred)` into `Tools` with nothing created or lost.
   it('flips isLoaded false -> true when ToolSearch activates the tool, moving its tokens', () => {
-    const eligible = [BROWSER_A, COMPASS_A];
+    const eligible = [BROWSER_A, IMAGE_A];
     const allTools = [
       tool('Read', 'Read a file', { path: 'string' }),
       tool(BROWSER_A, 'Open a URL', { url: 'string' }),
-      tool(COMPASS_A, 'Find code entities', { query: 'string' }),
+      tool(IMAGE_A, 'Draw a new picture', { query: 'string' }),
     ];
 
     const before = buildContextUsage(
@@ -458,19 +458,19 @@ describe('buildContextUsage — systemTools + deferredBuiltinTools sections', ()
     );
     expect(before.deferredBuiltinTools).toEqual([
       { name: BROWSER_A, tokens: 7, isLoaded: false },
-      { name: COMPASS_A, tokens: 10, isLoaded: false },
+      { name: IMAGE_A, tokens: 10, isLoaded: false },
     ]);
     expect(categoryTokens(before, 'Tools')).toBe(8);
     expect(categoryTokens(before, 'Tools (deferred)')).toBe(17);
 
     const after = buildContextUsage(
-      fakeSession({ contextUsage: { tokens: 0 }, activeTools: ['Read', COMPASS_A], allTools }),
+      fakeSession({ contextUsage: { tokens: 0 }, activeTools: ['Read', IMAGE_A], allTools }),
       undefined,
       deps({ eligibleToolNames: eligible }),
     );
     expect(after.deferredBuiltinTools).toEqual([
       { name: BROWSER_A, tokens: 7, isLoaded: false },
-      { name: COMPASS_A, tokens: 10, isLoaded: true },
+      { name: IMAGE_A, tokens: 10, isLoaded: true },
     ]);
     expect(categoryTokens(after, 'Tools')).toBe(18);
     expect(categoryTokens(after, 'Tools (deferred)')).toBe(7);
@@ -494,12 +494,12 @@ describe('buildContextUsage — systemTools + deferredBuiltinTools sections', ()
     ]);
   });
 
-  // The demoable claim, restated for this slice: 38 badged rows (browser 25 + compass 8 + web 5) on a
+  // The demoable claim, restated for this slice: 30 badged rows (browser 25 + web 5) on a
   // fully-enabled panel. The count is spelled out rather than derived from the arrays because it is the
   // number a user sees in `/context` — deriving it would make the assertion agree with any regression
   // that dropped a whole group from `BUILTIN_DEFERRED_GROUPS`.
-  it('rows every eligible deferrable built-in — 38 on a fully-enabled panel', () => {
-    const names = [...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES];
+  it('rows every eligible deferrable built-in — 30 on a fully-enabled panel', () => {
+    const names = [...BROWSER_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES];
     const data = buildContextUsage(
       fakeSession({
         contextUsage: { tokens: 0 },
@@ -509,7 +509,7 @@ describe('buildContextUsage — systemTools + deferredBuiltinTools sections', ()
       undefined,
       deps({ eligibleToolNames: names }),
     );
-    expect(data.deferredBuiltinTools).toHaveLength(38);
+    expect(data.deferredBuiltinTools).toHaveLength(30);
     expect(data.deferredBuiltinTools!.every((r) => r.isLoaded === false)).toBe(true);
     expect(data.systemTools).toEqual([]);
   });
@@ -643,7 +643,7 @@ describe('buildContextUsage — MCP tokens split by loaded state', () => {
 });
 
 describe('buildContextUsage — the no-double-count invariant (§D)', () => {
-  // Mixed fixture: active built-ins, one loaded + one deferred browser tool, a deferred compass tool, a
+  // Mixed fixture: active built-ins, one loaded + one deferred browser tool, a deferred image tool, a
   // LOADED web tool, and one loaded + one deferred MCP tool. Every row must be counted once, across all
   // three categories — no token counted twice, none dropped.
   //
@@ -662,7 +662,7 @@ describe('buildContextUsage — the no-double-count invariant (§D)', () => {
           tool('Bash', 'Run a shell command', { command: 'string' }),
           tool(BROWSER_A, 'Open a URL', { url: 'string' }),
           tool(BROWSER_B, 'Navigate to a URL', { url: 'string' }),
-          tool(COMPASS_A, 'Find code entities', { query: 'string' }),
+          tool(IMAGE_A, 'Draw a new picture', { query: 'string' }),
           tool(WEB_A, 'Search the web', { query: 'string' }),
           // ADAPTATION: MCP rows are now costed through the registry, so a descriptor with no ToolInfo
           // is treated as never-registered and dropped. Both belong here — one active, one deferred.
@@ -672,7 +672,7 @@ describe('buildContextUsage — the no-double-count invariant (§D)', () => {
       }),
       undefined,
       deps({
-        eligibleToolNames: [BROWSER_A, BROWSER_B, COMPASS_A, WEB_A, 'mcp__s__on', 'mcp__s__off'],
+        eligibleToolNames: [BROWSER_A, BROWSER_B, IMAGE_A, WEB_A, 'mcp__s__on', 'mcp__s__off'],
         mcpEnabled: true,
         mcpClientManager: {
           getAllToolDescriptors: () => [
@@ -705,13 +705,13 @@ describe('buildContextUsage — the no-double-count invariant (§D)', () => {
     const bash = byName(data.systemTools!, 'Bash');
     const browserLoaded = byName(data.deferredBuiltinTools!, BROWSER_A);
     const browserDeferred = byName(data.deferredBuiltinTools!, BROWSER_B);
-    const compassDeferred = byName(data.deferredBuiltinTools!, COMPASS_A);
+    const imageDeferred = byName(data.deferredBuiltinTools!, IMAGE_A);
     const webLoaded = byName(data.deferredBuiltinTools!, WEB_A);
     const mcpLoaded = byName(data.mcpTools, 'mcp__s__on');
     const mcpDeferred = byName(data.mcpTools, 'mcp__s__off');
 
     expect(categoryTokens(data, 'Tools')).toBe(read + bash + browserLoaded + webLoaded);
-    expect(categoryTokens(data, 'Tools (deferred)')).toBe(browserDeferred + compassDeferred + mcpDeferred);
+    expect(categoryTokens(data, 'Tools (deferred)')).toBe(browserDeferred + imageDeferred + mcpDeferred);
     expect(categoryTokens(data, 'MCP tools')).toBe(mcpLoaded);
     // Neither the active MCP tool nor the LOADED web tool is double-billed through systemTools: an
     // eligible deferrable built-in belongs to the deferred section in both states, loaded or not.

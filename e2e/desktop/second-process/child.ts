@@ -34,7 +34,6 @@ installDiffService(createThreadDiffService(platform.paths.workerEntry('diff')));
 
 const provider = new ChatPanelProvider(platform, {
   subscriptions: [],
-  createCompassViews: () => ({ register: () => {}, setActive: () => {}, dispose: () => {} }),
 });
 
 function send(message: ChildEvent | ChildReply): void {

@@ -98,7 +98,7 @@ export { WEB_PI_TOOL_NAMES as WEB_TOOLS } from './web-access';
  *    other goes through the normal approval flow, so the model can gather information. The bar for
  *    exclusion is "calling this while planning is always wrong".
  *
- *  - Gateable MODULE tools (memory, compass, browser, team — `GATEABLE_MODULE_NAMES`) are NOT. Their
+ *  - Gateable MODULE tools (memory, browser, team — `GATEABLE_MODULE_NAMES`) are NOT. Their
  *    branch in `runPermissionGate` returns BEFORE the plan-mode branch, so it auto-allows them in every
  *    mode; only a settings deny rule stops one. For these THIS LIST IS THE ONLY PLAN-MODE CONTROL, so an
  *    entry added here is a security decision, not a UX one. Anything added to `GATEABLE_MODULE_NAMES` in

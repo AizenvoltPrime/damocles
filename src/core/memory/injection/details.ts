@@ -13,8 +13,8 @@ export interface ContextInjectionDetailsV1 {
   memories: Array<{ id: string; hash: string; tier: InjectionTier }>;
   notices: Array<{ id: string; kind: NoticeKind }>;
   profile: boolean;
-  /** Change key of the Compass status sent in this message; null when none was sent. */
-  compassKey: string | null;
+  /** Written as null: Damocles 3.7.0 can open the same chat and ignores details without it. */
+  compassKey?: string | null;
 }
 
 export interface LiveMemory {
@@ -27,11 +27,10 @@ export interface LiveMemory {
 export interface LiveInjections {
   memories: Map<string, LiveMemory>;
   profileInContext: boolean;
-  compassKey: string | null;
 }
 
 export function emptyLiveInjections(): LiveInjections {
-  return { memories: new Map(), profileInContext: false, compassKey: null };
+  return { memories: new Map(), profileInContext: false };
 }
 
 const NOTICE_KINDS: ReadonlySet<string> = new Set<NoticeKind>(['superseded', 'edited', 'forgotten']);
@@ -63,7 +62,6 @@ export function isContextInjectionDetails(v: unknown): v is ContextInjectionDeta
     v['memories'].every(isMemoryItem) &&
     Array.isArray(v['notices']) &&
     v['notices'].every(isNoticeItem) &&
-    typeof v['profile'] === 'boolean' &&
-    (v['compassKey'] === null || typeof v['compassKey'] === 'string')
+    typeof v['profile'] === 'boolean'
   );
 }

@@ -3,7 +3,7 @@ import { DEFAULT_AGENTS } from '../default-agents';
 
 /**
  * The Explore/Plan capability sentence must point at `ToolSearch`, never at the groups it can load.
- * The deferred group list is dynamic (web, browser, compass, one per configured MCP server), so a
+ * The deferred group list is dynamic (web, browser, one per configured MCP server), so a
  * static enumeration goes stale group by group — it already cost a simultaneous edit across five
  * prompts when `web` was deferred. `ToolSearch`'s own description is the single live inventory.
  *
@@ -25,7 +25,7 @@ describe('default agent prompts — ToolSearch is described by mechanism, not by
     it(`${agent} names the mechanism and no group`, () => {
       const clause = loadClause(agent);
       expect(clause).toBe('can load additional tool groups with `ToolSearch`');
-      for (const group of ['web', 'browser', 'compass', 'mcp']) {
+      for (const group of ['web', 'browser', 'mcp']) {
         expect(clause.toLowerCase()).not.toContain(group);
       }
     });

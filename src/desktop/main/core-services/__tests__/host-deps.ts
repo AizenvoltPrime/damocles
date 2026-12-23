@@ -19,7 +19,6 @@ export function hostExtras(overrides: { readonly ui?: Partial<HostUi>; readonly 
       resourceRoot: path.resolve('/app'),
       unpackedRoot: path.resolve('/app'),
       workers: {
-        compass: dist('compass-worker.js'),
         usageStats: dist('usage-stats-worker.js'),
         sentinel: dist('sentinel.js'),
         processLauncher: dist('process-launcher-worker.js'),

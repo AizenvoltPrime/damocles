@@ -11,11 +11,10 @@ import { nestedDesignGrantOf } from '../agent-toolset';
 import { designRuleSet } from '../../../design/rule-set';
 import { RESUME_NOTE_LABEL, STEER_INSTRUCTION_PREFIX, buildRejectedResumePrompt, buildResumePrompt, withResumeNote, wrapSteerMessage } from '../../../../shared/steer';
 import { BROWSER_PI_TOOL_NAMES } from '../../tools/browser-tools';
-import { COMPASS_PI_TOOL_NAMES } from '../../tools/compass-tools';
+import { IMAGE_PI_TOOL_NAMES } from '../../tools/image-tool-specs';
 import { FORGE_PI_TOOL_NAMES } from '../../tools/forge-tool-specs';
+import { WEB_PI_TOOL_NAMES } from '../../web-access/web-tool-specs';
 import { setLocalForgeAccounts } from '../../../user-scope';
-import { COMPASS_AGENT_PROMPT, COMPASS_SYSTEM_PROMPT } from '../../../compass/system-prompt';
-import { buildAgentPrompt } from '../prompts';
 import { createSubagentExtensionFactory, type SubagentGateContext } from '../subagent-extension-factory';
 import { buildNestedMcpToolset, type NestedMcpToolset } from '../../tools/mcp-tools';
 import { fullActiveToolNames } from '../../tool-status';
@@ -1386,26 +1385,26 @@ describe('AgentManager → subagent gate context', () => {
 
   it('scopes the deferrable universe to the agent OWN toolset, not the parent full set', async () => {
     // The gate must be configured from the RESOLVED toolset. Widening it to the parent's names would
-    // let an Explore agent activate the compass tools its own toolset deliberately excludes — the gate
+    // let an Explore agent activate the image tool its own toolset deliberately excludes — the gate
     // configured from one set while the agent runs with another.
     vi.mocked(createSubagentExtensionFactory).mockClear();
     const { engine } = makeEngine();
-    // Parent has both subsystems; Explore's toolset does not include the compass tools.
-    engine.parentFullToolNames = () => ['Read', 'Bash', 'Grep', ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES, 'ToolSearch'];
+    // Parent has both subsystems; Explore's toolset does not include the image tool.
+    engine.parentFullToolNames = () => ['Read', 'Bash', 'Grep', ...BROWSER_PI_TOOL_NAMES, ...IMAGE_PI_TOOL_NAMES, 'ToolSearch'];
     const mgr = new AgentManager(engine, 2);
 
     await spawnId(mgr, { ...spec(0), type: 'Explore' });
     await flush();
 
     const ctx = gateContexts().at(-1)!;
-    for (const name of COMPASS_PI_TOOL_NAMES) expect(ctx.deferrableToolNames, name).not.toContain(name);
+    for (const name of IMAGE_PI_TOOL_NAMES) expect(ctx.deferrableToolNames, name).not.toContain(name);
     mgr.dispose();
   });
 
   it('on a daemon\'s core with no client attached leaves the browser tools out of what the agent\'s ToolSearch may load, since the browser runs on the client', async () => {
     vi.mocked(createSubagentExtensionFactory).mockClear();
     const { engine } = makeEngine();
-    engine.parentFullToolNames = () => ['Read', 'Bash', ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES, 'ToolSearch'];
+    engine.parentFullToolNames = () => ['Read', 'Bash', ...BROWSER_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES, 'ToolSearch'];
     const fake = createFakeRemoteHost();
     fake.set('clientAuth', 'client-a', undefined);
     installPlatform({ ...createFakePlatform(), remote: fake.remote });
@@ -1415,7 +1414,7 @@ describe('AgentManager → subagent gate context', () => {
       await flush();
       const ctx = gateContexts().at(-1)!;
       for (const name of BROWSER_PI_TOOL_NAMES) expect(ctx.deferrableToolNames, name).not.toContain(name);
-      for (const name of COMPASS_PI_TOOL_NAMES) expect(ctx.deferrableToolNames, name).toContain(name);
+      for (const name of WEB_PI_TOOL_NAMES) expect(ctx.deferrableToolNames, name).toContain(name);
       mgr.dispose();
     } finally {
       installPlatform(createFakePlatform());
@@ -1514,72 +1513,6 @@ describe('AgentManager → capability-gated prompt blocks', () => {
     expect(captured, 'createSession was never called').toBeTypeOf('string');
     return captured!;
   }
-
-  const PARENT_WITH_COMPASS = ['read', 'bash', 'grep', 'find', 'ls', 'Write', ...COMPASS_PI_TOOL_NAMES, 'ToolSearch'];
-  // The main prompt's `compass` section as pi renders it; system-prompt.test.ts pins that the assembled prompt carries this text.
-  const PARENT_COMPASS_SECTION = `<compass>\n${COMPASS_SYSTEM_PROMPT}\n</compass>`;
-
-  it('briefs a `tools: *` agent that INHERITED the Compass tools on how to use them', async () => {
-    // `general-purpose` omits `builtinToolNames`, so it mirrors the parent's full set; `resolveAgentToolset`
-    // strips only `mcp__…` names, so the eight Compass tools come along. Before this wiring the agent
-    // held them with no guidance at all — including no word that they are deferred and need loading.
-    const prompt = await capturePrompt('general-purpose', PARENT_WITH_COMPASS);
-    expect(prompt).toContain(COMPASS_AGENT_PROMPT);
-  });
-
-  it('does NOT brief Explore, whose allowlist excludes Compass even when the panel has it enabled', async () => {
-    // The gate is CAPABILITY, not a workspace flag: the parent here has Compass enabled and Explore
-    // still must not be briefed, because Explore's own `tools:` list never admits a Compass name.
-    const prompt = await capturePrompt('Explore', PARENT_WITH_COMPASS);
-    expect(prompt).not.toContain(COMPASS_AGENT_PROMPT);
-    for (const name of COMPASS_PI_TOOL_NAMES) expect(prompt, name).not.toContain(name);
-    // Prove the spawn was real and the toolset resolution ran, so the negatives above mean something.
-    expect(prompt).toContain('read-only exploration');
-  });
-
-  it('briefs an append-mode agent exactly ONCE when the inherited parent prompt already has Compass', async () => {
-    // The production shape, and the one the empty-parent cases above cannot reach: `general-purpose`
-    // is `promptMode: 'append'`, so it inherits the panel's WHOLE system prompt — which carries
-    // `COMPASS_SYSTEM_PROMPT` whenever Compass is enabled. Appending the agent variant on top briefed
-    // the model twice, in two voices, on one subsystem (observed live: a general-purpose spawn quoted
-    // two `<compass>` blocks). The inherited section wins; the agent variant is dropped.
-    const prompt = await capturePrompt('general-purpose', PARENT_WITH_COMPASS, PARENT_COMPASS_SECTION);
-    expect(prompt.match(/<compass>/g) ?? [], 'exactly one <compass> section').toHaveLength(1);
-    expect(prompt).toContain(PARENT_COMPASS_SECTION);
-    expect(prompt).not.toContain(COMPASS_AGENT_PROMPT);
-  });
-
-  it('still briefs a replace-mode agent even when the parent prompt has Compass', async () => {
-    // Replace mode inherits NOTHING, so the parent's section never reaches this agent and the block is
-    // its only Compass guidance. Without this case the de-duplication above could be over-broad — a
-    // plain "parent has it, so skip" rule would silently strip the block from every replace-mode agent.
-    const config = {
-      name: 'compass-replace',
-      displayName: 'compass-replace',
-      description: 'read-only replace-mode agent',
-      promptMode: 'replace' as const,
-      systemPrompt: 'You are a replace-mode agent.',
-      extensions: false as const,
-      skills: false as const,
-    };
-    const prompt = buildAgentPrompt(
-      config,
-      'c:/tmp',
-      { isGitRepo: false, branch: '', platform: 'win32' },
-      PARENT_COMPASS_SECTION,
-      { compassBlock: COMPASS_AGENT_PROMPT },
-    );
-    expect(prompt).toContain(COMPASS_AGENT_PROMPT);
-    expect(prompt).not.toContain(COMPASS_SYSTEM_PROMPT);
-  });
-
-  it('does NOT brief a `tools: *` agent when the panel has no Compass tools', async () => {
-    // Same agent as the positive case — only the resolved capability differs. This is what makes the
-    // predicate a capability test rather than an agent-name test.
-    const prompt = await capturePrompt('general-purpose', ['read', 'bash', 'grep', 'Write', 'ToolSearch']);
-    expect(prompt).not.toContain(COMPASS_AGENT_PROMPT);
-    expect(prompt).not.toContain('CompassSearch');
-  });
 
   // The Plan agent's draft is where each slice first gets a delivery mechanism, and its prompt is
   // `replace`, so the block is the only guidance it has. The team rung is gated on the PARENT's

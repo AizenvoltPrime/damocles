@@ -77,8 +77,8 @@ export interface MemoryInjectionDisplay {
   /** Live before this prompt and still current. */
   carried: CarriedMemory[];
   profile: { state: 'injected' | 'inContext' | 'empty' | 'disabled'; tokens: number; text: string };
-  /** `text` is the status line sent with this prompt, '' unless `state` is 'injected'. */
-  compass: { state: 'injected' | 'unchanged' | 'disabled'; text: string };
+  /** Written as disabled: Damocles 3.7.0 can open the same record and its overlay fails without it. */
+  compass?: { state: 'injected' | 'unchanged' | 'disabled'; text: string };
   query: {
     terms: string[];
     dropped: Array<{ term: string; reason: 'id' | 'common' }>;
@@ -93,7 +93,8 @@ export interface MemoryInjectionDisplay {
     overBudget: number;
     preferencesDeferred: number;
   };
-  tokens: { memories: number; notices: number; profile: number; compass: number; total: number; budget: number };
+  /** `compass`: a Compass status an older version sent and counted in `total`; written as 0. */
+  tokens: { memories: number; notices: number; profile: number; compass?: number; total: number; budget: number };
   storeCounts: { session: number; project: number; global: number; observations: number; total: number };
   rerankApplied: boolean;
   /** The literal custom-message content the model received; '' when nothing was sent. */

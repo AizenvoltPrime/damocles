@@ -25,7 +25,6 @@ describe('desktop AppPaths', () => {
     const paths = createDesktopAppPaths({ packaged: false, repoRoot });
     expect(paths.resourceRoot).toBe(REPO_ROOT);
     expect(paths.unpackedRoot).toBe(REPO_ROOT);
-    expect(paths.workerEntry('compass')).toBe(path.join(REPO_ROOT, 'dist', 'compass-worker.js'));
     expect(paths.workerEntry('usageStats')).toBe(path.join(REPO_ROOT, 'dist', 'usage-stats-worker.js'));
     expect(paths.workerEntry('sentinel')).toBe(path.join(REPO_ROOT, 'dist', 'sentinel.js'));
     expect(paths.workerEntry('processLauncher')).toBe(path.join(REPO_ROOT, 'dist', 'process-launcher-worker.js'));
@@ -53,7 +52,6 @@ describe('desktop AppPaths', () => {
     const paths = createDesktopAppPaths({ packaged: true, asarPath });
     expect(paths.resourceRoot).toBe(asarPath);
     expect(paths.unpackedRoot).toBe(unpacked);
-    expect(paths.workerEntry('compass')).toBe(path.join(unpacked, 'dist', 'compass-worker.js'));
     expect(paths.workerEntry('usageStats')).toBe(path.join(unpacked, 'dist', 'usage-stats-worker.js'));
     expect(paths.workerEntry('sentinel')).toBe(path.join(unpacked, 'dist', 'sentinel.js'));
     expect(paths.workerEntry('processLauncher')).toBe(path.join(unpacked, 'dist', 'process-launcher-worker.js'));
@@ -120,13 +118,12 @@ describe('ASAR_UNPACK', () => {
   it('covers every path the packaged AppPaths promises under the unpacked root', () => {
     const paths = createDesktopAppPaths({ packaged: true, asarPath: '/app.asar' });
     const promised = [
-      ...(['compass', 'usageStats', 'sentinel', 'processLauncher', 'memoryIntegrity', 'sessionMetaIndex', 'voiceExtract', 'walkChild', 'diff'] as const).map((name) => paths.workerEntry(name)),
+      ...(['usageStats', 'sentinel', 'processLauncher', 'memoryIntegrity', 'sessionMetaIndex', 'voiceExtract', 'walkChild', 'diff'] as const).map((name) => paths.workerEntry(name)),
       ptyHostPaths(paths).script,
       quickOpenWorkerPath(paths),
       watchWorkerPath(paths),
       pdfMergeWorkerPath(paths),
       ...Object.values(askpassPaths(paths, '/x')).filter((file) => file !== '/x'),
-      path.join(paths.unpackedRoot, 'resources', 'grammars', 'tree-sitter-typescript.wasm'),
       path.join(paths.unpackedRoot, 'python', 'damocles_voice_sidecar', 'damocles_voice_sidecar', 'models', 'MODEL_MANIFEST.json'),
     ].map((p) => path.relative(paths.unpackedRoot, p).split(path.sep).join('/'));
     for (const file of promised) {
@@ -138,7 +135,7 @@ describe('ASAR_UNPACK', () => {
     const paths = createDesktopAppPaths({ packaged: false, repoRoot: REPO_ROOT });
     const outfiles = DESKTOP_BUNDLES.map((bundle) => bundle.outfile);
     const workers = [
-      ...(['compass', 'usageStats', 'sentinel', 'processLauncher', 'memoryIntegrity', 'sessionMetaIndex', 'voiceExtract', 'diff'] as const).map((name) => paths.workerEntry(name)),
+      ...(['usageStats', 'sentinel', 'processLauncher', 'memoryIntegrity', 'sessionMetaIndex', 'voiceExtract', 'diff'] as const).map((name) => paths.workerEntry(name)),
       quickOpenWorkerPath(paths),
       watchWorkerPath(paths),
     ];

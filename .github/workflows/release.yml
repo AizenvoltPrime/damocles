@@ -57,16 +57,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # The only download of the grammars and wake models in a run; every job that builds or tests restores fetched-assets
-      # first, so fetch:assets finds the files present and skips the network (docs/release.md "The verify job").
-      - name: Fetch the grammars and wake models
+      # The only download of the wake models in a run; every job that builds or tests restores fetched-assets first, so
+      # fetch:assets finds the files present and skips the network (docs/release.md "The verify job").
+      - name: Fetch the wake models
         run: npm run fetch:assets
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fetched-assets
           path: |
-            resources/grammars/*.wasm
             python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake/*.onnx
             python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake/tokens.txt
             python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake/bpe.model
@@ -190,6 +189,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fetched-assets
+          path: python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake
 
       - name: Build and package on host
         if: ${{ !matrix.alpineContainer }}
@@ -417,11 +417,6 @@ jobs:
           node-version: 24
           cache: npm
 
-      # The packages carry the Compass grammars; the Alpine container copies the workspace, these files included.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: fetched-assets
-
       # sign-browser-helper's signed bin/helpers/browser.exe; the build packs it only once it proves to be the one it builds, signed.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: matrix.browserHelper && env.SIGN_WINDOWS == 'true'
@@ -562,6 +557,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fetched-assets
+          path: python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake
 
       - name: Build
         run: npm run build
@@ -726,10 +722,11 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      # The package check compares the apps' grammars and wake models with these.
+      # The package check compares the apps' wake models with these.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fetched-assets
+          path: python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -971,6 +968,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fetched-assets
+          path: python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake
 
       # The electron package has no install script and downloads its binary on first require, which the setuid step below and two parallel Playwright workers cannot wait for.
       - name: Download the Electron binary
@@ -1090,6 +1088,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fetched-assets
+          path: python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake
 
       # The electron package has no install script and downloads its binary on first require.
       - name: Download the Electron binary

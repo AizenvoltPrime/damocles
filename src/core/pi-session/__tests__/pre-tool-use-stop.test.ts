@@ -97,7 +97,6 @@ function gatePanel(store: ShellCancelStore, emitted: ExtensionToWebviewMessage[]
       platform: process.platform,
       shell: 'pwsh',
       osVersion: 'test',
-      compassEnabled: false,
       thinkingDisabled: true,
     }),
     getPlanFilePath: () => path.join(os.tmpdir(), 'plan-test.md'),

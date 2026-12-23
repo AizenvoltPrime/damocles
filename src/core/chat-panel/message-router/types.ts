@@ -11,7 +11,6 @@ import type { SettingsManager } from "../settings-manager";
 import type { WorkspaceManager } from "../workspace-manager";
 import type { MemoryService } from "../../memory";
 import type { BrowserService } from "../../browser";
-import type { CompassRegistry } from "../../compass/compass-registry";
 import type { VoiceService } from "../../voice/service";
 import type { UsageStatsService } from "../../usage-stats";
 import type { ForgeService } from "../../forge";
@@ -79,8 +78,6 @@ export interface HandlerDependencies {
   setLanguagePreference: (locale: string) => Promise<void>;
   memoryService: MemoryService;
   browserService?: BrowserService;
-  /** Compass handlers act on the service of the requesting panel's folder. */
-  compassRegistry?: CompassRegistry;
   voiceService?: VoiceService;
   usageStatsService: UsageStatsService;
   markUserTypedDuringTurn?: () => void;

@@ -1,7 +1,6 @@
 import type { Disposable } from "../../platform/disposable";
 import type { PanelHost } from "../../platform/window-service";
 import type { ChatSession } from "../chat-session";
-import type { CompassService } from "../compass";
 import type { PermissionHandler } from "../permission-handler";
 import type { IdeContextManager } from "./ide-context-manager";
 import type { TerminalAttachmentManager } from "./terminal-attachment-manager";
@@ -12,21 +11,6 @@ import type { FolderTarget } from "../workspace-folders/folder-registry";
 import type { ExtensionToWebviewMessage } from "../../shared/types/messages";
 
 export const SESSIONS_PAGE_SIZE = 20;
-
-export interface CompassViewsOptions {
-  /** The folder whose trust gates registering the window's views. */
-  viewsFolder: () => string;
-  /** Creates the service for the views' folder when it has none yet, so Rebuild can start it. */
-  acquireActive?: () => CompassService | null;
-}
-
-/** The window's single set of Compass views, which the host builds and points at one folder's service at a time. */
-export interface CompassViewsHandle extends Disposable {
-  /** Registers the views once Compass is enabled in a trusted window. */
-  register(): void;
-  /** `description` names the service's folder. */
-  setActive(service: CompassService | null, description?: string): void;
-}
 
 export interface HostInstance {
   host: PanelHost;

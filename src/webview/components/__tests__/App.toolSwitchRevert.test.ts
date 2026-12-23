@@ -17,12 +17,12 @@ if (!('fonts' in document)) {
 let app: VueWrapper | null = null;
 let posted: { type: string }[] = [];
 
-// CompassFind is off by its own switch, so turning the group on must not turn it on.
+// BrowserClick is off by its own switch, so turning the group on must not turn it on.
 const SNAPSHOT: ToolsSnapshot = {
-  groups: [{ group: 'compass', enabled: true, available: true }, { group: 'web', enabled: true, available: true }],
+  groups: [{ group: 'browser', enabled: true, available: true }, { group: 'web', enabled: true, available: true }],
   tools: [
-    { name: 'CompassSearch', label: 'Compass search', group: 'compass', toggleable: true, enabled: true },
-    { name: 'CompassFind', label: 'Compass find', group: 'compass', toggleable: true, enabled: false },
+    { name: 'BrowserOpen', label: 'Open page', group: 'browser', toggleable: true, enabled: true },
+    { name: 'BrowserClick', label: 'Click', group: 'browser', toggleable: true, enabled: false },
     { name: 'web_search', label: 'Web search', group: 'web', toggleable: true, enabled: true },
   ],
 };
@@ -69,14 +69,14 @@ describe('a Tools panel switch whose write fails', () => {
   it('puts the group back, changes no tool of it, and asks core for its status', async () => {
     const panel = await openTools();
     posted = [];
-    panel.vm.$emit('toggleGroup', 'compass', false);
+    panel.vm.$emit('toggleGroup', 'browser', false);
     await flushPromises();
-    expect(posted).toContainEqual({ type: 'toggleToolGroup', group: 'compass', enabled: false });
-    expect([group('compass'), tool('CompassSearch'), tool('CompassFind')]).toEqual([false, true, false]);
+    expect(posted).toContainEqual({ type: 'toggleToolGroup', group: 'browser', enabled: false });
+    expect([group('browser'), tool('BrowserOpen'), tool('BrowserClick')]).toEqual([false, true, false]);
 
-    await failed('damocles.compass.enabled');
+    await failed('damocles.browser.enabled');
 
-    expect([group('compass'), tool('CompassSearch'), tool('CompassFind')]).toEqual([true, true, false]);
+    expect([group('browser'), tool('BrowserOpen'), tool('BrowserClick')]).toEqual([true, true, false]);
     expect(tool('web_search')).toBe(true);
     expect(statusRequests()).toHaveLength(1);
   });
@@ -95,18 +95,18 @@ describe('a Tools panel switch whose write fails', () => {
 
   it('puts back each of several tools switched at once when every write fails', async () => {
     const panel = await openTools();
-    for (const name of ['CompassSearch', 'web_search']) panel.vm.$emit('toggle', name, false);
-    panel.vm.$emit('toggle', 'CompassFind', true);
+    for (const name of ['BrowserOpen', 'web_search']) panel.vm.$emit('toggle', name, false);
+    panel.vm.$emit('toggle', 'BrowserClick', true);
     await flushPromises();
-    expect([tool('CompassSearch'), tool('web_search'), tool('CompassFind')]).toEqual([false, false, true]);
+    expect([tool('BrowserOpen'), tool('web_search'), tool('BrowserClick')]).toEqual([false, false, true]);
 
     await failed('damocles.tools.disabled');
     // the first failure reverts only its own tool; the others keep showing their own writes
-    expect([tool('CompassSearch'), tool('web_search'), tool('CompassFind')]).toEqual([true, false, true]);
+    expect([tool('BrowserOpen'), tool('web_search'), tool('BrowserClick')]).toEqual([true, false, true]);
     await failed('damocles.tools.disabled');
     await failed('damocles.tools.disabled');
 
-    expect([tool('CompassSearch'), tool('web_search'), tool('CompassFind')]).toEqual([true, true, false]);
+    expect([tool('BrowserOpen'), tool('web_search'), tool('BrowserClick')]).toEqual([true, true, false]);
   });
 
   it('shows the status core posted while it was in flight, not the value it had when clicked', async () => {
@@ -126,16 +126,16 @@ describe('a Tools panel switch whose write is in flight', () => {
   it('keeps its own value over a toolStatus that arrives first, and takes the rest of that status', async () => {
     const panel = await openTools();
     panel.vm.$emit('toggle', 'web_search', false);
-    panel.vm.$emit('toggleGroup', 'compass', false);
+    panel.vm.$emit('toggleGroup', 'browser', false);
     await flushPromises();
 
     await status({
       groups: SNAPSHOT.groups.map((entry) => (entry.group === 'web' ? { ...entry, enabled: false } : entry)),
-      tools: SNAPSHOT.tools.map((entry) => (entry.name === 'CompassFind' ? { ...entry, enabled: true } : entry)),
+      tools: SNAPSHOT.tools.map((entry) => (entry.name === 'BrowserClick' ? { ...entry, enabled: true } : entry)),
     });
 
-    expect([tool('web_search'), group('compass')]).toEqual([false, false]);
-    expect([group('web'), tool('CompassFind')]).toEqual([false, true]);
+    expect([tool('web_search'), group('browser')]).toEqual([false, false]);
+    expect([group('web'), tool('BrowserClick')]).toEqual([false, true]);
   });
 
   it('keeps the new value when the write is saved, until core posts its status', async () => {
@@ -152,13 +152,13 @@ describe('a Tools panel switch whose write is in flight', () => {
   it('turns a group on without turning on a tool its own switch keeps off', async () => {
     const panel = await openTools();
     await status({
-      groups: SNAPSHOT.groups.map((entry) => (entry.group === 'compass' ? { ...entry, enabled: false } : entry)),
-      tools: SNAPSHOT.tools.map((entry) => (entry.group === 'compass' ? { ...entry, enabled: false } : entry)),
+      groups: SNAPSHOT.groups.map((entry) => (entry.group === 'browser' ? { ...entry, enabled: false } : entry)),
+      tools: SNAPSHOT.tools.map((entry) => (entry.group === 'browser' ? { ...entry, enabled: false } : entry)),
     });
 
-    panel.vm.$emit('toggleGroup', 'compass', true);
+    panel.vm.$emit('toggleGroup', 'browser', true);
     await flushPromises();
 
-    expect([group('compass'), tool('CompassSearch'), tool('CompassFind')]).toEqual([true, false, false]);
+    expect([group('browser'), tool('BrowserOpen'), tool('BrowserClick')]).toEqual([true, false, false]);
   });
 });

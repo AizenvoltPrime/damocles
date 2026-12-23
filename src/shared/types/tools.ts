@@ -6,15 +6,14 @@
  */
 
 /** Subsystem a tool belongs to. `core` tools are always on; the rest gate on a subsystem flag. */
-export type ToolGroup = 'core' | 'memory' | 'compass' | 'browser' | 'web' | 'image' | 'forge' | 'theme' | 'subagents' | 'team' | 'design' | 'artifacts';
+export type ToolGroup = 'core' | 'memory' | 'browser' | 'web' | 'image' | 'forge' | 'theme' | 'subagents' | 'team' | 'design' | 'artifacts';
 
 /** The groups with a master switch. */
-export type SwitchableToolGroup = Extract<ToolGroup, 'memory' | 'compass' | 'browser' | 'web' | 'team' | 'image' | 'forge' | 'theme' | 'design' | 'artifacts'>;
+export type SwitchableToolGroup = Extract<ToolGroup, 'memory' | 'browser' | 'web' | 'team' | 'image' | 'forge' | 'theme' | 'design' | 'artifacts'>;
 
 /** The damocles.* setting each group's master switch writes. */
 export const TOOL_GROUP_SETTINGS: Readonly<Record<SwitchableToolGroup, string>> = {
   memory: 'damocles.memory.enabled',
-  compass: 'damocles.compass.enabled',
   browser: 'damocles.browser.enabled',
   web: 'damocles.pi.webSearch.enabled',
   team: 'damocles.team.enabled',

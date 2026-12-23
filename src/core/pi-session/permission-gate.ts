@@ -11,7 +11,6 @@ import { controlFileVerdict, type ControlVerdict } from './control-file-gate';
 import { recordControlFileBlock, recordHookInput, type GateDetails } from './gate-details';
 import { maskedText } from './known-secret-masking';
 import type { MemoryService } from '../memory';
-import type { CompassService } from '../compass';
 import type { ExtensionToWebviewMessage } from '../../shared/types/messages';
 import type { ModelInfo } from '../../shared/types/settings';
 import { FEEDBACK_MARKER, POLICY_BLOCK_MARKER } from '../../shared/types/constants';
@@ -88,7 +87,6 @@ export interface SystemPromptEnv {
   platform: string;
   shell: string;
   osVersion: string;
-  compassEnabled: boolean;
   /** Gates the output-form guidance. Required, not optional: an omitted flag would render the
    *  `/context` preview thinking-on while the live turn runs thinking-off. */
   thinkingDisabled: boolean;
@@ -99,7 +97,7 @@ export interface SystemPromptEnv {
 /**
  * The per-panel state the shared Damocles extension routes to, looked up by sessionId. Beyond the
  * permission gate (`permissionHandler`/`isPlanMode`), it carries everything the `before_agent_start`
- * hook needs to assemble the Damocles system prompt and inject memory/compass context: the panel's
+ * hook needs to assemble the Damocles system prompt and inject memory context: the panel's
  * services, its resolved session model + environment, and a webview-message emitter.
  */
 export interface PanelGateContext {
@@ -107,8 +105,6 @@ export interface PanelGateContext {
   isPlanMode: () => boolean;
   /** The panel's memory service, when one is wired (enabled-check is the caller's). */
   memoryService?: MemoryService;
-  /** The panel's compass service, when one is wired. */
-  compassService?: CompassService;
   /** The resolved session model id (per-session, model-aware system prompt). */
   getSessionModel: () => string;
   /** Runtime inputs for `assembleDamoclesSystemPrompt`. */
@@ -1191,7 +1187,7 @@ export function gateVerdict(call: GatedCall, panel: GatePermissionContext): Gate
   // an unknown tool's path, whichever of Damocles' names it borrows; in a design chat only the user approves it (PD-25)
   if (call.foreign === true) return call.controlFile === undefined && !panel.designScope?.() ? APPROVAL : rule === 'deny' ? { kind: 'block', reason: SETTINGS_RULE_DENY } : USER_APPROVAL;
 
-  // In-process MCP module tools (memory/compass/browser, now PascalCase): auto-allow with exact SDK
+  // In-process MCP module tools (memory/browser, now PascalCase): auto-allow with exact SDK
   // parity — the SDK's `mcp__` rule never prompted, but a settings deny rule is still honored (FR-4)
   // and an ask rule prompts. Web tools are NOT here — they are in `READ_ONLY_TOOLS`, so they fall
   // through to the read branch.

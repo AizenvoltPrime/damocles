@@ -138,25 +138,23 @@ test.describe('same folder in two processes', () => {
     }
   });
 
-  test('memory, usage index and compass open their shared stores while the other process holds them', async ({ home, launch }) => {
+  test('memory and the usage index open their shared stores while the other process holds them', async ({ home, launch }) => {
     test.setTimeout(180_000);
     const stub = await startOpenAIStub();
     seedStubModel(home, stub.baseUrl);
-    fs.writeFileSync(path.join(home.project, 'index.ts'), 'export function shared(): number {\n  return 1;\n}\n');
-    const settings = { 'damocles.model': STUB_MODEL_ID, 'damocles.compass.enabled': true };
+    const settings = { 'damocles.model': STUB_MODEL_ID };
     writeUserSettings(home, settings);
     const other = new SecondProcess(home.project, hermeticEnv(home), settings);
     try {
       await other.ready;
       await other.call({ cmd: 'openPanel' });
-      // The other process opens and keeps open all three stores.
+      // The other process opens and keeps open both stores.
       await other.call({ cmd: 'webviewMessage', message: { type: 'createMemory', tier: 'global', content: 'written by the other process', requestId: 'other-1' } });
       await other.waitForPosted((m) => m.type === 'memoryCreated' && m['requestId'] === 'other-1');
       await other.chat('usage for the index');
       await other.call({ cmd: 'webviewMessage', message: usageQuery('other-usage') });
       const otherUsage = await other.waitForPosted((m) => m.type === 'usageStats' && m['requestId'] === 'other-usage' && m['final'] === true);
       expect(otherUsage['error']).toBeUndefined();
-      await other.waitForPosted((m) => m.type === 'compassStatusUpdate' && (m['status'] as { state: string }).state === 'ready', 120_000);
 
       const { app } = await launch();
       const tab = await openProjectChat(app, home.project);
@@ -175,13 +173,6 @@ test.describe('same folder in two processes', () => {
       const desktopUsage = (await hostMessages(tab, 'usageStats')).find((m) => m['requestId'] === 'desktop-usage' && m['final'] === true)!;
       expect(desktopUsage['error']).toBeUndefined();
       expect(desktopUsage['report']).not.toBeNull();
-
-      // A rebuild writes the shared graph.db while the other process's worker has it open.
-      await postFromWebview(tab, { type: 'requestCompassReindex' });
-      await expect.poll(async () => (await hostMessages(tab, 'compassStatusUpdate')).map((m) => (m['status'] as { state: string }).state).at(-1), { timeout: 120_000 }).toBe('ready');
-      const states = (await hostMessages(tab, 'compassStatusUpdate')).map((m) => (m['status'] as { state: string }).state);
-      expect(states).not.toContain('error');
-      expect(states).not.toContain('failed');
 
       // The other process still holds its connections and still reads what desktop wrote.
       await other.call({ cmd: 'webviewMessage', message: { type: 'requestMemories', tier: 'global' } });

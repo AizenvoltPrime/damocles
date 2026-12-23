@@ -33,9 +33,7 @@ import type { DispatchDeps } from '../hooks';
 import { deferredToolNames, loadableToolNames, nestedAgentToolNames } from '../tools/deferred-tools';
 import { userScopeReach } from '../../user-scope';
 import type { NestedMcpToolset } from '../tools/mcp-tools';
-import { COMPASS_PI_TOOL_NAMES } from '../tools/compass-tools';
 import { ARTIFACT_GROUP_TOOL_NAMES } from '../../artifacts/tools/artifact-tool-specs';
-import { COMPASS_AGENT_PROMPT } from '../../compass/system-prompt';
 import { AgentRegistry } from './agent-types';
 import { buildAgentPrompt, buildPlanMechanismBlock, type PromptExtras } from './prompts';
 import { detectEnv } from './env';
@@ -175,7 +173,7 @@ export interface SubagentEngine {
   assertResumableModel: (path: string, agentId: string) => Promise<void>;
   /** The parent panel's full active tool-name set (for `*`/general-purpose agents). */
   parentFullToolNames: () => string[];
-  /** Build the subagent's customTools (Edit, PowerShell, Task tools, memory/compass/browser) — NOT the
+  /** Build the subagent's customTools (Edit, PowerShell, Task tools, memory/browser) — NOT the
    *  subagent tools — TOGETHER WITH its frozen MCP snapshot, in ONE call. `agentId` binds this
    *  subagent's browser tools to its OWN isolated tab scope AND owns its MCP elicitation dialogs in the
    *  parent panel; `agentName` is what those dialogs are attributed to (untrusted — sanitized where it
@@ -827,10 +825,6 @@ export class AgentManager {
       });
       if (loaded.length > 0) extras.skillBlocks = loaded;
     }
-    // Gate on the agent's own CAPABILITY, never the workspace flag: a `tools: *` agent inherits Compass
-    // while Explore/Plan's allowlist excludes it even when enabled, so a flag check would brief two
-    // agents on tools they cannot call. Membership also self-maintains — no second list to sync.
-    if (toolset.names.some((n) => COMPASS_PI_TOOL_NAMES.includes(n))) extras.compassBlock = COMPASS_AGENT_PROMPT;
     if (!toolset.readOnly) extras.writesFiles = true;
     // The Plan agent assigns mechanisms the PARENT will execute, so the team rung is gated on the
     // parent's capability, not this agent's: no subagent can call `create_team` itself. Matched
@@ -867,7 +861,7 @@ export class AgentManager {
     const allToolNames = [...toolset.names, ...mcp.names];
     const deferrableToolNames = nestedLoadableToolNames(loadableToolNames(deferredToolNames(allToolNames, mcp.deferrable), userScopeReach(), designChat));
     const eligibleToolNames = nestedAgentToolNames(allToolNames, deferrableToolNames);
-    // Gated on what its ToolSearch can load, as `compassBlock` is on what it holds.
+    // Gated on what its ToolSearch can load.
     if (deferrableToolNames.some((n) => ARTIFACT_GROUP_TOOL_NAMES.includes(n))) {
       const artifactsBlock = this.engine.artifactsSection?.(eligibleToolNames);
       if (artifactsBlock) extras.artifactsBlock = artifactsBlock;

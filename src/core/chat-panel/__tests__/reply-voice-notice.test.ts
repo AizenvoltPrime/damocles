@@ -41,7 +41,6 @@ function provider(capabilities: Partial<HostCapabilities> = {}): Internals {
   });
   const created = new ChatPanelProvider(platform, {
     subscriptions,
-    createCompassViews: () => ({ register: () => {}, setActive: () => {}, dispose: () => {} }),
   });
   return created as unknown as Internals;
 }

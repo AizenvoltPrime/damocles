@@ -42,7 +42,8 @@ const diffStore = useDiffStore();
 const EXPANDABLE_TOOLS = new Set(["Bash", "PowerShell", "Read", "Grep", "Glob", "Ls", "WebFetch", "WebSearch", "CodeSearch", "FeedRead", "YouTubeTranscript", "ToolSearch", "CronCreate", "CronDelete", "CronList", TOOL_GENERATE_IMAGE, ...FORGE_TOOLS]);
 
 /** Memory tool active-set names (source of truth: pi-session/tools/memory-tools.ts MEMORY_SPECS). They
- *  share no common prefix, so they are matched explicitly; browser/compass tools are matched by prefix. */
+ *  share no common prefix, so they are matched explicitly; browser tools are matched by prefix, as are the
+ *  Compass tools, which only chats of older versions hold. */
 const MEMORY_TOOL_NAMES = new Set([
   "SaveObservation", "SearchMemories", "GetMemoryDetails", "SaveMemory", "SaveNote",
   "ListNotes", "ResetObservationStaleness", "ForgetMemory", "GetMemoryHistory", "GetRelatedMemories",
@@ -315,7 +316,7 @@ function formatInput(input: Record<string, unknown>): string {
   if ("command" in input) {
     return truncate(input.command as string);
   }
-  // Compass relationship query (pattern + target), e.g. "callers_of → AuthManager".
+  // An older chat's Compass calls: a query (pattern + target), e.g. "callers_of → AuthManager", or the changed files of a review.
   if ("pattern" in input && "target" in input) {
     return `${input.pattern} → ${input.target}`;
   }

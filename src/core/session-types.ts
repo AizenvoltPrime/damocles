@@ -13,7 +13,6 @@ import type { EffortLevel } from '../shared/types/settings';
 import type { MemoryService } from './memory';
 import type { BrowserService } from './browser';
 import type { TeamService } from './team';
-import type { CompassService } from './compass';
 import type { ForkContext, ForkSpawnArgs } from '../shared/types/session';
 import type { DesignPanels, DesignSeed } from './design/tools/start-design';
 
@@ -71,7 +70,6 @@ export interface SessionOptions {
   themeTools?: ThemeToolsHost;
   panelId?: string;
   teamService?: TeamService;
-  compassService?: CompassService;
   onSpawnFork?: (args: ForkSpawnArgs) => Promise<void>;
   forkContext?: ForkContext;
   resolveThinking: (model: string) => {

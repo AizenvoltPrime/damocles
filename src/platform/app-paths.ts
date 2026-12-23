@@ -1,4 +1,4 @@
-export type WorkerName = 'compass' | 'usageStats' | 'sentinel' | 'processLauncher' | 'memoryIntegrity' | 'sessionMetaIndex' | 'voiceExtract' | 'walkChild' | 'diff';
+export type WorkerName = 'usageStats' | 'sentinel' | 'processLauncher' | 'memoryIntegrity' | 'sessionMetaIndex' | 'voiceExtract' | 'walkChild' | 'diff';
 
 export interface AppPaths {
   readonly resourceRoot: string;

@@ -149,8 +149,6 @@ export function createSessionHandlers(): Partial<HandlerRegistry> {
         ctx.stores.uiStore.worktree = null;
         // Project memories and the project profile belong to the folder, so reload them for the new one.
         ctx.stores.memoryStore.clearFolderData();
-        // The extension re-sends the new folder's Compass status after this update.
-        ctx.stores.compassStore.clearFolderData();
         if (ctx.stores.uiStore.showMemoryPanel) {
           bridge.postMessage({ type: "requestMemories" });
           bridge.postMessage({ type: "getProfile" });

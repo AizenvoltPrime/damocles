@@ -36,8 +36,8 @@ export function inheritedParentPrompt(messages: readonly AgentMessage[], piAi: P
 
 /**
  * Replace-mode agents that write code (the bundled profiles, a user agent with a write tool) inherit no
- * comment policy and no test cadence, so they get the same bodies the panel carries. Capability-gated
- * like `compassBlock`: Explore and Plan hold no write tool and would only be paying for rules they
+ * comment policy and no test cadence, so they get the same bodies the panel carries. Capability-gated:
+ * Explore and Plan hold no write tool and would only be paying for rules they
  * cannot act on.
  */
 const codeRulesBlock = `# Comments
@@ -96,21 +96,14 @@ export interface PromptExtras {
   /** Preloaded skill contents to inject. */
   skillBlocks?: { name: string; content: string }[];
   /**
-   * Compass guidance, set only when the agent's RESOLVED toolset holds the Compass tools — a `tools: *`
-   * agent inherits them and would otherwise hold eight tools it was told nothing about. The predicate is
-   * the caller's because only it has the resolved set. A request, not a guarantee: an agent whose
-   * inherited identity already carries a `<compass>` section drops it (see `buildAgentPrompt`).
-   */
-  compassBlock?: string;
-  /**
-   * True when the agent's RESOLVED toolset holds a write-category tool. The caller's to decide, for the
-   * same reason `compassBlock` is: only it has the resolved set. Append-mode agents already inherit both
+   * True when the agent's RESOLVED toolset holds a write-category tool. The caller's to decide:
+   * only it has the resolved set. Append-mode agents already inherit both
    * bodies from the panel prompt, so the block is emitted in replace mode only.
    */
   writesFiles?: boolean;
   /**
-   * The delivery-mechanism ladder the Plan agent assigns from. Set by the caller, for the same reason
-   * `compassBlock` is: the team rung belongs in it only when the PARENT can call `create_team`, and only
+   * The delivery-mechanism ladder the Plan agent assigns from. Set by the caller:
+   * the team rung belongs in it only when the PARENT can call `create_team`, and only
    * the caller knows that. Emitted in both prompt modes, unlike `writesFiles`: an append-mode agent
    * inherits guidance about delegating its OWN work, which is a different question from which mechanism
    * a plan should assign to a slice the parent will implement later.
@@ -176,16 +169,7 @@ Working directory: ${cwd}
 ${env.isGitRepo ? `Git repository: yes\nBranch: ${env.branch}` : 'Not a git repository'}
 Platform: ${env.platform}`;
 
-  // Append mode inherits the parent's whole prompt, which already carries a `<compass>` section when
-  // Compass is enabled — appending the agent variant there briefs the model twice, in two voices, on
-  // one subsystem. De-duplication lives here because only this function knows what the identity
-  // resolves to: append falls back to `genericBase`, which has no `<compass>`, so a mode check alone
-  // would wrongly suppress the block for a parentless append-mode agent.
-  const identity = config.promptMode === 'append' ? parentSystemPrompt || genericBase : '';
-  const compassBlock = identity.includes('<compass>') ? undefined : extras?.compassBlock;
-
   const extraSections: string[] = [];
-  if (compassBlock) extraSections.push(`\n${compassBlock}`);
   if (extras?.planMechanismBlock) extraSections.push(`\n${extras.planMechanismBlock}`);
   if (extras?.designBlock) extraSections.push(`\n${extras.designBlock}`);
   if (extras?.designLinkBlock && config.promptMode === 'append') extraSections.push(`\n${extras.designLinkBlock}`);
@@ -218,7 +202,7 @@ You are operating as a sub-agent invoked to handle a specific task.
 
     // Place shared/stable content first so the LLM's KV cache can reuse the inherited prefix across
     // all subagent invocations. The <active_agent> tag and env block vary per call and follow it.
-    return identity + '\n\n' + bridge + '\n\n' + narrationBlockAppend + '\n\n' + STEERING_PROTOCOL_BLOCK + '\n\n' + activeAgentTag + envBlock + customSection + extrasSuffix + '\n\n' + turnEndingBlockAppend;
+    return (parentSystemPrompt || genericBase) + '\n\n' + bridge + '\n\n' + narrationBlockAppend + '\n\n' + STEERING_PROTOCOL_BLOCK + '\n\n' + activeAgentTag + envBlock + customSection + extrasSuffix + '\n\n' + turnEndingBlockAppend;
   }
 
   // "replace" mode — env header + the config's full system prompt

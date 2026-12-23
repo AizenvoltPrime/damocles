@@ -1,5 +1,4 @@
 import { BROWSER_PI_TOOL_NAMES, designBrowserAllows } from './browser-tools';
-import { COMPASS_PI_TOOL_NAMES } from './compass-tools';
 import { WEB_PI_TOOL_NAMES } from '../web-access/web-tool-specs';
 import { IMAGE_PI_TOOL_NAMES } from './image-tool-specs';
 import { FORGE_PI_TOOL_NAMES, FORGE_TOOL_GUIDANCE } from './forge-tool-specs';
@@ -20,20 +19,18 @@ import { relayedToolNames, relayedToolOf, type RelayedTool } from '../mcp/relaye
  * import is fine", retiring the guard for every group at once.
  */
 
-export type BuiltinDeferredGroup = 'browser' | 'compass' | 'web' | 'image' | 'forge' | 'theme' | 'artifacts' | 'mcp_resources';
+export type BuiltinDeferredGroup = 'browser' | 'web' | 'image' | 'forge' | 'theme' | 'artifacts' | 'mcp_resources';
 
 export const MCP_RESOURCES_GROUP: BuiltinDeferredGroup = 'mcp_resources';
 
 /**
  * The built-in deferrable groups, in the order the ToolSearch inventory lists them — what the model
  * reads, so it is pinned by test rather than left to import order. The pin encodes exactly one claim:
- * `web` comes after `browser`, `image` after `web`, `forge` after `image`, `theme` after `forge`, `artifacts` after `theme`, and `mcp_resources` comes last. It is NOT "mirrors
- * `FULL_TOOL_CATALOG`", which runs compass → browser → web → image and so already disagrees. A new group
+ * `web` comes after `browser`, `image` after `web`, `forge` after `image`, `theme` after `forge`, `artifacts` after `theme`, and `mcp_resources` comes last. A new group
  * needs a deliberate position and a pin edit.
  */
 export const BUILTIN_DEFERRED_GROUPS: readonly { group: BuiltinDeferredGroup; names: readonly string[]; guidance?: string }[] = [
   { group: 'browser', names: BROWSER_PI_TOOL_NAMES },
-  { group: 'compass', names: COMPASS_PI_TOOL_NAMES },
   { group: 'web', names: WEB_PI_TOOL_NAMES },
   { group: 'image', names: IMAGE_PI_TOOL_NAMES },
   // the group line is the tools' only guidance; no prompt names them
@@ -68,7 +65,7 @@ export interface ToolSearchResolution {
 }
 
 /**
- * The deferrable subset of an eligible set: browser + compass + web + image + forge + the given MCP names, intersected
+ * The deferrable subset of an eligible set: browser + web + image + forge + the given MCP names, intersected
  * with `eligible`. Callers pass only the MCP tools whose exposure is `deferred`, and the resource tools
  * only while no eligible resource server is Always loaded.
  * Intersecting here is what makes eligibility authoritative — a tool the user disabled via
@@ -146,7 +143,7 @@ export function initialActiveToolNames(
 /**
  * Resolve `ToolSearch` entries (exact tool names and group names) against a caller's deferrable
  * universe. Every match is intersected with `deferrable`, so a caller can only ever activate inside its
- * own universe. Built-in group names resolve first: an MCP server named `browser`/`compass`/`web` is
+ * own universe. Built-in group names resolve first: an MCP server named `browser`/`web` is
  * shadowed and reported, and its tools stay reachable by exact name (the inventory always lists them).
  */
 export function resolveToolSearchEntries(

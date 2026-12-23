@@ -21,9 +21,8 @@ const BUILD_TIMEOUT_MS = 45 * 60_000;
 const PROBE_TIMEOUT_MS = 60_000;
 
 // Build assets that are gitignored because they are fetched at build time. Copying them lets
-// `fetch:assets` find them already present instead of re-downloading ~26 MB every run.
+// `fetch:assets` find them already present instead of re-downloading them every run.
 const UNTRACKED_ASSET_DIRS = [
-  'resources/grammars',
   'python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake',
 ];
 

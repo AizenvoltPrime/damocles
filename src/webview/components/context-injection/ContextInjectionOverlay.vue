@@ -33,11 +33,10 @@ const hasDisplay = computed(() => display.value !== null || store.isBuilding);
 const nothingNew = computed(() => {
   const d = display.value;
   return d !== null && d.added.length === 0 && d.notices.length === 0
-    && d.profile.state !== 'injected' && d.compass.state !== 'injected';
+    && d.profile.state !== 'injected' && !d.tokens.compass;
 });
 
 const profileOpen = ref(false);
-const compassOpen = ref(false);
 
 const integerFormat = computed(() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 0 }));
 
@@ -191,47 +190,6 @@ function noticeText(notice: MemoryNotice): string {
               >
                 <span class="font-medium">{{ t('contextInjection.profile.label') }}:</span>
                 {{ t(`contextInjection.profile.${display.profile.state}`) }}
-              </p>
-            </section>
-
-            <section
-              class="text-xs"
-              data-section="compass"
-            >
-              <Collapsible
-                v-if="display.compass.state === 'injected'"
-                v-model:open="compassOpen"
-              >
-                <CollapsibleTrigger as-child>
-                  <button
-                    type="button"
-                    class="flex w-full items-center gap-2 py-1 text-(--d-muted) transition-colors hover:text-(--d-text) cursor-pointer"
-                    data-action="toggle-compass"
-                  >
-                    <IconChevronRight
-                      class="size-3.5 shrink-0 transition-transform"
-                      :class="{ 'rotate-90': compassOpen }"
-                    />
-                    <span class="font-medium">{{ t('contextInjection.compass.label') }}</span>
-                    <span
-                      class="ml-auto tabular-nums"
-                      data-section-tokens
-                    >{{ counted('contextInjection.memoryTokenCount', display.tokens.compass) }}</span>
-                  </button>
-                </CollapsibleTrigger>
-                <CollapsibleContent>
-                  <pre
-                    class="mt-1 whitespace-pre-wrap wrap-break-word rounded-lg border border-(--d-border) bg-[color-mix(in_srgb,var(--d-hover)_60%,transparent)] p-3 font-mono text-xs text-(--d-text)"
-                    data-compass-text
-                  >{{ display.compass.text }}</pre>
-                </CollapsibleContent>
-              </Collapsible>
-              <p
-                v-else
-                class="text-(--d-muted)"
-              >
-                <span class="font-medium">{{ t('contextInjection.compass.label') }}:</span>
-                {{ t(`contextInjection.compass.${display.compass.state}`) }}
               </p>
             </section>
 

@@ -64,7 +64,6 @@ function addPanel(panels: Map<string, unknown>, id: string): Posted[] {
 function harness(): { posted: Posted[]; panels: Map<string, unknown> } {
   const provider = new ChatPanelProvider(platform, {
     subscriptions,
-    createCompassViews: () => ({ register: () => {}, setActive: () => {}, dispose: () => {} }),
   });
   const panels = (provider as unknown as { panelManager: { getPanels: () => Map<string, unknown> } }).panelManager.getPanels();
   return { posted: addPanel(panels, "p1"), panels };

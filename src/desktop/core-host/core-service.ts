@@ -10,7 +10,8 @@ import { sessionFileExistsFrom } from '../../core/chat-panel/session-file-presen
 import { currentHostPathOf } from '../../core/project-relocation/aliases';
 import { currentRelocations } from '../../core/project-relocation/current';
 import type { PanelManager } from '../../core/chat-panel/panel-manager';
-import type { AttachedView, CompassViewsHandle, HostInstance } from '../../core/chat-panel/types';
+import type { AttachedView, HostInstance } from '../../core/chat-panel/types';
+import { removeCompassIndex } from '../../core/compass-index-removal';
 import { log } from '../../core/logger';
 import { createWindowsLinkRelay } from '../../core/link-index';
 import { runCheckpointMaintenance, setCheckpointGitAvailability } from '../../core/pi-session/checkpoints';
@@ -54,13 +55,6 @@ import type { FinishHolds } from './worktrees';
 
 const MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const MAINTENANCE_FIRST_DELAY_MS = 20_000;
-
-// Compass tree views are VS Code UI; desktop has none.
-const NO_COMPASS_VIEWS: CompassViewsHandle = {
-  register: () => undefined,
-  setActive: () => undefined,
-  dispose: () => undefined,
-};
 
 /**
  * Damocles Core's side of the core protocol (docs/invariants.md "Desktop host"): builds the services src/vscode/extension.ts
@@ -113,7 +107,6 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
 
   const provider = new ChatPanelProvider(platform, {
     subscriptions,
-    createCompassViews: () => NO_COMPASS_VIEWS,
     ...(options.forge ? { forge: options.forge } : {}),
     forgeRepositories: options.forgeRepositories,
     ...(options.themeTools ? { themeTools: options.themeTools } : {}),
@@ -166,7 +159,10 @@ export function startCoreService(platform: CorePlatform, options: CoreServiceOpt
       log(`[Checkpoints] maintenance sweep threw unexpectedly: ${err instanceof Error ? err.message : String(err)}`);
     });
   };
-  const initial = setTimeout(runSweep, MAINTENANCE_FIRST_DELAY_MS);
+  const initial = setTimeout(() => {
+    runSweep();
+    void removeCompassIndex();
+  }, MAINTENANCE_FIRST_DELAY_MS);
   initial.unref();
   const timer = setInterval(runSweep, MAINTENANCE_INTERVAL_MS);
   timer.unref();

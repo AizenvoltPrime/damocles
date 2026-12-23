@@ -127,7 +127,7 @@ export interface PanelManagerConfig {
     design?: DesignSeed,
   ) => Promise<ChatSession>;
   folderRegistry: WorkspaceFolderRegistry;
-  /** Re-push what depends on the panel's folder (slash commands, tools, MCP, Compass, @-mention files). */
+  /** Re-push what depends on the panel's folder (slash commands, tools, MCP, @-mention files). */
   sendFolderState: (instance: HostInstance) => Promise<void>;
   /** Release a folder that left the workspace, once no panel targets it any more. */
   releaseFolder: (key: string) => Promise<void>;
@@ -144,9 +144,6 @@ export interface PanelManagerConfig {
   cleanupPanelModel: (panelId: string) => void;
   cleanupPanelThinking: (panelId: string) => void;
   sendThinkingForPanel: (host: PanelHost, panelId: string, folder: FolderTarget) => void;
-  getInitialMessages: (folder: FolderTarget) => ExtensionToWebviewMessage[];
-  /** Fires when the last-focused panel, or that panel's folder, changes. */
-  onActivePanelChanged?: () => void;
   inheritSettingsFromPanel: (sourcePanelId: string, newPanelId: string) => void;
   /** Full-session replay (pi fork resumes a pre-truncated branched session — US-013c). */
   loadHistory: (cwd: string, sessionId: string, host: PanelHost, session: ChatSession) => Promise<string[] | null>;
@@ -201,8 +198,6 @@ export class PanelManager {
   private readonly cleanupPanelModel: PanelManagerConfig["cleanupPanelModel"];
   private readonly cleanupPanelThinking: PanelManagerConfig["cleanupPanelThinking"];
   private readonly sendThinkingForPanel: PanelManagerConfig["sendThinkingForPanel"];
-  private readonly getInitialMessages: PanelManagerConfig["getInitialMessages"];
-  private readonly onActivePanelChanged: PanelManagerConfig["onActivePanelChanged"];
   private readonly inheritSettingsFromPanel: PanelManagerConfig["inheritSettingsFromPanel"];
   private readonly loadHistory: PanelManagerConfig["loadHistory"];
   private readonly folderRegistry: WorkspaceFolderRegistry;
@@ -257,8 +252,6 @@ export class PanelManager {
     this.cleanupPanelModel = config.cleanupPanelModel;
     this.cleanupPanelThinking = config.cleanupPanelThinking;
     this.sendThinkingForPanel = config.sendThinkingForPanel;
-    this.getInitialMessages = config.getInitialMessages;
-    this.onActivePanelChanged = config.onActivePanelChanged;
     this.inheritSettingsFromPanel = config.inheritSettingsFromPanel;
     this.loadHistory = config.loadHistory;
     this.folderRegistry = config.folderRegistry;
@@ -746,7 +739,7 @@ export class PanelManager {
         this.dropGate(panelId);
         this.folderChains.delete(panelId);
         if (this.lastActivePanelId === panelId) {
-          this.setLastActivePanel(this.findFallbackActivePanelId());
+          this.lastActivePanelId = this.findFallbackActivePanelId();
         }
         if (this.panels.size === 0) {
           for (const cb of this.allClosedListeners) {
@@ -828,10 +821,6 @@ export class PanelManager {
       this.inheritSettingsFromPanel(options.sourcePanelId, panelId);
     }
 
-    for (const msg of this.getInitialMessages(folder)) {
-      this.postMessage(host, msg);
-    }
-
     let session: ChatSession;
     try {
       session = await this.createSessionForPanel(host, permissionHandler, panelId, folder, options?.forkContext, options?.design);
@@ -879,13 +868,13 @@ export class PanelManager {
     }
 
     if (host.active) {
-      this.setLastActivePanel(panelId);
+      this.lastActivePanelId = panelId;
     }
 
     disposables.push(
       onViewStateChange(host, () => host.active, () => {
         if (host.active) {
-          this.setLastActivePanel(panelId);
+          this.lastActivePanelId = panelId;
         }
       }),
     );
@@ -1258,25 +1247,6 @@ export class PanelManager {
     this.activity.bind(panelId, session);
   }
 
-  /** The folder of the last-focused panel, if that panel is still open. */
-  getActivePanelFolder(): FolderTarget | undefined {
-    return this.lastActivePanelId ? this.panels.get(this.lastActivePanelId)?.folder : undefined;
-  }
-
-  private setLastActivePanel(panelId: string | null): void {
-    if (this.lastActivePanelId === panelId) return;
-    this.lastActivePanelId = panelId;
-    this.notifyActivePanelChanged();
-  }
-
-  private notifyActivePanelChanged(): void {
-    try {
-      this.onActivePanelChanged?.();
-    } catch (err) {
-      log("[PanelManager] active panel listener error: %O", err);
-    }
-  }
-
   private isTargeted(key: string): boolean {
     for (const [, instance] of this.panels) if (instance.folder.key === key) return true;
     return false;
@@ -1429,7 +1399,6 @@ export class PanelManager {
     instance.folder = folder;
     // The editor's context was filtered against the folder the panel left (AD12's wrong-copy guard).
     if (moved) instance.ideContextManager.refresh();
-    if (moved && this.lastActivePanelId === panelId) this.notifyActivePanelChanged();
     const { permissionHandler, host } = instance;
     permissionHandler.setWorkspacePath(folder.projectScope ? folder.fsPath : null);
     permissionHandler.setCwd(folder.fsPath);
@@ -1505,14 +1474,10 @@ export class PanelManager {
         if (result.status === "rejected") log("[PanelManager] releasing a removed folder failed: %O", result.reason);
       }
     }
-    for (const [panelId, instance] of this.panels) {
+    for (const [, instance] of this.panels) {
       // The registry rebuilds its targets on every change, and a rename keeps the key but not the label.
       const current = this.folderRegistry.current(instance.folder);
-      if (current) {
-        const relabelled = current.label !== instance.folder.label;
-        instance.folder = current;
-        if (relabelled && this.lastActivePanelId === panelId) this.notifyActivePanelChanged();
-      }
+      if (current) instance.folder = current;
       this.applyFolderTitle(instance);
       this.postWorkspaceFolderUpdate(instance, false);
     }

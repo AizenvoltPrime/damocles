@@ -30468,7 +30468,6 @@
             "union": [
              "\"artifacts\"",
              "\"checkpoints\"",
-             "\"compass\"",
              "\"hostState\"",
              "\"memory\"",
              "\"repair\"",
@@ -38315,7 +38314,6 @@
              "union": [
               "\"artifacts\"",
               "\"checkpoints\"",
-              "\"compass\"",
               "\"hostState\"",
               "\"memory\"",
               "\"repair\"",
@@ -75273,7 +75271,6 @@
              "union": [
               "\"artifacts\"",
               "\"checkpoints\"",
-              "\"compass\"",
               "\"hostState\"",
               "\"memory\"",
               "\"repair\"",
@@ -79059,10 +79056,6 @@
         "optional": false,
         "type": {
          "object": {
-          "compass": {
-           "optional": false,
-           "type": "string"
-          },
           "diff": {
            "optional": false,
            "type": "string"
@@ -90742,652 +90735,6 @@
       }
      }
     },
-    "\"compassBlastRadiusData\"": {
-     "object": {
-      "data": {
-       "optional": false,
-       "type": {
-        "object": {
-         "changed_files": {
-          "optional": false,
-          "type": {
-           "array": "string"
-          }
-         },
-         "changed_nodes": {
-          "optional": false,
-          "type": {
-           "array": {
-            "object": {
-             "community_id": {
-              "optional": false,
-              "type": {
-               "union": [
-                "null",
-                "number"
-               ]
-              }
-             },
-             "file_path": {
-              "optional": false,
-              "type": "string"
-             },
-             "id": {
-              "optional": false,
-              "type": "number"
-             },
-             "kind": {
-              "optional": false,
-              "type": {
-               "union": [
-                "\"Class\"",
-                "\"File\"",
-                "\"Function\"",
-                "\"Test\"",
-                "\"Type\""
-               ]
-              }
-             },
-             "language": {
-              "optional": false,
-              "type": {
-               "union": [
-                "null",
-                "string"
-               ]
-              }
-             },
-             "line_end": {
-              "optional": false,
-              "type": "number"
-             },
-             "line_start": {
-              "optional": false,
-              "type": "number"
-             },
-             "name": {
-              "optional": false,
-              "type": "string"
-             },
-             "qualified_name": {
-              "optional": false,
-              "type": "string"
-             }
-            }
-           }
-          }
-         },
-         "edges": {
-          "optional": false,
-          "type": {
-           "array": {
-            "object": {
-             "file_path": {
-              "optional": false,
-              "type": "string"
-             },
-             "id": {
-              "optional": false,
-              "type": "number"
-             },
-             "kind": {
-              "optional": false,
-              "type": {
-               "union": [
-                "\"CALLS\"",
-                "\"CONTAINS\"",
-                "\"DEPENDS_ON\"",
-                "\"IMPLEMENTS\"",
-                "\"IMPORTS_FROM\"",
-                "\"INHERITS\"",
-                "\"REFERENCES\"",
-                "\"TESTED_BY\""
-               ]
-              }
-             },
-             "source_qualified": {
-              "optional": false,
-              "type": "string"
-             },
-             "target_qualified": {
-              "optional": false,
-              "type": "string"
-             }
-            }
-           }
-          }
-         },
-         "impacted_files": {
-          "optional": false,
-          "type": {
-           "array": "string"
-          }
-         },
-         "impacted_nodes": {
-          "optional": false,
-          "type": {
-           "array": {
-            "object": {
-             "community_id": {
-              "optional": false,
-              "type": {
-               "union": [
-                "null",
-                "number"
-               ]
-              }
-             },
-             "file_path": {
-              "optional": false,
-              "type": "string"
-             },
-             "id": {
-              "optional": false,
-              "type": "number"
-             },
-             "kind": {
-              "optional": false,
-              "type": {
-               "union": [
-                "\"Class\"",
-                "\"File\"",
-                "\"Function\"",
-                "\"Test\"",
-                "\"Type\""
-               ]
-              }
-             },
-             "language": {
-              "optional": false,
-              "type": {
-               "union": [
-                "null",
-                "string"
-               ]
-              }
-             },
-             "line_end": {
-              "optional": false,
-              "type": "number"
-             },
-             "line_start": {
-              "optional": false,
-              "type": "number"
-             },
-             "name": {
-              "optional": false,
-              "type": "string"
-             },
-             "qualified_name": {
-              "optional": false,
-              "type": "string"
-             }
-            }
-           }
-          }
-         },
-         "total_impacted": {
-          "optional": false,
-          "type": "number"
-         },
-         "truncated": {
-          "optional": false,
-          "type": "boolean"
-         }
-        }
-       }
-      },
-      "type": {
-       "optional": false,
-       "type": "\"compassBlastRadiusData\""
-      }
-     }
-    },
-    "\"compassBlastRadiusDismissed\"": {
-     "object": {
-      "type": {
-       "optional": false,
-       "type": "\"compassBlastRadiusDismissed\""
-      }
-     }
-    },
-    "\"compassBuildProgress\"": {
-     "object": {
-      "current": {
-       "optional": false,
-       "type": "number"
-      },
-      "phase": {
-       "optional": false,
-       "type": {
-        "union": [
-         "\"build\"",
-         "\"postprocess\"",
-         "\"serialize\""
-        ]
-       }
-      },
-      "total": {
-       "optional": false,
-       "type": "number"
-      },
-      "type": {
-       "optional": false,
-       "type": "\"compassBuildProgress\""
-      }
-     }
-    },
-    "\"compassGraphData\"": {
-     "object": {
-      "data": {
-       "optional": false,
-       "type": {
-        "object": {
-         "communities": {
-          "optional": false,
-          "type": {
-           "array": {
-            "object": {
-             "cohesion": {
-              "optional": false,
-              "type": "number"
-             },
-             "description": {
-              "optional": false,
-              "type": {
-               "union": [
-                "null",
-                "string"
-               ]
-              }
-             },
-             "dominant_language": {
-              "optional": false,
-              "type": {
-               "union": [
-                "null",
-                "string"
-               ]
-              }
-             },
-             "id": {
-              "optional": false,
-              "type": "number"
-             },
-             "name": {
-              "optional": false,
-              "type": "string"
-             },
-             "size": {
-              "optional": false,
-              "type": "number"
-             }
-            }
-           }
-          }
-         },
-         "edges": {
-          "optional": false,
-          "type": {
-           "array": {
-            "object": {
-             "file_path": {
-              "optional": false,
-              "type": "string"
-             },
-             "id": {
-              "optional": false,
-              "type": "number"
-             },
-             "kind": {
-              "optional": false,
-              "type": {
-               "union": [
-                "\"CALLS\"",
-                "\"CONTAINS\"",
-                "\"DEPENDS_ON\"",
-                "\"IMPLEMENTS\"",
-                "\"IMPORTS_FROM\"",
-                "\"INHERITS\"",
-                "\"REFERENCES\"",
-                "\"TESTED_BY\""
-               ]
-              }
-             },
-             "source_qualified": {
-              "optional": false,
-              "type": "string"
-             },
-             "target_qualified": {
-              "optional": false,
-              "type": "string"
-             }
-            }
-           }
-          }
-         },
-         "nodes": {
-          "optional": false,
-          "type": {
-           "array": {
-            "object": {
-             "community_id": {
-              "optional": false,
-              "type": {
-               "union": [
-                "null",
-                "number"
-               ]
-              }
-             },
-             "file_path": {
-              "optional": false,
-              "type": "string"
-             },
-             "id": {
-              "optional": false,
-              "type": "number"
-             },
-             "kind": {
-              "optional": false,
-              "type": {
-               "union": [
-                "\"Class\"",
-                "\"File\"",
-                "\"Function\"",
-                "\"Test\"",
-                "\"Type\""
-               ]
-              }
-             },
-             "language": {
-              "optional": false,
-              "type": {
-               "union": [
-                "null",
-                "string"
-               ]
-              }
-             },
-             "line_end": {
-              "optional": false,
-              "type": "number"
-             },
-             "line_start": {
-              "optional": false,
-              "type": "number"
-             },
-             "name": {
-              "optional": false,
-              "type": "string"
-             },
-             "qualified_name": {
-              "optional": false,
-              "type": "string"
-             }
-            }
-           }
-          }
-         }
-        }
-       }
-      },
-      "type": {
-       "optional": false,
-       "type": "\"compassGraphData\""
-      }
-     }
-    },
-    "\"compassSearchResults\"": {
-     "object": {
-      "results": {
-       "optional": false,
-       "type": {
-        "array": {
-         "object": {
-          "node": {
-           "optional": false,
-           "type": {
-            "object": {
-             "community_id": {
-              "optional": false,
-              "type": {
-               "union": [
-                "null",
-                "number"
-               ]
-              }
-             },
-             "file_path": {
-              "optional": false,
-              "type": "string"
-             },
-             "id": {
-              "optional": false,
-              "type": "number"
-             },
-             "kind": {
-              "optional": false,
-              "type": {
-               "union": [
-                "\"Class\"",
-                "\"File\"",
-                "\"Function\"",
-                "\"Test\"",
-                "\"Type\""
-               ]
-              }
-             },
-             "language": {
-              "optional": false,
-              "type": {
-               "union": [
-                "null",
-                "string"
-               ]
-              }
-             },
-             "line_end": {
-              "optional": false,
-              "type": "number"
-             },
-             "line_start": {
-              "optional": false,
-              "type": "number"
-             },
-             "name": {
-              "optional": false,
-              "type": "string"
-             },
-             "qualified_name": {
-              "optional": false,
-              "type": "string"
-             }
-            }
-           }
-          },
-          "score": {
-           "optional": false,
-           "type": "number"
-          }
-         }
-        }
-       }
-      },
-      "type": {
-       "optional": false,
-       "type": "\"compassSearchResults\""
-      }
-     }
-    },
-    "\"compassStatusUpdate\"": {
-     "object": {
-      "status": {
-       "optional": false,
-       "type": {
-        "object": {
-         "communityCount": {
-          "optional": false,
-          "type": "number"
-         },
-         "edgeCount": {
-          "optional": false,
-          "type": "number"
-         },
-         "error": {
-          "optional": true,
-          "type": "string"
-         },
-         "fileCount": {
-          "optional": false,
-          "type": "number"
-         },
-         "flowCount": {
-          "optional": false,
-          "type": "number"
-         },
-         "lastIndexedAt": {
-          "optional": false,
-          "type": {
-           "union": [
-            "null",
-            "number"
-           ]
-          }
-         },
-         "nodeCount": {
-          "optional": false,
-          "type": "number"
-         },
-         "readOnly": {
-          "optional": true,
-          "type": "true"
-         },
-         "state": {
-          "optional": false,
-          "type": {
-           "union": [
-            "\"building\"",
-            "\"error\"",
-            "\"failed\"",
-            "\"idle\"",
-            "\"indexing\"",
-            "\"ready\""
-           ]
-          }
-         }
-        }
-       }
-      },
-      "type": {
-       "optional": false,
-       "type": "\"compassStatusUpdate\""
-      }
-     }
-    },
-    "\"compassValidationResult\"": {
-     "object": {
-      "data": {
-       "optional": false,
-       "type": {
-        "object": {
-         "durationMs": {
-          "optional": false,
-          "type": "number"
-         },
-         "issues": {
-          "optional": false,
-          "type": {
-           "array": {
-            "object": {
-             "category": {
-              "optional": false,
-              "type": "string"
-             },
-             "count": {
-              "optional": false,
-              "type": "number"
-             },
-             "description": {
-              "optional": false,
-              "type": "string"
-             },
-             "entities": {
-              "optional": false,
-              "type": {
-               "array": "string"
-              }
-             },
-             "severity": {
-              "optional": false,
-              "type": {
-               "union": [
-                "\"error\"",
-                "\"info\"",
-                "\"warning\""
-               ]
-              }
-             },
-             "truncated": {
-              "optional": false,
-              "type": "boolean"
-             }
-            }
-           }
-          }
-         },
-         "summary": {
-          "optional": false,
-          "type": {
-           "object": {
-            "communityCount": {
-             "optional": false,
-             "type": "number"
-            },
-            "coveragePercent": {
-             "optional": false,
-             "type": "number"
-            },
-            "edgeCount": {
-             "optional": false,
-             "type": "number"
-            },
-            "edgeToNodeRatio": {
-             "optional": false,
-             "type": "number"
-            },
-            "fileCount": {
-             "optional": false,
-             "type": "number"
-            },
-            "nodeCount": {
-             "optional": false,
-             "type": "number"
-            },
-            "workspaceFileCount": {
-             "optional": false,
-             "type": "number"
-            }
-           }
-          }
-         },
-         "timestamp": {
-          "optional": false,
-          "type": "number"
-         },
-         "totalIssues": {
-          "optional": false,
-          "type": "number"
-         }
-        }
-       }
-      },
-      "type": {
-       "optional": false,
-       "type": "\"compassValidationResult\""
-      }
-     }
-    },
     "\"composerAddImage\"": {
      "object": {
       "image": {
@@ -92218,7 +91565,7 @@
             }
            },
            "compass": {
-            "optional": false,
+            "optional": true,
             "type": {
              "object": {
               "state": {
@@ -92455,7 +91802,7 @@
                "type": "number"
               },
               "compass": {
-               "optional": false,
+               "optional": true,
                "type": "number"
               },
               "memories": {
@@ -100558,7 +99905,7 @@
           }
          },
          "compass": {
-          "optional": false,
+          "optional": true,
           "type": {
            "object": {
             "state": {
@@ -100795,7 +100142,7 @@
              "type": "number"
             },
             "compass": {
-             "optional": false,
+             "optional": true,
              "type": "number"
             },
             "memories": {
@@ -121390,7 +120737,6 @@
                "union": [
                 "\"artifacts\"",
                 "\"browser\"",
-                "\"compass\"",
                 "\"core\"",
                 "\"design\"",
                 "\"forge\"",
@@ -121445,7 +120791,6 @@
                "union": [
                 "\"artifacts\"",
                 "\"browser\"",
-                "\"compass\"",
                 "\"core\"",
                 "\"design\"",
                 "\"forge\"",
@@ -129217,98 +128562,6 @@
       }
      }
     },
-    "\"compassDismissBlastRadius\"": {
-     "object": {
-      "type": {
-       "optional": false,
-       "type": "\"compassDismissBlastRadius\""
-      }
-     }
-    },
-    "\"compassNavigateToNode\"": {
-     "object": {
-      "filePath": {
-       "optional": false,
-       "type": "string"
-      },
-      "line": {
-       "optional": false,
-       "type": "number"
-      },
-      "type": {
-       "optional": false,
-       "type": "\"compassNavigateToNode\""
-      }
-     }
-    },
-    "\"compassRequestBlastRadius\"": {
-     "object": {
-      "filePath": {
-       "optional": false,
-       "type": "string"
-      },
-      "line": {
-       "optional": false,
-       "type": "number"
-      },
-      "type": {
-       "optional": false,
-       "type": "\"compassRequestBlastRadius\""
-      }
-     }
-    },
-    "\"compassRequestGraph\"": {
-     "object": {
-      "communityId": {
-       "optional": true,
-       "type": "number"
-      },
-      "maxNodes": {
-       "optional": true,
-       "type": "number"
-      },
-      "type": {
-       "optional": false,
-       "type": "\"compassRequestGraph\""
-      }
-     }
-    },
-    "\"compassRequestValidation\"": {
-     "object": {
-      "type": {
-       "optional": false,
-       "type": "\"compassRequestValidation\""
-      }
-     }
-    },
-    "\"compassSearch\"": {
-     "object": {
-      "kind": {
-       "optional": true,
-       "type": {
-        "union": [
-         "\"Class\"",
-         "\"File\"",
-         "\"Function\"",
-         "\"Test\"",
-         "\"Type\""
-        ]
-       }
-      },
-      "limit": {
-       "optional": true,
-       "type": "number"
-      },
-      "query": {
-       "optional": false,
-       "type": "string"
-      },
-      "type": {
-       "optional": false,
-       "type": "\"compassSearch\""
-      }
-     }
-    },
     "\"continueWithMySignIn\"": {
      "object": {
       "requestId": {
@@ -131746,14 +130999,6 @@
       "type": {
        "optional": false,
        "type": "\"requestArtifactThumbnail\""
-      }
-     }
-    },
-    "\"requestCompassReindex\"": {
-     "object": {
-      "type": {
-       "optional": false,
-       "type": "\"requestCompassReindex\""
       }
      }
     },
@@ -134479,7 +133724,6 @@
         "union": [
          "\"artifacts\"",
          "\"browser\"",
-         "\"compass\"",
          "\"core\"",
          "\"design\"",
          "\"forge\"",

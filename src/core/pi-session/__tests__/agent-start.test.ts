@@ -42,7 +42,6 @@ vi.mock('../pi-loader', async (importOriginal) => {
 import {
   assembleDamoclesSystemPrompt,
   buildAgentStartResult,
-  buildCompassContext,
   type ProjectionReader,
   renderSections,
   resolveSkillFileReadTool,
@@ -127,10 +126,9 @@ function emptyDisplay(): MemoryInjectionDisplay {
     notices: [],
     carried: [],
     profile: { state: 'empty', tokens: 0, text: '' },
-    compass: { state: 'disabled', text: '' },
     query: { terms: [], dropped: [], mentionedIds: [], files: [] },
     gate: { considered: 0, passed: 0, unmatchedSkipped: 0, alreadyInContext: 0, overBudget: 0, preferencesDeferred: 0 },
-    tokens: { memories: 12, notices: 0, profile: 0, compass: 0, total: 12, budget: 2000 },
+    tokens: { memories: 12, notices: 0, profile: 0, total: 12, budget: 2000 },
     storeCounts: { session: 0, project: 1, global: 0, observations: 0, total: 1 },
     rerankApplied: false,
     exactText: '',
@@ -143,7 +141,6 @@ const MEMORY_DETAILS: ContextInjectionDetailsV1 = {
   memories: [{ id: 'm1', hash: 'h1', tier: 'full' }],
   notices: [],
   profile: false,
-  compassKey: null,
 };
 
 /** The prompt text pi will render from the options the handler mutated. */
@@ -167,7 +164,6 @@ interface PanelStub {
 
 function makePanel(opts: {
   memoryEnabled?: boolean;
-  compassEnabled?: boolean;
   thinkingDisabled?: boolean;
   plan?: boolean;
   /** The memory block this prompt adds; '' when nothing is new. */
@@ -189,12 +185,6 @@ function makePanel(opts: {
         persistMemoryInjection: persist,
       } as unknown as PanelGateContext['memoryService'])
     : undefined;
-  const compassService = opts.compassEnabled
-    ? ({
-        isEnabled: true,
-        getStatus: () => ({ state: 'ready', nodeCount: 12, edgeCount: 30, lastIndexedAt: Date.now(), error: undefined }),
-      } as unknown as PanelGateContext['compassService'])
-    : undefined;
 
   const panel: PanelGateContext = {
     permissionHandler: {} as PanelGateContext['permissionHandler'],
@@ -202,7 +192,6 @@ function makePanel(opts: {
     shellCancel: new ShellCancelStore().forContext(() => undefined),
     budgetStopRequested: () => false,
     ...(memoryService ? { memoryService } : {}),
-    ...(compassService ? { compassService } : {}),
     getSessionModel: () => 'claude-opus-4-8',
     memoryWorkspace: () => '/project',
     getSystemPromptEnv: () => ({
@@ -212,7 +201,6 @@ function makePanel(opts: {
       platform: 'linux',
       shell: 'bash',
       osVersion: 'Linux test',
-      compassEnabled: Boolean(opts.compassEnabled),
       thinkingDisabled: Boolean(opts.thinkingDisabled),
     }),
     getPlanFilePath: () => opts.planFilePath ?? '/home/.damocles/plans/do-the-thing-sess1234.md',
@@ -278,7 +266,7 @@ describe('assembleDamoclesSystemPrompt — section map', () => {
       Object.keys(
         assembleDamoclesSystemPrompt(
           inputs({
-            env: { ...inputs().env, compassEnabled: true, thinkingDisabled: true },
+            env: { ...inputs().env, thinkingDisabled: true },
             webSearchEnabled: true,
             teamEnabled: true,
             memoryEnabled: true,
@@ -286,7 +274,7 @@ describe('assembleDamoclesSystemPrompt — section map', () => {
         ).sections,
       ),
     ).toEqual([
-      'compass',
+      'damocles_explore',
       'damocles_web_verification',
       'damocles_team',
       'damocles_memory',
@@ -696,21 +684,19 @@ describe('buildAgentStartResult — injection (US-005)', () => {
     };
   }
 
-  it('injects memory + compass as one non-displayed custom message whose details record both', async () => {
-    const { panel, persist } = makePanel({ memoryEnabled: true, compassEnabled: true });
+  it('injects memory as a non-displayed custom message with its details', async () => {
+    const { panel, persist } = makePanel({ memoryEnabled: true });
     const result = await runAgentStart(event(), panel, 'sess-1');
     expect(result?.message?.customType).toBe(CONTEXT_INJECTION_CUSTOM_TYPE);
     expect(result?.message?.display).toBe(false);
     const content = result?.message?.content as string;
     expect(content).toContain('<damocles_memory>');
-    expect(content).toContain('<damocles_compass');
-    const compassKey = buildCompassContext(panel)!.key;
-    expect(result?.message?.details).toEqual({ ...MEMORY_DETAILS, compassKey });
+    expect(result?.message?.details).toEqual(MEMORY_DETAILS);
     expect(persist).toHaveBeenCalledWith('sess-1', 3, expect.objectContaining({ exactText: content }));
   });
 
-  it('builds the system prompt for a run a custom message started, but injects no memory or Compass context', async () => {
-    const { panel, persist, build, messages } = makePanel({ memoryEnabled: true, compassEnabled: true });
+  it('builds the system prompt for a run a custom message started, but injects no memory context', async () => {
+    const { panel, persist, build, messages } = makePanel({ memoryEnabled: true });
     const custom: BeforeAgentStartCustomEvent = {
       type: 'before_agent_start',
       messageType: 'custom',
@@ -727,18 +713,15 @@ describe('buildAgentStartResult — injection (US-005)', () => {
     expect(messages).toEqual([]);
   });
 
-  it('sets exactText, the compass state and its tokens after the join', async () => {
-    const { panel, messages } = makePanel({ memoryEnabled: true, compassEnabled: true });
+  it('sets exactText to the text the model receives', async () => {
+    const { panel, messages } = makePanel({ memoryEnabled: true });
     const result = await runAgentStart(event(), panel, 'sess-1');
     const update = messages.find((m): m is Extract<ExtensionToWebviewMessage, { type: 'memoryInjectionUpdate' }> => m.type === 'memoryInjectionUpdate');
     expect(update?.data.exactText).toBe(result?.message?.content);
-    expect(update?.data.compass.state).toBe('injected');
-    expect(update?.data.tokens.compass).toBeGreaterThan(0);
-    expect(update?.data.tokens.total).toBe(12 + update!.data.tokens.compass);
   });
 
   it('passes the projection live state to the memory build and reads the projection once', async () => {
-    const { panel, build } = makePanel({ memoryEnabled: true, compassEnabled: true });
+    const { panel, build } = makePanel({ memoryEnabled: true });
     const buildSessionProjection = vi.fn(() => ({
       messages: [liveMessage({ memories: [{ id: 'old', hash: 'h', tier: 'compact' }], profile: true })],
     }));
@@ -750,41 +733,12 @@ describe('buildAgentStartResult — injection (US-005)', () => {
     expect(args.promptIndex).toBe(3);
   });
 
-  it('re-sends the compass status only when its change key differs from the live one', async () => {
-    const { panel } = makePanel({ memoryEnabled: true, compassEnabled: true });
-    const key = buildCompassContext(panel)!.key;
-    const unchanged = await runAgentStart(event(), panel, 'sess-1', projectionOf([liveMessage({ compassKey: key })]));
-    expect(unchanged?.message?.content).not.toContain('<damocles_compass');
-    expect(unchanged?.message?.details).toEqual({ ...MEMORY_DETAILS, compassKey: null });
-
-    const changed = await runAgentStart(event(), panel, 'sess-1', projectionOf([liveMessage({ compassKey: 'ready|1|1||' })]));
-    expect(changed?.message?.content).toContain('<damocles_compass');
-  });
-
   it('sends no message when nothing is new, but still posts and persists the display', async () => {
-    const { panel, persist, messages } = makePanel({ memoryEnabled: true, compassEnabled: true, catalog: '' });
-    const key = buildCompassContext(panel)!.key;
-    const result = await runAgentStart(event(), panel, 'sess-1', projectionOf([liveMessage({ compassKey: key })]));
+    const { panel, persist, messages } = makePanel({ memoryEnabled: true, catalog: '' });
+    const result = await runAgentStart(event(), panel, 'sess-1', projectionOf([liveMessage({})]));
     expect(result?.message).toBeUndefined();
-    expect(persist).toHaveBeenCalledWith('sess-1', 3, expect.objectContaining({ exactText: '', compass: { state: 'unchanged', text: '' } }));
+    expect(persist).toHaveBeenCalledWith('sess-1', 3, expect.objectContaining({ exactText: '' }));
     expect(messages.some(m => m.type === 'memoryInjectionUpdate')).toBe(true);
-  });
-
-  it('keeps the compass key out of the relative indexed age', () => {
-    const { panel } = makePanel({ compassEnabled: true });
-    const key = buildCompassContext(panel)!.key;
-    expect(key).toBe('ready|12|30||');
-  });
-
-  it('escapes the compass error attribute like every other injected attribute', () => {
-    const compassService = {
-      isEnabled: true,
-      getStatus: () => ({ state: 'error', nodeCount: 0, edgeCount: 0, lastIndexedAt: 0, error: 'C:\\a&b "x" <memory>\r\nnext' }),
-    } as unknown as PanelGateContext['compassService'];
-    const { text } = buildCompassContext({ compassService } as unknown as PanelGateContext)!;
-    expect(text.split('\n')[0]).toBe(
-      '<damocles_compass state="error" nodes="0" edges="0" indexed="never" error="C:\\a&amp;b &quot;x&quot; &lt;memory> next"/>',
-    );
   });
 
   it('emits contextInjectionStarted before memoryInjectionUpdate + contextInjectionComplete keyed by prompt index', async () => {
@@ -864,14 +818,13 @@ describe('buildAgentStartResult — injection (US-005)', () => {
     ] as unknown as SessionEntry[];
 
     it('belongs to the prompt the note annotates, builds no memory and leaves that prompt\'s record alone', async () => {
-      const { panel, messages, persist, build } = makePanel({ memoryEnabled: true, compassEnabled: true });
+      const { panel, messages, persist, build } = makePanel({ memoryEnabled: true });
       const result = await runAgentStart(event({ prompt: NOTE }), panel, 'sess-1', projectionOf([], BRANCH_AFTER_CANCEL));
 
       expect(build).not.toHaveBeenCalled();
       expect(persist).not.toHaveBeenCalled();
       expect(messages.filter((m) => m.type.startsWith('contextInjection') || m.type === 'memoryInjectionUpdate')).toEqual([]);
-      // Run context that changed is still sent, keyed to prompt 2 rather than the next prompt's slot.
-      expect(result?.message?.details).toMatchObject({ promptIndex: 2, memories: [], compassKey: buildCompassContext(panel)!.key });
+      expect(result?.message).toBeUndefined();
     });
 
     it('keeps the next slot for a prompt whose text is not the pending note', async () => {
@@ -884,34 +837,17 @@ describe('buildAgentStartResult — injection (US-005)', () => {
     });
   });
 
-  it('sends a changed Compass line with memory disabled, recording it in fallback details and posting no injection chips', async () => {
-    const { panel, messages } = makePanel({ compassEnabled: true });
-    const result = await runAgentStart(event(), panel, 'sess-1');
-    expect(result?.message?.content).toContain('<damocles_compass');
-    expect(result?.message?.details).toEqual({
-      v: 1,
-      promptIndex: 3,
-      memories: [],
-      notices: [],
-      profile: false,
-      compassKey: buildCompassContext(panel)!.key,
-    });
-    expect(messages.filter((m) => m.type.startsWith('contextInjection') || m.type === 'memoryInjectionUpdate')).toEqual([]);
-  });
-
-  it('completes the chip and still sends a changed Compass line when the memory build fails', async () => {
-    const { panel, messages, persist, build } = makePanel({ memoryEnabled: true, compassEnabled: true });
+  it('completes the chip and sends no message when the memory build fails', async () => {
+    const { panel, messages, persist, build } = makePanel({ memoryEnabled: true });
     build.mockRejectedValueOnce(new Error('store unavailable'));
     const result = await runAgentStart(event(), panel, 'sess-1');
-    expect(result?.message?.content).toContain('<damocles_compass');
-    expect(result?.message?.content).not.toContain('<damocles_memory>');
-    expect(result?.message?.details).toMatchObject({ promptIndex: 3, memories: [], profile: false, compassKey: buildCompassContext(panel)!.key });
+    expect(result?.message).toBeUndefined();
     expect(messages.map((m) => m.type)).toEqual(['contextInjectionStarted', 'contextInjectionComplete']);
     expect(persist).not.toHaveBeenCalled();
   });
 
   it('writes nothing for a session deleted while the memory build ran', async () => {
-    const { panel, messages, persist, build } = makePanel({ memoryEnabled: true, compassEnabled: true });
+    const { panel, messages, persist, build } = makePanel({ memoryEnabled: true });
     let live = true;
     build.mockImplementationOnce(async () => {
       live = false;
@@ -929,7 +865,7 @@ describe('buildAgentStartResult — injection (US-005)', () => {
     expect((result?.message?.content as string) ?? '').not.toContain('persistent memory system');
   });
 
-  it('injects nothing and reads no projection when both services are disabled', async () => {
+  it('injects nothing and reads no projection when memory is disabled', async () => {
     const ev = event();
     const buildSessionProjection = vi.fn(() => ({ messages: [] }));
     const getBranch = vi.fn(() => []);

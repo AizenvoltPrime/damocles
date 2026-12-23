@@ -22,7 +22,6 @@ import { useBtwStore } from '@/stores/useBtwStore';
 import { useTeamStore } from '@/stores/useTeamStore';
 import { useSettingsStore } from '@/stores/useSettingsStore';
 import { useMemoryStore } from '@/stores/useMemoryStore';
-import { useCompassStore } from '@/stores/useCompassStore';
 import { useForgeRefusalStore } from '@/stores/useForgeRefusalStore';
 import { useMessageHandler } from '../../index';
 import type { ExtensionToWebviewMessage, WorktreeStateData } from '@shared/types/messages';
@@ -61,7 +60,6 @@ function context(): HandlerContext {
     teamStore: useTeamStore(),
     settingsStore: useSettingsStore(),
     memoryStore: useMemoryStore(),
-    compassStore: useCompassStore(),
   } as unknown as StoreContext;
 
   let state: Record<string, unknown> = {};
@@ -546,58 +544,6 @@ describe('workspaceFolderUpdate', () => {
     dispatch(folderUpdate(switched ? SERVER.key : CLIENT.key, switched), ctx);
 
     expect(settingsStore.workspaceFolderSwitchPending).toBe(false);
-  });
-});
-
-describe('workspaceFolderUpdate drops the previous folder Compass data', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia());
-    vi.clearAllMocks();
-  });
-
-  /** A Compass graph panel open on the client folder, with every folder-bound field populated. */
-  function contextWithCompass(): HandlerContext {
-    const ctx = contextWithConversation();
-    const { compassStore } = ctx.stores;
-    compassStore.updateStatus({ state: 'ready' } as never);
-    compassStore.setGraphData({ nodes: [{ file_path: 'C:/work/client/app/main.ts' }], edges: [], communities: [] } as never);
-    compassStore.setSearchResults([{ qualified_name: 'client.main' }] as never);
-    compassStore.searchQuery = 'main';
-    compassStore.graphCommunityFilter = 3;
-    compassStore.setBlastRadius({ changedFiles: [] } as never);
-    compassStore.setValidationResult({ issues: [] } as never);
-    compassStore.buildProgress = { current: 1, total: 2, phase: 'parse' };
-    compassStore.setActivePanel('graph');
-    compassStore.setEdgeKindVisible('CALLS', false);
-    return ctx;
-  }
-
-  it('switched: clears the graph, search, blast radius, validation, progress and status, and closes the view', () => {
-    const ctx = contextWithCompass();
-    const { compassStore } = ctx.stores;
-
-    dispatch(folderUpdate(SERVER.key, true), ctx);
-
-    expect(compassStore.graphData).toBeNull();
-    expect(compassStore.searchResults).toEqual([]);
-    expect(compassStore.searchQuery).toBe('');
-    expect(compassStore.graphCommunityFilter).toBeNull();
-    expect(compassStore.blastRadius).toBeNull();
-    expect(compassStore.validationResult).toBeNull();
-    expect(compassStore.buildProgress).toBeNull();
-    expect(compassStore.status).toBeNull();
-    expect(compassStore.activePanel).toBeNull();
-    // A view preference, not folder data.
-    expect(compassStore.visibleEdgeKinds.has('CALLS')).toBe(false);
-  });
-
-  it('without switched: keeps the Compass data', () => {
-    const ctx = contextWithCompass();
-
-    dispatch(folderUpdate(CLIENT.key), ctx);
-
-    expect(ctx.stores.compassStore.graphData).not.toBeNull();
-    expect(ctx.stores.compassStore.activePanel).toBe('graph');
   });
 });
 

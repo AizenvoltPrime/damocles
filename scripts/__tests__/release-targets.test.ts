@@ -331,7 +331,7 @@ describe('the release workflow runs electron-builder safely', () => {
 });
 
 // docs/release.md "The verify job": one upstream outage then fails one job, not every leg.
-describe('the release workflow downloads the grammars and wake models once', () => {
+describe('the release workflow downloads the wake models once', () => {
   // Commands whose npm scripts run fetch:assets: pretest, build, vscode:prepublish (package), test:desktop, test:remote.
   const fetches = /\bnpm (test|run (fetch:assets|build|package|test:desktop|test:remote))\b(?![:\w])/;
   const restores = (step: Step) => step.uses?.startsWith('actions/download-artifact@') === true && step.with?.name === 'fetched-assets';
@@ -356,6 +356,18 @@ describe('the release workflow downloads the grammars and wake models once', () 
       .map(({ filename }) => `python/damocles_voice_sidecar/damocles_voice_sidecar/models/wake/${filename}`)
       .filter((path) => !globs.some((glob) => glob.test(path)));
     expect(uncovered).toEqual([]);
+  });
+
+  // upload-artifact roots the archive at the deepest folder its paths share, so a restore must name that folder.
+  it.each([
+    ['release.yml and the workflows it calls', () => stepJobs.flatMap(([, job]) => job.steps)],
+    ['pr.yml', () => Object.values(prWorkflow.jobs).flatMap((job) => job.steps)],
+  ])('%s: restores them into the folder the upload is rooted at', (_name, stepsOf) => {
+    const steps = stepsOf();
+    const upload = steps.find((step) => step.uses?.startsWith('actions/upload-artifact@') && step.with?.name === 'fetched-assets')!;
+    const folders = new Set(upload.with!.path!.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => line.slice(0, line.lastIndexOf('/'))));
+    expect(new Set(steps.filter(restores).map((step) => step.with?.path))).toEqual(folders);
+    expect(folders.size).toBe(1);
   });
 
   it('restores them in every other job before its first build or test', () => {
@@ -523,7 +535,7 @@ describe('sign-windows signs the Windows legs (docs/desktop-signing.md)', () => 
     expect(downloads.filter((name) => name?.startsWith('unpacked-')).sort()).toEqual(windowsTargets.map((target) => `unpacked-${target}`));
   });
 
-  it('restores the grammars and wake models before the package check, which compares the apps with them', () => {
+  it('restores the wake models before the package check, which compares the apps with them', () => {
     const restore = job.steps.findIndex((step) => step.uses?.startsWith('actions/download-artifact@') && step.with?.name === 'fetched-assets');
     const check = job.steps.findIndex((step) => step.run?.split('\n').some((line) => line.trim().startsWith('node scripts/verify-desktop-package.ts')));
     expect(restore).toBeGreaterThan(-1);

@@ -47,7 +47,7 @@ test('D55 rate-limit pauses naming their window in the popups in Dark and Light,
   const { today, later } = resets();
   const pauses: NotificationBody[] = [
     { kind: 'error', chat: CHAT, reason: 'rateLimit', windowLabel: 'Session (5hr)', resetsAt: today },
-    { kind: 'error', chat: { project: { key: 'damocles', name: 'damocles' }, title: 'Compass: index Vue SFC' }, reason: 'rateLimit', windowLabel: 'Weekly', resetsAt: later },
+    { kind: 'error', chat: { project: { key: 'damocles', name: 'damocles' }, title: 'Search: index Vue files' }, reason: 'rateLimit', windowLabel: 'Weekly', resetsAt: later },
   ];
 
   // A real notice opens the popup window, then makes way for the pauses, which go to its page as main sends them.

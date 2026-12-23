@@ -296,6 +296,29 @@ describe('RelocationEngine', () => {
     expect(onDisk()[0]!.state).toBe('coreDone');
   });
 
+  // an older Damocles journaled a `compass` step between memory and hostState
+  it.each([
+    { compass: 'done', state: 'running', done: ['checkpoints', 'sessions', 'artifacts', 'worktrees', 'repair', 'memory'], runs: ['hostState'] },
+    { compass: 'pending', state: 'running', done: ['checkpoints'], runs: ['sessions', 'artifacts', 'worktrees', 'repair', 'memory', 'hostState'] },
+    { compass: 'pending', state: 'running', done: ['checkpoints', 'sessions', 'artifacts', 'worktrees', 'repair', 'memory'], runs: ['hostState'] },
+    { compass: 'pending', state: 'paused', done: ['checkpoints', 'sessions', 'artifacts', 'worktrees', 'repair', 'memory'], runs: ['hostState'] },
+    { compass: 'done', state: 'coreDone', done: [...RELOCATION_STEPS], runs: [] },
+  ])('finishes a move an older version journaled $state with its compass step $compass, after $done.length of the other steps', async ({ compass, state, done, runs }) => {
+    const older = {
+      ...steps(Object.fromEntries(done.map((name) => [name, { state: 'done' }]))),
+      compass: state === 'paused' ? { state: compass, failure: { code: 'stopped' } } : { state: compass },
+    };
+    fs.writeFileSync(journalFile, JSON.stringify({ version: 1, relocations: [{ ...input('r1'), seq: 1, state, steps: older, startedAt: 1 }] }));
+    const calls: RelocationStepName[] = [];
+    const store = openStore();
+    expect(store.records().map((record) => record.id)).toEqual(['r1']);
+    const engine = openEngine(store, stepTable(calls));
+    await engine.resumeAtStart();
+    await engine.whenIdle();
+    expect(calls).toEqual(runs);
+    expect(onDisk()[0]).toMatchObject({ state: 'coreDone', steps: allDone });
+  });
+
   it('a run reads its record from disk once it holds the lock, so a record another process paused meanwhile runs no step', async () => {
     const other = openStore();
     await journaled(other, 'r1', 'running', { checkpoints: { state: 'done' } });

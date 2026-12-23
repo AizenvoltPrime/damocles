@@ -12,6 +12,7 @@ import { redactText } from '../../../core/forge/tools/output';
 
 const H = vi.hoisted(() => ({
   order: [] as string[],
+  indexRemovals: 0,
   disposeProvider: (): Promise<void> => Promise.resolve(),
   disposeRuntime: (): Promise<void> => Promise.resolve(),
   panels: new Map<string, unknown>(),
@@ -99,6 +100,7 @@ vi.mock('../../../core/chat-panel/session-ownership', async (importOriginal) => 
   leaseRefusalFor: vi.fn(),
 }));
 vi.mock('../../../core/pi-session/checkpoints', () => ({ runCheckpointMaintenance: async () => undefined, setCheckpointGitAvailability: () => undefined }));
+vi.mock('../../../core/compass-index-removal', () => ({ removeCompassIndex: async () => void H.indexRemovals++ }));
 vi.mock('../../../core/pi-session/mcp/mcp-auth', () => ({ setMcpSecretStorage: () => undefined }));
 vi.mock('../../../core/voice/auto-disable', () => ({ setupAutoDisable: () => undefined }));
 vi.mock('../../../core/workspace-folders/folder-registry', () => ({ settingsFolderOf: () => undefined }));
@@ -338,6 +340,37 @@ describe('the chat list', () => {
     const named = [{ ...row('lab', 'qwen3-32b'), model: { provider: 'lab', id: 'qwen3-32b', name: 'Qwen3 32B' } }, row('elsewhere', 'm')];
     expect(await main.request('catalog.list', { projectKey: '/p', complete: false })).toEqual(named);
     expect(await main.request('catalog.search', { projectKey: '/p', query: 'q' })).toEqual(named);
+  });
+});
+
+describe('the start of a core, a daemon\'s included', () => {
+  it('removes the old Compass index once, 20 seconds after it', async () => {
+    H.indexRemovals = 0;
+    vi.useFakeTimers();
+    try {
+      start();
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(H.indexRemovals).toBe(0);
+      await vi.advanceTimersByTimeAsync(1 + 48 * 60 * 60 * 1000);
+      expect(H.indexRemovals).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('removes nothing once the core shut down first', async () => {
+    H.indexRemovals = 0;
+    vi.useFakeTimers();
+    try {
+      const { main } = start();
+      const shutdown = main.request('core.shutdown', {});
+      await vi.advanceTimersByTimeAsync(19_999);
+      await shutdown;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(H.indexRemovals).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

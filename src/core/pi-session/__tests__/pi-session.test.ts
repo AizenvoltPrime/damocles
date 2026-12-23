@@ -484,7 +484,6 @@ import { recordSubCallSpend, type SubCallAttribution } from '../../usage-stats/s
 import { BROWSER_PI_TOOL_NAMES } from '../tools/browser-tools';
 import { FORGE_PI_TOOL_NAMES } from '../tools/forge-tool-specs';
 import { MEMORY_PI_TOOL_NAMES } from '../tools/memory-tools';
-import { COMPASS_PI_TOOL_NAMES } from '../tools/compass-tools';
 import { installTurnDecider, TEAM_TERMINAL_HOOK } from '../finish-turn';
 import { TEAM_MAIN_PI_TOOL_NAMES, TEAM_AGENT_PI_TOOL_NAMES, teamAgentPiToolNamesForRole } from '../tools/team-tools';
 import { deferredToolNames } from '../tools/deferred-tools';
@@ -495,7 +494,6 @@ import { PLAN_MODE_NUDGE_TEXT, PLAN_MODE_NUDGE_ESCALATED_TEXT } from '../plan-mo
 import { teamPlanModeStatement } from '../../team/prompts';
 import { TOOL_ENTER_PLAN_MODE, TOOL_BROWSER_REQUEST_INPUT, TOOL_TOOL_SEARCH, TOOL_EDIT, TOOL_GENERATE_IMAGE, TOOL_IMPORT_ASSET, MCP_RESOURCE_TOOL_NAMES, ARTIFACT_TOOLS, FORGE_WRITE_TOOLS } from '../../../shared/tool-names';
 import type { MemoryService } from '../../memory';
-import type { CompassService } from '../../compass';
 import type { McpResourceServer, McpToolSource } from '../mcp/tool-source';
 import { isNestedMcpName } from '../mcp/naming';
 import type { McpToolDescriptor } from '../mcp/types';
@@ -1603,23 +1601,25 @@ describe('PiSession lifecycle (US-P1-4)', () => {
   it('getToolStatus reports group masters + per-tool enabled (layered)', () => {
     const opts = makeOptions([]);
     opts.memoryService = { isEnabled: true } as never;
-    opts.compassService = { isEnabled: false } as never;
+    const cfg = vi.spyOn(testPlatform.settings, 'get');
+    cfg.mockImplementation(settingsReader((key: string) => (key === 'damocles.pi.webSearch.enabled' ? false : undefined)));
     const session = new PiSession(opts);
     const snap = session.getToolStatus();
+    cfg.mockRestore();
     const group = (g: string) => snap.groups.find((x) => x.group === g);
 
     expect(group('memory')?.enabled).toBe(true);
     expect(group('memory')?.available).toBe(true);
-    expect(group('compass')?.enabled).toBe(false);
-    expect(group('compass')?.available).toBe(true);
+    expect(group('web')?.enabled).toBe(false);
+    expect(group('web')?.available).toBe(true);
     expect(group('core')?.enabled).toBe(true);
 
     const mem = snap.tools.find((t) => t.group === 'memory')!;
     expect(mem.toggleable).toBe(true);
     expect(mem.enabled).toBe(true); // group master on, not per-tool-disabled
 
-    const compass = snap.tools.find((t) => t.group === 'compass')!;
-    expect(compass.enabled).toBe(false); // group master off → all its tools off
+    const web = snap.tools.find((t) => t.group === 'web')!;
+    expect(web.enabled).toBe(false); // group master off → all its tools off
 
     const core = snap.tools.find((t) => t.group === 'core')!;
     expect(core.toggleable).toBe(false);
@@ -5971,7 +5971,6 @@ describe('plan-mode active set — exclusion model', () => {
     teamEnabled: true,
     teamAvailable: true,
     memoryService: { isEnabled: true } as unknown as MemoryService,
-    compassService: { isEnabled: true } as unknown as CompassService,
     browserAvailable: true,
     browserEnabled: true,
     imageEnabled: true,
@@ -6002,7 +6001,7 @@ describe('plan-mode active set — exclusion model', () => {
 
   /**
    * The plan-mode tool set, PINNED. This is the decision point: because the gateable module tools
-   * (memory/compass/browser/team) are auto-allowed by `runPermissionGate` BEFORE its plan-mode branch,
+   * (memory/browser/team) are auto-allowed by `runPermissionGate` BEFORE its plan-mode branch,
    * `PLAN_MODE_EXCLUDED_TOOLS` is their only plan-mode control — so a tool silently reaching plan mode is
    * a security change, not a UX one.
    *
@@ -6023,8 +6022,7 @@ describe('plan-mode active set — exclusion model', () => {
     'BrowserFill', 'BrowserHover', 'BrowserIntercept', 'BrowserNavigate', 'BrowserNetwork',
     'BrowserOpen', 'BrowserQuery', 'BrowserRequestInput', 'BrowserScreenshot', 'BrowserScroll',
     'BrowserSelect', 'BrowserSnapshot', 'BrowserTabs', 'BrowserType', 'BrowserUpload', 'BrowserWait',
-    'CodeSearch', 'CompassBlastRadius', 'CompassBuild', 'CompassContext', 'CompassDeadCode',
-    'CompassQuery', 'CompassReviewContext', 'CompassSearch', 'CompassStats', 'Edit', 'ExitPlanMode',
+    'CodeSearch', 'Edit', 'ExitPlanMode',
     'FeedRead', 'ForgeComment', 'ForgeIssue', 'ForgeIssues', 'ForgeJobAction', 'ForgeJobLog', 'ForgeJobs', 'ForgeMergeRequest',
     'ForgeMergeRequests', 'ForgeOpenMergeRequest', 'ForgePipelines', 'ForgetMemory', 'GenerateImage', 'GetMemoryDetails', 'GetMemoryHistory', 'GetRelatedMemories',
     'GetSubagentResult', 'ImportAsset', 'ListNotes', 'OpenArtifact', 'PowerShell', 'ResetObservationStaleness', 'SaveMemory',
@@ -6036,7 +6034,7 @@ describe('plan-mode active set — exclusion model', () => {
   // The theme tools stay eligible in plan mode: their changes reach the window only through the user's card, which an
   // on-the-fly apply raises in plan mode as well.
   // `ToolSearch` (Slice 2) was added here after answering this block's question deliberately: SHOULD a
-  // planning agent be able to call it? Yes — with browser/compass/MCP deferred, ToolSearch is the only
+  // planning agent be able to call it? Yes — with browser/web/MCP deferred, ToolSearch is the only
   // route back to them, so excluding it would leave a planner permanently unable to load a tool it needs
   // to research with, while plan mode is exactly where research happens. It is also read-only by
   // construction: it activates tools, and every activated tool still passes through the gate on use, so
@@ -6066,7 +6064,7 @@ describe('plan-mode active set — exclusion model', () => {
   // is still stated as a set difference (not relaxed to a `toContain`), so a later edit that widens plan
   // mode by anything else still fails here even after the pinned list above is updated.
   it('differs from the pre-inversion set by EXACTLY the browser tools, ToolSearch, GenerateImage, the GitHub and GitLab tools, the theme tools and the artifact tools', () => {
-    const legacyAllowed = new Set([...LEGACY_READONLY, ...LEGACY_INTERACTIVE, ...LEGACY_PLAN_FILE, ...LEGACY_SHELL, ...COMPASS_PI_TOOL_NAMES, ...MEMORY_PI_TOOL_NAMES]);
+    const legacyAllowed = new Set([...LEGACY_READONLY, ...LEGACY_INTERACTIVE, ...LEGACY_PLAN_FILE, ...LEGACY_SHELL, ...MEMORY_PI_TOOL_NAMES]);
     const legacy = fullActiveToolNames(fullyEnabled).filter((n) => legacyAllowed.has(n) || n.startsWith('mcp__'));
 
     const gained = planSet().filter((n) => !legacy.includes(n));
@@ -6088,7 +6086,7 @@ describe('plan-mode active set — exclusion model', () => {
     for (const n of ['ExitPlanMode', 'AskUserQuestion', 'Agent', 'GetSubagentResult', 'SteerSubagent', 'Edit', 'write', 'bash', 'PowerShell', 'mcp__git__commit']) {
       expect(names, n).toContain(n);
     }
-    for (const n of [...MEMORY_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES, ...BROWSER_PI_TOOL_NAMES, ...WEB_TOOLS, ...PI_NATIVE_ACTIVE_TOOLS]) {
+    for (const n of [...MEMORY_PI_TOOL_NAMES, ...BROWSER_PI_TOOL_NAMES, ...WEB_TOOLS, ...PI_NATIVE_ACTIVE_TOOLS]) {
       expect(names, n).toContain(n);
     }
     for (const n of CUSTOM_TOOL_NAMES) {
@@ -6159,7 +6157,7 @@ describe('PiSession — ToolSearch activation survives every recompute (Slice 2)
   const lastActive = (live: NonNullable<ReturnType<typeof H.getLastSession>>): string[] =>
     ((live.setActiveToolsByName as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] ?? []) as string[];
 
-  it('starts a session with ToolSearch active and NO browser/compass/web/MCP tool active', async () => {
+  it('starts a session with ToolSearch active and NO browser/web/MCP tool active', async () => {
     // The demoable baseline: the first `setActiveToolsByName` of a session must already be the deferred
     // one. A wiring that applied deferral only on later recomputes would still pay the full schema cost
     // on exactly the request this feature exists to shrink — the first one.
@@ -6180,7 +6178,6 @@ describe('PiSession — ToolSearch activation survives every recompute (Slice 2)
 
     expect(names).toContain(TOOL_TOOL_SEARCH);
     for (const n of BROWSER_PI_TOOL_NAMES) expect(names, n).not.toContain(n);
-    for (const n of COMPASS_PI_TOOL_NAMES) expect(names, n).not.toContain(n);
     for (const n of WEB_TOOLS) expect(names, n).not.toContain(n);
     expect(names.filter((n) => n.startsWith('mcp__'))).toEqual([]);
     // ELIGIBLE yet absent from the active set — the distinction pure absence cannot make. The snapshot is
@@ -6209,8 +6206,8 @@ describe('PiSession — ToolSearch activation survives every recompute (Slice 2)
 
     session.refreshActiveTools();
     for (const n of BROWSER_PI_TOOL_NAMES) expect(lastActive(live), n).toContain(n);
-    // Compass was never asked for and must not ride along.
-    for (const n of COMPASS_PI_TOOL_NAMES) expect(lastActive(live), n).not.toContain(n);
+    // The web tools were never asked for and must not ride along.
+    for (const n of WEB_TOOLS) expect(lastActive(live), n).not.toContain(n);
 
     cfg.mockRestore();
     await session.dispose();
@@ -6864,7 +6861,6 @@ describe('PiSession.buildTeamEngine — team agents get uniform deferral (Slice 
   async function teamSession() {
     const opts = makeOptions([]);
     opts.teamService = { dispose: () => {}, cancelActiveTeam: () => {}, setRunListener: () => {}, running: false } as never;
-    opts.compassService = { isEnabled: true } as never;
     const session = new PiSession(opts);
     await session.initializeEarly();
     return session;
@@ -6887,13 +6883,13 @@ describe('PiSession.buildTeamEngine — team agents get uniform deferral (Slice 
     const { toolNames, mcp } = session.buildTeamEngine().buildAgentToolset(spawnCtx('agent-1'));
     const names = [...toolNames, ...mcp.names];
     expect(names).toContain(TOOL_TOOL_SEARCH);
-    for (const n of [...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES]) expect(names, n).toContain(n);
+    for (const n of [...BROWSER_PI_TOOL_NAMES, ...WEB_TOOLS]) expect(names, n).toContain(n);
     // The coordination tools this role carries are present, and per deferredToolNames never
     // deferrable, so a specialist can post to the scratchpad from turn one.
     for (const n of teamAgentPiToolNamesForRole('specialist')) expect(names, n).toContain(n);
     const deferrable = deferredToolNames(names, mcp.names);
     for (const n of TEAM_AGENT_PI_TOOL_NAMES) expect(deferrable, n).not.toContain(n);
-    for (const n of COMPASS_PI_TOOL_NAMES) expect(deferrable, n).toContain(n);
+    for (const n of WEB_TOOLS) expect(deferrable, n).toContain(n);
 
     cfg.mockRestore();
     await session.dispose();
@@ -7098,14 +7094,14 @@ describe('PiSession.buildTeamEngine — team agents get uniform deferral (Slice 
     await session.dispose();
   });
 
-  it('the spawned factory registers a working ToolSearch that loads compass mid-run', async () => {
+  it('the spawned factory registers a working ToolSearch that loads web mid-run', async () => {
     // End-to-end for the team half of the slice: build the engine, spawn a factory, register it into a
     // nested pi, and drive the resulting tool. Anything short of this leaves "does the port register in
     // the nested registry?" as an assertion about source rather than about behaviour.
     const cfg = configWith({ browser: true, team: true });
     const session = await teamSession();
     // Start from the deferred baseline a real nested session would have: the team_* tools active,
-    // browser/compass held back. That is what `createSubagentSession` writes for a team agent.
+    // browser/web held back. That is what `createSubagentSession` writes for a team agent.
     const baseline = ['read', 'Edit', TOOL_TOOL_SEARCH, ...TEAM_AGENT_PI_TOOL_NAMES];
     const nested = nestedPi(baseline);
 
@@ -7119,11 +7115,11 @@ describe('PiSession.buildTeamEngine — team agents get uniform deferral (Slice 
     const tool = nested.registered.get(TOOL_TOOL_SEARCH);
     expect(tool).toBeDefined();
 
-    const result = await tool!.execute('tc-1', { tools: ['compass'] }, undefined, undefined, execCtx);
-    expect([...(result.details?.matches ?? [])].sort()).toEqual([...COMPASS_PI_TOOL_NAMES].sort());
+    const result = await tool!.execute('tc-1', { tools: ['web'] }, undefined, undefined, execCtx);
+    expect([...(result.details?.matches ?? [])].sort()).toEqual([...WEB_TOOLS].sort());
 
     const after = nested.active();
-    for (const n of COMPASS_PI_TOOL_NAMES) expect(after, n).toContain(n);
+    for (const n of WEB_TOOLS) expect(after, n).toContain(n);
     // Purely additive: the coordination tools the specialist needs from turn one are still there.
     for (const n of baseline) expect(after, n).toContain(n);
     // …and the browser group it did NOT ask for stays deferred.
@@ -7191,7 +7187,7 @@ describe('PiSession.buildTeamEngine — team agents get uniform deferral (Slice 
     const before = nestedPi([TOOL_TOOL_SEARCH]);
     const first = engine.buildAgentToolset(spawnCtx('agent-1'));
     engine.buildExtensionFactory(spawnCtx('agent-1'), first.mcp, false, first.deferrableToolNames)(before.api);
-    // Browser and web off, compass unwired and no MCP manager ⇒ nothing deferrable ⇒ registration is skipped.
+    // Browser and web off and no MCP manager ⇒ nothing deferrable ⇒ registration is skipped.
     expect(before.registered.get(TOOL_TOOL_SEARCH)).toBeUndefined();
 
     flags.browser = true; // the user enables the browser mid-run
@@ -7531,7 +7527,7 @@ describe('PiSession.buildTeamEngine — a team specialist gets MCP (Slice 1, cri
 
   it('criterion 14: every team_* tool is ACTIVE from turn one while the MCP tools are deferred', async () => {
     // A specialist must be able to post to the scratchpad on its first step. `deferredToolNames`
-    // intersects with browser ∪ compass ∪ web ∪ mcp, so no `team_*` name can be deferrable — no special
+    // intersects with browser ∪ web ∪ mcp, so no `team_*` name can be deferrable — no special
     // case, which is exactly what this pins. The MCP half is asserted in the SAME test so the two
     // cannot drift: "team tools active" alone is satisfied by not deferring anything at all.
     const { session, cfg } = await teamSessionWithMcp();

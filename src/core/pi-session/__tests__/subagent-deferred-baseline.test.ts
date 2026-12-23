@@ -3,7 +3,6 @@ import { Agent } from '@earendil-works/pi-agent-core';
 import { AgentSession, SessionManager, createExtensionRuntime, type ExtensionFactory, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { BROWSER_PI_TOOL_NAMES } from '../tools/browser-tools';
-import { COMPASS_PI_TOOL_NAMES } from '../tools/compass-tools';
 import { WEB_PI_TOOL_NAMES } from '../web-access/web-tool-specs';
 import { TEAM_AGENT_PI_TOOL_NAMES } from '../tools/team-tools';
 import { deferredToolNames } from '../tools/deferred-tools';
@@ -164,7 +163,7 @@ async function createNested(tools: string[], extensionFactory: ExtensionFactory 
 }
 
 /**
- * An Explore agent's real resolved toolset, against a panel with browser + compass + web + ToolSearch.
+ * An Explore agent's real resolved toolset, against a panel with browser + web + ToolSearch.
  *
  * The web names have to be in the PARENT set for Explore to end up with them: `resolveAgentToolset`
  * intersects an explicit `builtinToolNames` list with what the panel actually has active, and Explore's
@@ -174,7 +173,7 @@ async function createNested(tools: string[], extensionFactory: ExtensionFactory 
 function exploreToolset(): string[] {
   const parent = [
     'read', 'bash', 'grep', 'find', 'ls', 'Edit', 'write', TOOL_TOOL_SEARCH,
-    ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES,
+    ...BROWSER_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES,
   ];
   return resolveAgentToolset(DEFAULT_AGENTS.get('Explore')!, parent, { designChat: false }).names;
 }
@@ -242,15 +241,15 @@ describe('createSubagentSession — the deferred baseline (Slice 3 §3.2)', () =
     for (const n of WEB_PI_TOOL_NAMES) expect(registry, n).toContain(n);
   });
 
-  it('defers compass too, and a `tools: *` subagent behaves identically to Explore', async () => {
+  it('defers the browser and web groups for a `tools: *` subagent as for Explore', async () => {
     const parent = [
       'read', 'bash', 'grep', 'find', 'ls', 'Edit', 'write', 'PowerShell', TOOL_TOOL_SEARCH,
-      ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES,
+      ...BROWSER_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES,
     ];
     const tools = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, parent, { designChat: false }).names;
     const { baseline } = await createNested(tools);
 
-    for (const n of [...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES]) expect(baseline!, n).not.toContain(n);
+    for (const n of [...BROWSER_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES]) expect(baseline!, n).not.toContain(n);
     expect(baseline).toContain(TOOL_TOOL_SEARCH);
     // A `tools: *` agent keeps its write tools — deferral is orthogonal to what an agent may do.
     expect(baseline).toContain('Edit');
@@ -285,7 +284,7 @@ describe('createSubagentSession — the deferred baseline (Slice 3 §3.2)', () =
     expect(session.calls).toEqual(['setActiveToolsByName', 'setAutoCompactionEnabled']);
   });
 
-  it('is a no-op write when nothing is deferrable (browser, compass and web all off)', async () => {
+  it('is a no-op write when nothing is deferrable (browser and web both off)', async () => {
     // ToolSearch present but no deferrable tools: the baseline reduces to the full eligible set. Nothing
     // is lost, and the model simply sees a ToolSearch with an empty inventory.
     const tools = ['read', 'bash', 'grep', 'Edit', TOOL_TOOL_SEARCH];
@@ -295,8 +294,8 @@ describe('createSubagentSession — the deferred baseline (Slice 3 §3.2)', () =
 
   it('does NOT defer when ToolSearch failed to register — no loader, no deferral', async () => {
     // The subagent factory registers ToolSearch fail-soft. Gating the baseline on the tool being merely
-    // ALLOWED rather than actually REGISTERED meant a swallowed registration error stripped all 38
-    // browser+compass+web tools from the active set while deleting the only mechanism that could restore
+    // ALLOWED rather than actually REGISTERED meant a swallowed registration error stripped all 30
+    // browser+web tools from the active set while deleting the only mechanism that could restore
     // them: a permanent, silent capability loss for the agent's whole lifetime, over one log line.
     const tools = [...exploreToolset(), ...BROWSER_PI_TOOL_NAMES];
     const { baseline, session } = await createNested(tools, failingFactory);
@@ -320,12 +319,12 @@ describe('createSubagentSession — the deferred baseline (Slice 3 §3.2)', () =
 
   it('a team agent\'s team_* tools are active in the first request and were never deferred (§3.5)', async () => {
     // A team specialist must be able to post to the scratchpad from turn one. `deferredToolNames`
-    // intersects with browser ∪ compass ∪ web only, so this needs no special case — and none exists.
-    const tools = ['read', 'bash', 'Edit', TOOL_TOOL_SEARCH, ...TEAM_AGENT_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES, ...BROWSER_PI_TOOL_NAMES];
+    // intersects with browser ∪ web only, so this needs no special case — and none exists.
+    const tools = ['read', 'bash', 'Edit', TOOL_TOOL_SEARCH, ...TEAM_AGENT_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES, ...BROWSER_PI_TOOL_NAMES];
     const { baseline } = await createNested(tools);
 
     for (const n of TEAM_AGENT_PI_TOOL_NAMES) expect(baseline!, n).toContain(n);
-    for (const n of [...COMPASS_PI_TOOL_NAMES, ...BROWSER_PI_TOOL_NAMES]) expect(baseline!, n).not.toContain(n);
+    for (const n of [...WEB_PI_TOOL_NAMES, ...BROWSER_PI_TOOL_NAMES]) expect(baseline!, n).not.toContain(n);
     expect(baseline).toContain(TOOL_TOOL_SEARCH);
     expect(deferredToolNames(tools, []).some((n) => TEAM_AGENT_PI_TOOL_NAMES.includes(n))).toBe(false);
   });
@@ -404,7 +403,7 @@ describe('the baseline survives to the first request (real pi AgentSession)', ()
     return update.context.tools.map((t) => t.name);
   }
 
-  // pi's built-in registry is read/bash/edit/write/grep/find/ls; a nested session's browser/compass/web tools
+  // pi's built-in registry is read/bash/edit/write/grep/find/ls; a nested session's browser/web tools
   // are extension tools this bare harness has no way to register. `bash` therefore stands in for a
   // deferred tool: the property under test is that a name in `tools:` but NOT in the baseline is absent
   // from the turn while remaining registered and re-activatable — which is exactly the browser case.
@@ -591,7 +590,7 @@ describe('createSubagentSession — the deferred baseline covers MCP (Slice 1, c
   });
 
   it('MCP deferral has no separate opt-in to forget — it is DERIVED from `tools:`', async () => {
-    // `deferredToolNames` intersects with browser ∪ compass ∪ web ∪ `mcpNames`, so something has to
+    // `deferredToolNames` intersects with browser ∪ web ∪ `mcpNames`, so something has to
     // supply the MCP half or every MCP tool is ACTIVE from turn one (the whole schema in the first
     // request — a cost regression, never a correctness one). That used to be a parallel
     // `mcpToolNames:` option, i.e. a second statement of a fact `tools:` already carried, and a caller
@@ -610,7 +609,7 @@ describe('createSubagentSession — the deferred baseline covers MCP (Slice 1, c
   it('a `tools: *` agent defers MCP identically to Explore (uniform across agent types)', async () => {
     const parent = [
       'read', 'bash', 'grep', 'find', 'ls', 'Edit', 'write', 'PowerShell', TOOL_TOOL_SEARCH,
-      ...BROWSER_PI_TOOL_NAMES, ...COMPASS_PI_TOOL_NAMES,
+      ...BROWSER_PI_TOOL_NAMES, ...WEB_PI_TOOL_NAMES,
     ];
     const tools = resolveAgentToolset(DEFAULT_AGENTS.get('general-purpose')!, parent, { designChat: false }).names;
     const { baseline, createOpts } = await createWithMcp(tools);
@@ -675,7 +674,7 @@ describe('createSubagentSession — the deferred baseline covers MCP (Slice 1, c
     expect(baseline).toEqual(['read', TOOL_TOOL_SEARCH]);
   });
 
-  it('an MCP-only agent (no browser/compass/web) still defers, and still keeps `tools:` whole', async () => {
+  it('an MCP-only agent (no browser/web) still defers, and still keeps `tools:` whole', async () => {
     // The default workspace with one MCP server configured: MCP is the ONLY deferrable group. An
     // implementation that keyed deferral off the built-in catalogs would silently do nothing here.
     const tools = ['read', 'bash', 'grep', 'Edit', TOOL_TOOL_SEARCH];

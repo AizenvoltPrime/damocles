@@ -24,16 +24,6 @@
       "count": 2
     }
   },
-  "src/core/compass/detect.ts": {
-    "damocles/no-sync": {
-      "count": 6
-    }
-  },
-  "src/core/compass/parser-manager.ts": {
-    "damocles/no-sync": {
-      "count": 3
-    }
-  },
   "src/core/config/read-contributed-configuration.ts": {
     "damocles/no-sync": {
       "count": 1

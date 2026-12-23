@@ -31,7 +31,6 @@ describe("a resumed conversation's recorded model and effort become the panel's"
       restoreRecordedSelection: restore,
       postMessage: vi.fn(),
       getMemoryService: () => null,
-      getCompassService: () => null,
       getRawBrowserService: () => ({}),
       platform: createFakePlatform(),
     } as unknown as SessionManagerConfig);

@@ -55,24 +55,6 @@ const extensionOptions: BundleOptions = {
   plugins: nodePlugins,
 };
 
-const workerOptions: BundleOptions = {
-  entryPoints: ['src/core/compass/compass-worker.ts'],
-  bundle: true,
-  outfile: EXTENSION_BUNDLE_FILES.compassWorker,
-  external: [
-    // Node builtin — must not be bundled into the worker.
-    'node:sqlite',
-    'web-tree-sitter',
-  ],
-  format: 'cjs',
-  platform: 'node',
-  target: 'node24',
-  sourcemap: isWatch,
-  minify: !isWatch,
-  logLevel: 'info',
-  plugins: nodePlugins,
-};
-
 const usageStatsWorkerOptions: BundleOptions = {
   entryPoints: ['src/core/usage-stats/usage-stats-worker.ts'],
   bundle: true,
@@ -164,7 +146,6 @@ const walkChildOptions: BundleOptions = {
 /** The extension build's bundles, one per `EXTENSION_BUNDLE_FILES` entry, which the VSIX ships from dist/. */
 export const EXTENSION_BUNDLES: BundleOptions[] = [
   extensionOptions,
-  workerOptions,
   usageStatsWorkerOptions,
   memoryIntegrityWorkerOptions,
   sessionMetaIndexWorkerOptions,
@@ -407,7 +388,6 @@ export const SERVER_BUNDLES: BundleOptions[] = [
   sessionMetaIndexWorkerOptions,
   memoryIntegrityWorkerOptions,
   usageStatsWorkerOptions,
-  workerOptions,
   voiceExtractWorkerOptions,
   diffWorkerOptions,
   watchWorkerOptions,
@@ -437,7 +417,6 @@ export const DESKTOP_BUNDLES: BundleOptions[] = [
   desktopOverlayPreloadOptions,
   desktopArtifactPreloadOptions,
   desktopFileViewerPreloadOptions,
-  workerOptions,
   usageStatsWorkerOptions,
   memoryIntegrityWorkerOptions,
   sessionMetaIndexWorkerOptions,

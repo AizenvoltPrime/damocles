@@ -82,8 +82,7 @@ describe('buildPlanModeGuidance', () => {
       // The pre-slice-2 claim that the toolset is simply "available" must not survive.
       expect(out).not.toContain('its full tool set is available too');
 
-      // Placement is the requirement, not mere presence — the same standard the compass prompt tests
-      // hold their load step to: a model that reads "prefer the read-only inspections" before it reads
+      // Placement is the requirement, not mere presence: a model that reads "prefer the read-only inspections" before it reads
       // "the tools are not loaded" has already made the failing call.
       const loadStep = out.indexOf('The browser tools are NOT loaded at the start of your turn');
       const prescription = out.indexOf('prefer the read-only inspections');
@@ -110,7 +109,7 @@ describe('buildPlanModeGuidance', () => {
       // The bare "verify with WebSearch/WebFetch" dead end (no load step) must not come back.
       expect(out).not.toContain('verify with WebSearch/WebFetch before baking it into the plan');
 
-      // Ordering, held to the same standard as the browser clause beside it and the compass prompts.
+      // Ordering, held to the same standard as the browser clause beside it.
       const loadStep = out.indexOf('The web tools are NOT loaded at the start of your turn');
       const prescription = out.indexOf('verify with the web tools before baking it into the plan');
       expect(occurrences(out, 'The web tools are NOT loaded at the start of your turn')).toBe(1);

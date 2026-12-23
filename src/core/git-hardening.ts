@@ -1,5 +1,5 @@
 /**
- * Prefixed by the callers that run git outside the engine's runner, in a folder that may be untrusted (Compass, the team
+ * Prefixed by the callers that run git outside the engine's runner, in a folder that may be untrusted (the team
  * fingerprint): git reads the repository's own `.git/config`, and `core.fsmonitor` there names a command git runs while
  * refreshing the index. It also turns on `core.longpaths`, as the runner does (`gitEnv`), because the folder may be a chat worktree.
  */

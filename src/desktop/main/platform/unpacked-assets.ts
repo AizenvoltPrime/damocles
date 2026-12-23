@@ -5,7 +5,6 @@ export const WATCHER_UNPACK = 'node_modules/@parcel/watcher-*/**';
 export const ASAR_UNPACK: readonly string[] = [
   // The unpacked bundles' module scope: without it Node takes the type of any package.json above the install folder.
   'dist/package.json',
-  'dist/compass-worker.js',
   'dist/usage-stats-worker.js',
   'dist/sentinel.js',
   'dist/process-launcher-worker.js',
@@ -29,12 +28,9 @@ export const ASAR_UNPACK: readonly string[] = [
   'dist/git-credential/**',
   // resources/bin/damocles runs it under the app's binary as Node from outside the app (docs/invariants.md "The damocles command").
   'dist/cli.js',
-  'resources/grammars/**',
   // bash, zsh, fish and PowerShell read their integration scripts as real files.
   'resources/shell-integration/**',
   'python/**',
-  // The compass worker runs from app.asar.unpacked/dist, so its one external resolves only from the unpacked node_modules.
-  'node_modules/web-tree-sitter/**',
   // child_process.spawn cannot execute a file inside app.asar.
   'node_modules/@vscode/ripgrep-*/**',
   // The process launcher worker, the pty host and the console helper run from app.asar.unpacked/dist, so koffi's loader resolves only from the unpacked node_modules.

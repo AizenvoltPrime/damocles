@@ -127,7 +127,7 @@ export function createDamoclesExtensionFactory(
     registerIdentityPromptFold(pi);
 
     // The always-active ToolSearch tool: the sole path that activates this session's deferred tools
-    // (browser, compass, web, MCP). Registered here rather than in `buildCustomTools` because
+    // (browser, web, MCP). Registered here rather than in `buildCustomTools` because
     // `setActiveTools`/`getActiveTools` exist only on `ExtensionAPI`.
     const toolSearch = ownDefinition(createToolSearchTool({
       deferrable: (sessionId) => registry.get(sessionId)?.deferrableTools?.() ?? null,

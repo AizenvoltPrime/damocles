@@ -16,7 +16,6 @@ import { useSubscriptionUsageStore } from "@/stores/useSubscriptionUsageStore";
 import { useElicitationStore } from "@/stores/useElicitationStore";
 import { useBtwStore } from "@/stores/useBtwStore";
 import { useBackgroundTaskStore } from "@/stores/useBackgroundTaskStore";
-import { useCompassStore } from "@/stores/useCompassStore";
 import { useTeamStore } from "@/stores/useTeamStore";
 import { useVoiceJarvisStore } from "@/stores/useVoiceJarvisStore";
 import { usePromptNavigatorStore } from "@/stores/usePromptNavigatorStore";
@@ -119,7 +118,6 @@ export function useMessageHandler(options: MessageHandlerOptions): void {
   const elicitationStore = useElicitationStore();
   const btwStore = useBtwStore();
   const backgroundTaskStore = useBackgroundTaskStore();
-  const compassStore = useCompassStore();
   const teamStore = useTeamStore();
   const voiceJarvisStore = useVoiceJarvisStore();
   const promptNavigatorStore = usePromptNavigatorStore();
@@ -148,7 +146,6 @@ export function useMessageHandler(options: MessageHandlerOptions): void {
     elicitationStore,
     btwStore,
     backgroundTaskStore,
-    compassStore,
     teamStore,
     voiceJarvisStore,
     promptNavigatorStore,

@@ -1072,8 +1072,6 @@ export async function verifyPackage({ platform, arch, app, repoRoot, serverPacka
   results.push(checkFile('ripgrep', join(unpacked, 'node_modules', '@vscode', `ripgrep-${platform}-${arch}`, 'bin', rgBinary), { needsExecBit }));
   for (const worker of WORKERS) results.push(checkFile(`worker ${worker}`, join(unpacked, 'dist', worker)));
   results.push(checkDistScope(join(unpacked, 'dist', 'package.json')));
-  results.push(checkFile('web-tree-sitter (compass worker external)', join(unpacked, 'node_modules', 'web-tree-sitter', 'tree-sitter.wasm')));
-  results.push(checkSameFiles('grammars', join(repoRoot, 'resources', 'grammars'), join(unpacked, 'resources', 'grammars'), (file) => file.endsWith('.wasm')));
   const shellIntegration = join(unpacked, 'resources', 'shell-integration');
   results.push(...checkShellIntegrationScripts((file) => (existsSync(join(shellIntegration, file)) ? readFileSync(join(shellIntegration, file)) : undefined)));
   const askpass = join(unpacked, 'dist', 'askpass');

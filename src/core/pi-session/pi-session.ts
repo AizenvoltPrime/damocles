@@ -1249,7 +1249,6 @@ export class PiSession implements ChatSession {
         cwd: this.cwd,
         permissionHandler: this.options.permissionHandler,
         ...(this.options.memoryService ? { memoryService: this.options.memoryService } : {}),
-        ...(this.options.compassService ? { compassService: this.options.compassService } : {}),
         ...(this.options.browser ? { browser: this.options.browser } : {}),
         ...(this.options.platform.remote ? { browserRelay: this.options.platform.remote } : {}),
         browserServedFiles: this.browserServedFiles(),
@@ -1573,7 +1572,6 @@ export class PiSession implements ChatSession {
       permissionHandler: this.options.permissionHandler,
       isPlanMode: () => this.options.permissionHandler.turnPermissionMode() === "plan",
       ...(this.options.memoryService ? { memoryService: this.options.memoryService } : {}),
-      ...(this.options.compassService ? { compassService: this.options.compassService } : {}),
       getSessionModel: () => this.modelValue,
       getSystemPromptEnv: () => this.systemPromptEnv(),
       memoryWorkspace: () => identityFolder(this.cwd),
@@ -5417,16 +5415,16 @@ export class PiSession implements ChatSession {
    * browser silently invisible until each was patched in reactively).
    *
    * The subtraction runs against the live full set, so a per-tool-disabled tool or a disabled subsystem
-   * (compass, browser, web, MCP) is already absent — the setting is respected with no extra check.
+   * (browser, web, MCP) is already absent — the setting is respected with no extra check.
    *
    * Plan mode's guarantee is no unapproved WORKSPACE WRITES and no unapproved SHELL — not "no side
    * effects anywhere", as the already-permitted MCP tools demonstrate. So Edit/Write stay active for the
    * plan file (the gate restricts them to it), bash/PowerShell stay active (the gate classifies each
-   * command), memory/compass touch only extension-internal SQLite, and the browser tools stay available
+   * command), memory touches only extension-internal SQLite, and the browser tools stay available
    * because research frequently requires driving a running app or a live page.
    *
    * For Edit/Write/bash/PowerShell the gate is the enforcement layer and this subtraction is a second
-   * one. For the gateable MODULE tools (memory/compass/browser/team) it is NOT: their gate branch
+   * one. For the gateable MODULE tools (memory/browser/team) it is NOT: their gate branch
    * returns before the plan-mode branch, so this list is their only plan-mode control. See
    * `PLAN_MODE_EXCLUDED_TOOLS` for which risks that leaves accepted. Takes effect on pi's next turn.
    */
@@ -5489,7 +5487,6 @@ export class PiSession implements ChatSession {
       teamEnabled: this.isTeamEnabled(),
       teamAvailable: !!this.options.teamService,
       ...(this.options.memoryService ? { memoryService: this.options.memoryService } : {}),
-      ...(this.options.compassService ? { compassService: this.options.compassService } : {}),
       browserAvailable: this.options.browser !== undefined,
       browserEnabled: this.isBrowserEnabled(),
       imageEnabled: this.options.platform.settings.get<boolean>(IMAGE_ENABLED_SETTING, false),
@@ -6196,7 +6193,6 @@ export class PiSession implements ChatSession {
       cwd: this.cwd,
       permissionHandler: this.options.permissionHandler,
       ...(this.options.memoryService ? { memoryService: this.options.memoryService } : {}),
-      ...(this.options.compassService ? { compassService: this.options.compassService } : {}),
       ...(this.options.browser ? { browser: this.options.browser } : {}),
       ...(browserScopeId ? { browserScopeId } : {}),
       ...(this.options.platform.remote ? { browserRelay: this.options.platform.remote } : {}),
@@ -7658,7 +7654,6 @@ export class PiSession implements ChatSession {
       platform: process.platform,
       shell: process.env["SHELL"] ?? "unknown",
       osVersion: osName(),
-      compassEnabled: !!this.options.compassService?.isEnabled,
       thinkingDisabled: this.resolveThinkingLevel() === "off",
       userModels: PiRuntime.exists ? PiRuntime.get().userModelInfos() : [],
     };

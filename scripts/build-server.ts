@@ -59,9 +59,9 @@ const EXECUTABLES = [
 ];
 
 // Files from the checkout's root the daemon and its core read: the version and contributed configuration, the localized
-// strings, the shell integration, the Compass grammars and the notices.
+// strings, the shell integration and the notices.
 const ROOT_FILES = ['package.json', 'package.nls.json', 'package.nls.el.json', 'LICENSE', 'THIRD-PARTY-NOTICES.md'];
-const ROOT_FOLDERS = ['l10n', 'resources/shell-integration', 'resources/grammars'];
+const ROOT_FOLDERS = ['l10n', 'resources/shell-integration'];
 
 /** A package file still to be read from `source`. */
 export interface SourceEntry { path: string; mode: number; source: string }

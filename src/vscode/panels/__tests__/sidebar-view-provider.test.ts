@@ -44,7 +44,6 @@ describe('SidebarViewProvider', () => {
     );
 
     expect(h.sessions.map((s) => s.cwd)).toEqual([B]);
-    expect(h.initialMessageFolders).toEqual([folderKey(B)]);
   });
 
   it('lets the view load only the webview bundle and the resources, with scripts on', async () => {

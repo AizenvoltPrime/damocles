@@ -408,10 +408,10 @@ describe('ContextUsageOverlay — deferred built-in tool badges', () => {
   it('badges an unloaded row "Deferred" and a loaded row "Loaded"', async () => {
     const wrapper = withDeferredTools([
       { name: 'BrowserOpen', tokens: 7, isLoaded: false },
-      { name: 'CompassSearch', tokens: 10, isLoaded: true },
+      { name: 'WebSearch', tokens: 10, isLoaded: true },
     ]);
     const rows = await sectionRows(wrapper, 'Deferred Built-in Tools');
-    expect(rows.map(r => r.name)).toEqual(['BrowserOpen', 'CompassSearch']);
+    expect(rows.map(r => r.name)).toEqual(['BrowserOpen', 'WebSearch']);
     expect(at(rows, 0).text).toContain('Deferred');
     expect(at(rows, 0).text).not.toContain('Loaded');
     expect(at(rows, 1).text).toContain('Loaded');

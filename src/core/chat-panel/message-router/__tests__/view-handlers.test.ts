@@ -64,14 +64,14 @@ describe("a remote chat view's messages on this computer's core", () => {
 
 describe("a remote chat view's user-setting writes on this computer's core", () => {
   it('write the user file even when the default project file holds the key, and report that file', async () => {
-    const platform = localPlatform({ project: { 'damocles.compass.enabled': false, 'damocles.pinnedHeaderHidden': false } });
+    const platform = localPlatform({ project: { 'damocles.browser.enabled': false, 'damocles.pinnedHeaderHidden': false } });
     const { foreignHandlers, posted } = registry(platform);
-    await send(foreignHandlers, { type: 'toggleToolGroup', group: 'compass', enabled: true });
+    await send(foreignHandlers, { type: 'toggleToolGroup', group: 'browser', enabled: true });
     await send(foreignHandlers, { type: 'setPinnedHeaderHidden', hidden: true });
-    expect(platform.settings.inspect('damocles.compass.enabled')).toMatchObject({ userValue: true, projectValue: false });
+    expect(platform.settings.inspect('damocles.browser.enabled')).toMatchObject({ userValue: true, projectValue: false });
     expect(platform.settings.inspect('damocles.pinnedHeaderHidden')).toMatchObject({ userValue: true, projectValue: false });
     expect(posted).toEqual([
-      { type: 'settingWriteResult', key: 'damocles.compass.enabled', ok: true, scope: 'user', file: USER_FILE },
+      { type: 'settingWriteResult', key: 'damocles.browser.enabled', ok: true, scope: 'user', file: USER_FILE },
       { type: 'settingWriteResult', key: 'damocles.pinnedHeaderHidden', ok: true, scope: 'user', file: USER_FILE },
     ]);
   });
@@ -126,7 +126,7 @@ describe("a remote chat view's user-setting writes on this computer's core", () 
     { type: 'setPinnedHeaderHidden', hidden: 'yes' },
     { type: 'toggleToolGroup', group: 'core', enabled: true },
     { type: 'toggleToolGroup', group: 'constructor', enabled: true },
-    { type: 'toggleToolGroup', group: 'compass', enabled: 1 },
+    { type: 'toggleToolGroup', group: 'browser', enabled: 1 },
     { type: 'toggleTool', toolName: '', enabled: false },
     { type: 'toggleTool', toolName: 'x'.repeat(257), enabled: false },
     { type: 'toggleTool', toolName: 7, enabled: false },
@@ -142,7 +142,7 @@ describe("a remote chat view's user-setting writes on this computer's core", () 
 
   it.each([
     { type: 'toggleToolGroup', group: 'core', enabled: true },
-    { type: 'toggleToolGroup', group: 'compass', enabled: 'on' },
+    { type: 'toggleToolGroup', group: 'browser', enabled: 'on' },
     { type: 'toggleTool', toolName: '', enabled: false },
     { type: 'toggleTool', toolName: 'x'.repeat(257), enabled: false },
     { type: 'toggleTool', toolName: 'A', enabled: 0 },

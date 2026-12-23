@@ -141,39 +141,9 @@ const viewerImports = {
 };
 const damoclesPlugin = { rules: { 'no-sync': noSync, 'json-import-attributes': jsonImportAttributes, 'session-open-async': sessionOpenAsync, 'host-diff': hostDiff, 'viewer-imports': viewerImports } };
 // Files only worker threads load, where a synchronous call blocks no UI or chat thread. Listed one by one, because a
-// folder can hold a file the host imports (compass/detect.ts); scripts/__tests__/no-sync-lint-scope.test.ts fails when
+// folder can hold a file the host imports (diff/index.ts); scripts/__tests__/no-sync-lint-scope.test.ts fails when
 // a host bundle includes one.
 export const WORKER_ONLY_FILES = [
-  'src/core/compass/communities.ts',
-  'src/core/compass/compass-worker.ts',
-  'src/core/compass/composer-resolver.ts',
-  'src/core/compass/context-savings.ts',
-  'src/core/compass/changes.ts',
-  'src/core/compass/database.ts',
-  'src/core/compass/db-wrapper.ts',
-  'src/core/compass/extractor-base.ts',
-  'src/core/compass/extractors/ast-helpers.ts',
-  'src/core/compass/extractors/index.ts',
-  'src/core/compass/extractors/lang-maps.ts',
-  'src/core/compass/extractors/vue.ts',
-  'src/core/compass/extractors/walker.ts',
-  'src/core/compass/flows.ts',
-  'src/core/compass/git.ts',
-  'src/core/compass/impact.ts',
-  'src/core/compass/import-resolver.ts',
-  'src/core/compass/incremental.ts',
-  'src/core/compass/java-resolver.ts',
-  'src/core/compass/known-externals.ts',
-  'src/core/compass/mcp-handlers.ts',
-  'src/core/compass/migrations.ts',
-  'src/core/compass/post-process.ts',
-  'src/core/compass/refactor.ts',
-  'src/core/compass/schema.ts',
-  'src/core/compass/search.ts',
-  'src/core/compass/tsconfig-resolver.ts',
-  'src/core/compass/validation.ts',
-  'src/core/compass/vite-alias-resolver.ts',
-  'src/core/compass/worker-core.ts',
   'src/core/diff/jobs.ts',
   'src/core/diff/worker.ts',
   'src/core/memory/integrity-worker.ts',
@@ -317,8 +287,6 @@ export const PROCESS_STARTERS_CORE = [
   'src/core/pi-session/tools/shell-sentinel-client.ts',
   // the sentinel process itself (dist/sentinel.js)
   'src/core/pi-session/tools/shell-sentinel.ts',
-  // runs on the Compass worker thread
-  'src/core/compass/git.ts',
 ];
 // the pty and formatter hosts: main's Electron utility processes; on a target the formatter host is the daemon's plain Node
 // child and the terminal host runs the pty host's modules
