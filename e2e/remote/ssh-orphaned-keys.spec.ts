@@ -259,10 +259,12 @@ test('S17 journey: build-01 connected, build-02 asks its password, gpu-01 unreac
   await expect(rowOf(dialog, ids[3]).getByTestId('command-box')).toContainText(`sudo chown dev '${KEYS}'`);
   await mac.sh(`chown ${TARGET_USER} ${KEYS} && chmod 600 ${KEYS}`);
   await overlay.getByRole('button', { name: 'Try again on mac-mini', exact: true }).click();
-  // Try again connects mac-mini again, which asks its password once more
-  await expect(rowOf(dialog, ids[3]).getByRole('textbox', { name: 'Password', exact: true })).toBeVisible({ timeout: 300_000 });
-  await rowOf(dialog, ids[3]).getByRole('textbox', { name: 'Password', exact: true }).fill(password);
-  await rowOf(dialog, ids[3]).getByRole('button', { name: 'Continue', exact: true }).click();
+  // Try again connects mac-mini again: on macOS and Linux over its master connection, which asks nothing; Windows clients have none
+  if (process.platform === 'win32') {
+    await expect(rowOf(dialog, ids[3]).getByRole('textbox', { name: 'Password', exact: true })).toBeVisible({ timeout: 300_000 });
+    await rowOf(dialog, ids[3]).getByRole('textbox', { name: 'Password', exact: true }).fill(password);
+    await rowOf(dialog, ids[3]).getByRole('button', { name: 'Continue', exact: true }).click();
+  }
   await expect(overlay.getByText('3 of 4 hosts now sign in with new keys.', { exact: true })).toBeVisible({ timeout: 300_000 });
   await overlay.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(overlay.getByRole('dialog', { name: 'Replace the keys on 4 hosts', exact: true })).toBeHidden();
