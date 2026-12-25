@@ -2,6 +2,7 @@ import type { ElectronApplication, TestInfo } from '@playwright/test';
 import { openFolderDeadlineMs } from '../../../src/desktop/main/e2e-open-folder';
 import { authorityKeyOfProject } from '../../../src/shared/project-location';
 import { expect, test as desktopTest } from '../../desktop/support/fixtures';
+import { cleanUp } from '../../desktop/support/loopback';
 import { shellState } from '../../desktop/support/shell';
 import { startReleaseMirror, type ReleaseMirror } from './release-mirror';
 import { runProgram, sshClientHome, startSshd, type SshClientHome, type SshdFixture, type SshdOptions } from './sshd';
@@ -196,6 +197,12 @@ export async function disposeEach<T>(items: readonly T[], dispose: (item: T) => 
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, `${failures.length} of ${items.length} disposals failed`);
 }
+
+/** A test's cleanup: each step runs even when an earlier one throws, and none replaces the test's own `failure` (cleanUp). */
+export const cleanUpEach = (testInfo: TestInfo, failure: unknown, steps: ReadonlyArray<() => Promise<unknown>>): Promise<void> =>
+  cleanUp(testInfo, failure, () => disposeEach(steps, async (step) => {
+    await step();
+  }));
 
 // What a failed test needs from the target: its processes and the install folder's listing.
 async function attachTargetState(testInfo: TestInfo, fixture: SshdFixture): Promise<void> {

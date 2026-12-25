@@ -1,4 +1,4 @@
-import { presentBelow, type FsWatchTreeHost, type Log, type RawListener } from '../watch-worker/fs-watch-tree';
+import { presentBelow, trackIn, type FsWatchTreeHost, type Log, type RawListener } from '../watch-worker/fs-watch-tree';
 import { parseWatchReply, type WatchRequest } from '../watch-worker/protocol';
 import { settlePending } from '../../shared/settle-pending';
 
@@ -25,6 +25,8 @@ interface Watch {
 
 interface Running {
   readonly worker: WatchWorker;
+  // the disposed watches the worker has not answered unwatched for yet; its exit releases them all
+  readonly releasing: Map<number, () => void>;
 }
 
 /**
@@ -40,6 +42,7 @@ export function createWorkerTreeHost(startWorker: () => WatchWorker, log: Log): 
   // Every live watch, by id; ids are never reused, so a restarted worker keeps each watch's id.
   const watches = new Map<number, Watch>();
   const exits = new Set<Promise<void>>();
+  const releases = new Set<Promise<unknown>>();
 
   const stopWorker = (run: Running): void => {
     run.worker.terminate().catch((err: unknown) => log(`[watcher] stopping the watch worker failed: ${err instanceof Error ? err.message : String(err)}`));
@@ -84,6 +87,11 @@ export function createWorkerTreeHost(startWorker: () => WatchWorker, log: Log): 
       stopWorker(run);
       return;
     }
+    if (reply.kind === 'unwatched') {
+      run.releasing.get(reply.id)?.();
+      run.releasing.delete(reply.id);
+      return;
+    }
     // A watch main disposed has no entry, so whatever the worker sent before the unwatch reached it is dropped.
     const watch = watches.get(reply.id);
     if (!watch) return;
@@ -108,11 +116,12 @@ export function createWorkerTreeHost(startWorker: () => WatchWorker, log: Log): 
 
   const spawn = (): Running => {
     const worker = startWorker();
-    const run: Running = { worker };
+    const run: Running = { worker, releasing: new Map() };
     const exited = new Promise<void>((resolve) => {
       worker.on('exit', (code) => {
         exits.delete(exited);
         resolve();
+        for (const released of run.releasing.values()) released();
         fail(run, `exited with ${code}`);
       });
     });
@@ -138,10 +147,14 @@ export function createWorkerTreeHost(startWorker: () => WatchWorker, log: Log): 
         ready,
         dispose: () => {
           markReady();
-          if (watches.delete(id)) running?.worker.postMessage({ kind: 'unwatch', id });
+          if (!watches.delete(id) || !running) return;
+          const { releasing, worker } = running;
+          void trackIn(releases)(new Promise<void>((resolve) => releasing.set(id, resolve)));
+          worker.postMessage({ kind: 'unwatch', id });
         },
       };
     },
+    released: () => settlePending(() => releases),
     // The worker stops its watches and answers once its scans settle; only then is it terminated, and this settles on its exit.
     close: async () => {
       closed = true;

@@ -31,7 +31,7 @@ function dragEvent(type: string, data: Record<string, string>): DragEvent {
   return event;
 }
 
-const payload = { [FILE_DRAG_MIME]: serializeFileDragPayload({ projectKey: 'p1', relativePath: 'src/a.ts' }) };
+const payload = { [FILE_DRAG_MIME]: serializeFileDragPayload({ projectKey: 'p1', relativePaths: ['src/b.ts', 'src/a.ts'] }) };
 
 beforeEach(() => {
   setActivePinia(createPinia());
@@ -61,15 +61,26 @@ describe('a file dropped on the composer', () => {
     card.dispatchEvent(drop);
     await wrapper.vm.$nextTick();
     expect(drop.defaultPrevented).toBe(true);
-    expect(posted).toEqual([{ type: 'mentionDropped', projectKey: 'p1', relativePath: 'src/a.ts' }]);
+    // one message for the whole list, in the dragged order: core mentions them in order and refuses them as one
+    expect(posted).toEqual([{ type: 'mentionDropped', projectKey: 'p1', relativePaths: ['src/b.ts', 'src/a.ts'] }]);
     expect(wrapper.find('[data-testid="composer-drop-target"]').exists()).toBe(false);
   });
 
-  it('posts nothing for a payload that is not exactly a project and a confined relative path', async () => {
+  it('posts nothing for a payload that is not exactly a project and a list of confined relative paths', async () => {
     useSettingsStore().setHostCapabilities({ ...VSCODE_HOST_CAPABILITIES, fileMentionDrop: true });
     const wrapper = composer();
     const card = wrapper.get('[data-testid="composer"]').element;
-    for (const raw of ['not json', JSON.stringify({ projectKey: 'p1', relativePath: '../etc/passwd' }), JSON.stringify({ projectKey: 'p1', relativePath: 'C:/x' })]) {
+    const raws = [
+      'not json',
+      JSON.stringify({ projectKey: 'p1', relativePath: 'src/a.ts' }),
+      JSON.stringify({ projectKey: 'p1', relativePaths: ['src/a.ts'], relativePath: 'src/a.ts' }),
+      JSON.stringify({ projectKey: 'p1', relativePaths: [] }),
+      JSON.stringify({ projectKey: 'p1', relativePaths: ['src/a.ts', '../etc/passwd'] }),
+      JSON.stringify({ projectKey: 'p1', relativePaths: ['C:/x'] }),
+      JSON.stringify({ projectKey: 'p1', relativePaths: ['src/a.ts', 'src/a.ts'] }),
+      JSON.stringify([{ projectKey: 'p1', relativePaths: ['src/a.ts'] }]),
+    ];
+    for (const raw of raws) {
       card.dispatchEvent(dragEvent('drop', { [FILE_DRAG_MIME]: raw }));
     }
     await wrapper.vm.$nextTick();

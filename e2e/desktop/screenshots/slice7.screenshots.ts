@@ -306,7 +306,7 @@ test('slice 7 captures', async ({ foreground: _foreground, home, launch }) => {
     // The composer's drop target.
     await chat.getByTestId('composer').evaluate((card) => {
       const data = new DataTransfer();
-      data.setData('application/x-damocles-file', JSON.stringify({ projectKey: 'x', relativePath: 'README.md' }));
+      data.setData('application/x-damocles-file', JSON.stringify({ projectKey: 'x', relativePaths: ['README.md'] }));
       card.dispatchEvent(new DragEvent('dragenter', { dataTransfer: data, bubbles: true, cancelable: true }));
     });
     await expect(chat.getByTestId('composer-drop-target')).toBeVisible();

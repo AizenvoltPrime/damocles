@@ -1,0 +1,10 @@
+export { psQuote, shellQuote, StageParameterError } from './quote';
+export { validateInstallFolder, type InstallFolderCheck } from './install-folder';
+export { MAX_LOG_LINE_CHARS, MAX_STATUS_LINE_CHARS, STAGE_MARKER, stageLineReader, type FixedStageResult, type StageLinesOptions } from './stage-lines';
+export { stageFrame, WINDOWS_ADD_TYPE, WINDOWS_STAGE0_SCRIPT, WINDOWS_STDIO_SETUP } from './windows-stage0';
+export { buildPosixPrivatize, buildWindowsPrivatize, FOLDER_CAUSES, privatizeOutcome, type FolderCause, type FolderReason, type HomeEvidence, type PosixPrivatizeParameters, type PrivatizeEvidence, type PrivatizeOutcome, type PrivatizeParameters } from './privatize';
+export { buildPosixRepair, buildWindowsRepair, repairLine, repairOutcome, type RepairEvidence, type RepairFailure, type RepairLine, type RepairMove, type RepairOutcome, type RepairParameters, type RepairStep, type RepairWorktree, type WorktreeReviewCause } from './repair';
+export { carryRepair, plannedMove, toldSoFar, type RepairHistory } from './repair-history';
+export { exposedLogLine, repairLogLine } from './repair-log';
+export { ensurePrivateDamoclesHome } from './create-home';
+export { checkDamoclesHome, damoclesSshKeyFiles, homeIsRepaired, privatizeHome, quarantineHome, type HomeDeps, type HomeFinding, type LocalRepairOutcome } from './local';

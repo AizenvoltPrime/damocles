@@ -87,6 +87,27 @@ jobs:
           TMP: ${{ runner.temp }}
         run: npm test -- src/core src/desktop src/remote src/vscode scripts
 
+  # The only Vitest run on macOS: the stage scripts under macOS's own sh, find, ls and ACLs, and every file with a macOS-only
+  # test (scripts/__tests__/macos-unit-scope.test.ts fails on a macOS-only test outside these paths).
+  macos-unit:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: macOS unit tests
+        run: npm test -- src/desktop/main/remote/bootstrap src/core/private-home src/desktop/main/remote/__tests__/make-private.test.ts src/desktop/main/remote/__tests__/make-private-macos.test.ts src/desktop/main/remote/__tests__/remove-server.test.ts src/desktop/daemon/__tests__/authorized-keys.test.ts src/core/design/__tests__/assets.test.ts src/core/pi-session/checkpoints/__tests__/exclusions.test.ts
+
   # The @loopback specs, with the release workflow's Linux e2e setup (release.yml, e2e-desktop).
   loopback:
     needs: checks
@@ -223,8 +244,8 @@ jobs:
       # Every shard reports all its failures.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
-        shards: [4]
+        shard: [1, 2, 3, 4, 5, 6]
+        shards: [6]
     runs-on: ubuntu-latest
     # npm ci and the downloads, the suite step and the upload (docs/release.md "Time limits")
     timeout-minutes: 90
@@ -365,7 +386,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # These sh scripts are checked as POSIX sh: the stage, removal and git credential relay scripts and the server packages'
+  # These sh scripts are checked as POSIX sh: the stage, removal, folder repair and git credential relay scripts and the server packages'
   # damocles and BROWSER scripts run under each target's /bin/sh (dash, busybox ash, bash, and Git Bash, MSYS2 or Cygwin on
   # Windows), the desktop's damocles under the sh of macOS, Linux, WSL and Git Bash, the Linux package hooks under dpkg and rpm,
   # and the workflows' apt script under the Ubuntu runners' dash.
@@ -383,6 +404,6 @@ jobs:
           docker run --rm -v "$PWD:/mnt:ro" -w /mnt
           koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
           --shell=sh --severity=style
-          src/desktop/main/remote/bootstrap/stage1-posix.sh src/desktop/main/remote/bootstrap/remove-posix.sh resources/git-credential/git-credential-relay.sh
+          src/desktop/main/remote/bootstrap/stage1-posix.sh src/desktop/main/remote/bootstrap/remove-posix.sh src/core/private-home/privatize-posix.sh src/core/private-home/repair-posix.sh resources/git-credential/git-credential-relay.sh
           resources/bin/damocles resources/server-bin/remote-cli/damocles resources/server-bin/helpers/browser.sh
           build/linux/after-install.sh build/linux/after-remove.sh .github/scripts/apt-install.sh

@@ -10,8 +10,9 @@ import { closeSettingsModal } from '../desktop/support/settings';
 import { activeTerminal, openTerminal, terminalRows } from '../desktop/support/terminal';
 import { openRemoteHostSettings, setHostSwitch, storedHost } from './support/host-settings-ui';
 import { startSshAgentStub } from './support/ssh-agent-stub';
-import { agentInTerminal, agentSockets, awaitContainerConnected, containerHosts, containerServerProcesses, DEVCONTAINER_TAG, E2E_LABEL, engine, FIXTURE_DIR, NODE_IMAGE, removeLeftovers, shutdownContainerDaemon } from './support/devcontainer';
-import { addHost, expect, lastConnectStep, openRemoteFolder, remoteEnv, test } from './support/remote';
+import { agentInTerminal, agentSockets, awaitContainerConnected, containerHosts, containerServerProcesses, DEVCONTAINER_TAG, E2E_LABEL, engine, FIXTURE_DIR, inContainer, NODE_IMAGE, removeLeftovers, shutdownContainerDaemon } from './support/devcontainer';
+import { freshAndPrivate, loseRefusedHost, refusedConnect, startFresh } from './support/repair-ui';
+import { addHost, expect, hostState, lastConnectStep, openRemoteFolder, remoteEnv, test } from './support/remote';
 import { TARGET_USER } from './support/sshd';
 
 /** Right-clicks the project and picks Reopen in Container from its menu. */
@@ -24,7 +25,7 @@ async function reopenInContainer(app: ElectronApplication, projectKey: string): 
 }
 
 test.describe('Dev Containers on an SSH host', () => {
-  test('a folder on the host reopens in a container its Docker builds, through the daemon, with the package from the host\'s cache, and this computer\'s SSH agent reaches it behind the container\'s own switch alone', { tag: DEVCONTAINER_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
+  test('a folder on the host reopens in a container its Docker builds, through the daemon, with the package from the host\'s cache, this computer\'s SSH agent reaches it behind the container\'s own switch alone, and Make private and start fresh repairs its data volume', { tag: DEVCONTAINER_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
     test.setTimeout(900_000);
     // the launch names the stub as this computer's agent, so nothing here can reach the developer's own
     const agent = await startSshAgentStub(home.root);
@@ -91,6 +92,16 @@ test.describe('Dev Containers on an SSH host', () => {
         expect(cut).toMatchObject({ sock: on.sock });
         expect(cut.code).not.toBe(0);
         expect(cut.output).not.toContain('damocles-e2e-agent');
+
+        // Make private and start fresh: its stage runs over the daemon's exec stream, which carries no exit code
+        const data = '/home/node/.damocles';
+        await inContainer(containerId, `printf '{}' > ${data}/hooks.json && chmod 666 ${data}/hooks.json && chmod 755 /var/lib/damocles-data`, 'node');
+        await loseRefusedHost(app, record!.hostId);
+        const refused = await refusedConnect(app, { card: (page) => connectDialog(page).getByTestId('container-cards').locator('[data-connect-card]', { hasText: record!.name }), noAuthenticating: true });
+        await startFresh(refused, { name: record!.name, quarantine: `${data}/.damocles-quarantine-<time>-*` });
+        const quarantine = await freshAndPrivate(refused, record!.name);
+        expect(await inContainer(containerId, `stat -c '%a' /var/lib/damocles-data ${quarantine.slice(0, -1)}hooks.json`, 'node')).toBe('700\n666\n');
+        expect(await hostState(app, hostId)).toBe('connected');
         await shutdownContainerDaemon(app, record!.hostId, containerId);
         expect(await containerServerProcesses(containerId)).toEqual([]);
       } finally {

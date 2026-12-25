@@ -19,6 +19,8 @@ interface AuthorityEntry {
   readonly authorityKey: string;
   state: ProjectConnection;
   connected?: { readonly connection: RemoteConnection; readonly workspace: ProjectWorkspace } | undefined;
+  // a fresh connection whose daemon's version is being settled (adopt), not kept yet
+  checking?: RemoteConnection | undefined;
   // the attempt in flight, which every caller shares
   attempt?: Promise<void> | undefined;
   // counts Disconnect Host; an attempt that began under an earlier count ends offline and keeps nothing it made
@@ -48,6 +50,9 @@ export interface AuthoritiesDeps {
   readonly adopt: (authorityKey: string, connection: RemoteConnection) => Promise<'kept' | 'replaced'>;
   // a fresh connection is up, once per connection: never for a resume or a cleared suspect state
   readonly attached: (authorityKey: string, connection: RemoteConnection) => void;
+  // the authority by reached the daemon this one holds a connection to (two saved hosts of one account). A daemon keeps one
+  // connection per client id, so it ended this one; it must be disconnected here, since its reconnect would end by's in turn
+  readonly replaced: (authorityKey: string, by: string) => void;
   // what an action on an authority fails with while it is not connected
   readonly notConnected: (authorityKey: string) => NotConnectedError;
   // what a search on a host whose daemon does not list WALK_FEATURES ends with, localized
@@ -123,6 +128,7 @@ export class Authorities {
     // cleared first, so the close's own listener leaves the state to this
     entry.connected = undefined;
     connected?.connection.close('the user disconnected');
+    entry.checking?.close('the user disconnected');
     this.setState(entry, 'offline');
   }
 
@@ -198,8 +204,20 @@ export class Authorities {
       }
     };
     let connection = await attachFresh();
+    if (!this.disposed && !superseded()) this.tellReplaced(entry, connection);
+    const adopt = async (checked: RemoteConnection): Promise<'kept' | 'replaced'> => {
+      entry.checking = checked;
+      // nothing resumes a connection that is not kept yet, so a request on one that is lost would wait for ever
+      const lost = checked.onLost((reason) => checked.close(reason));
+      try {
+        return await this.deps.adopt(entry.authorityKey, checked);
+      } finally {
+        lost.dispose();
+        entry.checking = undefined;
+      }
+    };
     // the authority stays connecting across a replace, so nothing sees the stopped daemon's connection or the gap after it
-    while (!this.disposed && !superseded() && (await this.deps.adopt(entry.authorityKey, connection)) === 'replaced') {
+    while (!this.disposed && !superseded() && (await adopt(connection)) === 'replaced') {
       connection.close('the daemon was replaced by this build');
       // the quit or a Disconnect during the check ends the attempt below, keeping nothing
       if (this.disposed || superseded()) break;
@@ -256,6 +274,14 @@ export class Authorities {
       this.setState(entry, this.disposed ? 'offline' : 'failed');
     });
     if (current()) this.deps.attached(entry.authorityKey, connection);
+  }
+
+  // Tells every other authority with a connection to the daemon this fresh one reached, kept or still checked, lost by now or not.
+  private tellReplaced(entry: AuthorityEntry, { coreEpoch }: RemoteConnection): void {
+    if (!coreEpoch) return;
+    for (const other of [...this.entries.values()]) {
+      if (other !== entry && (other.connected?.connection ?? other.checking)?.coreEpoch === coreEpoch) this.deps.replaced(other.authorityKey, entry.authorityKey);
+    }
   }
 
   // what connection() answers moved, which listeners hear even when the coarse state stays

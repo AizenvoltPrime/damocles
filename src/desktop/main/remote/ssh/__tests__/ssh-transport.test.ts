@@ -4,13 +4,15 @@ import * as path from 'node:path';
 import type { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LaunchedProcess, Launcher, ProcessExit, SpawnSpec } from '../../../../../core/process-launcher';
+import { MAX_STATUS_LINE_CHARS } from '../../../../../core/private-home';
 import { createFakeSecretsStore } from '../../../../../__mocks__/fake-platform';
-import type { AskpassRegistration, AskpassServer, PromptCredential } from '../../../../../core/scm/askpass/askpass-server';
-import type { HostNotice, SshPrompt } from '../../../../preload/overlay-channels';
+import { PROMPT_CANCELLED, type AskpassRegistration, type AskpassServer, type PromptCredential } from '../../../../../core/scm/askpass/askpass-server';
+import type { HostNotice, SshPrompt, SshPromptAnswer } from '../../../../preload/overlay-channels';
 import { createRememberedSecrets } from '../remembered-secrets';
 import { createArtifactCache } from '../../artifact-cache';
 import type { ServerManifest } from '../../server-manifest-format';
 import type { SshRun } from '../control-master';
+import { buildSshControlArgs } from '../ssh-args';
 import { parseSshVersion, runSshStage, SshConnectError, sshCallEnv, startSshTransport, type SshStageOptions, type SshTransportDeps, type SshTransportOptions } from '../ssh-transport';
 
 // every call of the attempts' authenticated(), counted through the real rememberedAttempt
@@ -234,7 +236,7 @@ describe('startSshTransport', () => {
     expect((await done).code).toBe('cancelled');
   });
 
-  it('binds no passphrase on a client whose ssh -V names an OpenSSH older than 8.4, so the stored one is never given', async () => {
+  it('binds no passphrase on a client whose ssh -V names an OpenSSH older than 8.5, so the stored one is never given', async () => {
     const { deps, askpass } = fixture(() => undefined, async (_file, args) => {
       if (args.includes('-V')) return { code: 0, stdout: '', stderr: 'OpenSSH_for_Windows_8.1p1, LibreSSL 3.0.2\n' };
       return { code: 0, stdout: 'hostname prod.lan\nuser deploy\nport 22\nidentityfile ~/.ssh/id_prod\n', stderr: '' };
@@ -261,6 +263,124 @@ describe('startSshTransport', () => {
     expect(logs.filter((line) => line.startsWith('[ssh'))).toEqual([]);
     controller.abort();
     expect((await done).code).toBe('cancelled');
+  });
+
+  describe('the verdict on a saved Damocles key', () => {
+    const KEY = '/home/ada/.damocles/ssh/id_ed25519';
+    const OWN_MASTER = { kind: 'damocles', controlPath: '/home/ada/.damocles/ssh/cm/%C' } as const;
+
+    // check: what ssh -O check on Damocles' master exits with, or throws; cancel: the user cancels every prompt
+    async function promptedAttempt(extra: Partial<SshTransportOptions>, check: number | null | Error = 255, cancel = false) {
+      const answer: SshPromptAnswer | undefined = cancel ? undefined : { answer: 'typed', remember: false };
+      const checks: string[][] = [];
+      const run: SshRun = async (_file, args) => {
+        if (args.includes('-V')) return { code: 0, stdout: '', stderr: 'OpenSSH_9.6p1\n' };
+        if (args.includes('-O')) {
+          checks.push([...args]);
+          if (check instanceof Error) throw check;
+          return { code: check, stdout: '', stderr: '' };
+        }
+        return { code: 0, stdout: 'hostname prod.lan\nuser deploy\nport 22\n', stderr: '' };
+      };
+      const { deps, askpass, launched } = fixture(() => undefined, run);
+      let credential: PromptCredential | undefined;
+      const register = askpass.register.bind(askpass);
+      askpass.register = async (mode, label, prompt) => {
+        credential = prompt;
+        return register(mode, label, prompt);
+      };
+      const verdicts: boolean[] = [];
+      const notices: HostNotice[] = [];
+      const { options, controller, logs } = transportOptions(askpass, {
+        controlMaster: { kind: 'off' },
+        hooks: { step: () => undefined, progress: () => undefined, notice: (notice) => notices.push(notice), keyRefused: (refused) => verdicts.push(refused), prompt: async () => answer },
+        ...extra,
+      });
+      const settled = startSshTransport(options, deps).then((result) => ({ result, error: undefined }), (error: unknown) => ({ result: undefined, error: error as SshConnectError }));
+      await vi.waitFor(() => expect(launched).toHaveLength(1));
+      const ask = (text: string) => credential!({ kind: 'password', text }, new AbortController().signal);
+      const signIn = async () => {
+        launched[0]!.stdout(`${PROBE}${BRIDGE}`);
+        const { result } = await settled;
+        result!.dispose();
+      };
+      const end = async () => {
+        controller.abort();
+        expect((await settled).error?.code).toBe('cancelled');
+      };
+      return { verdicts, notices, logs, checks, options, ask, signIn, end };
+    }
+
+    it('raises keyRefused once per attempt when the target asks for its password, and then never says the key worked', async () => {
+      const run = await promptedAttempt({ identityFile: KEY });
+      await expect(run.ask("deploy@prod-1's password:")).resolves.toBe('typed');
+      // the detection's ssh and stage 0's each ask once
+      await run.ask('(deploy@prod.lan) Password:');
+      expect(run.verdicts).toEqual([true]);
+      expect(run.logs.some((line) => line.includes('asked for its password although Damocles\' key'))).toBe(true);
+      await run.signIn();
+      expect(run.verdicts).toEqual([true]);
+      expect(run.notices).toEqual([]);
+    });
+
+    it('raises keyRefused before a prompt the user cancels', async () => {
+      const run = await promptedAttempt({ identityFile: KEY }, 255, true);
+      await expect(run.ask("deploy@prod-1's password:")).resolves.toBe(PROMPT_CANCELLED);
+      expect(run.verdicts).toEqual([true]);
+      await run.end();
+    });
+
+    it('raises nothing without a saved key, nor for a prompt that is not the target\'s password', async () => {
+      const unkeyed = await promptedAttempt({});
+      await unkeyed.ask("deploy@prod-1's password:");
+      await unkeyed.signIn();
+      expect(unkeyed.verdicts).toEqual([]);
+      const keyed = await promptedAttempt({ identityFile: KEY });
+      await keyed.ask('(deploy@prod-1) Verification code:');
+      await keyed.ask("root@prod-1's password:");
+      expect(keyed.verdicts).toEqual([]);
+      await keyed.end();
+    });
+
+    it('says the key was not refused once a new ssh authentication signs in without the target\'s prompt: no master, or Damocles\' own one not running', async () => {
+      const off = await promptedAttempt({ identityFile: KEY });
+      await off.signIn();
+      expect(off.verdicts).toEqual([false]);
+      expect(off.checks).toEqual([]);
+      const own = await promptedAttempt({ identityFile: KEY, controlMaster: OWN_MASTER }, 255);
+      await own.signIn();
+      expect(own.verdicts).toEqual([false]);
+      expect(own.checks).toEqual([buildSshControlArgs(own.options.destination, undefined, OWN_MASTER.controlPath, 'check')]);
+    });
+
+    it('says nothing after a password prompt that names no host, which may be the target\'s, but does after a code or a PIN', async () => {
+      const unnamed = await promptedAttempt({ identityFile: KEY });
+      await expect(unnamed.ask('Password:')).resolves.toBe('typed');
+      await unnamed.signIn();
+      expect(unnamed.verdicts).toEqual([]);
+      const localized = await promptedAttempt({ identityFile: KEY });
+      await localized.ask('(deploy@prod-1) Passwort:');
+      await localized.signIn();
+      expect(localized.verdicts).toEqual([]);
+      const code = await promptedAttempt({ identityFile: KEY });
+      await code.ask('(deploy@prod-1) Verification code:');
+      await code.ask('Enter PIN for ED25519-SK key /keys/sk:');
+      await code.signIn();
+      expect(code.verdicts).toEqual([false]);
+    });
+
+    it('says nothing over a running master, nor when the check fails or the user\'s ssh config decides the master', async () => {
+      for (const check of [0, null, new Error('spawn ENOENT')]) {
+        const run = await promptedAttempt({ identityFile: KEY, controlMaster: OWN_MASTER }, check);
+        await run.signIn();
+        expect(run.verdicts, String(check)).toEqual([]);
+        expect(run.checks).toHaveLength(1);
+      }
+      const own = await promptedAttempt({ identityFile: KEY, controlMaster: { kind: 'none' } });
+      await own.signIn();
+      expect(own.verdicts).toEqual([]);
+      expect(own.checks).toEqual([]);
+    });
   });
 
   it('fails as unknown with reason askpass, with a log line, when the askpass server cannot register the attempt', async () => {
@@ -650,14 +770,18 @@ describe('runSshStage', () => {
 
   it('resolves the remote exit code and the marked lines, decoded across chunks', async () => {
     const out = Buffer.from('motd\n@@DAMOCLES removed /home/dév/.damocles/server\n');
+    const seen: string[] = [];
+    let seenBeforeExit: readonly string[] = [];
     const { deps, askpass, launched, registrations } = fixture((ssh) => {
       const split = out.indexOf(Buffer.from('é')) + 1;
       ssh.stdout(out.subarray(0, split));
       ssh.stdout(out.subarray(split));
+      seenBeforeExit = [...seen];
       ssh.exit(3);
     });
-    const { options, logs } = stageOptions(askpass);
+    const { options, logs } = stageOptions(askpass, { onLine: (line) => seen.push(line) });
     expect(await runSshStage(options, 'echo removal', deps)).toEqual({ code: 3, lines: ['removed /home/dév/.damocles/server'] });
+    expect(seenBeforeExit).toEqual(['removed /home/dév/.damocles/server']);
     expect(logs).toContain('stage output: motd');
     expect(launched[0]!.command).toContain('/bin/sh');
     expect(registrations[0]!.disposed).toBe(true);
@@ -733,7 +857,7 @@ describe('runSshStage', () => {
   });
 
   it('keeps the marker of a marked line past the bound, so the line reaches the outcome as a truncated status line', async () => {
-    const head = `@@DAMOCLES {"kind":"removed","pad":"${'x'.repeat(3000)}`;
+    const head = `@@DAMOCLES {"kind":"removed","pad":"${'x'.repeat(MAX_STATUS_LINE_CHARS)}`;
     const { deps, askpass } = fixture((ssh) => {
       ssh.stdout(head);
       ssh.stdout(`${'y'.repeat(3000)}"}\n@@DAMOCLES done\n`);
@@ -741,7 +865,7 @@ describe('runSshStage', () => {
     });
     const { lines } = await runSshStage(stageOptions(askpass).options, 'true', deps);
     expect(lines).toHaveLength(2);
-    expect(lines[0]).toBe(head.slice('@@DAMOCLES '.length, 2000));
+    expect(lines[0]).toBe(head.slice('@@DAMOCLES '.length, MAX_STATUS_LINE_CHARS));
     expect(lines[1]).toBe('done');
   });
 

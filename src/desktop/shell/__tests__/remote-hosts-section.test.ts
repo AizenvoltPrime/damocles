@@ -506,7 +506,7 @@ describe('Settings, Remote hosts', () => {
   });
 
   it('removes the server after listing what runs, with a box only for each change Damocles made', async () => {
-    vi.mocked(api.removalInfo).mockResolvedValueOnce(opened({ runs: [{ kind: 'chat', id: 'c1', title: 'Fix login', state: 'running' }, { kind: 'terminal', id: 't1', title: 'npm run dev', state: 'background' }], offerRemoveKey: true, offerDisableLinger: false, otherDevices: [] }));
+    vi.mocked(api.removalInfo).mockResolvedValueOnce(opened({ runs: [{ kind: 'chat', id: 'c1', title: 'Fix login', state: 'running' }, { kind: 'terminal', id: 't1', title: 'npm run dev', state: 'background' }], offerRemoveKey: true, offerDisableLinger: false, otherDevices: [], sharedKeyHosts: [], sharedKeyHostCount: 0 }));
     vi.mocked(api.removeServer).mockImplementationOnce(async () => removalEnds({ ok: true, notices: [{ code: 'versionKept', params: { version: '3.7.0', machine: 'LAPTOP' } }] }));
     await openRemoteHosts();
     buttonNamed('Remove Damocles server...')!.click();
@@ -543,7 +543,7 @@ describe('Settings, Remote hosts', () => {
     [['Laptop B'], 'Laptop B is connected to prod-1. It disconnects and stays disconnected until you connect it again.'],
     [['Laptop B', 'Desk C'], 'Laptop B and Desk C are connected to prod-1. They disconnect and stay disconnected until you connect them again.'],
   ])('names the other connected devices %j, which the removal disconnects until the user connects them again, in one sentence', async (otherDevices, sentence) => {
-    vi.mocked(api.removalInfo).mockResolvedValueOnce(opened({ runs: [], offerRemoveKey: false, offerDisableLinger: false, otherDevices }));
+    vi.mocked(api.removalInfo).mockResolvedValueOnce(opened({ runs: [], offerRemoveKey: false, offerDisableLinger: false, otherDevices, sharedKeyHosts: [], sharedKeyHostCount: 0 }));
     await openRemoteHosts();
     buttonNamed('Remove Damocles server...')!.click();
     await flushPromises();
@@ -552,7 +552,7 @@ describe('Settings, Remote hosts', () => {
   });
 
   it('shows Disable linger, unchecked, only when Damocles turned linger on', async () => {
-    vi.mocked(api.removalInfo).mockResolvedValueOnce(opened({ runs: [], offerRemoveKey: false, offerDisableLinger: true, otherDevices: [] }));
+    vi.mocked(api.removalInfo).mockResolvedValueOnce(opened({ runs: [], offerRemoveKey: false, offerDisableLinger: true, otherDevices: [], sharedKeyHosts: [], sharedKeyHostCount: 0 }));
     await openRemoteHosts();
     buttonNamed('Remove Damocles server...')!.click();
     await flushPromises();
@@ -591,11 +591,9 @@ describe('Settings, Remote hosts', () => {
 
   it('has an en and el text for every stageFailed code', () => {
     for (const locale of ['en', 'el'] as const) {
-      shellI18n.global.locale.value = locale;
-      for (const code of STAGE_FAILED_CODES) expect(shellI18n.global.te(`remote.removeServer.stageFailed.${code}`), `${locale} ${code}`).toBe(true);
-      expect(shellI18n.global.te('remote.removeServer.retry'), locale).toBe(true);
+      for (const code of STAGE_FAILED_CODES) expect(shellI18n.global.te(`remote.removeServer.stageFailed.${code}`, locale), `${locale} ${code}`).toBe(true);
+      expect(shellI18n.global.te('remote.removeServer.retry', locale), locale).toBe(true);
     }
-    shellI18n.global.locale.value = 'en';
   });
 
   it('offers Try again after daemonRunning, which runs the removal again without a connection', async () => {
@@ -728,6 +726,27 @@ describe('Settings, Remote hosts', () => {
     await flushPromises();
   });
 
+  it("asks about an unknown host key the removal stage's ssh met, hides it once answered, and answers it", async () => {
+    let finish!: (answer: PopupAnswer<RemoveServerResult>) => void;
+    vi.mocked(api.removeServer).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    vi.mocked(api.answerConnect).mockClear();
+    await openRemoteHosts();
+    buttonNamed('Remove Damocles server...')!.click();
+    await flushPromises();
+    buttonNamed('Remove server', $('[data-testid="remove-server-dialog"]')!)!.click();
+    await flushPromises();
+    api.pushHostOperations({ hostId: 'h1', removal: { prompt: { attemptId: 'a9', promptId: 'k9', kind: 'hostKey', host: 'prod-1', keyType: 'ED25519', fingerprint: 'SHA256:abc' } } });
+    await flushPromises();
+    const alert = $('[data-testid="host-key-unknown"]')!;
+    expect(alert.textContent).toContain('ED25519 SHA256:abc');
+    buttonNamed('Cancel', alert)!.click();
+    await flushPromises();
+    expect(api.answerConnect).toHaveBeenCalledWith('a9', 'k9', 'cancel', false);
+    await vi.waitFor(() => expect($('[data-testid="host-key-unknown"]')).toBeNull());
+    finish(removalEnds({ ok: false, code: 'stageFailed', params: { code: 'exit', exitCode: '255' } }));
+    await flushPromises();
+  });
+
   it('offers the removal first when forgetting a reachable host, then forgets it', async () => {
     await openRemoteHosts();
     buttonNamed('Forget host', block())!.click();
@@ -746,7 +765,20 @@ describe('Settings, Remote hosts', () => {
     await openRemoteHosts('h2');
     buttonNamed('Forget host', block())!.click();
     await flushPromises();
-    expect($('[data-testid="forget-host-dialog"]')!.textContent).toContain('every container opened through it');
+    const asked = $('[data-testid="forget-host-dialog"]')!.textContent;
+    expect(asked).toContain('every container opened through it');
+    expect(asked).toContain('the SSH key Damocles made for it');
+    expect(asked).toContain('Nothing changes on win-box: a key Damocles added to its authorized keys stays there unless you remove the server first.');
+  });
+
+  it.each(['ssh', 'wsl', 'container'] as const)('names the SSH key and the saved password in the Forget host question only for a host reached over ssh: %s', async (kind) => {
+    api.remoteHosts.list = [{ ...PROD, kind, ...(kind === 'container' ? { container: { origin: 'attach', state: 'running', engine: 'docker', containerName: 'api', user: 'root' } } : {}) }];
+    await openRemoteHosts('h1');
+    buttonNamed('Forget host', block())!.click();
+    await flushPromises();
+    const asked = $('[data-testid="forget-host-dialog"]')!.textContent!;
+    expect(asked).toContain('the copy of its chats, its browser profile and its forwarded-port settings from this computer. Nothing changes on prod-1');
+    expect([asked.includes('its saved password, the SSH key Damocles made for it, '), asked.includes('authorized keys')]).toEqual(kind === 'ssh' ? [true, true] : [false, false]);
   });
 
   it('forgets an unreachable host without offering the removal', async () => {
@@ -796,6 +828,16 @@ describe('Settings, Remote hosts', () => {
     await flushPromises();
     expect(document.querySelector<HTMLElement>('[data-testid="passwordless-step"][data-step="install"]')!.dataset.state).toBe('failed');
     expect($('[data-testid="passwordless-failure"]')!.textContent).toContain('/home/deploy/.ssh on prod-1 belongs to another user');
+  });
+
+  it('opens the host log from the failure box of a setup whose check failed', async () => {
+    vi.mocked(api.setUpPasswordless).mockImplementationOnce(async () => setupEnds({ steps: { generate: 'done', install: 'done', verify: 'failed' }, result: { ok: false, step: 'verify', code: 'verifyFailed', params: {} } }));
+    await openRemoteHosts();
+    buttonNamed('Set up passwordless login')!.click();
+    await flushPromises();
+    $('[data-testid="passwordless-failure"]')!.querySelectorAll<HTMLElement>('button')[1]!.click();
+    await flushPromises();
+    expect(api.showHostLog).toHaveBeenCalledWith('h1');
   });
 
   it('shows the steps of a setup main runs when the page opens mid-run, with no second start offered', async () => {

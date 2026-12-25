@@ -55,6 +55,7 @@ function harness(hosts: readonly Host[], options: { readonly platform?: NodeJS.P
     transfers: () => true,
     local: options.local ?? hostFiles(options.platform),
     platform: options.platform ?? process.platform,
+    wslWindowsPaths: async () => new Map(),
     askChecked: vi.fn(async (question: CheckedQuestion) => {
       asked.push(question);
       return { action: question.actions.indexOf(options.answer ?? 'Skip'), checked: false };
@@ -146,6 +147,7 @@ function hostileTarget(listed: readonly Listed[]): TransferFiles {
       const sent = item.sends ?? item.text;
       return { ok: true, size: Buffer.byteLength(item.text), chunks: (async function* chunks() { yield Buffer.from(sent); })() };
     },
+    confineExisting: refuse,
     clashes: refuse,
     receiveFile: refuse,
     copy: refuse,

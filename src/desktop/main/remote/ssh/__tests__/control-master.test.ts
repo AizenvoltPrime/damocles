@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, statSync, symlinkSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { controlFolders, controlMasterPlan, controlPathFits, exitControlMaster, parseControlConfig, systemControlMasterDeps, type ControlMasterDeps, type ControlMasterPlan } from '../control-master';
+import { controlFolders, controlMasterPlan, controlPathFits, exitControlMaster, parseControlConfig, stopControlMaster, systemControlMasterDeps, type ControlMasterDeps, type ControlMasterPlan } from '../control-master';
 import { buildSshArgs, buildSshControlArgs, FIXED_SSH_OPTIONS } from '../ssh-args';
 
 const destination = { kind: 'alias' as const, alias: 'prod-1' };
@@ -130,18 +130,18 @@ describe('the ControlMaster options', () => {
     for (const plan of [undefined, { kind: 'none' as const }]) {
       expect(buildSshArgs({ destination, forwardAgent: false, command: 'true', ...(plan ? { controlMaster: plan } : {}) }).some((arg) => arg.startsWith('Control'))).toBe(false);
     }
-    expect(buildSshControlArgs(destination, undefined, '/a b/%C')).toEqual(['-o', 'ControlPath="/a b/%C"', '-O', 'exit', '--', 'prod-1']);
+    expect(buildSshControlArgs(destination, undefined, '/a b/%C', 'exit')).toEqual(['-o', 'ControlPath="/a b/%C"', '-O', 'exit', '--', 'prod-1']);
   });
 });
 
-describe('exitControlMaster', () => {
-  it('ends Damocles\' master and never touches a master the user\'s config sets up', async () => {
+describe('exitControlMaster and stopControlMaster', () => {
+  it.each([['exit', exitControlMaster], ['stop', stopControlMaster]] as const)('sends -O %s to Damocles\' master and never to a master the user\'s config sets up', async (command, end) => {
     const own = deps();
-    await exitControlMaster(own, destination, undefined, { kind: 'damocles', controlPath: `${HOME_FOLDER}/%C` });
-    expect(own.calls).toEqual([['-o', `ControlPath="${HOME_FOLDER}/%C"`, '-O', 'exit', '--', 'prod-1']]);
+    await end(own, destination, undefined, { kind: 'damocles', controlPath: `${HOME_FOLDER}/%C` });
+    expect(own.calls).toEqual([['-o', `ControlPath="${HOME_FOLDER}/%C"`, '-O', command, '--', 'prod-1']]);
     for (const plan of [{ kind: 'none' }, { kind: 'off' }] as ControlMasterPlan[]) {
       const other = deps();
-      await exitControlMaster(other, destination, undefined, plan);
+      await end(other, destination, undefined, plan);
       expect(other.calls).toEqual([]);
     }
   });

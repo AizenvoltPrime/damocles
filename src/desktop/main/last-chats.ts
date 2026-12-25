@@ -62,6 +62,11 @@ export class LastChats {
     this.change((_, remembered) => (remembered === chatId ? null : remembered));
   }
 
+  /** The authority's stored chats are gone, their session files with them; its new chats stay. */
+  forgetStoredChats(authorityKey: string): void {
+    this.change((key, remembered) => (authorityKeyOfProject(key) === authorityKey && remembered !== null && !remembered.startsWith(NEW_CHAT_ID_PREFIX) ? null : remembered));
+  }
+
   /** The chat works in projectKey now: every other project that remembered it has lost it. */
   chatMoved(chatId: string, projectKey: string): void {
     this.change((key, remembered) => (remembered === chatId && key !== projectKey ? null : remembered));

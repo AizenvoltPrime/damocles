@@ -14,11 +14,12 @@ import { sendPrompt } from '../desktop/support/loopback-agent';
 import { startOpenAIStub, STUB_MODEL_ID, type OpenAIStub } from '../desktop/support/openai-stub';
 import { overlayPage, shellPage, shellState } from '../desktop/support/shell';
 import { listChats, projectRow, projectsList } from '../desktop/support/shell-ui';
-import { connectDialog, openConnect } from './support/connect-ui';
+import { connectDialog, failureAlert, hostCard, openConnect } from './support/connect-ui';
 import { shootThemes } from './support/review-shots';
 import { agentInTerminal, agentSockets, awaitContainerConnected, CONTAINER_ENV, containerHosts, engine, containerServerProcesses, copyFixture, DEVCONTAINER_TAG, editConfig, inContainer, leftovers, removeLeftovers, shutdownContainerDaemon, upOutsideDamocles, type ContainerHost } from './support/devcontainer';
 import { exited, requestQuit, closeRemoteDialog } from './support/remote-runs';
-import { expect, lastConnectStep, test } from './support/remote';
+import { freshAndPrivate, LIST_DAEMONS, loseRefusedHost, makePrivate, refusedConnect, repairConnectSteps, startFresh } from './support/repair-ui';
+import { cleanUpEach, expect, hostState, lastConnectStep, test } from './support/remote';
 import { containerReachableAddress, HOST_FROM_CONTAINER, runProgram, type SshdFixture } from './support/sshd';
 import { newRemoteChat } from './support/target-agent';
 
@@ -85,7 +86,7 @@ async function containerStub(home: Parameters<typeof seedStubModel>[0], containe
   const stub = await startOpenAIStub({ listenAddress: await containerReachableAddress(), hostName: HOST_FROM_CONTAINER });
   seedStubModel(home, stub.baseUrl);
   const models = { providers: { openai: { baseUrl: stub.baseUrl, api: 'openai-completions', models: [{ id: STUB_MODEL_ID, name: 'Stub model', reasoning: false, input: ['text'], contextWindow: 272000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } };
-  await inContainer(containerId, `mkdir -p "$HOME/.damocles/pi/agent" && printf '%s' '${JSON.stringify(models)}' > "$HOME/.damocles/pi/agent/models.json"`, 'node');
+  await inContainer(containerId, `umask 077 && mkdir -p "$HOME/.damocles/pi/agent" && printf '%s' '${JSON.stringify(models)}' > "$HOME/.damocles/pi/agent/models.json"`, 'node');
   return stub;
 }
 
@@ -137,6 +138,8 @@ test.describe('Dev Containers on this computer', () => {
       await expect(filesRow(shell, 'README.md')).toBeVisible({ timeout: 60_000 });
       const first = (await recordOf(app)).containerId!;
       expect(first).toMatch(/^[0-9a-f]{64}$/);
+      // the new data volume, which ~/.damocles links to, was made private before it was given to the user (D9)
+      expect(await inContainer(first, 'stat -c "%a %U" /var/lib/damocles-data; readlink "$HOME/.damocles"', 'node')).toBe('700 node\n/var/lib/damocles-data\n');
       // the agent runs inside the container: its chat answers through the stub, and its session lives there
       stub = await containerStub(home, first);
       stub.replies.push({ chunks: ['Hello from the container.'] });
@@ -392,6 +395,80 @@ test.describe('Dev Containers on this computer', () => {
       if (last?.containerId !== undefined && (await containerServerProcesses(last.containerId).catch(() => [])).length > 0) await shutdownContainerDaemon(app, last.hostId, last.containerId);
       await removeLeftovers(keys);
       await agent.close();
+    }
+  });
+
+  // the data volume, which ~/.damocles links to, keeps its place: a repair changes or moves only what is in it
+  test('Make private repairs a readable data volume keeping the container\'s daemon, and Make private and start fresh stops it, moves a changeable volume\'s entries aside inside it past a rebuilt container\'s stale record, and installs again', { tag: DEVCONTAINER_TAG }, async ({ foreground: _foreground, home, launch }, testInfo) => {
+    test.setTimeout(900_000);
+    const folder = copyFixture(home.root);
+    fs.writeFileSync(path.join(home.userData, 'projects.json'), JSON.stringify({ version: 1, projects: [folder] }));
+    fs.writeFileSync(path.join(home.userData, 'trusted-folders.json'), JSON.stringify({ version: 1, folders: [folder] }));
+    const keys: string[] = [];
+    let failure: unknown;
+    const { app } = await launch({ env: CONTAINER_ENV });
+    try {
+      const local = (await shellState(app)).projects.find((project) => project.fsPath === folder)!;
+      let overlay = await reopenInContainer(app, local.key);
+      await overlay.getByTestId('devcontainer-trust').getByTestId('devcontainer-trust-accept').click({ timeout: 300_000 });
+      const record = await recordOf(app);
+      keys.push(record.container);
+      await awaitContainerConnected(app, record);
+      await expect(connectDialog(overlay)).toBeHidden();
+      const containerId = (await recordOf(app)).containerId!;
+      const { hostId, name } = record;
+      const data = '/home/node/.damocles';
+      const volume = '/var/lib/damocles-data';
+      const asNode = (script: string): Promise<string> => inContainer(containerId, script, 'node');
+      const daemons = async (): Promise<string[]> => (await asNode(LIST_DAEMONS)).split('\n').filter(Boolean);
+      const card = (page: Page) => hostCard(page, name);
+      const served = await daemons();
+      expect(served).toHaveLength(1);
+
+      // read: the volume's folder opened and a token written under umask 022, as another tool leaves them
+      await asNode(`chmod 755 ${volume} && (umask 022 && mkdir -p ${data}/mcp/oauth/sha256-a && printf '{}' > ${data}/mcp/oauth/sha256-a/tokens.json)`);
+      await loseRefusedHost(app, hostId);
+      overlay = await refusedConnect(app, { card, noAuthenticating: true });
+      await expect(failureAlert(overlay).getByTestId('failure-evidence')).toHaveText(`Cause: ${data} can be read by every account.`);
+      await makePrivate(overlay, { name, folder: data });
+      await expect(overlay.getByTestId('repair-done')).toHaveText(`${data} on ${name} is private again.`, { timeout: 180_000 });
+      await expect(overlay.getByRole('list', { name: 'Deleted because other accounts could read them:', exact: true }).getByRole('listitem')).toContainText('MCP authorizations');
+      await expect(repairConnectSteps(overlay)).toHaveText(['Attaching', 'Checking server', 'Starting']);
+      expect(await asNode(`stat -c '%a %U' ${volume}; readlink ${data}; ls ${data}/mcp/oauth`)).toBe(`700 node\n${volume}\n`);
+      expect(await daemons()).toEqual(served);
+      await overlay.keyboard.press('Escape');
+      await expect(connectDialog(overlay)).toBeHidden();
+
+      // write: every account may change a file in it, and a container this one replaced left its live-looking record
+      const stale = `${data}/server/run-aaaaaaaaaaaaaaaa`;
+      await asNode(`mkdir -m 700 ${stale} && printf '{"version":"3.7.0","pid":4242,"hostname":"0123456789ab"}' > ${stale}/daemon.pid && printf '{}' > ${data}/hooks.json && chmod 666 ${data}/hooks.json && chmod 755 ${volume}`);
+      await loseRefusedHost(app, hostId);
+      overlay = await refusedConnect(app, { card, noAuthenticating: true });
+      await startFresh(overlay, { name, quarantine: `${data}/.damocles-quarantine-<time>-*` });
+      const quarantine = await freshAndPrivate(overlay, name);
+      expect(quarantine).toMatch(new RegExp(`^${volume}/\\.damocles-quarantine-\\d{8}-\\d{6}-\\*$`));
+      await expect(overlay.getByTestId('repair-evidence')).toHaveText(`Cause: ${data}/hooks.json could be changed by every account.`);
+      expect((await lastConnectStep(app, hostId))?.visited).toEqual(['connecting', 'checking', 'installing', 'starting']);
+      const moved = quarantine.slice(0, -1);
+      expect(await asNode(`stat -c '%a %U' ${volume}; readlink ${data}; stat -c '%a' ${moved}hooks.json; ls ${moved}server/run-aaaaaaaaaaaaaaaa; test -e ${data}/hooks.json || echo fresh`)).toBe(`700 node\n${volume}\n666\ndaemon.pid\nfresh\n`);
+      // the same container runs a daemon from the fresh folder, and the one that ran the changeable folder was stopped
+      expect((await recordOf(app)).containerId).toBe(containerId);
+      const fresh = await daemons();
+      expect(fresh).toHaveLength(1);
+      expect(fresh).not.toEqual(served);
+      await expect.poll(() => hostState(app, hostId)).toBe('connected');
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally {
+      await cleanUpEach(testInfo, failure, [
+        async () => {
+          const last = (await containerHosts(app).catch(() => []))[0];
+          // a refused container has no connection to ask through; its removal ends the daemon
+          if (last?.containerId !== undefined && (await hostState(app, last.hostId)) === 'connected') await shutdownContainerDaemon(app, last.hostId, last.containerId);
+        },
+        () => removeLeftovers(keys),
+      ]);
     }
   });
 

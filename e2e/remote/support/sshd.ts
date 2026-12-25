@@ -201,7 +201,7 @@ export async function startSshd(options: SshdOptions = {}): Promise<SshdFixture>
 }
 
 // ssh-keygen ships beside ssh: Windows' OpenSSH client folder, else the system's.
-const SSH_KEYGEN = process.platform === 'win32' ? path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'OpenSSH', 'ssh-keygen.exe') : '/usr/bin/ssh-keygen';
+export const SSH_KEYGEN = process.platform === 'win32' ? path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'OpenSSH', 'ssh-keygen.exe') : '/usr/bin/ssh-keygen';
 
 export interface SshClientHome {
   /** The temp ~/.ssh under the hermetic home. */

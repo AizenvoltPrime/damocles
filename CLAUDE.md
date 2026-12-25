@@ -62,7 +62,7 @@ Tools and permissions:
 - The MCP client is `@earendil-works/pi-mcp`; never load pi's built-in MCP extension. Nested agents get MCP as `customTools` frozen at spawn.
 - Control files (credentials, Damocles' state, permission, hook, MCP and pi code config) follow `src/core/control-files.ts` in every mode, YOLO included, before any hook's force-allow ("Permissions and plan mode").
 - Worktree isolation (D62, `docs/worktree-isolation.md`) and the design write rules (D64, D65, "Design mode") apply in every mode, YOLO included, before any hook's force-allow.
-- Repository-authored input (instructions, skills, hooks, `.pi/`, MCP, permission rules) applies only in a trusted folder. Damocles reads other tools' config and writes only under `.damocles`, except the user-run actions listed in "Desktop host".
+- Repository-authored input (instructions, skills, hooks, `.pi/`, MCP, permission rules) applies only in a trusted folder. Damocles reads other tools' config and writes only under `.damocles`, except the user-run actions listed in "Desktop host" and a connect's removal of its own lines of a key it gave up.
 - Command and skill roots are walked only by `src/core/assets/` ("Asset discovery and links").
 - Page output is hostile: redact and bound it at capture. Browser tools resolve tabs through `BrowserAgentScope`.
 
@@ -73,7 +73,7 @@ Processes, remote and files:
 - A remote core never writes this computer's files or credentials except through the designed user-scope relays ("Data scopes", "Remote daemon and wire").
 - A composer draft is kept only by main (`main/chat-drafts.ts`); its text reaches no core, local or remote, before a send ("Desktop host").
 - A wire change is additive under a new `FEATURES` name, or bumps `PROTOCOL_VERSION`; run `protocol-compat.ts`.
-- Only `control.shutdownNow` (Rebuild Container, Convert to WSL 2) and `control.shutdownForRemoval` end a daemon's terminals; its other exits, a crash and a hand-over leave them running, and every later daemon adopts them through the frozen terminal-host contract ("Remote daemon and wire").
+- Only `control.shutdownNow` (Rebuild Container, Convert to WSL 2), `control.shutdownForRemoval` and Make private and start fresh's repair stage, which stops this machine's Damocles processes itself, end a daemon's terminals; its other exits, a crash and a hand-over leave them running, and every later daemon adopts them through the frozen terminal-host contract ("Remote daemon and wire").
 - Forge tokens live only in Damocles Core and `SecretsStore`, never in env, argv, URLs, logs, settings or a renderer message ("GitHub and GitLab accounts").
 - Main builds every page through `showPage`; a core never sends HTML.
 - A session file is written only by its machine's engine; Files actions and transfers that touch session folders are refused by `reachesSessions`. A UNC or device path outside every project is never opened.

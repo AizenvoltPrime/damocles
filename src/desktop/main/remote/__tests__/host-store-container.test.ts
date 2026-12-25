@@ -122,7 +122,7 @@ describe('a container in the host store', () => {
     expect(offersAgentForwarding(record(ssh.host.id))).toBe(false);
     await store.savePlatform(ssh.host.id, { os: 'linux' });
     expect(offersAgentForwarding(record(ssh.host.id))).toBe(true);
-    await store.savePlatform(ssh.host.id, { os: 'win32', windowsShell: 'cmd' });
+    await store.savePlatform(ssh.host.id, { os: 'win32', defaultShell: 'cmd' });
     expect(canForwardAgent(record(ssh.host.id))).toBe(false);
   });
 

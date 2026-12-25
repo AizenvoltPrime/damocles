@@ -21,9 +21,9 @@ vi.mock('electron', () => ({
 import { MAX_COPY_IN_PATH_LENGTH, MAX_COPY_IN_PATHS, MAX_EDITOR_LINK_CHARS, MAX_EDITOR_TAB_INDEX, MAX_EDITOR_TEXT_CHARS, MAX_FORMAT_ERROR_CHARS, MAX_ID_LENGTH, MAX_STAR_GROUP_ID_LENGTH, MAX_STAR_GROUP_NAME_CHARS, MAX_STARRED_CHATS, SHELL_CHANNELS, type ShellChatList, type ShellState } from '../../preload/shell-channels';
 import { DEFAULT_SHELL_LAYOUT } from '../window-layout-store';
 import { MAX_PROJECT_KEY_LENGTH, parseRootKey, rootKey } from '../../preload/folder-root';
-import { parseFileDragPayload, serializeFileDragPayload } from '../../../shared/file-drag';
+import { MAX_FILE_DRAG_CHARS, MAX_FILE_DRAG_PATHS, parseFileDragPayload, serializeFileDragPayload } from '../../../shared/file-drag';
 import { SHELL_PAGE_URL, resolveAppRequest } from '../protocol';
-import { ShellHost, parseViewerAction, browserPageAreaToDip, chatName, chatTag, contentBoundsToDip, isShellId, parseFilesClipboardSet, parseFilesCopyIn, parseFilesDropRow, parseSelectChatOptions, parseTerminalCreate, reportFailure, shellHtml, shellPoint, type ShellActions } from '../shell';
+import { ShellHost, parseViewerAction, browserPageAreaToDip, chatName, chatTag, contentBoundsToDip, isShellId, MAX_COPY_IN_REQUEST_CHARS, MAX_COPY_IN_REQUEST_PATHS, parseFileRefs, parseFilesClipboardSet, parseFilesCopyIn, parseFilesDropRow, parseSelectChatOptions, parseTerminalCreate, reportFailure, shellHtml, shellPoint, type ShellActions } from '../shell';
 import { MAX_TERMINAL_ATTACHMENT_CHARS, MAX_TERMINAL_ATTACHMENT_OMITTED_LINES } from '../../preload/terminal-attachment-cap';
 import {
   MAX_TERMINAL_GROUP_PANES,
@@ -89,7 +89,12 @@ describe('shell argument validation', () => {
     expect(parseRootKey(key)).toEqual({ projectKey: 'x'.repeat(MAX_PROJECT_KEY_LENGTH), worktreeId: 'abcd1234' });
     expect(isShellId(key)).toBe(true);
     expect(key.length).toBeLessThanOrEqual(MAX_SCM_ID_LENGTH);
-    expect(parseFileDragPayload(serializeFileDragPayload({ projectKey: key, relativePath: 'a.ts' }))).toEqual({ projectKey: key, relativePath: 'a.ts' });
+    expect(parseFileDragPayload(serializeFileDragPayload({ projectKey: key, relativePaths: ['a.ts'] }))).toEqual({ projectKey: key, relativePaths: ['a.ts'] });
+  });
+
+  it('bounds a file drag\'s DataTransfer string within one shell request\'s characters, so a parsed drag always fits a row drop', () => {
+    expect(MAX_FILE_DRAG_CHARS).toBeLessThanOrEqual(MAX_COPY_IN_REQUEST_CHARS);
+    expect(MAX_FILE_DRAG_PATHS).toBeLessThanOrEqual(MAX_COPY_IN_REQUEST_PATHS);
   });
 
   it('trims a chat name and accepts 1 to 200 characters', () => {
@@ -183,6 +188,7 @@ describe('ShellHost', () => {
       setTimeZone: vi.fn(),
       endThemeDockPeek: vi.fn(),
       useMyTheme: vi.fn(),
+      privateHomeAction: vi.fn(async () => undefined),
       keepThemeChanges: vi.fn(async () => undefined),
       revertThemeChanges: vi.fn(async () => undefined),
       stopShowingProposal: vi.fn(async () => undefined),
@@ -675,6 +681,26 @@ describe('ShellHost', () => {
     expect(actions.signInHost).toHaveBeenCalledWith('h1');
   });
 
+  it('takes only an action of the private folder banner', async () => {
+    host();
+    const call = (raw: unknown): Promise<unknown> => Promise.resolve().then(() => ipc.handlers.get(SHELL_CHANNELS.privateHome)!(own, raw));
+    for (const action of ['makePrivate', 'startFresh', 'tryAgain', 'dismiss']) await call({ action });
+    expect(vi.mocked(actions.privateHomeAction).mock.calls.flat()).toEqual(['makePrivate', 'startFresh', 'tryAgain', 'dismiss']);
+    for (const raw of [undefined, 'makePrivate', { action: 'check' }, { action: 'dismiss', folder: '/' }]) await expect(call(raw)).rejects.toThrow('Malformed');
+  });
+
+  it('opens the key replacement on every marked host main holds, or on one, never on a list the page sends', async () => {
+    actions.replaceHostKeys = vi.fn(async () => undefined);
+    host();
+    const call = (channel: string, ...args: unknown[]): Promise<unknown> => Promise.resolve().then(() => ipc.handlers.get(channel)!(own, ...args));
+    await call(SHELL_CHANNELS.hostsReplaceKeys, {});
+    await call(SHELL_CHANNELS.hostsReplaceKeys, { hostId: 'h1' });
+    expect(vi.mocked(actions.replaceHostKeys).mock.calls).toEqual([[undefined], ['h1']]);
+    for (const raw of [{ hostIds: ['h1'] }, { hostId: '../x' }, 'h1', { hostId: 'h1', more: 1 }]) {
+      await expect(call(SHELL_CHANNELS.hostsReplaceKeys, raw)).rejects.toThrow('Malformed');
+    }
+  });
+
   it('opens a host\'s folders and its card\'s rename only for a well-formed host id', async () => {
     actions.openHostFolder = vi.fn(async () => undefined);
     actions.renameHostOnCard = vi.fn(async () => undefined);
@@ -968,7 +994,8 @@ describe('ShellHost', () => {
     const done = shell.settled().then(() => {
       settled = true;
     });
-    await expect(failed).rejects.toThrow('no session');
+    // no page waits for it any more
+    await expect(failed).resolves.toBeUndefined();
     await new Promise((resolve) => setImmediate(resolve));
     expect(settled).toBe(false);
 
@@ -1051,7 +1078,7 @@ describe('editor, Files, layout and Quick Open channels', () => {
     contents.removeAllListeners();
     lines = [];
     editor = Object.fromEntries(['state', 'content', 'open', 'tab', 'edit', 'save', 'conflict', 'format', 'formatFailed', 'openLink', 'selection', 'mention', 'setFocusOverlay', 'flushed', 'clipboard'].map((name) => [name, vi.fn(async () => ({ ok: true }))]));
-    files = Object.fromEntries(['list', 'create', 'rename', 'delete', 'copyPath', 'reveal', 'mention'].map((name) => [name, vi.fn(async () => ({ ok: true }))]));
+    files = Object.fromEntries(['list', 'create', 'rename', 'deleteMany', 'copyPaths', 'reveal', 'mention'].map((name) => [name, vi.fn(async () => ({ ok: true }))]));
     actions = {
       editor,
       files,
@@ -1080,13 +1107,15 @@ describe('editor, Files, layout and Quick Open channels', () => {
     ['an overlong path', 'a/'.repeat(2049)],
   ])('refuses %s in editor:open and every Files channel before main sees it', async (_name, relativePath) => {
     await expect(call(SHELL_CHANNELS.editorOpen, { projectKey: 'p', relativePath })).resolves.toEqual({ ok: false, reason: 'outside' });
-    await expect(call(SHELL_CHANNELS.filesDelete, { projectKey: 'p', relativePath })).rejects.toThrow(/Malformed/);
+    await expect(call(SHELL_CHANNELS.filesDeleteMany, { projectKey: 'p', relativePaths: [relativePath] })).rejects.toThrow(/Malformed/);
     await expect(call(SHELL_CHANNELS.filesRename, { projectKey: 'p', relativePath, newName: 'x' })).rejects.toThrow(/Malformed/);
-    await expect(call(SHELL_CHANNELS.filesMention, { projectKey: 'p', relativePath })).rejects.toThrow(/Malformed/);
+    await expect(call(SHELL_CHANNELS.filesMention, { projectKey: 'p', relativePaths: [relativePath] })).rejects.toThrow(/Malformed/);
+    await expect(call(SHELL_CHANNELS.filesCopyPath, { refs: { projectKey: 'p', relativePaths: [relativePath] }, relative: false })).rejects.toThrow(/Malformed/);
     expect(editor['open']).not.toHaveBeenCalled();
-    expect(files['delete']).not.toHaveBeenCalled();
+    expect(files['deleteMany']).not.toHaveBeenCalled();
     expect(files['rename']).not.toHaveBeenCalled();
     expect(files['mention']).not.toHaveBeenCalled();
+    expect(files['copyPaths']).not.toHaveBeenCalled();
   });
 
   it('passes a clean copy of a confined request on, and refuses every channel from another sender', async () => {
@@ -1097,9 +1126,47 @@ describe('editor, Files, layout and Quick Open channels', () => {
     await call(SHELL_CHANNELS.filesList, { projectKey: 'p', relativeDir: 'src', report: true });
     expect(files['list']).toHaveBeenLastCalledWith('p', 'src', true);
     await expect(call(SHELL_CHANNELS.filesList, { projectKey: 'p', relativeDir: '', report: 'yes' })).rejects.toThrow(/Malformed/);
-    for (const channel of [SHELL_CHANNELS.editorOpen, SHELL_CHANNELS.editorSave, SHELL_CHANNELS.filesDelete, SHELL_CHANNELS.filesList, SHELL_CHANNELS.layoutMove, SHELL_CHANNELS.quickOpen]) {
+    for (const channel of [SHELL_CHANNELS.editorOpen, SHELL_CHANNELS.editorSave, SHELL_CHANNELS.filesDeleteMany, SHELL_CHANNELS.filesList, SHELL_CHANNELS.layoutMove, SHELL_CHANNELS.quickOpen]) {
       await expect(call(channel, { projectKey: 'p', relativePath: 'a' }, foreign)).rejects.toThrow('Rejected');
     }
+  });
+
+  it('passes a Files delete on only as exact distinct FileRefs from the shell page, and nothing from another sender', async () => {
+    await expect(call(SHELL_CHANNELS.filesDeleteMany, { projectKey: 'p', relativePaths: ['src', 'a.ts'] })).resolves.toEqual({ ok: true });
+    expect(files['deleteMany']).toHaveBeenCalledWith({ projectKey: 'p', relativePaths: ['src', 'a.ts'] });
+    for (const relativePaths of [[], [''], ['a', 'a'], ['src', 'src/a.ts'], ['../x']]) {
+      await expect(call(SHELL_CHANNELS.filesDeleteMany, { projectKey: 'p', relativePaths }), JSON.stringify(relativePaths)).rejects.toThrow(/Malformed/);
+    }
+    await expect(call(SHELL_CHANNELS.filesDeleteMany, { projectKey: 'p', relativePaths: ['a'], extra: 1 })).rejects.toThrow(/Malformed/);
+    await expect(call(SHELL_CHANNELS.filesDeleteMany, { projectKey: 'p', relativePaths: ['a'] }, foreign)).rejects.toThrow('Rejected');
+    expect(files['deleteMany']).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes a Files mention and Copy Path on only as exact distinct FileRefs from the shell page, past MAX_COPY_IN_PATHS too, which each action refuses with its notice', async () => {
+    const refs = { projectKey: 'p', relativePaths: ['src/a.ts', 'b.ts'] };
+    const many = { projectKey: 'p', relativePaths: Array.from({ length: MAX_COPY_IN_PATHS + 1 }, (_, index) => `f${index}`) };
+    for (const each of [refs, many]) {
+      await call(SHELL_CHANNELS.filesMention, each);
+      expect(files['mention']).toHaveBeenLastCalledWith(each);
+      await call(SHELL_CHANNELS.filesCopyPath, { refs: each, relative: true });
+      expect(files['copyPaths']).toHaveBeenLastCalledWith(each, true);
+    }
+    for (const bad of [
+      ...[[], [''], ['a', 'a'], ['src', 'src/a.ts'], ['../x'], 'a.ts'].map((relativePaths) => ({ projectKey: 'p', relativePaths })),
+      { ...refs, extra: 1 },
+      { projectKey: 'p', relativePath: 'a.ts' },
+      { projectKey: '', relativePaths: ['a.ts'] },
+    ]) {
+      await expect(call(SHELL_CHANNELS.filesMention, bad), JSON.stringify(bad)).rejects.toThrow('Malformed mention');
+      await expect(call(SHELL_CHANNELS.filesCopyPath, { refs: bad, relative: false }), JSON.stringify(bad)).rejects.toThrow('Malformed copy path');
+    }
+    for (const bad of [{ refs }, { refs, relative: 'yes' }, { refs, relative: true, extra: 1 }, { ...refs, relative: true }]) {
+      await expect(call(SHELL_CHANNELS.filesCopyPath, bad), JSON.stringify(bad)).rejects.toThrow('Malformed copy path');
+    }
+    await expect(call(SHELL_CHANNELS.filesMention, refs, foreign)).rejects.toThrow('Rejected');
+    await expect(call(SHELL_CHANNELS.filesCopyPath, { refs, relative: true }, foreign)).rejects.toThrow('Rejected');
+    expect(files['mention']).toHaveBeenCalledTimes(2);
+    expect(files['copyPaths']).toHaveBeenCalledTimes(2);
   });
 
   it('passes a tab move on only as an exact { tabId, toIndex } with a whole index in bounds, answering whether main moved it', async () => {
@@ -1816,14 +1883,74 @@ describe('Files transfer payloads', () => {
     expect(parseFilesCopyIn({ ...request, paths: Array.from({ length: MAX_COPY_IN_PATHS + 1 }, () => '/a') })?.paths).toHaveLength(MAX_COPY_IN_PATHS + 1);
   });
 
-  it('takes a row drop and a clipboard set with exact file refs only', () => {
-    const from = { projectKey: 'p', relativePath: 'src/app.ts' };
-    expect(parseFilesDropRow({ from, toDir: { projectKey: 'p', relativePath: '' }, copy: false })).toEqual({ from, toDir: { projectKey: 'p', relativePath: '' }, copy: false });
-    expect(parseFilesDropRow({ from: { ...from, relativePath: '' }, toDir: from, copy: false })).toBeUndefined();
-    expect(parseFilesDropRow({ from: { ...from, extra: 1 }, toDir: from, copy: true })).toBeUndefined();
-    expect(parseFilesDropRow({ from, toDir: from, copy: 'yes' })).toBeUndefined();
-    expect(parseFilesClipboardSet({ op: 'cut', ref: from })).toEqual({ op: 'cut', ref: from });
-    expect(parseFilesClipboardSet({ op: 'move', ref: from })).toBeUndefined();
-    expect(parseFilesClipboardSet({ op: 'copy', ref: { ...from, relativePath: '' } })).toBeUndefined();
+  it('takes FileRefs with exactly their fields and distinct, confined, bounded paths, and refuses anything else', () => {
+    const refs = { projectKey: 'p', relativePaths: ['src', 'README.md', 'srcs/a.ts'] };
+    expect(parseFileRefs(refs)).toEqual(refs);
+    expect(parseFileRefs(refs)!.relativePaths).not.toBe(refs.relativePaths);
+    for (const bad of [
+      { ...refs, extra: 1 },
+      { projectKey: 'p' },
+      { relativePaths: ['a'] },
+      { ...refs, projectKey: '' },
+      { ...refs, relativePaths: [] },
+      { ...refs, relativePaths: 'src' },
+      { ...refs, relativePaths: [''] },
+      { ...refs, relativePaths: ['src', ''] },
+      { ...refs, relativePaths: ['src', 'src'] },
+      { ...refs, relativePaths: ['src', 'src/a.ts'] },
+      { ...refs, relativePaths: ['src/a/b.ts', 'src/a'] },
+      { ...refs, relativePaths: ['../secret'] },
+      { ...refs, relativePaths: ['src/../../secret'] },
+      { ...refs, relativePaths: ['/etc/passwd'] },
+      { ...refs, relativePaths: ['C:\\Windows'] },
+      { ...refs, relativePaths: ['a\\b'] },
+      { ...refs, relativePaths: [7] },
+      { ...refs, relativePaths: ['a'.repeat(4097)] },
+      { ...refs, relativePaths: Array.from({ length: MAX_COPY_IN_REQUEST_PATHS + 1 }, (_, index) => `f${index}`) },
+      'src',
+      null,
+    ]) expect(parseFileRefs(bad), JSON.stringify(bad)?.slice(0, 80)).toBeUndefined();
+    // past MAX_COPY_IN_PATHS it parses, so the action can refuse it with its notice
+    expect(parseFileRefs({ projectKey: 'p', relativePaths: Array.from({ length: MAX_COPY_IN_PATHS + 1 }, (_, index) => `f${index}`) })?.relativePaths).toHaveLength(MAX_COPY_IN_PATHS + 1);
+  });
+
+  it('takes a row drop and a clipboard set with exact FileRefs and an exact folder only', () => {
+    const from = { projectKey: 'p', relativePaths: ['src/app.ts', 'README.md'] };
+    const toDir = { projectKey: 'p', relativePath: '' };
+    expect(parseFilesDropRow({ from, toDir, copy: false })).toEqual({ from, toDir, copy: false });
+    expect(parseFilesDropRow({ from, toDir, copy: false })!.from.relativePaths).not.toBe(from.relativePaths);
+    expect(parseFilesClipboardSet({ op: 'cut', refs: from })).toEqual({ op: 'cut', refs: from });
+    expect(parseFilesClipboardSet({ op: 'cut', refs: from })!.refs.relativePaths).not.toBe(from.relativePaths);
+    const badRefs = [
+      { projectKey: 'p', relativePath: 'src/app.ts' },
+      { ...from, extra: 1 },
+      { ...from, relativePaths: [] },
+      { ...from, relativePaths: [''] },
+      { ...from, relativePaths: ['src', 'src/app.ts'] },
+      { ...from, relativePaths: ['a.ts', 'a.ts'] },
+      { ...from, relativePaths: [['a.ts']] },
+      { ...from, relativePaths: Array.from({ length: MAX_COPY_IN_REQUEST_PATHS + 1 }, (_, index) => `f${index}`) },
+    ];
+    for (const bad of badRefs) {
+      expect(parseFilesDropRow({ from: bad, toDir, copy: false }), JSON.stringify(bad).slice(0, 80)).toBeUndefined();
+      expect(parseFilesClipboardSet({ op: 'copy', refs: bad }), JSON.stringify(bad).slice(0, 80)).toBeUndefined();
+    }
+    for (const bad of [
+      { from, toDir, copy: false, extra: 1 },
+      { from, toDir: { ...toDir, extra: 1 }, copy: true },
+      { from, toDir: { projectKey: 'p', relativePath: '../x' }, copy: true },
+      { from, toDir, copy: 'yes' },
+      { from: { from }, toDir, copy: false },
+    ]) expect(parseFilesDropRow(bad), JSON.stringify(bad)).toBeUndefined();
+    for (const bad of [
+      { op: 'move', refs: from },
+      { op: 'cut', ref: from },
+      { op: 'cut', refs: from, extra: 1 },
+      { op: 'cut', refs: { refs: from } },
+    ]) expect(parseFilesClipboardSet(bad), JSON.stringify(bad)).toBeUndefined();
+    // past MAX_COPY_IN_PATHS both parse, so the action refuses them with its notice
+    const many = { projectKey: 'p', relativePaths: Array.from({ length: MAX_COPY_IN_PATHS + 1 }, (_, index) => `f${index}`) };
+    expect(parseFilesDropRow({ from: many, toDir, copy: true })?.from.relativePaths).toHaveLength(MAX_COPY_IN_PATHS + 1);
+    expect(parseFilesClipboardSet({ op: 'cut', refs: many })?.refs.relativePaths).toHaveLength(MAX_COPY_IN_PATHS + 1);
   });
 });

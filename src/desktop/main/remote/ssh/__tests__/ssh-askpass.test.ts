@@ -1,12 +1,15 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runProcess } from '../../../../../core/process-launcher';
 import { PROMPT_CANCELLED, type AskpassServer, type CredentialPrompt } from '../../../../../core/scm/askpass/askpass-server';
 import { compileAskpassTrampoline } from '../../../../../../scripts/askpass-trampoline.ts';
 import type { SshPrompt } from '../../../../preload/overlay-channels';
-import { attemptPrompt, createMainAskpassServer, mainAskpassPaths, parseHostKeyPrompt, secretKindOf, type AttemptPromptState } from '../ssh-askpass';
+import { createFakeSecretsStore } from '../../../../../__mocks__/fake-platform';
+import { createRememberedSecrets } from '../remembered-secrets';
+import { attemptPrompt, createMainAskpassServer, mainAskpassPaths, parseHostKeyPrompt, rememberedAttempt, secretKindOf, type AttemptPromptState } from '../ssh-askpass';
+import type { SshHop } from '../ssh-config';
 
 const HOST_KEY_PROMPT = [
   "The authenticity of host '[127.0.0.1]:2222 ([127.0.0.1]:2222)' can't be established.",
@@ -95,6 +98,74 @@ describe('attemptPrompt', () => {
     expect(await answer({ kind: 'passphrase', text: "Enter passphrase for key 'id':" }, 'p')).toMatchObject({ asked: [{ secretKind: 'passphrase' }] });
     expect(await answer({ kind: 'password', text: '(dev@prod) Verification code:' }, '123456')).toMatchObject({ asked: [{ secretKind: 'otp' }] });
     expect(await answer({ kind: 'password', text: "dev@prod's password:" }, undefined)).toMatchObject({ result: PROMPT_CANCELLED, state: { cancelled: true } });
+  });
+});
+
+describe('attemptPrompt telling the target asked for its password', () => {
+  const JUMP: SshHop = { alias: 'bastion', hostname: 'bastion.example.com', port: 22, user: 'ada', identityFiles: [] };
+  const TARGET: SshHop = { alias: 'prod-1', hostname: '10.0.0.5', port: 22, user: 'deploy', identityFiles: ['/keys/prod'] };
+  const signal = new AbortController().signal;
+
+  async function attempt(sshVersion: readonly [number, number] | undefined = [9, 6], hops: () => Promise<readonly SshHop[]> = async () => [JUMP, TARGET]) {
+    const events: string[] = [];
+    const secrets = createRememberedSecrets(createFakeSecretsStore()).forHost('h1');
+    const memory = rememberedAttempt({ offer: true, secrets, hops, home: '/home/ada', sshVersion, log: () => undefined });
+    const prompt = attemptPrompt(async (question) => {
+      events.push(`asked ${question.kind === 'secret' ? question.text : question.kind}`);
+      return question.kind === 'hostKey' ? { answer: 'connect', remember: false } : { answer: 'typed', remember: false };
+    }, { hostKeyRefused: false, cancelled: false }, () => undefined, memory, (by) => events.push(`${by} asked`));
+    return { events, secrets, prompt, memory };
+  }
+
+  it('tells it before the target\'s password prompt is asked or answered from the store', async () => {
+    const run = await attempt();
+    await expect(run.prompt({ kind: 'password', text: "deploy@prod-1's password:" }, signal)).resolves.toBe('typed');
+    expect(run.events).toEqual(['target asked', "asked deploy@prod-1's password:"]);
+    run.events.length = 0;
+    run.memory.end();
+    await run.secrets.store({ hop: TARGET, kind: 'password' }, 'stored');
+    await expect(run.prompt({ kind: 'password', text: '(deploy@prod-1) Password:' }, signal)).resolves.toBe('stored');
+    expect(run.events).toEqual(['target asked']);
+  });
+
+  it('never tells it for a jump host, a code, a PIN, a passphrase, a host key or a prompt before OpenSSH 8.5 through a jump host', async () => {
+    const run = await attempt();
+    await run.prompt({ kind: 'password', text: "ada@bastion.example.com's password:" }, signal);
+    await run.prompt({ kind: 'password', text: '(deploy@prod-1) Verification code:' }, signal);
+    await run.prompt({ kind: 'password', text: 'Enter PIN for ED25519-SK key /keys/sk:' }, signal);
+    await run.prompt({ kind: 'passphrase', text: "Enter passphrase for key '/keys/prod':" }, signal);
+    await run.prompt({ kind: 'confirm', text: HOST_KEY_PROMPT }, signal);
+    const old = await attempt([8, 4]);
+    await old.prompt({ kind: 'password', text: "deploy@prod-1's password:" }, signal);
+    expect([...run.events, ...old.events].filter((event) => event === 'target asked')).toEqual([]);
+  });
+
+  it('tells of a password prompt whose host it cannot tell, and of no code, PIN, passphrase or username like it', async () => {
+    const run = await attempt();
+    for (const text of ['Password:', '(deploy@prod-1) Passwort:', "root@prod-1's password:"]) await run.prompt({ kind: 'password', text }, signal);
+    expect(run.events.filter((event) => event === 'unknown asked')).toHaveLength(3);
+    run.events.length = 0;
+    await run.prompt({ kind: 'password', text: 'Verification code:' }, signal);
+    await run.prompt({ kind: 'password', text: 'Enter PIN for ED25519-SK key /keys/sk:' }, signal);
+    await run.prompt({ kind: 'passphrase', text: "Enter passphrase for key '/keys/other':" }, signal);
+    await run.prompt({ kind: 'username', text: 'Username:' }, signal);
+    expect(run.events.filter((event) => event === 'unknown asked')).toEqual([]);
+    const unresolved = await attempt([9, 6], () => Promise.reject(new Error('ssh -G failed')));
+    await unresolved.prompt({ kind: 'password', text: "deploy@prod-1's password:" }, signal);
+    expect(unresolved.events).toEqual(['unknown asked', "asked deploy@prod-1's password:"]);
+  });
+
+  it('tells nothing for a prompt ssh withdrew while the hops resolved', async () => {
+    let resolveHops!: (hops: readonly SshHop[]) => void;
+    const run = await attempt([9, 6], () => new Promise((resolve) => { resolveHops = resolve; }));
+    const withdrawn = new AbortController();
+    const prompted = run.prompt({ kind: 'password', text: "deploy@prod-1's password:" }, withdrawn.signal);
+    await vi.waitFor(() => expect(resolveHops).toBeDefined());
+    withdrawn.abort();
+    await expect(prompted).resolves.toBe(PROMPT_CANCELLED);
+    resolveHops([JUMP, TARGET]);
+    await run.prompt({ kind: 'confirm', text: HOST_KEY_PROMPT }, signal);
+    expect(run.events).toEqual(['asked hostKey']);
   });
 });
 

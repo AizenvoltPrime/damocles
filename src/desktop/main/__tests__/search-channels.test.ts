@@ -74,6 +74,19 @@ describe('search channels', () => {
     expect([...Object.values(search), ...Object.values(searchEditor)].every((fn) => fn.mock.calls.length === 0)).toBe(true);
   });
 
+  it('answers nothing, not a failure, to a request whose window closed before it failed, as a quit that stops core leaves one', async () => {
+    const start = { searchId: 4, query: QUERY, immediate: true };
+    let closed = false;
+    search['start'] = vi.fn(async () => {
+      throw new Error('Core services are stopped for the quit');
+    });
+    new ShellHost({ webContents: contents, isDestroyed: () => closed } as never, { search, searchEditor } as unknown as ShellActions, () => undefined, () => undefined);
+    await expect(call(SHELL_CHANNELS.searchStart, start)).rejects.toThrow('stopped for the quit');
+    const asked = call(SHELL_CHANNELS.searchStart, start);
+    closed = true;
+    await expect(asked).resolves.toBeUndefined();
+  });
+
   it('passes a clean copy of a search start on and bounds its query and id', async () => {
     await call(SHELL_CHANNELS.searchStart, { searchId: 4, query: { ...QUERY, extra: 1 }, immediate: true, more: 2 });
     expect(search['start']).toHaveBeenCalledWith({ searchId: 4, query: QUERY, immediate: true });

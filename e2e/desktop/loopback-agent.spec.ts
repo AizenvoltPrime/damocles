@@ -782,22 +782,25 @@ test('on a loopback chat voice records in this computer\'s core and fills the re
     expect(search).not.toContain(MEMORY_CLOSED);
     expect(search).toContain(JSON.stringify(savedId));
 
-    // A drop of this computer's file is refused with a toast naming both places; nothing reaches the composer.
+    // A drop of two of this computer's files is refused with one toast naming both places; nothing reaches the composer.
     const composer = tab.getByTestId('composer');
-    const drop = (file: { readonly projectKey: string | undefined; readonly relativePath: string }): Promise<void> => composer.evaluate((card, [mime, value]) => {
+    const drop = (projectKey: string | undefined, ...relativePaths: string[]): Promise<void> => composer.evaluate((card, [mime, value]) => {
       const data = new DataTransfer();
       data.setData(mime, value);
       for (const type of ['dragenter', 'dragover', 'drop']) card.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }));
-    }, [FILE_DRAG_MIME, JSON.stringify(file)] as const);
-    await drop({ projectKey: localKey, relativePath: 'notes.md' });
+    }, [FILE_DRAG_MIME, JSON.stringify({ projectKey, relativePaths })] as const);
+    await drop(localKey, 'notes.md', 'b.md');
     const popup = await popupPage(app);
     // the whole sentence: a port forward's toast also names the host and "this computer"
-    await expect(popupToasts(popup).filter({ hasText: `This chat runs on ${LOCAL_DAEMON}, so it cannot take what is on This computer.` })).toHaveCount(1);
+    const refused = popupToasts(popup).filter({ hasText: `This chat runs on ${LOCAL_DAEMON}, so it cannot take what is on This computer.` });
+    await expect(refused).toHaveCount(1);
     await expect(chatInput(tab)).toHaveValue('');
 
-    // A drop of the host's own project file is mentioned in the composer, as a drop is in a local chat.
-    await drop({ projectKey: remoteKey, relativePath: 'a.ts' });
-    await expect(chatInput(tab)).toHaveValue(/a\.ts/);
+    // A drop of two of the host's own project files mentions both in the composer, in drop order, as a drop does in a local chat.
+    await drop(remoteKey, 'README.md', 'a.ts');
+    await expect(chatInput(tab)).toHaveValue(/README\.md.*a\.ts/s);
+    // the refusal above stayed one toast, though it named two files
+    await expect(refused).toHaveCount(1);
     await chatInput(tab).fill('');
 
     // Output of a terminal on this computer is attached text, which a chat on any host takes.

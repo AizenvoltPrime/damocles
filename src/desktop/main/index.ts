@@ -55,7 +55,9 @@ import {
   hostAttention,
   type HostAttention,
   type ChatMutationResult,
+  MAX_COPY_IN_PATHS,
   type FileRef,
+  type FileRefs,
   type FilesDeleteResult,
   type FilesListResult,
   type FilesMutationResult,
@@ -123,6 +125,7 @@ import { isDesignRendererLaunch, runDesignRenderer } from './design/design-rende
 import { isPrintHostLaunch, runPrintHost } from './print/print-host';
 import { PRINT_TO_ENV } from './print/print-host-protocol';
 import { startPrintHost } from './print/print-host-start';
+import { leaveFolder, PrivateHome } from './private-home';
 import { DesignServer } from './design/design-server';
 import { authorityOfLocation, designScreenAuthority } from './design/design-screen-path';
 import type { BrowserTabSource } from './editor-pane';
@@ -241,6 +244,7 @@ import {
 } from './menu';
 import { createAskpassBridge, type AskCredential } from './askpass-bridge';
 import { createCheckedMessageAsker, createMessageAsker, type AskCheckedMessage, type AskMessage } from './message-dialog';
+import { fittingLines } from './message-preview';
 import { DO_NOT_DISTURB_KEY, handleCenterChannels, NotificationCenter, runEntryAction, type ChatKey, type ChatRef, type EntryActionDeps, type StickyNotice } from './notification-center';
 import { NotifierHost } from './notifier';
 import { OpenFocus, type TabFocus } from './open-focus';
@@ -293,6 +297,7 @@ import type { TagColor } from '../../shared/tag-colors';
 import { mergeLoginShellEnv, probeGit, type GitProbe } from '../local-services/shell-env';
 import { NO_SCM_MENU_STATE, ScmHost, type ScmWorktreeDeps } from './scm/scm-host';
 import type { ScmWorktreeChat } from '../preload/scm-channels';
+import { checkDamoclesHome, damoclesSshKeyFiles, ensurePrivateDamoclesHome, homeIsRepaired, privatizeHome, quarantineHome, type HomeDeps } from '../../core/private-home';
 import { createLauncherPool, FOLDER_PROCESSES_CLOSE_MS, installProcessLauncher, lockThreadSpawns, processLauncher, runProcess, whenProcessesClosed, type Launcher } from '../../core/process-launcher';
 import { allJsonConfigWritesSettled } from '../../core/config/json-config-write';
 import { userConfigBase, type ConfigNotices } from '../../core/config/local-config-path';
@@ -310,7 +315,7 @@ import {
   heldLookSettled, onThemeInputsChange, setOsKindStandIn, readPreviewRecords, currentPageLook,
 } from './theme';
 import { APPEARANCE_FILE, parseAppearanceSchedule, THEME_TICK_MS } from '../../shared/themes/schedule';
-import { openThemeBlob, readStoreThumb, readThemeBlob, readThemeThumb, readWallpaperFlash, readWallpaperPalette, readWallpaperStats, type NamedBlob } from './themes/theme-blobs';
+import { openThemeBlob, pauseVideoReads, readStoreThumb, readThemeBlob, readThemeThumb, readWallpaperFlash, readWallpaperPalette, readWallpaperStats, type NamedBlob } from './themes/theme-blobs';
 import { countdownOwnerOf, readStateJson } from './themes/pending-confirm';
 import { MAX_STATE_FILE_BYTES } from '../../shared/themes/limits';
 import { cycleAt, ThemeState, WallpaperCycle } from './themes/theme-state';
@@ -390,6 +395,7 @@ import { HAND_OVER_FEATURE, HAND_OVER_IF_IDLE_FEATURE, HANDING_OVER_FEATURE, typ
 import { followOwnRuns } from './remote/own-runs';
 import { MAX_LOG_READ_BYTES, type ClientToControl } from '../daemon/control-messages';
 import { Authorities, type RemoteProject } from './remote/authorities';
+import { connectFailureText } from './remote/connect-failure-text';
 import { failureOf, RemoteConnections } from './remote/connections';
 import { Reconnector, type ConnectionGain, type LoopAttempt, type ReconnectEvent } from './remote/reconnect';
 import { LatencyMeter } from './remote/latency';
@@ -400,12 +406,14 @@ import {
   createMainAskpassServer,
   createRememberedSecrets,
   exitControlMaster,
+  hostKeyFile,
   keyFolder,
   parseSshCommand,
   runSsh,
   runSshStage,
   sshEnvironment,
   sshVersion,
+  stopControlMaster,
   sshClientChoice,
   startSshTransport,
   systemControlMasterDeps,
@@ -455,13 +463,13 @@ import { AgentRelays, localAgentPath } from './remote/agent-relay';
 import { containerNameRefusedText, notContainerProjectText } from './remote/container-texts';
 import { forgetHostData } from './remote/forget-host-data';
 import { listWslDistros } from './remote/wsl/wsl-list';
-import { startWslTransport } from './remote/wsl/wsl-transport';
+import { runWslStage, startWslTransport } from './remote/wsl/wsl-transport';
 import { acceptedWithin, probeLoopback, systemWindowsListeners } from './remote/wsl/wsl-port-probe';
-import { reopenInWsl, wslpathInDistro, type OpenInDistroDeps, type ReopenDeps } from './remote/wsl/reopen-in-wsl';
-import { linuxToWslUnc, wslUncToLinux } from './remote/wsl/wsl-paths';
+import { reopenInWsl, windowsPathsInDistro, wslpathInDistro, type OpenInDistroDeps, type ReopenDeps } from './remote/wsl/reopen-in-wsl';
+import { wslUncToLinux } from './remote/wsl/wsl-paths';
 import { wslNetworkingMode } from './remote/wsl/wsl-list';
 import { systemSetVersion } from './remote/wsl/convert-to-wsl2';
-import { connectContainer, passGate } from './remote/containers/container-connect';
+import { connectContainer, passGate, runStageInContainer } from './remote/containers/container-connect';
 import { localContainerSide, viaContainerSide, type ContainerSide } from './remote/containers/container-side';
 import { DevcontainerConfigs } from './remote/containers/devcontainer-configs';
 import { devcontainerReadConfiguration } from './remote/containers/devcontainer';
@@ -469,7 +477,7 @@ import { upContainer } from './remote/containers/container-connect';
 import { runDevcontainerTrustGate, type DevcontainerTrustVerdict } from './remote/containers/devcontainer-trust';
 import { devcontainersCliPath } from './platform/app-paths';
 import type { ContainerHostRecord } from './remote/host-store';
-import type { EditorOpenLink, ProjectLookResult, ReopenInContainerResult } from '../preload/shell-channels';
+import type { EditorOpenLink, PrivateHomeAction, ProjectLookResult, ReopenInContainerResult } from '../preload/shell-channels';
 import type { CommitFlyoutClosed, CommitFlyoutRequest, ProjectLookImageResult } from '../preload/overlay-channels';
 import { focusClosesCommitFlyout, registerCommitFlyoutChannels } from './commit-flyout-channels';
 import { FILES_CONFIRM_DRAG_AND_DROP_SETTING, FILES_CONFIRM_PASTE_NATIVE_SETTING, REMOTE_CONTAINER_ENGINE_SETTING, REMOTE_SSH_PATH_SETTING } from '../local-services/desktop-configuration';
@@ -494,7 +502,7 @@ import { authorityKeyOfProject, isAbsoluteOn, isInsideFolder, pathFor, projectKe
 import { CREDENTIAL_ORIGIN_FEATURE } from '../../shared/git-credential';
 import { projectOfCwd, remoteFileRef, type RemoteFileRoot } from './remote/remote-files';
 import { visibleText } from '../../shared/visible-text';
-import { crossedByMention, crossedByViewMessage, ownRemoteDrop, type AuthorityMentionTarget } from './mention-authority';
+import { crossedAuthority, crossedByMention, crossedByViewMessage, ownRemoteDrop, type AuthorityMentionTarget } from './mention-authority';
 import { UserRelays, relayedUserSettingKeys } from './remote/user-relays';
 import { ForeignViewRelay } from './remote/foreign-view-relay';
 import { LOOPBACK_HOST, PortsController } from './remote/ports/ports-controller';
@@ -538,8 +546,6 @@ const CLOSE_TIMEOUT_MS = 3_000;
 const QUIT_JOIN_WAIT_MS = 3_000;
 // one shell publish per frame for the drafts' dots and titles
 const DRAFT_PUBLISH_FRAME_MS = 16;
-// characters of a Files transfer's details in its dialog, under the overlay's MAX_OVERLAY_TEXT_LENGTH
-const MESSAGE_DETAIL_BUDGET = 1800;
 const CHAT_PANEL: PanelOptions = { kind: 'chat', title: 'Damocles', localResourceRoots: [] };
 // Playwright's hooks (globalThis.__damoclesE2e and core's e2e.* requests), in the unpackaged app only.
 const E2E_HOOKS = !app.isPackaged && process.env['DAMOCLES_E2E_HOOKS'] === '1';
@@ -1316,6 +1322,8 @@ class DesktopApp {
     drainTimeoutMs: CLOSE_TIMEOUT_MS,
     haltedChanged: () => this.engineHaltChanged(),
   });
+  // the banner about this computer's ~/.damocles, checked once the window shows
+  private readonly privateHome: PrivateHome = this.createPrivateHome();
   // the error notice a halt raised, offering Restart until the engine runs again
   private haltNotice: StickyNotice | undefined;
   private localization: DesktopLocalizationService | undefined;
@@ -1944,6 +1952,8 @@ class DesktopApp {
     lockThreadSpawns();
     this.launcher = createLauncherPool({ workerPath: appPaths.workerEntry('processLauncher'), sentinelPath: appPaths.workerEntry('sentinel') });
     installProcessLauncher(this.launcher);
+    // before anything of this launch makes ~/.damocles with the mode or ACL its parent hands down
+    await ensurePrivateDamoclesHome({ log: bootLog });
     await mergeLoginShellEnv(processLauncher(), bootLog);
     await app.whenReady();
     await registerThemeLinkScheme();
@@ -2077,6 +2087,7 @@ class DesktopApp {
     const worktrees = this.startWorktrees();
     this.authorities = this.startAuthorities(this.platform);
     this.startRemoteHosts(this.hostStore);
+    this.remoteHosts?.checkKeyFilesAtLaunch().catch(this.report('Checking the SSH key files'));
     this.startReconnects();
     this.workspaces = createWorkspaces(createLocalWorkspace({
       paths: this.platform.paths,
@@ -2426,6 +2437,8 @@ class DesktopApp {
     app.on('activate', () => this.showWindow());
     app.on('browser-window-focus', () => {
       this.recheckProjectFolders().catch(this.report('Checking the project folders'));
+      // another app (the VS Code extension's repair) may have moved a key file of Damocles'
+      this.remoteHosts?.checkKeyFiles().catch(this.report('Checking the SSH key files'));
       this.remotePresences.check(this.checkedRemoteProjects()).catch(this.report('Checking the remote project folders'));
     });
     // A screen reader starting or stopping turns xterm's screenReaderMode on or off in every terminal.
@@ -2511,6 +2524,7 @@ class DesktopApp {
       }
     }
     this.markWindowReady();
+    this.privateHome.check().catch(this.report('Checking ~/.damocles'));
     // saved diffs, changes, timelines, merges, job logs and reviews reach their owners only once the window shows
     this.editorPane?.ownersReady().catch(this.report('Reopening saved editor tabs'));
     // A quit past its last question tears down the core and the updater, and a version announced now would lose its notice.
@@ -2912,16 +2926,7 @@ class DesktopApp {
       client.onThemesChanged(() => {
         // core wrote the picked looks into the user settings before it said so, and a file watch can miss that write
         this.platform?.settings.reload();
-        this.themeLibrary?.coreChanged().then(() => this.agentThemes.themesChanged()).catch(this.report('Reading the theme files'));
-        const reads = [
-          this.readProjectPins().catch(this.report('Reading the project characters')),
-          this.readProjectLooks(client).catch(this.report('Reading the project looks')),
-          this.readAppearanceSchedule().catch(this.report('Reading the theme schedule')),
-        ];
-        // core also says so after it wrote a wallpaper's or a sprite's analysis
-        invalidateWallpaperStats();
-        // after the reads, so the list Settings asks for next is never older than the change it was told of
-        void Promise.all(reads).then(() => this.overlaySettings?.themesChanged());
+        this.rereadThemes([this.readProjectLooks(client).catch(this.report('Reading the project looks'))]);
       }),
       client.onWorktreeRecords((records) => this.worktreeRecords.apply(records)),
       client.onRelocationsChanged(() => {
@@ -2986,6 +2991,87 @@ class DesktopApp {
       },
     };
     return hosted;
+  }
+
+  // The theme files, the project characters and the theme schedule as they are now, with the reads the caller adds.
+  private rereadThemes(also: ReadonlyArray<Promise<unknown>> = []): void {
+    this.themeLibrary?.coreChanged().then(() => this.agentThemes.themesChanged()).catch(this.report('Reading the theme files'));
+    const reads = [
+      this.readProjectPins().catch(this.report('Reading the project characters')),
+      ...also,
+      this.readAppearanceSchedule().catch(this.report('Reading the theme schedule')),
+    ];
+    // core also says so after it wrote a wallpaper's or a sprite's analysis
+    invalidateWallpaperStats();
+    // after the reads, so the list Settings asks for next is never older than the change it was told of
+    void Promise.all(reads).then(() => this.overlaySettings?.themesChanged());
+  }
+
+  private createPrivateHome(): PrivateHome {
+    const stage = REMOTE_E2E.homeStage;
+    const deps: HomeDeps = { log: (line) => log(line) };
+    // the e2e stage stands in for the repairs alone, never for the check
+    const repairs: HomeDeps = stage === undefined ? deps : {
+      ...deps,
+      stage: async (_script, onLine) => {
+        for (const line of stage.lines) onLine?.(line);
+        return stage;
+      },
+    };
+    return new PrivateHome({
+      folder: DAMOCLES_HOME_DIR,
+      check: () => checkDamoclesHome(deps),
+      isRepaired: () => homeIsRepaired(deps),
+      privatize: () => privatizeHome(repairs),
+      quarantine: () => quarantineHome(repairs),
+      sshKeys: async () => (await damoclesSshKeyFiles()).length,
+      terminals: () => this.requireTerminals().idsBelow(DAMOCLES_HOME_DIR).length,
+      confirm: async (question) => {
+        const overlay = this.overlay;
+        if (!overlay) throw new Error('The window is not open');
+        const answer = await overlay.request({ kind: 'startFresh', ...question }, this.window?.webContents);
+        return answer.kind === 'startFresh' && answer.confirmed;
+      },
+      withoutCore: (work) => this.core.reloadAround(work),
+      release: () => this.releaseDamoclesHome(),
+      checkKeyFiles: async () => this.remoteHosts?.checkKeyFiles(),
+      changed: () => this.shellStateChanged(),
+      log: (line) => log(line),
+    });
+  }
+
+  // Ends what main keeps open in this computer's ~/.damocles while no core runs: Windows moves no folder a handle or a working
+  // folder is in. The terminals there and the formatters of every project in it end, and the SSH master connections, whose
+  // sockets move away, stop with their last session. The file watches start again on the fresh folder, whose settings and themes
+  // are then read, and main forgets the stored chats and worktrees that moved to the quarantine.
+  private async releaseDamoclesHome(): Promise<(fresh: boolean) => Promise<void>> {
+    const inHome = (cwd: string): boolean => isInsideFolder({ os: process.platform }, DAMOCLES_HOME_DIR, cwd);
+    const terminals = this.requireTerminals();
+    const workspaces = this.requireWorkspaces();
+    await bounded(Promise.all(terminals.idsBelow(DAMOCLES_HOME_DIR).map((id) => terminals.killEnded(id))), FOLDER_PROCESSES_CLOSE_MS, () => log(`[home] a terminal in ${DAMOCLES_HOME_DIR} did not end within ${FOLDER_PROCESSES_CLOSE_MS} ms`));
+    await Promise.all(this.roots.all().filter((root) => authorityKeyOfProject(root.key) === 'local' && inHome(root.fsPath)).map((root) => workspaces.forProject(root.key).format.release(root.key)));
+    const left = await whenProcessesClosed(inHome, FOLDER_PROCESSES_CLOSE_MS);
+    if (left.length > 0) log(`[home] processes still run in ${left.join(', ')} after ${FOLDER_PROCESSES_CLOSE_MS} ms`);
+    await this.endControlMasters(stopControlMaster);
+    const watchAgain = await this.requirePlatform().fileWatchers.pauseBelow(DAMOCLES_HOME_DIR);
+    setMotionEnvironment({ filesHeld: true });
+    const readVideosAgain = await pauseVideoReads();
+    return async (fresh) => {
+      await ensurePrivateDamoclesHome({ log: (line) => log(line) });
+      watchAgain();
+      readVideosAgain();
+      setMotionEnvironment({ filesHeld: false });
+      this.documents?.watchesResumed(DAMOCLES_HOME_DIR);
+      if (!fresh) return;
+      this.states.batch(() => {
+        for (const chat of this.states.list()) if (savedSessionIdOf(chat.state) !== undefined) this.states.delete(chat.panelId);
+      });
+      this.lastChats.forgetStoredChats('local');
+      this.worktreeRecords.apply([]);
+      this.requirePlatform().settings.reload();
+      this.rereadThemes();
+      this.recheckProjectFolders().catch(this.report('Checking the project folders'));
+    };
   }
 
   // Core asks for a reload (lifecycle.reload, the chat's Reload after an extension change): bounded as crashes are, so a core
@@ -3140,7 +3226,7 @@ class DesktopApp {
     });
     handleCenterChannels(overlay, this.notificationCenter);
     handleAboutChannels(overlay, this.aboutDeps());
-    registerConnectChannels(overlay, this.requireRemoteHosts());
+    registerConnectChannels(overlay, this.requireRemoteHosts(), (line) => log(line));
     // the change pushes live as long as this window's overlay; macOS opens a new window after a close
     const unregisterForgeOverlay = registerForgeOverlayChannels(overlay, this.requireForgeHost());
     registerCommitFlyoutChannels(overlay, {
@@ -6186,9 +6272,11 @@ class DesktopApp {
     const authority = authorityKeyOfProject(key);
     const fsPath = authority === 'local' ? this.listedFolder(key)?.fsPath : this.remoteProject(key)?.fsPath;
     if (fsPath === undefined) return undefined;
-    const record = chatRecordHolding(this.worktreeRegistry(authority)?.records() ?? [], fsPath, authority === 'local' ? undefined : this.authorityOs(authority));
+    const registry = this.worktreeRegistry(authority);
+    const record = chatRecordHolding(registry?.records() ?? [], fsPath, authority === 'local' ? undefined : this.authorityOs(authority));
     if (record) return { code: 'chatWorktree', params: { projectPath: record.projectPath } };
-    return authority === 'local' && folderContains(WORKTREES_ROOT_DIR, fsPath) ? { code: 'chatWorktree' } : undefined;
+    // once core published its records, a folder none of them names is no chat's
+    return authority === 'local' && registry?.known() !== true && folderContains(WORKTREES_ROOT_DIR, fsPath) ? { code: 'chatWorktree' } : undefined;
   }
 
   private localProjectName(key: string): string {
@@ -6888,6 +6976,8 @@ class DesktopApp {
       reconnectHost: reportFailure(async (hostId: string) => this.reconnectHost(hostId), this.shellFailure('Reconnect', 'Damocles could not reconnect to the host: {0}')),
       // the Connect dialog on the host's attempt, its waiting prompt included, closing once the host connects
       signInHost: reportFailure(async (hostId: string) => this.openConnect(hostId, { purpose: 'signIn' }), this.shellFailure('Connect to Host', 'Damocles could not open the Connect dialog: {0}')),
+      privateHomeAction: reportFailure(async (action: PrivateHomeAction) => this.privateHome.act(action), this.shellFailure('Repair ~/.damocles', 'Damocles could not repair its folder on this computer: {0}')),
+      replaceHostKeys: reportFailure(async (hostId: string | undefined) => this.requireRemoteHosts().openReplaceKeys(hostId), this.shellFailure('Replace the keys', 'Damocles could not open the key replacement: {0}')),
       showHostLog: reportFailure((hostId: string) => this.requireRemoteHosts().showLog(hostId), this.shellFailure('Show log', 'Damocles could not show the host\'s log: {0}')),
       switchHostWhenIdle: reportFailure(async (hostId: string) => this.switchHostWhenIdle(hostId), this.shellFailure('Switch when they finish', 'Damocles could not switch the host to this version: {0}')),
       switchHostNow: reportFailure(async (hostId: string) => this.switchHostNow(hostId), this.shellFailure('Switch now', 'Damocles could not switch the host to this version: {0}'), false),
@@ -7107,21 +7197,19 @@ class DesktopApp {
           file.relativePath,
           () => this.requireFileTree().rename(file.projectKey, file.relativePath, newName),
         ), newName),
-        delete: (file) => this.runFilesAction('delete', file, () => this.requireFileTree().delete(file.projectKey, file.relativePath)),
-        copyPath: async (file, relative) => {
-          await this.runFilesAction('copyPath', file, () => this.requireFileTree().copyPath(file.projectKey, file.relativePath, relative));
-        },
+        deleteMany: (files) => this.requireFileTree().deleteMany(files.projectKey, files.relativePaths),
+        copyPaths: (files, relative) => this.requireFileTree().copyPaths(files.projectKey, files.relativePaths, relative),
         reveal: async (file) => {
           await this.runFilesAction('reveal', file, () => this.requireFileTree().reveal(file.projectKey, file.relativePath));
         },
-        mention: (file) => this.mentionInSelectedChat(file),
+        mention: (files) => this.mentionFilesInSelectedChat(files),
         copyIn: (request) => this.requireTransferGestures().copyIn(request),
         pickCopyIn: (folder) => this.requireTransferGestures().pickCopyIn(folder),
         dropRow: (request) => this.requireTransferGestures().dropRow(request),
-        setClipboard: (request) => this.filesClipboard.set(request.op, request.ref),
+        setClipboard: (request) => this.requireTransferGestures().setClipboard(request),
         clearClipboard: () => this.filesClipboard.clearCut(),
         paste: (toDir) => this.requireTransferGestures().paste(toDir),
-        download: (file) => this.requireTransferGestures().download(file),
+        download: (files) => this.requireTransferGestures().download(files),
         cancelTransfer: (transferId) => this.requireFileTransfers().cancel(transferId),
       },
       userFocused: () => this.openFocus.userMoved(),
@@ -7262,6 +7350,8 @@ class DesktopApp {
       },
       workspaces,
       ask: this.ask,
+      notify: (severity, message, actions) => this.notifications.show(severity, message, actions),
+      render: (text) => this.requireLocalization().render(text),
       t,
       log: report,
       reveal: (absolutePath) => platform.shell.revealPath(absolutePath),
@@ -7739,9 +7829,12 @@ class DesktopApp {
           return this.e2ePageRestores;
         },
         launchTabsOpened: () => this.launchTabs,
-        failFiles: (failure: { readonly trash?: string; readonly remove?: string }) => {
-          if (failure.trash !== undefined) this.trashEntry = () => Promise.reject(new Error(failure.trash));
-          if (failure.remove !== undefined) this.removeEntry = () => Promise.reject(new Error(failure.remove));
+        // names: the base names of the only entries that fail; absent, every entry fails
+        failFiles: (failure: { readonly trash?: string; readonly remove?: string; readonly names?: readonly string[] }) => {
+          const failing = (absolutePath: string): boolean => failure.names === undefined || failure.names.includes(path.basename(absolutePath));
+          const { trashEntry, removeEntry } = this;
+          if (failure.trash !== undefined) this.trashEntry = (absolutePath) => (failing(absolutePath) ? Promise.reject(new Error(failure.trash)) : trashEntry(absolutePath));
+          if (failure.remove !== undefined) this.removeEntry = (absolutePath) => (failing(absolutePath) ? Promise.reject(new Error(failure.remove)) : removeEntry(absolutePath));
         },
         // reached turns true once a quit waits on the hold
         holdStoreFlush: () => {
@@ -8999,19 +9092,14 @@ class DesktopApp {
       transfers: (projectKey) => this.carriesTransfers(authorityKeyOfProject(projectKeyOfRoot(projectKey))),
       local: workspaces.local.files,
       platform: process.platform,
+      wslWindowsPaths: (distro, folders) => windowsPathsInDistro(distro, folders).catch((err: unknown) => {
+        report(`[files] ${distro} does not say where its folders lie: ${err instanceof Error ? err.message : String(err)}`);
+        return new Map();
+      }),
       askChecked: this.askChecked,
       notify,
       showDetails: async (message, lines) => {
-        // the dialog's detail holds as many whole lines as fit, then how many more there are
-        const shown: string[] = [];
-        let size = 0;
-        for (const line of lines) {
-          if (size + line.length + 1 > MESSAGE_DETAIL_BUDGET) break;
-          shown.push(line);
-          size += line.length + 1;
-        }
-        const more = lines.length - shown.length;
-        await this.ask({ severity: 'info', message, detail: [...shown, ...(more > 0 ? [t('and {0} more', more)] : [])].join('\n'), actions: [t('OK')], defaultAction: 0 });
+        await this.ask({ severity: 'info', message, detail: fittingLines(lines, t).join('\n'), actions: [t('OK')], defaultAction: 0 });
       },
       renameInProject: (projectKey, from, renameOnDisk) => editorPane.fileRenamed(projectKey, from, renameOnDisk),
       progress: (progress) => this.shell?.filesTransferProgress(progress),
@@ -9032,9 +9120,7 @@ class DesktopApp {
         const project = projects().find((candidate) => candidate.key === projectKey);
         if (!project) return undefined;
         const target = this.filesTarget(projectKey);
-        const segments = relativeDir === '' ? [] : relativeDir.split('/');
-        if (target.host === undefined) return path.join(project.fsPath, ...segments);
-        return target.wslDistro === undefined ? undefined : linuxToWslUnc(target.wslDistro, path.posix.join(project.fsPath, ...segments));
+        return target.host === undefined ? path.join(project.fsPath, ...(relativeDir === '' ? [] : relativeDir.split('/'))) : undefined;
       },
       kindOf: async (file) => {
         const project = projects().find((candidate) => candidate.key === file.projectKey);
@@ -9236,6 +9322,7 @@ class DesktopApp {
         // the loopback daemon has no host record to touch, mirror or update, and its ports work as any host's
         else if (authorityKey === 'loopback') this.ports?.connected(LOOPBACK_HOST, connection);
       },
+      replaced: (authorityKey, by) => this.hostReplaced(authorityKey, by),
       notConnected: (authorityKey) => this.notConnected(authorityKey),
       searchUnsupported: () => this.requireLocalization().t('Update the Damocles server on this host to search it.'),
       log: (line) => log(line),
@@ -9829,11 +9916,11 @@ class DesktopApp {
     if (this.holdWhileAway(panel, message)) return true;
     const dropped = ownRemoteDrop(panel.authority, message);
     if (dropped) {
-      this.chatHost(panel.authority).run('Mention a dropped file', async (core) => {
+      this.chatHost(panel.authority).run('Mention dropped files', async (core) => {
         const corePanelId = this.corePanelIdOf(panel);
         if (corePanelId === undefined) throw new Error('The chat is not loaded');
-        await core.client.mention(corePanelId, dropped);
-      }).catch(this.report('Mentioning a dropped file'));
+        await core.client.mentionFiles(corePanelId, dropped);
+      }).catch(this.report('Mentioning dropped files'));
       return true;
     }
     // the chat header's open browser: a remote chat's pages belong to this computer's core, so main opens it
@@ -10241,9 +10328,9 @@ class DesktopApp {
     if (plan && host) await exitControlMaster(this.controlMasterDeps(), sshDestination(host.destination, (line) => log(line)), SSH_ENVIRONMENT.configFile, plan);
   }
 
-  // Forget host: this computer's update flow, Damocles' master connection, session mirror, browser profile and
-  // remote-state.json entries of the host.
-  private forgetHostData(hostId: string): Promise<void> {
+  // Forget host: this computer's update flow, Damocles' master connection, session mirror, browser profile,
+  // remote-state.json entries and own key pair of the host.
+  private forgetHostData(hostId: string, setupSettled: Promise<void>): Promise<void> {
     const authority = this.authorityOfHost(hostId);
     return forgetHostData({
       dropEngine: async () => {
@@ -10293,6 +10380,8 @@ class DesktopApp {
       forgetForgeBindings: () => this.requireForgeHost().forgetHost(authority),
       forgetThemeLooks: () => this.core.run('Forget host', (core) => core.client.themesForgetHost(authority)),
       forgetRemoteState: () => this.requireRemoteState().forgetAuthority(authority),
+      setupSettled,
+      keyFile: hostKeyFile(keyFolder(DAMOCLES_HOME_DIR), hostId),
       log: (line) => log(line),
     });
   }
@@ -10312,11 +10401,12 @@ class DesktopApp {
     return plan;
   }
 
-  // Damocles' masters would otherwise keep their authenticated connections for ControlPersist after the quit.
-  private async exitControlMasters(): Promise<void> {
+  // Every master Damocles started: exit ends it, else it would keep its authenticated connection for ControlPersist after the
+  // quit; stop ends it with its last session.
+  private async endControlMasters(end: typeof exitControlMaster): Promise<void> {
     await Promise.all([...this.controlPlans].map(async ([hostId, plan]) => {
       const host = this.hostStore?.sshHost(hostId);
-      if (host) await exitControlMaster(this.controlMasterDeps(), sshDestination(host.destination, (line) => log(line)), SSH_ENVIRONMENT.configFile, plan);
+      if (host) await end(this.controlMasterDeps(), sshDestination(host.destination, (line) => log(line)), SSH_ENVIRONMENT.configFile, plan);
     }));
   }
 
@@ -10391,7 +10481,10 @@ class DesktopApp {
     const install = this.serverInstall;
     this.remoteConnections = new RemoteConnections({
       host: (hostId) => store.host(hostId),
-      startSsh: async ({ host, signal, userStarted, hooks, savePlatform, installFolderSettled }) => {
+      startSsh: async ({ host: asked, signal, userStarted, hooks, savePlatform, installFolderSettled }) => {
+        // a key file gone since the last check is never offered to ssh, and its record is marked (D20)
+        await this.remoteHosts?.checkKeyFiles([asked.id]);
+        const host = store.sshHost(asked.id) ?? asked;
         const { manifest, artifacts, releasesUrl, askpass } = await install();
         const destination = sshDestination(host.destination, (line) => log(line));
         const plan = await this.controlPlan(host.id, destination);
@@ -10452,7 +10545,12 @@ class DesktopApp {
       }, host),
       savePlatform: (hostId, platform) => store.savePlatform(hostId, platform),
       installFolderSettled: (hostId) => store.installFolderSettled(hostId),
-      connect: (hostId) => this.requireAuthorities().connect(this.authorityOfHost(hostId)),
+      connect: async (hostId, cancelled) => {
+        await this.requireAuthorities().connect(this.authorityOfHost(hostId));
+        // a marked record's old key lines go first, before the attempt reports connected (D20); attached bounds its wait and
+        // disconnects a host whose connect was cancelled meanwhile
+        await this.remoteHosts?.attached(hostId, cancelled);
+      },
       connection: (hostId) => {
         const authority = this.authorityOfHost(hostId);
         const held = this.authorities?.heldConnection(authority);
@@ -10469,6 +10567,7 @@ class DesktopApp {
         this.shellStateChanged();
         for (const listener of [...this.hostNoticeListeners]) listener(hostId);
       },
+      keyRefused: (hostId, refused, attempt) => this.remoteHosts?.keyRefused(hostId, refused, attempt),
       log: (line) => log(line),
     });
     this.remoteHosts = new RemoteHosts({
@@ -10514,7 +10613,7 @@ class DesktopApp {
         return overlay && {
           request: (request: OverlayRequest, shown?: () => void, signal?: AbortSignal) => overlay.request(request, webContents.getFocusedWebContents() ?? undefined, shown, undefined, signal),
           send: (channel: string, payload: unknown) => overlay.send(channel, payload),
-          isOpen: (kind: 'connect' | 'settings') => overlay.isOpen(kind),
+          isOpen: (kind: 'connect' | 'settings' | 'replaceKeys') => overlay.isOpen(kind),
         };
       },
       renamed: (hostId, previousName) => this.hostRenamed(hostId, previousName),
@@ -10525,7 +10624,7 @@ class DesktopApp {
       },
       reconnectFresh: (hostId) => this.reconnectFresh(hostId),
       deleteRememberedSecrets: (hostId) => this.rememberedSecrets().deleteAllForHost(hostId),
-      forgetLocalData: (hostId) => this.forgetHostData(hostId),
+      forgetLocalData: (hostId, setupSettled) => this.forgetHostData(hostId, setupSettled),
       confirmCloseTabs: async (hostIds) => {
         const editor = this.editorPane;
         if (!editor) return () => undefined;
@@ -10536,6 +10635,7 @@ class DesktopApp {
         });
       },
       disconnect: (hostId) => this.disconnectAuthority(this.authorityOfHost(hostId)),
+      hasOpenViews: (authorityKey) => this.hasOpenViews(authorityKey),
       exitControlMaster: (hostId) => this.exitHostControlMaster(hostId),
       openSettings: (hostId) => this.openSettings({ section: 'remoteHosts', host: hostId }),
       keySetup: {
@@ -10551,9 +10651,13 @@ class DesktopApp {
         log: (line) => log(line),
       },
       ...(SSH_ENVIRONMENT.configFile !== undefined ? { sshConfigFile: SSH_ENVIRONMENT.configFile } : {}),
-      runRemovalStage: (hostId, script) => this.requireRemoteConnections().withPrompts(hostId, async (prompt, signal) => {
+      ...(REMOTE_E2E.repairStage !== undefined ? { e2eRepairStage: REMOTE_E2E.repairStage } : {}),
+      runFixedStage: (hostId, script, onLine) => this.requireRemoteConnections().withPrompts(hostId, async (prompt, signal) => {
+        const host = store.host(hostId);
+        const stage = { signal, ...(onLine !== undefined ? { onLine } : {}) };
+        if (host?.kind === 'wsl') return runWslStage({ distro: host.distro, listed: () => this.requireRemoteHosts().distroListing(host.distro), ...stage, log: (line) => log(`[wsl ${hostId}] ${line}`) }, script);
+        if (host?.kind === 'container') return runStageInContainer({ side: this.containerSide(host.via, install), ...stage, log: (line) => log(`[container ${hostId}] ${line}`) }, host, script);
         const { askpass } = await install();
-        const host = store.sshHost(hostId);
         const targetOs = host && hostOs(host);
         if (!host || targetOs === undefined) throw new Error(`No platform is known for the host ${hostId}`);
         const destination = sshDestination(host.destination, (line) => log(line));
@@ -10561,14 +10665,14 @@ class DesktopApp {
         return runSshStage({
           hostLabel: host.name,
           destination,
-          platform: { os: targetOs, ...(host.platform?.windowsShell !== undefined ? { windowsShell: host.platform.windowsShell } : {}) },
+          platform: { os: targetOs, ...(host.platform?.defaultShell !== undefined ? { defaultShell: host.platform.defaultShell } : {}) },
           ...(host.identityFile !== undefined ? { identityFile: host.identityFile } : {}),
           ...(SSH_ENVIRONMENT.configFile !== undefined ? { sshConfigFile: SSH_ENVIRONMENT.configFile } : {}),
           controlMaster: plan,
           ...this.rememberedOption(host),
           askpass,
           prompt,
-          signal,
+          ...stage,
           log: (line) => log(`[ssh ${hostId}] ${line}`),
         }, script, systemSshTransportDeps(() => this.sshClient()));
       }),
@@ -10818,15 +10922,19 @@ class DesktopApp {
       resolveRemote: (spec) => resolveRemoteSpec(spec, this.requireHostStore().hosts(), LOOPBACK),
       connect: async (target) => {
         const deps = this.openInDistroDeps();
+        const connected = async (hostId: string, authorityKey: string): Promise<string> => {
+          const failure = await deps.connect(hostId);
+          if (failure) throw new CliRefusal(t('damocles: {0}', connectFailureText(failure, this.hostName(authorityKey), this.requireLocalization().language)));
+          return authorityKey;
+        };
         if (target.kind === 'wsl') {
           const host = await deps.distroHost(target.distro);
           if (!host) throw new CliRefusal(t('damocles: WSL lists no distro called {0}.', target.distro));
-          await deps.connect(host.hostId);
-          return host.authorityKey;
+          return connected(host.hostId, host.authorityKey);
         }
+        if (target.hostId !== undefined) return connected(target.hostId, target.authorityKey);
         // the loopback daemon has no host record
-        if (target.hostId === undefined) await this.requireAuthorities().connect(target.authorityKey);
-        else await deps.connect(target.hostId);
+        await this.requireAuthorities().connect(target.authorityKey);
         return target.authorityKey;
       },
       openConnect: async (query) => {
@@ -10979,6 +11087,19 @@ class DesktopApp {
     void this.disconnectAuthority(authority);
     const { t } = this.requireLocalization();
     this.notificationCenter.notice('warning', t('The Damocles server on {0} was removed from {1}. Connect to install it again.', this.hostName(authority), deviceName), [t('Connect')], this.notificationHost(authority)).then((answer) => {
+      if (answer === 0) this.reconnectHost(hostId);
+    }).catch(this.shellFailure('Connect', 'Damocles could not reconnect to the host: {0}'));
+  }
+
+  // Another saved host signed in to the same account, whose daemon keeps one connection for this app: this host goes offline as
+  // after Disconnect Host, so its reconnect does not end the other's, and says why until the user connects.
+  private hostReplaced(authority: string, by: string): void {
+    log(`[remote] ${authority}: ${by} reached the same daemon, which ended this connection; the host goes offline`);
+    void this.disconnectAuthority(authority);
+    const hostId = this.savedHostIdOf(authority);
+    if (hostId === undefined) return;
+    const { t } = this.requireLocalization();
+    this.notificationCenter.notice('warning', t('{0} was disconnected: {1} signs in to the same account, and only one of them can be connected at a time.', this.hostName(authority), this.hostName(by)), [t('Connect')], this.notificationHost(authority)).then((answer) => {
       if (answer === 0) this.reconnectHost(hostId);
     }).catch(this.shellFailure('Connect', 'Damocles could not reconnect to the host: {0}'));
   }
@@ -11331,14 +11452,17 @@ class DesktopApp {
     return connection;
   }
 
-  // Show log for a host: its transport's last stderr output, and its daemon's log through logs.read while connected, read-only.
+  // Show log for a host: why its latest attempt failed, its transport's last stderr output and its latest passwordless setup,
+  // whose heading the caret starts on, and its daemon's log through logs.read while connected, read-only.
   private async showHostLogs(hostId: string): Promise<void> {
     const authority = this.authorityOfHost(hostId);
     const record = this.requireHostStore().host(hostId);
     if (!record) throw new Error(`No host ${hostId}`);
-    const { t } = this.requireLocalization();
-    const output = transportOutputDocument(record, this.hostName(authority), this.requireRemoteConnections().stderrTail(hostId), t);
-    this.requireEditorPane().openReadOnly(output.title, output.text, output.fileName, false);
+    const { t, language } = this.requireLocalization();
+    const report = this.remoteHosts?.setupReport(hostId);
+    const failure = this.remoteHosts?.standingFailure(hostId);
+    const output = transportOutputDocument(record, this.hostName(authority), this.requireRemoteConnections().stderrTail(hostId), t, this.remoteHosts?.repairLog(hostId), report !== undefined ? { report, locale: language } : undefined, this.remoteHosts?.oldKeyLog(hostId), failure !== undefined ? { failure, language } : undefined);
+    this.requireEditorPane().openReadOnly(output.title, output.text, output.fileName, false, output.line);
     if (this.authorities?.connection(authority)) await this.showRemoteLog(authority, DAEMON_LOG, true);
   }
 
@@ -11923,7 +12047,7 @@ class DesktopApp {
         const connections = this.requireRemoteConnections();
         const outcome = connections.outcome(connections.connect(hostId, false, { user: true }));
         if (!outcome) throw new Error(`The attempt to reach ${hostId} was replaced`);
-        await outcome;
+        return outcome.then(() => undefined, failureOf);
       },
       open: async (authorityKey, folder, trusted) => {
         const opening = this.projectOpening();
@@ -11938,7 +12062,6 @@ class DesktopApp {
         }, authorityKey, folder);
         return projectKey;
       },
-      failureCode: (err) => failureOf(err).code,
       log: (line) => log(line),
     };
   }
@@ -13290,11 +13413,30 @@ class DesktopApp {
     await this.requireEditorPane().openFromUser(pick.projectKey, pick.relativePath, position);
   }
 
-  // Files' and Source Control's Mention in chat, the editor's mention button and Quick Open's @ mention in the selected chat.
-  // A chat still restoring is the chat the file goes to, once core registered it.
+  // Source Control's Mention in chat, the editor's mention button and Quick Open's @ mention in the selected chat.
   private async mentionInSelectedChat(target: AuthorityMentionTarget): Promise<void> {
+    const { t } = this.requireLocalization();
     const authority = this.views?.selected()?.authority ?? 'local';
-    const from = crossedByMention(authority, target);
+    const texts = { notLoaded: t('The chat could not be loaded, so the file was not mentioned in it.'), noChat: t('Open a chat to mention a file in it.') };
+    await this.mentionWhereSelected(authority, crossedByMention(authority, target), texts, (client, corePanelId) => client.mention(corePanelId, target));
+  }
+
+  // Files' and Search's Mention in chat, of one file or several of one project: one refusal for all when they are another host's.
+  private async mentionFilesInSelectedChat(files: FileRefs): Promise<void> {
+    const { t } = this.requireLocalization();
+    if (files.relativePaths.length > MAX_COPY_IN_PATHS) {
+      void this.notifications.warn(t('Damocles mentions at most {0} files at a time. Select fewer files.', MAX_COPY_IN_PATHS));
+      return;
+    }
+    const authority = this.views?.selected()?.authority ?? 'local';
+    const texts = files.relativePaths.length === 1
+      ? { notLoaded: t('The chat could not be loaded, so the file was not mentioned in it.'), noChat: t('Open a chat to mention a file in it.') }
+      : { notLoaded: t('The chat could not be loaded, so the files were not mentioned in it.'), noChat: t('Open a chat to mention files in it.') };
+    await this.mentionWhereSelected(authority, crossedAuthority(authority, files.projectKey), texts, (client, corePanelId) => client.mentionFiles(corePanelId, files));
+  }
+
+  // A chat still restoring is the chat the mention goes to, once core registered it. from: the authority a mention crosses.
+  private async mentionWhereSelected(authority: string, from: string | undefined, texts: { readonly notLoaded: string; readonly noChat: string }, mention: (client: CoreClient, corePanelId: string) => Promise<void>): Promise<void> {
     if (from !== undefined && this.views?.selected()) {
       void this.notifications.warn(this.crossAuthorityRefusal(authority, from));
       return;
@@ -13305,11 +13447,10 @@ class DesktopApp {
       const corePanelId = restored?.corePanelId;
       // A chat page drops a message core posts before it is ready.
       if (!selected || corePanelId === undefined || !(await this.entryActionDeps.whenReady(selected))) {
-        const { t } = this.requireLocalization();
-        void this.notifications.warn(restored?.failed ? t('The chat could not be loaded, so the file was not mentioned in it.') : t('Open a chat to mention a file in it.'));
+        void this.notifications.warn(restored?.failed ? texts.notLoaded : texts.noChat);
         return;
       }
-      await core.client.mention(corePanelId, target);
+      await mention(core.client, corePanelId);
     });
   }
 
@@ -13520,6 +13661,7 @@ class DesktopApp {
     const shownFolders = this.shownFolders.all();
     const relocationNotice = this.relocationNotices.notice(projects, projectKey);
     const safeStart = safeStartReason();
+    const privateHome = this.privateHome.state();
     const kept = this.agentThemes.keepState();
     const keepChanges = kept && shownKeepChanges(kept, this.requireLocalization());
     const themeProposal = this.agentThemes.proposalStrip();
@@ -13544,6 +13686,7 @@ class DesktopApp {
       dockInset: this.themeDock?.isOpen() === true ? THEME_DOCK_REM : 0,
       dockPeek: this.themeDock?.peeking() === true,
       ...(safeStart !== undefined ? { safeStart: { reason: safeStart } } : {}),
+      ...(privateHome !== undefined ? { privateHome } : {}),
       ...(keepChanges ? { keepChanges } : {}),
       ...(themeProposal ? { themeProposal } : {}),
       ...(screenshotNotice ? { screenshotNotice } : {}),
@@ -14334,7 +14477,7 @@ class DesktopApp {
         this.authorities?.dispose();
         await this.sshAskpass?.dispose();
         await this.terminalAskpass?.dispose();
-        await this.exitControlMasters();
+        await this.endControlMasters(exitControlMaster);
       },
       closeWatchers: async () => this.platform?.fileWatchers.close(),
       closeWalks: async () => this.walks?.close(),
@@ -14487,6 +14630,10 @@ if (isDesignRendererLaunch(process.argv)) {
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  // `damocles .` in a terminal of a chat worktree starts the app there. A relaunch resolves a relative argument from the working
+  // folder, as an unpackaged run's entry is.
+  const relativeArgument = [userDataDir, crashReporterDirectory].some((folder) => folder !== undefined && !path.isAbsolute(folder));
+  if (app.isPackaged && !relativeArgument) leaveFolder(DAMOCLES_HOME_DIR);
   // before anything of this launch can create the folder (themes/default-theme.ts)
   const damoclesHomeExisted = homeExisted(DAMOCLES_HOME_DIR);
   // Reading the stores can fail (EACCES on userData), which must end in the same dialog as a failed start.

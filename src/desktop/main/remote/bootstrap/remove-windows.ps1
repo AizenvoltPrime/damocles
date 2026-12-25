@@ -1,15 +1,14 @@
 # The removal stage on a Windows target, run as stage 0 runs stage 1 once the daemon exited: this machine's run folder, the
 # installed versions no other machine's live daemon or terminal host record names and Damocles' own entries in an install
 # folder but its security floor (never the folder), leaving a removed marker in each install folder that held a server and in
-# the one stage 1 uses, and, only when asked, the key line Damocles installed. Only Send-DamoclesLine writes to stdout
+# the one stage 1 uses, and, only when asked, the key lines Damocles installed. Only Send-DamoclesLine writes to stdout
 # ($DamoclesOut).
 # Everything above "BEGIN MAIN" only defines; the tests dot-source that part and call the functions.
 # BEGIN PARAMETERS
 $D_RUN_KEY = ''
 $D_INSTALL_FOLDER = ''
 $D_PREVIOUS_FOLDER = ''
-$D_KEY = ''
-$D_KEY_FILE = ''
+$D_KEYS = @()
 # END PARAMETERS
 
 # a pid file the daemon touched within this long names a live version, as stage 1 reads it
@@ -188,14 +187,20 @@ function Enter-DamoclesDaemonLock([string]$lock) {
   return $taken
 }
 
+# Releases the daemon's lock $lock while it is this stage's: a repair of the folder moves the lock with it, or sets it aside and
+# takes its own at that path.
 function Exit-DamoclesDaemonLock([string]$lock) {
+  $owner = ''
+  try { $owner = [IO.File]::ReadAllText("$lock.owner") } catch { $owner = '' }
+  if ($owner -ne "$([Net.Dns]::GetHostName()) $PID`n") { return }
   Remove-Item -LiteralPath "$lock.owner" -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $lock -Force
+  Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue
 }
 
-# The daemon's lock this stage holds, touched as the daemon touches its own, so a starting daemon never takes it as stale.
+# The daemon's lock this stage holds, touched as the daemon touches its own, so a starting daemon never takes it as stale. One a
+# repair of the folder moved away is touched no more.
 function Update-DamoclesDaemonLock([string]$lock) {
-  [IO.Directory]::SetLastWriteTime($lock, [DateTime]::Now)
+  try { [IO.Directory]::SetLastWriteTime($lock, [DateTime]::Now) } catch { [Console]::Error.WriteLine("touching $lock failed: $($_.Exception.GetBaseException().Message)") }
 }
 
 # Deletes the run folder whose daemon lock this stage holds: every entry but the lock, its owner file and a start's takeover
@@ -315,27 +320,66 @@ function Remove-DamoclesEntries([string]$folder, [object[]]$others, [bool]$mark 
   if ($null -ne $takeover -and $takeover.LastWriteTime -lt (Get-Date).AddMinutes(-1)) { Remove-DamoclesEntry $takeover.FullName }
 }
 
-# Drops the lines of $file holding the key (type and blob), writing into the same file so its ACL stays; $true when found. A
-# file that cannot be read or rewritten fails with keyFile; the kept lines stay beside it when the rewrite failed.
+# The blanks a line's ends lose, as the trim in remove-posix.sh remove_key, plus the line break a split line keeps
+$KEY_LINE_BLANKS = [char[]]" `t`v`f`r`n"
+
+# "ssh-ed25519 <blob>" when $text starts with that type, blanks and a base64 blob that ends at a blank or the text's end; ''
+# otherwise. sshd 7.6 and older also take the ED25519 short name in any case as the type.
+function Get-DamoclesKeyAt([string]$text) {
+  if ($text -cmatch '^(?:ssh-ed25519|(?i:ed25519))[ \t]+([A-Za-z0-9+/=]+)(?:[ \t]|$)') { return "ssh-ed25519 $($Matches[1])" }
+  return ''
+}
+
+# The key an authorized_keys line holds, as the daemon's parseKeyLine reads it (daemon/authorized-keys.ts) and remove-posix.sh
+# remove_key's awk does; '' for a comment, a blank line or another key. A line not starting with a key type starts with options,
+# which end at the first blank outside double quotes; a backslash skips only a double quote after it, and a quote that never
+# closes makes sshd reject the line.
+function Get-DamoclesKeyIdentity([string]$line) {
+  $line = $line.Trim($KEY_LINE_BLANKS)
+  if ($line -eq '' -or $line.StartsWith('#', [StringComparison]::Ordinal)) { return '' }
+  $direct = Get-DamoclesKeyAt $line
+  if ($direct -ne '') { return $direct }
+  if ($line -cmatch '^(?:ssh|ecdsa|sk)-[^ \t\v\f\r]+[ \t]') { return '' }
+  $quoted = $false
+  $end = 0
+  for (; $end -lt $line.Length; $end++) {
+    $c = $line[$end]
+    if ($c -ceq '\' -and $end + 1 -lt $line.Length -and $line[$end + 1] -ceq '"') { $end++ }
+    elseif ($c -ceq '"') { $quoted = -not $quoted }
+    elseif (-not $quoted -and ($c -ceq ' ' -or $c -ceq "`t")) { break }
+  }
+  if ($quoted) { return '' }
+  $rest = $line.Substring([Math]::Min($end, $line.Length)).TrimStart($KEY_LINE_BLANKS)
+  return Get-DamoclesKeyAt $rest
+}
+
+# Drops the lines of $file holding $key by type and blob (Get-DamoclesKeyIdentity), keeping every other line byte for byte and
+# writing into the same file so its ACL and owner stay; $true when found. A file that cannot be read or rewritten fails with
+# keyFile; the kept lines stay beside it when the rewrite failed.
 function Remove-DamoclesKeyLine([string]$file, [string]$key) {
   if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
+  $wanted = Get-DamoclesKeyIdentity $key
+  # Latin-1 maps each byte to one character and back, so a kept line keeps its bytes and its line break
+  $latin1 = [Text.Encoding]::GetEncoding(28591)
   try {
-    $lines = @([IO.File]::ReadAllLines($file))
+    $text = $latin1.GetString([IO.File]::ReadAllBytes($file))
   } catch {
     [Console]::Error.WriteLine("[remove] reading $file failed: $($_.Exception.Message)")
     Send-DamoclesFail 'stageFailed' @{ code = 'keyFile' }
   }
-  $kept = @($lines | Where-Object { -not $_.Contains($key) })
-  if ($kept.Count -eq $lines.Count) { return $false }
-  $text = ''
-  if ($kept.Count -gt 0) { $text = ($kept -join "`r`n") + "`r`n" }
-  $encoding = New-Object Text.UTF8Encoding $false
+  $found = $false
+  $kept = New-Object Text.StringBuilder
+  foreach ($line in [regex]::Split($text, '(?<=\n)')) {
+    if ($wanted -ne '' -and (Get-DamoclesKeyIdentity $line) -ceq $wanted) { $found = $true } else { [void]$kept.Append($line) }
+  }
+  if (-not $found) { return $false }
+  $keptBytes = $latin1.GetBytes($kept.ToString())
   $bytes = New-Object byte[] 4
   (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($bytes)
   $beside = Join-Path (Split-Path -Parent $file) ('.damocles-keys-' + (($bytes | ForEach-Object { $_.ToString('x2') }) -join ''))
   foreach ($target in @($beside, $file)) {
     try {
-      [IO.File]::WriteAllText($target, $text, $encoding)
+      [IO.File]::WriteAllBytes($target, $keptBytes)
     } catch {
       [Console]::Error.WriteLine("[remove] writing $target failed: $($_.Exception.Message)")
       Send-DamoclesFail 'stageFailed' @{ code = 'keyFile' }
@@ -349,6 +393,27 @@ function Remove-DamoclesFolderIfEmpty([string]$folder) {
   if ((Test-Path -LiteralPath $folder -PathType Container) -and @(Get-ChildItem -LiteralPath $folder -Force).Count -eq 0) {
     Remove-DamoclesEntry $folder
   }
+}
+
+# The file the daemon installs a key into, as daemon/authorized-keys.ts windowsKeysFile picks it by whoami's groups. A whoami that
+# names none fails with keyFile, as the daemon answers accountFailed: either file may hold the line.
+function Get-DamoclesKeysFile {
+  $groups = @()
+  $listed = $false
+  try {
+    $groups = & (Join-Path $env:SystemRoot 'System32\whoami.exe') /groups /fo csv /nh
+    $listed = $?
+  } catch {
+    [Console]::Error.WriteLine("[remove] whoami did not start: $($_.Exception.Message)")
+  }
+  $groups = $groups -join "`n"
+  if (-not $listed -or $groups -notmatch '"S-1-') {
+    [Console]::Error.WriteLine('[remove] whoami named no groups, so the file an unanswered install went into is not known')
+    Send-DamoclesFail 'stageFailed' @{ code = 'keyFile' }
+  }
+  if ($groups -notmatch '"S-1-5-32-544"') { return Join-Path $env:USERPROFILE '.ssh\authorized_keys' }
+  $programData = if ([string]::IsNullOrEmpty($env:ProgramData)) { 'C:\ProgramData' } else { $env:ProgramData }
+  return Join-Path $programData 'ssh\administrators_authorized_keys'
 }
 
 # BEGIN MAIN
@@ -378,7 +443,8 @@ if (Test-Path -LiteralPath $runDir -PathType Container) { Remove-DamoclesRunDir 
 Remove-DamoclesEntries $server $others ($D_INSTALL_FOLDER -eq '')
 foreach ($folder in @($D_INSTALL_FOLDER, $D_PREVIOUS_FOLDER)) {
   if ($folder -ne '') {
-    $install = Join-Path (Expand-DamoclesHome $folder) $env:USERNAME
+    # as stage 1's Get-DamoclesInstallDir puts it together: Join-Path throws for a drive that is not there
+    $install = (Expand-DamoclesHome $folder).Replace('/', '\').TrimEnd('\') + '\' + $env:USERNAME
     Remove-DamoclesEntries $install $others ($folder -eq $D_INSTALL_FOLDER)
     # <folder>\<user> goes once empty; <folder> itself always stays
     Remove-DamoclesFolderIfEmpty $install
@@ -390,6 +456,14 @@ if ((Test-Path -LiteralPath $server) -and @(Get-ChildItem -LiteralPath $server -
   Send-DamoclesNotice 'serverFolderKept'
 }
 
-# only the file the install wrote, which this user could write then
-if ($D_KEY -ne '' -and -not (Remove-DamoclesKeyLine $D_KEY_FILE $D_KEY)) { Send-DamoclesNotice 'keyNotFound' }
+# the parameters' key lines, two values each: the key, then the file its install named, which this user could write then. An
+# install that never answered named none and may have added nothing: its line goes from the file the daemon installs into, and
+# is no missing key when it is not there. One notice for every line.
+$keyMissing = $false
+for ($i = 0; $i -lt $D_KEYS.Count; $i += 2) {
+  $named = $D_KEYS[$i + 1]
+  $file = if ($named -ne '') { $named } else { Get-DamoclesKeysFile }
+  if (-not (Remove-DamoclesKeyLine $file $D_KEYS[$i]) -and $named -ne '') { $keyMissing = $true }
+}
+if ($keyMissing) { Send-DamoclesNotice 'keyNotFound' }
 Send-DamoclesLine '{"kind":"removed"}'

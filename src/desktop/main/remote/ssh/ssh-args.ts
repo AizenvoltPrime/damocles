@@ -115,12 +115,12 @@ export function buildSshArgs(input: SshArgsInput): string[] {
 }
 
 /**
- * The passwordless check, in the connection's order: public key only, no prompt (BatchMode) and no master connection, with
- * Damocles' key offered first and no agent; a saved IdentityFile is still offered after it. The command is `exit 0`, which
- * every target shell runs.
+ * The passwordless check, in the connection's order: verbose (`-v`, whose account Show log carries), public key only, no prompt
+ * (BatchMode) and no master connection, with Damocles' key offered first and no agent; a saved IdentityFile is still offered
+ * after it. The command is `exit 0`, which every target shell runs.
  */
 export function buildSshVerifyArgs(destination: SshDestination, configFile: string | undefined, identityFile: string): string[] {
-  const own = ['-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=publickey', '-o', 'ControlMaster=no', '-o', 'ControlPath=none'];
+  const own = ['-v', '-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=publickey', '-o', 'ControlMaster=no', '-o', 'ControlPath=none'];
   return connectArgs(destinationParts(destination, configFile), own, identityFile, false, 'exit 0');
 }
 
@@ -135,8 +135,11 @@ export function buildSshConfigQueryArgs(destination: SshDestination, configFile:
   return [...leading, ...saved, '-G', '--', target];
 }
 
-/** `ssh -O exit` on the destination's master at Damocles' ControlPath. */
-export function buildSshControlArgs(destination: SshDestination, configFile: string | undefined, controlPath: string): string[] {
+/**
+ * `ssh -O exit` (end it), `ssh -O stop` (take no new session and end with the last one) or `ssh -O check` (is it running) on the
+ * destination's master at Damocles' ControlPath.
+ */
+export function buildSshControlArgs(destination: SshDestination, configFile: string | undefined, controlPath: string, command: 'exit' | 'stop' | 'check'): string[] {
   const { leading, saved, target } = destinationParts(destination, configFile);
-  return [...leading, ...saved, '-o', optionArg('ControlPath', controlPath), '-O', 'exit', '--', target];
+  return [...leading, ...saved, '-o', optionArg('ControlPath', controlPath), '-O', command, '--', target];
 }

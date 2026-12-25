@@ -23,6 +23,7 @@ import { commandStatus } from './terminal-commands';
 import { createTerminalMarks, type TerminalMarks, type XtermCommand } from './terminal-marks';
 import { isFontList, liveOptions } from './terminal-options';
 import { createPtyResize } from './pty-resize';
+import { copyText } from '../page-copy';
 import { GRID_CONTEXT } from '../layout/grid-context';
 import { terminalTheme, watchHostTheme } from './terminal-theme';
 import TerminalFind from './TerminalFind.vue';
@@ -183,20 +184,9 @@ function copy(): void {
   document.execCommand('copy');
 }
 
-// Text that is not the selection (a command, its output) goes through the same page copy, with this copy event's data.
-function copyText(text: string): void {
-  if (text === '') return;
-  const write = (event: ClipboardEvent): void => {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    event.clipboardData?.setData('text/plain', text);
-  };
-  document.addEventListener('copy', write, true);
-  try {
-    document.execCommand('copy');
-  } finally {
-    document.removeEventListener('copy', write, true);
-  }
+// Text that is not the selection (a command, its output).
+function copyOther(text: string): void {
+  if (text !== '') copyText(text);
 }
 
 function commandContext(command: XtermCommand | undefined): CommandMenuContext | null {
@@ -233,11 +223,11 @@ function rerun(command: XtermCommand): void {
 function runCommandAction(action: CommandMenuAction, command: XtermCommand): void {
   if (!marks) return;
   if (action === 'rerunCommand') rerun(command);
-  else if (action === 'copyCommand') copyText(command.commandLine);
+  else if (action === 'copyCommand') copyOther(command.commandLine);
   else {
     const output = marks.outputText(command);
     if (output === null) return;
-    if (action === 'copyOutput') copyText(output);
+    if (action === 'copyOutput') copyOther(output);
     else attach('command', output, command.id);
   }
 }
@@ -306,7 +296,7 @@ function runPaletteAction(action: TerminalAction): void {
   else if (action === 'scrollToPreviousCommand') scrollToCommand('previous');
   else if (action === 'scrollToNextCommand') scrollToCommand('next');
   else if (action === 'addToChat') addSelectionOrLastOutput();
-  else if (last && marks) copyText(action === 'copyLastCommand' ? last.commandLine : marks.outputText(last) ?? '');
+  else if (last && marks) copyOther(action === 'copyLastCommand' ? last.commandLine : marks.outputText(last) ?? '');
 }
 
 function resizePane(direction: 'left' | 'right'): void {

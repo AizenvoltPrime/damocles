@@ -145,10 +145,10 @@ describe('shell menu clipboard items', () => {
     for (const other of (['cut', 'copy', 'paste'] as const).filter((name) => name !== action)) expect(page[other]).not.toHaveBeenCalled();
   });
 
-  it('runs nothing for another pick, a dismissal or a page that lost focus', async () => {
+  it('runs nothing for another pick, a dismissal or a page that lost focus, whose pick it answers as a dismissal', async () => {
     for (const [answer, focused] of [[{ kind: 'menu', itemId: 'go' }, true], [{ kind: 'dismissed' }, true], [{ kind: 'menu', itemId: 'paste' }, false]] as const) {
       const { deps, page, lines } = shellMenu(answer, true, focused);
-      await askShellMenu(EDITOR_MENU, deps);
+      await expect(askShellMenu(EDITOR_MENU, deps)).resolves.toEqual(focused ? answer : { kind: 'dismissed' });
       expect(page.cut).not.toHaveBeenCalled();
       expect(page.copy).not.toHaveBeenCalled();
       expect(page.paste).not.toHaveBeenCalled();

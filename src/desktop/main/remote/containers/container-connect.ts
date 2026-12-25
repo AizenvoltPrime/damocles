@@ -7,7 +7,8 @@ import type { ContainerFound, ContainerHostRecord } from '../host-store';
 import type { ServerManifest } from '../server-manifest-format';
 import { SshConnectError, type SshAttemptHooks } from '../ssh/ssh-transport';
 import type { ContainerSide } from './container-side';
-import { startContainerTransport, type ContainerTransportResult } from './container-transport';
+import type { FixedStageResult } from '../fixed-stage';
+import { runContainerStage, startContainerTransport, type ContainerStageOptions, type ContainerTransportResult } from './container-transport';
 import { DevcontainerTrustError, type DevcontainerTrustVerdict } from './devcontainer-trust';
 import { CONTAINER_DATA_FOLDER, dataVolumeName } from '../../../daemon/container-commands';
 import { devcontainerUp, giveDataFolder } from './devcontainer';
@@ -90,21 +91,83 @@ export async function upContainer(deps: Pick<ContainerConnectDeps, 'side' | 'rec
   return { containerId: up.containerId, user: up.remoteUser, dataFolder };
 }
 
-// The container a connect execs into: the running one as recorded, else what up starts; an attached one must run.
-// dataFolder: the container mounts the key's data volume, which stage 1 links ~/.damocles to
-async function containerOf(deps: ContainerConnectDeps, record: ContainerHostRecord): Promise<{ readonly containerId: string; readonly user: string; readonly dataFolder: boolean }> {
+// The container to exec into and its user, while it runs: an attached one by its name, a devcontainer as recorded.
+async function runningContainer(side: ContainerSide, record: ContainerHostRecord): Promise<{ readonly container: InspectedContainer; readonly user: string } | undefined> {
   if (record.origin === 'attach') {
     const name = record.containerName!;
-    const found = await runningByName(deps.side, record, name);
+    const found = await runningByName(side, record, name);
     if (!found) throw new SshConnectError('containerNotRunning', { name }, '');
     if (record.user === 'configured' && found.userRefused) throw new SshConnectError('devcontainerFailed', { message: `the configured user of ${name} is not a user name` }, '');
-    await deps.recordContainer({ containerId: found.id, image: found.image });
-    return { containerId: found.id, user: record.user === 'root' ? 'root' : (found.user ?? 'root'), dataFolder: false };
+    return { container: found, user: record.user === 'root' ? 'root' : (found.user ?? 'root') };
   }
-  const running = record.containerId !== undefined && record.remoteUser !== undefined ? await inspectOne(deps.side, record, record.containerId) : undefined;
+  if (record.containerId === undefined || record.remoteUser === undefined) return undefined;
+  const found = await inspectOne(side, record, record.containerId);
   // docker refuses an exec into a paused container, and the devcontainer CLI never unpauses one
-  if (running?.paused) throw new SshConnectError('containerPaused', { container: running.name, engine: record.engine }, '');
-  if (running?.running && record.remoteUser !== undefined) return { containerId: running.id, user: record.remoteUser, dataFolder: record.withoutDataVolume !== true };
+  if (found?.paused) throw new SshConnectError('containerPaused', { container: found.name, engine: record.engine }, '');
+  return found?.running ? { container: found, user: record.remoteUser } : undefined;
+}
+
+/**
+ * A fixed stage in the record's container, as the user a connect runs as. One that does not run fails: only a connect the
+ * user watches runs `devcontainer up`, past its trust gate.
+ */
+export async function runStageInContainer(deps: Pick<ContainerStageOptions, 'side' | 'signal' | 'log' | 'onLine'>, record: ContainerHostRecord, script: string): Promise<FixedStageResult> {
+  const running = await requireRunning(deps.side, record);
+  try {
+    return await runContainerStage({ ...deps, engine: record.engine, containerId: running.container.id, user: running.user }, script);
+  } catch (err) {
+    throw await execEndCause(deps.side, record, err);
+  }
+}
+
+async function requireRunning(side: ContainerSide, record: ContainerHostRecord): Promise<{ readonly container: InspectedContainer; readonly user: string }> {
+  const running = await runningContainer(side, record);
+  if (!running) throw new SshConnectError('containerNotRunning', { name: record.name }, '');
+  return running;
+}
+
+// Why an exec ended before its script: it ends the same way when its container stopped or its SSH host's connection dropped, and
+// an exec through an SSH host gives no stderr to tell, so the container is looked at again. The exec's own failure otherwise.
+async function execEndCause(side: ContainerSide, record: ContainerHostRecord, err: unknown): Promise<unknown> {
+  if (!(err instanceof SshConnectError) || err.params['reason'] !== 'execExited') return err;
+  const cause = await requireRunning(side, record).then(() => undefined, (found: unknown) => found);
+  return cause instanceof SshConnectError ? new SshConnectError(cause.code, cause.params, err.stderrTail) : err;
+}
+
+/**
+ * The data volume's folder while the devcontainer is the only running container that mounts the key's volume, so a record
+ * another host name left in it is of a container a rebuild replaced; undefined when another one mounts it, or when the engine
+ * does not tell of every running container.
+ */
+export async function unsharedDataFolder(side: ContainerSide, record: ContainerHostRecord): Promise<string | undefined> {
+  if (record.origin !== 'devcontainer' || record.containerId === undefined) return undefined;
+  const listed = await side.list(record.engine);
+  if (listed.result !== 'ran' || listed.code !== 0) return undefined;
+  const rows = parsePs(listed.stdout);
+  // the parsers leave out what fails their checks, and one left out may mount it
+  if (rows.length === 0 || rows.length !== listed.stdout.split(/\r?\n/).filter((line) => line.trim() !== '').length) return undefined;
+  const ran = await side.inspect(record.engine, rows.map((row) => row.id));
+  const containers = ran.result === 'ran' && ran.code === 0 ? parseInspect(ran.stdout) : [];
+  if (containers.length !== rows.length) return undefined;
+  const isVolume = ({ volumes }: InspectedContainer, at: string): boolean => volumes.some(({ name, destination }) => name === dataVolumeName(record.key) && destination === at);
+  const own = containers.find(({ id }) => id === record.containerId);
+  const folder = own && isVolume(own, CONTAINER_DATA_FOLDER) ? own.mountSources?.find(({ destination }) => destination === CONTAINER_DATA_FOLDER)?.source : undefined;
+  if (folder === undefined || folder === '') return undefined;
+  // a container that mounts the volume's own folder, or a folder above it, by its path shows a bind without the volume's name
+  const reaches = (source: string): boolean => source.startsWith('/') && (source === folder || folder.startsWith(source.endsWith('/') ? source : `${source}/`));
+  const mounts = containers.map((container) => container.mountSources?.filter(({ destination, source }) => reaches(source) || isVolume(container, destination)).length);
+  return mounts.every((count, index) => count === (containers[index] === own ? 1 : 0)) ? CONTAINER_DATA_FOLDER : undefined;
+}
+
+// The container a connect execs into: the running one, else, for a devcontainer, what up starts.
+// dataFolder: the container mounts the key's data volume, which stage 1 links ~/.damocles to
+async function containerOf(deps: ContainerConnectDeps, record: ContainerHostRecord): Promise<{ readonly containerId: string; readonly user: string; readonly dataFolder: boolean }> {
+  const running = await runningContainer(deps.side, record);
+  if (running && record.origin === 'attach') {
+    await deps.recordContainer({ containerId: running.container.id, image: running.container.image });
+    return { containerId: running.container.id, user: running.user, dataFolder: false };
+  }
+  if (running) return { containerId: running.container.id, user: running.user, dataFolder: record.withoutDataVolume !== true };
   // up runs the consented initializeCommand and may build for minutes: only for a user who waits on it
   if (!deps.watched()) throw new SshConnectError('containerNeedsBuild', {}, '');
   deps.hooks.step('building');

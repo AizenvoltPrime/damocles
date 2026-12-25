@@ -15,7 +15,7 @@ import el from '../locales/el.json' with { type: 'json' };
 import { addSettingsMessages } from '../overlay/settings/settings-messages';
 import { FakeResizeObserver, PAGE_PROVIDE, STATE, contentName, fakeOverlayApi, fakeShellApi, opened, type FakeOverlayApi, type FakeShellApi } from './fakes';
 
-// the overlay's catalogs, connectFailure among them, as its page merges them at start
+// the overlay's catalogs, as its page merges them at start
 addSettingsMessages();
 
 const mounted: VueWrapper[] = [];
@@ -167,13 +167,11 @@ describe('Building container step', () => {
     const codes = ['folderUntrusted', 'configRefused', 'composeUnsupported', 'noDevcontainerConfig', 'containerEngineMissing', 'devcontainerFailed', 'containerNotRunning', 'viaNotConnected', 'containerFeatureMissing', 'containerPaused'];
     const rebuildCodes: ReadonlyArray<ContainerRebuildFailureCode | 'info' | 'call'> = ['configRefused', 'folderUntrusted', 'composeUnsupported', 'configFailed', 'stopFailed', 'buildFailed', 'buildFailedKept', 'reconnectFailed', 'containerEngineMissing', 'info', 'call'];
     for (const locale of ['en', 'el'] as const) {
-      shellI18n.global.locale.value = locale;
-      for (const code of codes) expect(shellI18n.global.te(`connectFailure.${code}`), `${locale} ${code}`).toBe(true);
-      for (const code of rebuildCodes) expect(shellI18n.global.te(`remote.rebuild.failure.${code}`), `${locale} ${code}`).toBe(true);
-      for (const key of ['withoutVolume', 'keepsWithoutVolume']) expect(shellI18n.global.te(`remote.rebuild.${key}`), `${locale} ${key}`).toBe(true);
+      for (const code of codes) expect(shellI18n.global.te(`connectFailure.${code}`, locale), `${locale} ${code}`).toBe(true);
+      for (const code of rebuildCodes) expect(shellI18n.global.te(`remote.rebuild.failure.${code}`, locale), `${locale} ${code}`).toBe(true);
+      for (const key of ['withoutVolume', 'keepsWithoutVolume']) expect(shellI18n.global.te(`remote.rebuild.${key}`, locale), `${locale} ${key}`).toBe(true);
     }
     expect(Object.keys(el.remote.devcontainerTrust.field).sort()).toEqual(Object.keys(en.remote.devcontainerTrust.field).sort());
-    shellI18n.global.locale.value = 'en';
     const t = (key: string, values?: Record<string, unknown>): string => shellI18n.global.t(key, values ?? {});
     expect(failureText({ code: 'folderUntrusted', params: { folder: '/srv/app' } }, 'prod-1', t)).toBe('/srv/app is not trusted on prod-1, so nothing ran. Trust the folder, then try again.');
     // the host keeps this computer's name for it; the command names the engine's own name for the container

@@ -3,12 +3,12 @@ import { mainLog } from '../desktop/support/app';
 import { filesHolding } from '../desktop/support/loopback-agent';
 import { closeSettingsModal } from '../desktop/support/settings';
 import { answerDialogs } from '../desktop/support/ui';
-import { hostCard, openConnect, openInBrowser } from './support/connect-ui';
+import { closeConnect, hostCard, openCard, openConnect, openInBrowser } from './support/connect-ui';
 import { newOtpSecret, newPassword, proxyJumpPair, setPassword, totp, usePasswords } from './support/credentials';
 import { shutdownHostDaemon } from './support/daemon-teardown';
 import { connectAnswering, openRemoteHostSettings, setHostSwitch, type SecretAnswer } from './support/host-settings-ui';
 import { addHost, expect, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
-import type { SshdFixture } from './support/sshd';
+import { TARGET_USER, type SshdFixture } from './support/sshd';
 
 const APP = '/srv/app';
 
@@ -135,15 +135,15 @@ test('a one-time code is asked on every connection while the remembered password
   await shutdownHostDaemon(app, hostId, fixture);
 });
 
-test('through a ProxyJump host the target\'s remembered password is never offered to the jump host\'s prompt', { tag: SSH_TAG }, async ({ foreground: _foreground, launch, mirror, ssh, sshd }) => {
+test('through a ProxyJump host the target\'s remembered password is never offered to the jump host\'s prompt, and once the target takes Damocles\' key the jump host\'s password raises no keyRefused notice', { tag: SSH_TAG }, async ({ foreground: _foreground, launch, mirror, ssh, sshd }) => {
   test.setTimeout(600_000);
-  const jump = await sshd('jump-1', { config: ['PreferredAuthentications password'] });
+  const jump = await sshd('jump-1', { config: ['PreferredAuthentications publickey,password'] });
   const target = await sshd('prod-target-direct');
   const jumpPassword = newPassword();
   const targetPassword = newPassword();
   await usePasswords(jump, { dev: jumpPassword });
   await usePasswords(target, { dev: targetPassword });
-  const dropNetwork = await proxyJumpPair(ssh, { alias: 'jump-1', fixture: jump }, { alias: 'prod-1', fixture: target }, 'prod-target', ['PreferredAuthentications password']);
+  const dropNetwork = await proxyJumpPair(ssh, { alias: 'jump-1', fixture: jump }, { alias: 'prod-1', fixture: target }, 'prod-target', ['PreferredAuthentications publickey,password']);
   try {
     const { app } = await launch({ env: remoteEnv(ssh, mirror) });
     await answerDialogs(app, { 'on prod-1?': 'Trust Folder' });
@@ -167,6 +167,24 @@ test('through a ProxyJump host the target\'s remembered password is never offere
     expect(unique(await connectPrompted(app, hostId, { [jumpPrompt]: { answer: jumpPassword, remember: false } }))).toEqual([jumpPrompt]);
     expect((await jump.authentications()).filter((line) => line.startsWith('Failed password'))).toEqual([]);
     expect(unique((await target.authentications()).filter((line) => line.split(' ')[1] === 'password'))).toEqual(['Accepted password dev']);
+
+    // The setup's check asks nothing, so the jump host takes this computer's key until the setup is done.
+    await jump.sh('umask 077 && mkdir -p ~/.ssh && cat > ~/.ssh/authorized_keys', TARGET_USER, `${ssh.publicKey}\n`);
+    let { overlay: connect, card } = await openCard(app);
+    await card.getByRole('button', { name: 'Set up passwordless login', exact: true }).click();
+    await expect(card.getByTestId('passwordless-done')).toHaveText('Passwordless login works on prod-1.', { timeout: 120_000 });
+    await closeConnect(connect);
+    await jump.sh('rm ~/.ssh/authorized_keys', TARGET_USER);
+    await shutdownHostDaemon(app, hostId, target);
+
+    // Damocles' key was offered and a password asked, but by the jump host alone.
+    const mark = (await target.authentications()).length;
+    expect(unique(await connectPrompted(app, hostId, { [jumpPrompt]: { answer: jumpPassword, remember: false } }))).toEqual([jumpPrompt]);
+    expect(unique((await target.authentications()).slice(mark).map((line) => line.split(' ').slice(0, 2).join(' ')))).toEqual(['Accepted publickey']);
+    ({ overlay: connect, card } = await openCard(app));
+    await expect(card.getByTestId('host-card-sign-in')).toHaveText('Signs in with your SSH key');
+    await expect(card.locator('[data-testid="host-notice"][data-code="keyRefused"]')).toHaveCount(0);
+    await closeConnect(connect);
     await shutdownHostDaemon(app, hostId, target);
   } finally {
     await dropNetwork();

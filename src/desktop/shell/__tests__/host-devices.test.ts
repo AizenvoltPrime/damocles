@@ -121,11 +121,7 @@ describe('Allow background work', () => {
     await allowButton(wrapper).trigger('click');
     await flushPromises();
     expect(wrapper.get('[data-testid="allow-background-work"]').text()).toBe('Background work was already allowed on prod-1.');
-    for (const locale of ['en', 'el'] as const) {
-      shellI18n.global.locale.value = locale;
-      expect(shellI18n.global.te('remote.linger.alreadyEnabled'), locale).toBe(true);
-    }
-    shellI18n.global.locale.value = 'en';
+    for (const locale of ['en', 'el'] as const) expect(shellI18n.global.te('remote.linger.alreadyEnabled', locale), locale).toBe(true);
   });
 
   it('says it failed and keeps the action when the daemon failed or the call rejected', async () => {

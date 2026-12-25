@@ -7,15 +7,15 @@ import type { ElectronApplication } from '@playwright/test';
 import { isAlive, run, running, windowsProcessTree } from '../desktop/support/app';
 import { openInEditor, editorShows, quickOpen, quickPick } from '../desktop/support/editor';
 import { writeUserSettings } from '../desktop/support/hermetic';
-import { killDaemonIn, pidIn, processTree, terminalHostPids } from '../desktop/support/loopback';
+import { pidIn, processTree, terminalHostPids } from '../desktop/support/loopback';
 import { hostTerminalsFile, localRunPaths } from '../../src/desktop/daemon/token';
 import { confirmDialog, readyOverlay } from '../desktop/support/overlay';
 import { overlayPage, shellPage, shellState } from '../desktop/support/shell';
 import { activeTerminal, openTerminal, runInTerminal, terminalText, waitForOutputLine } from '../desktop/support/terminal';
 import { openConnect } from './support/connect-ui';
 import { NOT_RESPONDING_MS, suspendProcess, terminalStatus } from './support/not-responding';
-import { addHost, control, cutTransport, DARWIN_TARGET_TAG, dropConnection, expect, openRemoteFolder, readRemoteBytes, releaseTransport, remoteProjectKey, test as remoteTest, WINDOWS_TARGET_TAG, writeRemoteBytes } from './support/remote';
-import { runnerTargetEnv } from './support/runner-target';
+import { addHost, control, cutTransport, DARWIN_TARGET_TAG, dropConnection, expect, openRemoteFolder, readRemoteBytes, releaseTransport, remoteProjectKey, WINDOWS_TARGET_TAG, writeRemoteBytes } from './support/remote';
+import { runnerTargetEnv, test } from './support/runner-target';
 
 // cmd or powershell: the DefaultShell remote-e2e-nightly.yml gave Win32-OpenSSH
 const TARGET_SHELL = process.env['DAMOCLES_E2E_TARGET_SHELL'];
@@ -40,20 +40,6 @@ async function shutdownTarget(app: ElectronApplication, hostId: string): Promise
   await control(app, hostId, 'shutdownNow');
   await expect.poll(() => tree.filter(isAlive), { timeout: 30_000 }).toEqual([]);
 }
-
-// Every test shares the runner account's one daemon (playwright.remote.config.ts runs them one at a time), so the next test,
-// and the job's next DefaultShell run, must never meet the daemon a failed test left. An auto fixture is set up first and
-// torn down last, after the test's app closed and can no longer start a daemon again.
-const test = remoteTest.extend<{ leftoverDaemon: void }>({
-  leftoverDaemon: [
-    // eslint-disable-next-line no-empty-pattern
-    async ({}, use) => {
-      await use();
-      await killDaemonIn(os.homedir());
-    },
-    { auto: true },
-  ],
-});
 
 for (const [tag, platform] of [[WINDOWS_TARGET_TAG, 'win32'], [DARWIN_TARGET_TAG, 'darwin']] as const) {
   test.describe(`${platform} target`, { tag }, () => {

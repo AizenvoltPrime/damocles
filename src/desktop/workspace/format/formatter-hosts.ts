@@ -119,12 +119,12 @@ export class FormatterHosts implements Disposable {
   }
 
   /**
-   * Stops the root's host, as for a worktree being deleted, and settles once its process has exited, a host an earlier
-   * retain stopped included: Windows refuses to remove a folder that is a live process's working folder.
+   * Stops the root's host, whose folder is about to be deleted or moved, and settles once its process has exited, a host an
+   * earlier retain stopped included: Windows refuses either for a folder that is a live process's working folder.
    */
   release(projectKey: string): Promise<void> {
     const host = this.hosts.get(projectKey);
-    if (host) this.stop(host, 'its worktree is being deleted');
+    if (host) this.stop(host, 'its folder is about to be deleted or moved');
     return this.exiting.get(projectKey) ?? Promise.resolve();
   }
 

@@ -405,6 +405,16 @@ describe('the host as the main window shows it, after the grace', () => {
     await flushPromises();
     expect(id('host-list-connect-failed')!.textContent!.trim()).toBe('Το gpu-box απέρριψε τη σύνδεση χρήστη. Ελέγξτε το κλειδί, τον agent ή τον κωδικό σας.');
     shellI18n.global.locale.value = 'en';
+    // a pending repair in the words for the count of hosts it names, their list joined in the language shown
+    const pending = { code: 'repairPending', params: { folder: '/home/ci/.damocles', hosts: 'build-02 build-03' } } as const;
+    for (const [locale, said] of [['en', 'build-02 and build-03 still run Damocles from the folder'], ['el', 'Τα build-02 και build-03 εκτελούν ακόμη το Damocles από τον φάκελο']] as const) {
+      shellI18n.global.locale.value = locale;
+      vi.mocked(api.connectScopeHost).mockResolvedValueOnce({ ok: true, value: { ok: false, failure: pending } });
+      id('host-list-connect')!.click();
+      await flushPromises();
+      expect(id('host-list-connect-failed')!.textContent, locale).toContain(said);
+    }
+    shellI18n.global.locale.value = 'en';
     // main's own refusal is its text
     vi.mocked(api.connectScopeHost).mockResolvedValueOnce({ ok: true, value: { ok: false, error: text('The settings are re-attaching to another chat.') } });
     id('host-list-connect')!.click();

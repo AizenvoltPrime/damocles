@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Box, ChevronRight, FolderOpen, FolderSearch, Laptop, LoaderCircle, Plug, Plus, RefreshCw, Search, Server, SquareTerminal, X } from 'lucide-vue-next';
+import { Box, ChevronRight, FolderLock, FolderOpen, FolderSearch, Laptop, LoaderCircle, Plug, Plus, RefreshCw, Search, Server, SquareTerminal, X } from 'lucide-vue-next';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,8 +10,11 @@ import { prefersReducedMotion } from '@/utils/reducedMotion';
 import SegmentedToggle from '@/components/SegmentedToggle.vue';
 import { visibleLines, visibleText } from '@shared/visible-text';
 import type {
+  ConnectFailure,
   ConnectStepEvent,
   ConnectTarget,
+  FolderRepairMode,
+  FolderRepairResult,
   ContainerFolderPick,
   ContainerListResult,
   DamoclesOverlayApi,
@@ -21,6 +24,7 @@ import type {
   NameCheck,
   OverlayAnswer,
   OverlayRequest,
+  RemovalRun,
   RunningContainer,
   WslDistroInfo,
 } from '../../../preload/overlay-channels';
@@ -28,7 +32,7 @@ import { useWindowSize } from '@vueuse/core';
 import { remPx } from '@/composables/useRemPx';
 import { answerOf, ran } from '../popup-answer';
 import { placePanel } from '../placement';
-import { distroDetail, isDefiniteRefusal, otherDeviceCount, refusalText, wslVersionName } from '../connect-text';
+import { distroDetail, isDefiniteRefusal, isPasswordlessNotice, otherDeviceCount, refusalText, wslVersionName } from '../connect-text';
 import HostBadge from '@/components/HostBadge.vue';
 import { hostColorLook } from '@shared/host-colors';
 import HostStatusDot from '../../components/HostStatusDot.vue';
@@ -39,13 +43,17 @@ import ContainerStateDot from '../../components/ContainerStateDot.vue';
 import ContainerRebuild from './ContainerRebuild.vue';
 import HostActions from './HostActions.vue';
 import HostCard from './HostCard.vue';
+import NoticeSetup from './NoticeSetup.vue';
+import OldKeyNotice from './OldKeyNotice.vue';
 import HostKeyDialog from './HostKeyDialog.vue';
 import HostNameField from './HostNameField.vue';
 import RemoteFolderBrowser from './RemoteFolderBrowser.vue';
 import StepTimeline from './StepTimeline.vue';
 import WslConversion from './WslConversion.vue';
+import RepairConfirmDialog from './RepairConfirmDialog.vue';
+import RepairRun from './RepairRun.vue';
 
-type View = 'hosts' | 'name' | 'card' | 'timeline' | 'folders' | 'where' | 'attach';
+type View = 'hosts' | 'name' | 'card' | 'timeline' | 'folders' | 'where' | 'attach' | 'repair';
 
 // Connect to Host: the saved hosts, ~/.ssh/config aliases and WSL distros as cards, "+ New host" typed or pasted into the search
 // box, the Name step for a host being saved, a host's card, the attempt's timeline and then the host's folders. Main owns the
@@ -139,8 +147,10 @@ function close(): void {
   emit('answer', { kind: 'dismissed' });
 }
 
-// Escape and Cancel on an attempt in progress end its ssh first; closing any other way leaves a waiting attempt to its banner.
+// Escape and Cancel on an attempt in progress end its ssh first, and on a repair the whole run, whose end then decides what the
+// dialog does; closing any other way leaves a waiting attempt to its banner.
 async function cancelAndClose(): Promise<void> {
+  if (view.value === 'repair' && repairRuns.value) return cancelRepair();
   const current = attempt.value;
   if (view.value === 'timeline' && current && running.value && !(await act(() => props.api.cancelConnect(current.attemptId)))) return;
   close();
@@ -148,12 +158,99 @@ async function cancelAndClose(): Promise<void> {
 
 function onEscape(event: KeyboardEvent): void {
   event.preventDefault();
-  void cancelAndClose();
+  // a second Escape does not wait for the cancelled repair's end
+  if (cancellingRepair.value) close();
+  else void cancelAndClose();
 }
 
 // A stray click beside the panel never drops an attempt in progress, a name being typed or a card action's progress.
 function onOutside(event: Event): void {
-  if (view.value === 'timeline' || view.value === 'name' || (view.value === 'card' && cardBusy.value)) event.preventDefault();
+  if (view.value === 'timeline' || view.value === 'name' || view.value === 'repair' || (view.value === 'card' && cardBusy.value)) event.preventDefault();
+}
+
+// ---- Make private ----
+
+// The refusal the confirmation asks about: its host, folder and the count of Damocles' SSH keys in it.
+const repairAsked = ref<{ readonly mode: FolderRepairMode; readonly hostId: string; readonly folder: string; readonly sshKeys: number; readonly runs: readonly RemovalRun[] } | undefined>();
+const confirmingRepair = ref<FolderRepairMode | undefined>();
+// the run the repair view shows, remounted (key) for each confirmed start
+const repairing = ref<{ readonly mode: FolderRepairMode; readonly hostId: string; readonly folder: string; readonly key: number } | undefined>();
+const repairRuns = ref(false);
+// Cancel reached main, and the run has not ended yet
+const cancellingRepair = ref(false);
+let repairConfirmed = false;
+let repairKey = 0;
+watch(view, (next) => {
+  if (next !== 'repair') repairRuns.value = cancellingRepair.value = false;
+});
+
+// failure: the refusal (or needsFullRepair's) that names the folder and its keys; without one the run on screen names the folder.
+async function askRepair(mode: FolderRepairMode, failure: ConnectFailure | undefined, id: string): Promise<void> {
+  const folder = failure?.params['folder'];
+  const sshKeys = failure?.params['sshKeys'];
+  // write stops the host's running work, which only a connected host's daemon lists
+  let runs: readonly RemovalRun[] = [];
+  if (mode === 'write' && hosts.value.find((candidate) => candidate.hostId === id)?.connection === 'connected') {
+    const info = await act(() => answerOf(props.api.removalInfo(id)));
+    if (!info) return;
+    runs = info.runs;
+  }
+  repairAsked.value = { mode, hostId: id, folder: typeof folder === 'string' ? folder : (repairing.value?.folder ?? '~/.damocles'), sshKeys: typeof sshKeys === 'number' ? sshKeys : 0, runs };
+  confirmingRepair.value = mode;
+}
+
+// a devcontainer's ~/.damocles is its data volume, unless the container was made without one
+const repairInPlace = computed(() => {
+  const container = hosts.value.find((candidate) => candidate.hostId === repairAsked.value?.hostId)?.container;
+  return container?.origin === 'devcontainer' && container.withoutDataVolume !== true;
+});
+
+function chooseRepair(confirmed: boolean): void {
+  const asked = repairAsked.value;
+  repairConfirmed = confirmed;
+  confirmingRepair.value = undefined;
+  if (!confirmed || !asked) return;
+  hostId.value = asked.hostId;
+  repairKey += 1;
+  repairing.value = { mode: asked.mode, hostId: asked.hostId, folder: asked.folder, key: repairKey };
+  view.value = 'repair';
+}
+
+// The confirmed start replaces the button that opened the confirmation, so the repair view takes focus instead.
+function repairCloseFocus(event: Event): void {
+  if (!repairConfirmed) return;
+  repairConfirmed = false;
+  event.preventDefault();
+  void nextTick(focusView);
+}
+
+async function cancelRepair(): Promise<void> {
+  const id = repairing.value?.hostId;
+  if (id === undefined || cancellingRepair.value) return;
+  cancellingRepair.value = true;
+  if (!(await act(() => ran(props.api.cancelRepair(id))))) cancellingRepair.value = false;
+}
+
+// The run started, or ended with result. A cancelled one that did nothing closes the dialog; any other end stays to show what it
+// did, and the control for it takes the focus Cancel held.
+function repairRunning(now: boolean, result: FolderRepairResult | undefined): void {
+  const wasCancelled = cancellingRepair.value;
+  const cancelHeldFocus = cancelButton.value !== null && document.activeElement === cancelButton.value.$el;
+  repairRuns.value = now;
+  if (now) return;
+  cancellingRepair.value = false;
+  if (wasCancelled && result?.ok === false && result.code === 'cancelled' && !result.exposed?.length && !result.kept?.length && result.quarantine === undefined) close();
+  else if (cancelHeldFocus) void nextTick(() => (frame.value?.querySelector<HTMLElement>('[data-failure-actions] button') ?? frame.value?.querySelector<HTMLElement>('[data-view-focus]'))?.focus());
+}
+
+async function answerRepair(attemptId: string, promptId: string, value: string | null, remember: boolean): Promise<void> {
+  await act(() => props.api.answerConnect(attemptId, promptId, value, remember));
+}
+
+// The read repair connected the host, whose folders follow.
+function openRepairedFolder(id: string): void {
+  hostId.value = id;
+  view.value = 'folders';
 }
 
 // ---- host list ----
@@ -661,6 +758,7 @@ const title = computed(() => {
     case 'attach': return t('remote.container.runningOn', { where: attachWhere.value });
     case 'card': return t('remote.card.title', { name: hostName.value });
     case 'timeline': return hostName.value;
+    case 'repair': return t('remote.repair.title', { name: hostName.value });
     case 'folders':
       if (containerFlow.value?.kind === 'devcontainer') return t('remote.container.folderTitle', { name: hostName.value });
       if (!picker) return t('remote.folders.title', { name: hostName.value });
@@ -676,7 +774,10 @@ const shownKind = computed((): HostCardInfo['kind'] => {
   return host.value?.kind ?? pending.value?.kind ?? 'ssh';
 });
 const KIND_ICONS = { ssh: Server, wsl: SquareTerminal, container: Box } as const;
-const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 'folders' ? FolderOpen : KIND_ICONS[shownKind.value]));
+const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 'folders' ? FolderOpen : view.value === 'repair' ? FolderLock : KIND_ICONS[shownKind.value]));
+// the header's Cancel: an attempt or a repair in progress
+const cancellable = computed(() => (view.value === 'timeline' && running.value) || (view.value === 'repair' && repairRuns.value));
+const cancelButton = ref<InstanceType<typeof Button> | null>(null);
 </script>
 
 <template>
@@ -727,21 +828,23 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
               {{ title }}
             </DialogTitle>
             <span
-              v-if="view === 'timeline' && destination"
+              v-if="(view === 'timeline' || view === 'repair') && destination"
               dir="ltr"
               class="truncate font-mono text-11 text-(--d-faint-text)"
             >{{ destination }}</span>
           </div>
           <Button
-            v-if="view === 'timeline' && running"
+            v-if="cancellable"
+            ref="cancelButton"
             type="button"
             data-view-focus
             variant="ghost"
             size="sm"
-            class="h-7 rounded-7 px-2.5 text-12 text-(--d-muted)"
+            class="h-7 rounded-7 px-2.5 text-12 text-(--d-muted) aria-disabled:cursor-default aria-disabled:opacity-50"
+            :aria-disabled="cancellingRepair || undefined"
             @click="cancelAndClose"
           >
-            {{ t('remote.timeline.cancel') }}
+            {{ cancellingRepair ? t('remote.repair.cancelling') : t('remote.timeline.cancel') }}
             <kbd class="rounded-5 border border-(--d-border2) px-1 font-mono text-10 text-(--d-faint-text)">Esc</kbd>
           </Button>
           <Button
@@ -1263,6 +1366,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
             :ending-terminal-host="endingTerminalHost"
             :start-renaming="renameOnCard"
             :hide-back="popover !== undefined"
+            :shared-key-elsewhere="hosts.some((other) => other.hostId !== host!.hostId && other.notices.some((notice) => notice.code === 'sharedKey'))"
             :check-name="(name) => answerOf(api.checkHostName(name, host!.hostId))"
             :rename="(name) => answerOf(api.renameHost(host!.hostId, name))"
             :set-install-folder="(folder) => answerOf(api.setInstallFolder(host!.hostId, folder))"
@@ -1277,6 +1381,7 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
             @end-terminal-host="endTerminalHost"
             @open-run="openRun"
             @update-action="(action) => act(() => ran(api.hostUpdateAction(host!.hostId, action)))"
+            @repair="(mode) => void askRepair(mode, host!.failure, host!.hostId)"
             @close="close"
           >
             <template
@@ -1306,6 +1411,28 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                 @busy="converting = $event"
               />
             </template>
+            <template #notice="{ code }">
+              <NoticeSetup
+                v-if="isPasswordlessNotice(code) && host.kind === 'ssh'"
+                :api="api"
+                :host-id="host.hostId"
+                :host-name="host.name"
+                :os="host.os"
+                :code="code"
+                :connected="host.connection === 'connected'"
+                @show-log="showLog(host!.hostId)"
+              />
+              <OldKeyNotice
+                v-else-if="code === 'oldKeyTrusted' && host.kind === 'ssh'"
+                :api="api"
+                :host-id="host.hostId"
+                :host-name="host.name"
+                :notice="host.notices.find((notice) => notice.code === code)!"
+                :connected="host.connection === 'connected'"
+                :update="host.update"
+                @show-log="showLog(host!.hostId)"
+              />
+            </template>
             <template #actions>
               <HostActions
                 :api="api"
@@ -1315,8 +1442,10 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
                 :connection="host.connection"
                 :passwordless="host.passwordless"
                 :os="host.os"
+                :setup-in-notice="host.notices.some((notice) => isPasswordlessNotice(notice.code) || notice.code === 'oldKeyTrusted')"
                 :containers="hosts.some((candidate) => candidate.container?.via?.hostId === host!.hostId)"
                 @busy="actionsBusy = $event"
+                @show-log="showLog(host!.hostId)"
               />
             </template>
           </HostCard>
@@ -1337,6 +1466,30 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
               @retry="start({ hostId: attempt!.hostId })"
               @show-log="showLog(attempt!.hostId)"
               @edit-host="editHost"
+              @repair="(mode) => void askRepair(mode, attempt!.failure, attempt!.hostId)"
+            />
+          </div>
+
+          <div
+            v-else-if="view === 'repair' && repairing"
+            key="repair"
+            data-view
+            class="flex min-h-0 flex-1 flex-col"
+          >
+            <RepairRun
+              :key="repairing.key"
+              :api="api"
+              :host-id="repairing.hostId"
+              :host-name="hostName"
+              :transport="shownKind"
+              :os="host?.os"
+              :mode="repairing.mode"
+              :folder="repairing.folder"
+              @running="repairRunning"
+              @repair="(mode, failure) => void askRepair(mode, failure, repairing!.hostId)"
+              @show-log="showLog(repairing!.hostId)"
+              @open-folder="openRepairedFolder(repairing!.hostId)"
+              @answer="answerRepair"
             />
           </div>
 
@@ -1626,5 +1779,15 @@ const viewIcon = computed(() => (view.value === 'hosts' ? Plug : view.value === 
     :copy-command="() => ran(api.copyHostKeyCommand(attempt?.hostId ?? ''))"
     @answer="hostKeyPrompt && answer(hostKeyPrompt.promptId, $event)"
     @close="changedKeyDismissed = attempt?.attemptId"
+  />
+  <RepairConfirmDialog
+    :mode="dialogOpen ? confirmingRepair : undefined"
+    :host-name="hostName"
+    :folder="repairAsked?.folder ?? ''"
+    :ssh-keys="repairAsked?.sshKeys ?? 0"
+    :runs="repairAsked?.runs ?? []"
+    :in-place="repairInPlace"
+    @choose="chooseRepair"
+    @close-auto-focus="repairCloseFocus"
   />
 </template>

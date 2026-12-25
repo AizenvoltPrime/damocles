@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { controlEntries, controlFileBlock, controlFilePrompt, controlNames, ControlIndex, credentialExclusions, excepted, type ControlMatch } from '../control-files';
+import { damoclesSecretEntries } from '../damocles-secrets';
 import { controlFileVerdict } from '../pi-session/control-file-gate';
 import { DESKTOP_APP_NAME, DESKTOP_DEV_APP_NAME, electronUserData } from '../../shared/desktop-user-data';
 import { TOOL_READ } from '../../shared/tool-names';
@@ -93,6 +94,28 @@ describe('credential', () => {
 
   it.each(['models.json', 'models.applied.json', 'models.applied.remote.json', 'models.damocles.json'])('the model file %s, whether or not it exists yet', async (name) => {
     expect(await classify(path.join(PI_AGENT_DIR, name))).toMatchObject({ class: 'credential', model: true });
+  });
+});
+
+// Make private deletes or names these in a home other accounts could read, so none of the registry's may go missing here.
+describe('damoclesSecretEntries', () => {
+  it('names each secret-holding entry of a Damocles home as a credential entry of the registry, relative to the home', async () => {
+    const credentials = (await controlEntries(PROJECT)).filter((entry) => entry.class === 'credential').map((entry) => entry.path);
+    const entries = damoclesSecretEntries();
+    expect(entries.map((entry) => entry.kind).sort()).toEqual(['browserProfile', 'browserProfiles', 'configFile', 'configFile', 'mcpOAuth', 'piAuth', 'sshKeys']);
+    // the registry guards mcp.json as authority, and users type tokens into its env and headers
+    for (const entry of entries.filter((each) => each.path !== 'mcp.json')) expect(credentials, entry.path).toContain(path.join(DAMOCLES_HOME_DIR, ...entry.path.split('/')));
+  });
+
+  it('holds every credential entry of the registry in the home, but the ones named here with their reason', async () => {
+    const below = (await controlEntries(PROJECT)).filter((entry) => entry.class === 'credential').map((entry) => path.relative(DAMOCLES_HOME_DIR, entry.path).split(path.sep).join('/'))
+      .filter((at) => !at.startsWith('../') && !path.isAbsolute(at));
+    const listed = damoclesSecretEntries().map((entry) => entry.path);
+    // written from models.json, where the user replaces the tokens
+    const derived = ['pi/agent/models.applied.json', 'pi/agent/models.applied.remote.json', 'pi/agent/models.damocles.json'];
+    // a daemon's token, in the server folder, which any exposure moves aside whole
+    const daemonToken = /^server\/run-[^/]+\/[^/]+$/;
+    expect(below.filter((at) => !listed.some((entry) => at === entry || at.startsWith(`${entry}/`)) && !derived.includes(at) && !daemonToken.test(at))).toEqual([]);
   });
 });
 

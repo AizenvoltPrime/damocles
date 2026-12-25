@@ -1,5 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { hasUnsafeWindowsSegment, isRelativeFilePath, isUnsafeWindowsName } from '../relative-path';
+import { distinctParents, hasUnsafeWindowsSegment, isRelativeFilePath, isUnsafeWindowsName } from '../relative-path';
+
+describe('distinctParents', () => {
+  it('drops each path inside another and keeps the order of the rest', () => {
+    expect(distinctParents(['src/b.ts', 'docs', 'src', 'docs/a.md', 'src/x/y.ts', 'README.md'])).toEqual(['docs', 'src', 'README.md']);
+  });
+
+  it('keeps the first of duplicates', () => {
+    expect(distinctParents(['b', 'a', 'b', 'a'])).toEqual(['b', 'a']);
+  });
+
+  it('treats a sibling sharing a prefix as outside', () => {
+    expect(distinctParents(['a', 'ab', 'a.b', 'ab/c'])).toEqual(['a', 'ab', 'a.b']);
+  });
+
+  it('lets the project root hold every path', () => {
+    expect(distinctParents(['src/a.ts', '', 'docs'])).toEqual(['']);
+  });
+
+  it('returns an empty list for no paths', () => {
+    expect(distinctParents([])).toEqual([]);
+  });
+});
 
 describe('relative paths a renderer may name', () => {
   it('takes relative paths with no empty, . or .. segment', () => {

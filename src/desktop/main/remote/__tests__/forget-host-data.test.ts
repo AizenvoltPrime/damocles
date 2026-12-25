@@ -22,6 +22,10 @@ function steps(overrides: Partial<ForgetHostDataSteps> = {}) {
     fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(path.join(folder, 'data'), 'x');
   }
+  const keyFolder = path.join(root, 'ssh');
+  const keyFile = path.join(keyFolder, 'id_ed25519-h1');
+  fs.mkdirSync(keyFolder, { recursive: true });
+  for (const file of [keyFile, `${keyFile}.pub`, path.join(keyFolder, 'id_ed25519'), path.join(keyFolder, 'id_ed25519.pub')]) fs.writeFileSync(file, 'key');
   const ran: string[] = [];
   const record = (name: string) => vi.fn(async () => void ran.push(name));
   const all: ForgetHostDataSteps = {
@@ -37,10 +41,12 @@ function steps(overrides: Partial<ForgetHostDataSteps> = {}) {
     forgetRemoteState: record('state'),
     forgetForgeBindings: record('forge'),
     forgetThemeLooks: record('themes'),
+    setupSettled: Promise.resolve(),
+    keyFile,
     log: () => undefined,
     ...overrides,
   };
-  return { all, ran, mirrorFolder, profileFolder };
+  return { all, ran, mirrorFolder, profileFolder, keyFolder, keyFile };
 }
 
 describe('forgetHostData', () => {
@@ -91,5 +97,39 @@ describe('forgetHostData', () => {
     expect(fs.existsSync(mirrorFolder)).toBe(true);
     expect(fs.existsSync(profileFolder)).toBe(true);
     expect(ran).toEqual(['engine', 'master', 'ports', 'chats', 'state', 'forge', 'themes']);
+  });
+
+  it('deletes the host\'s own key pair once its running setup settled, and keeps the shared key', async () => {
+    let settle!: () => void;
+    const setupSettled = new Promise<void>((resolve) => (settle = resolve));
+    const { all, keyFolder, keyFile } = steps({ setupSettled });
+    const forgetting = forgetHostData(all);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fs.existsSync(keyFile)).toBe(true);
+    expect(fs.existsSync(`${keyFile}.pub`)).toBe(true);
+    settle();
+    await forgetting;
+    expect(fs.existsSync(keyFile)).toBe(false);
+    expect(fs.existsSync(`${keyFile}.pub`)).toBe(false);
+    expect(fs.readdirSync(keyFolder).sort()).toEqual(['id_ed25519', 'id_ed25519.pub']);
+  });
+
+  it('takes a missing key pair or half of one as deleted', async () => {
+    const { all, keyFile } = steps();
+    fs.rmSync(keyFile);
+    await forgetHostData(all);
+    expect(fs.existsSync(`${keyFile}.pub`)).toBe(false);
+    await forgetHostData(all);
+  });
+
+  it('throws a key file it cannot delete, after every other step', async () => {
+    const { all, ran, keyFile } = steps();
+    // a folder where the key file is: rm without recursive refuses it
+    fs.rmSync(keyFile);
+    fs.mkdirSync(keyFile);
+    fs.writeFileSync(path.join(keyFile, 'x'), 'x');
+    await expect(forgetHostData(all)).rejects.toThrow();
+    expect(ran).toEqual(['engine', 'master', 'mirror', 'ports', 'browser', 'chats', 'state', 'forge', 'themes']);
+    expect(fs.existsSync(`${keyFile}.pub`)).toBe(false);
   });
 });

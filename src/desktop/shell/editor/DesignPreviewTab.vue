@@ -16,6 +16,7 @@ import { MAX_DESIGN_WIDTH, MAX_DESIGN_ZOOM, MIN_DESIGN_WIDTH, MIN_DESIGN_ZOOM, t
 import { historyStepOf } from '@shared/history-keys';
 import { visibleText } from '@shared/visible-text';
 import { boundsOf, watchContentBounds } from '../content-bounds';
+import { isLetterKey } from '../letter-key';
 import { TOOLBAR_BUTTON } from './design-toolbar';
 import { bandOf, clampWidth, dragDelta, fitWidth, keyWidth, presetsOf, readout, zoomFor } from './design-width';
 import MarkupLayer from './MarkupLayer.vue';
@@ -374,11 +375,6 @@ function refuseMark(): void {
   markupShake.value += 1;
 }
 
-// Z by its letter on a Latin layout (AZERTY's Z included), else by its place, since a Greek layout's key reads ζ.
-function isZ(event: KeyboardEvent): boolean {
-  return /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() === 'z' : event.code === 'KeyZ';
-}
-
 // Back and Forward: the view's own history, as a browser's are; markup shows a capture of one page, so it holds them, and
 // main refuses them while a replay drives the view or the host cannot serve it.
 const historyBlocked = computed(() => markupOn.value || freezing.value || (replay.value !== null && !replay.value.done)
@@ -401,7 +397,7 @@ async function onTabKeydown(event: KeyboardEvent): Promise<void> {
     return;
   }
   const current = session.value;
-  if (!markupOn.value || !current || sending.value || !isZ(event) || event.shiftKey || event.altKey) return;
+  if (!markupOn.value || !current || sending.value || !isLetterKey(event, 'z') || event.shiftKey || event.altKey) return;
   if (!(props.platform === 'darwin' ? event.metaKey : event.ctrlKey)) return;
   if (event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable]')) return;
   event.preventDefault();

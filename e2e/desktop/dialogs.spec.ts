@@ -1,14 +1,15 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
-import { OVERLAY_ACK_TIMEOUT_MS, OVERLAY_CHANNELS } from '../../src/desktop/preload/overlay-channels';
+import { OVERLAY_ACK_TIMEOUT_MS, OVERLAY_CHANNELS, type HostCardInfo, type RemovalInfo } from '../../src/desktop/preload/overlay-channels';
 import { logBeforeQuit } from './support/app';
 import { activeChat, expect, nextChat, test } from './support/fixtures';
 import { seedStubModel } from './support/hermetic';
 import { startOpenAIStub } from './support/openai-stub';
 import { overlayViewState, readyOverlay } from './support/overlay';
+import { answerOverlayCall, holdMainPushes, toOverlay } from './support/overlay-standins';
 import { killRenderer } from './support/renderer-kill';
-import { settingsRow, openSettingsModal, settingsModal } from './support/settings';
+import { settingsRow, openSettingsModal, setContentSize, settingsModal } from './support/settings';
 import { OVERLAY_URL, shellState } from './support/shell';
 import { projectKeyOf, readyShell } from './support/shell-ui';
 import { addProject, answerMessageBoxes, answerOpenDialog, askedDialogs, chatInput, clickMenu, messageBoxes, sendAndAwaitEcho, setLook, TRUST_PROMPT } from './support/ui';
@@ -280,6 +281,36 @@ test('when main is busy past the acknowledgement deadline right after asking, th
   expect(await messageBoxes(app)).toEqual([]);
   await desktop.close();
   expect(logBeforeQuit(home)).not.toMatch(/did not acknowledge|ignoring an answer to a request that is not open/);
+});
+
+test('a host\'s repair and removal confirmations taller than the smallest window keep their buttons in it and scroll their text', async ({ launch }) => {
+  const { app } = await launch({ env: { DAMOCLES_E2E_HOOKS: '1' } });
+  await expect(chatInput(await activeChat(app))).toBeVisible();
+  const overlay = await readyOverlay(app);
+  // main's MIN_WINDOW_WIDTH and MIN_WINDOW_HEIGHT (window-layout-store.ts)
+  await setContentSize(app, 900, 600);
+  const failure = { code: 'folderNotPrivate', params: { folder: '/home/ci/.damocles', exposure: 'write', entry: '/home/ci/.damocles/hooks.json', access: 'change', whoKind: 'user', whoName: 'bob', acl: 1, sshKeys: 1 } } as const;
+  const host: HostCardInfo = { hostId: 'h1', kind: 'ssh', name: 'build-01', destinationLabel: 'ci@build-01.lan', connection: 'connected', failure, signInNeeded: false, recentFolders: [], projectFolders: [], notices: [], allowBypass: false, passwordless: true, keyInstalledByDamocles: true, lingerEnabledByDamocles: true };
+  const runs = Array.from({ length: 12 }, (_, index) => ({ kind: 'terminal', id: `t${index}`, title: `npm run watch-${index}`, state: 'running' } as const));
+  await holdMainPushes(app, [OVERLAY_CHANNELS.connectHosts]);
+  await answerOverlayCall(app, OVERLAY_CHANNELS.hostsRuns, []);
+  await answerOverlayCall(app, OVERLAY_CHANNELS.hostsOperations, { hostId: 'h1', revision: 0 });
+  await answerOverlayCall(app, OVERLAY_CHANNELS.hostsRemovalInfo, { runs, offerRemoveKey: true, offerDisableLinger: true, otherDevices: ['laptop'], sharedKeyHosts: Array.from({ length: 32 }, (_, index) => `gpu-${index}`), sharedKeyHostCount: 32 } satisfies RemovalInfo);
+  await clickMenu(app, 'damocles.remote.connectToHost');
+  await expect(overlay.getByTestId('connect-dialog')).toBeVisible();
+  await toOverlay(app, OVERLAY_CHANNELS.connectHosts, [host]);
+  await overlay.getByRole('button', { name: 'Details for build-01', exact: true }).click();
+
+  for (const [opener, dialogId, cancel, confirm] of [['host-card-repair', 'repair-confirm-dialog', 'confirm-cancel', 'confirm-action'], ['remove-server', 'remove-server-dialog', 'remove-server-cancel', 'remove-server-confirm']] as const) {
+    await overlay.getByTestId(opener).click();
+    const dialog = overlay.locator(`[data-testid="${dialogId}"][data-state="open"]`);
+    await expect(dialog.getByTestId('removal-run')).toHaveCount(runs.length);
+    for (const button of [cancel, confirm]) await expect(dialog.getByTestId(button)).toBeInViewport({ ratio: 1 });
+    // its text scrolls between the heading and the buttons
+    expect(await dialog.evaluate((element) => [...element.children].some((part) => part.scrollHeight > part.clientHeight + 1 && getComputedStyle(part).overflowY === 'auto'))).toBe(true);
+    await dialog.getByTestId(cancel).click();
+    await expect(dialog).toHaveCount(0);
+  }
 });
 
 test('in Greek, the dialog\'s text and buttons are Greek', async ({ home, launch }) => {

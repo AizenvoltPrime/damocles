@@ -23,21 +23,36 @@ describe('crossedByMention', () => {
 });
 
 describe('crossedByViewMessage', () => {
+  const drop = (projectKey: string, ...relativePaths: string[]) => ({ type: 'mentionDropped', projectKey, relativePaths });
+
   it('refuses a local file dropped into a remote chat and a remote file dropped into a local one', () => {
-    expect(crossedByViewMessage('loopback', { type: 'mentionDropped', projectKey: 'c:\\work\\app', relativePath: 'a.ts' })).toBe('local');
-    expect(crossedByViewMessage('local', { type: 'mentionDropped', projectKey: 'loopback|c:\\work\\app', relativePath: 'a.ts' })).toBe('loopback');
+    expect(crossedByViewMessage('loopback', drop('c:\\work\\app', 'a.ts'))).toBe('local');
+    expect(crossedByViewMessage('local', drop('loopback|c:\\work\\app', 'a.ts'))).toBe('loopback');
+  });
+
+  it('names one authority for a drop of several files, so the refusal is one notice', () => {
+    expect(crossedByViewMessage('loopback', drop('c:\\work\\app', 'a.ts', 'b.ts', 'src/c.ts'))).toBe('local');
+    expect(crossedByViewMessage('local', drop('loopback|c:\\work\\app', 'a.ts', 'b.ts'))).toBe('loopback');
   });
 
   it('refuses no drop of the chat\'s own host', () => {
-    expect(crossedByViewMessage('loopback', { type: 'mentionDropped', projectKey: 'loopback|c:\\work\\app', relativePath: 'a.ts' })).toBeUndefined();
+    expect(crossedByViewMessage('loopback', drop('loopback|c:\\work\\app', 'a.ts', 'b.ts'))).toBeUndefined();
   });
 
   it('takes a drop of a remote chat\'s own host for its core\'s client, which strips the prefix the page names it by', () => {
-    expect(ownRemoteDrop('loopback', { type: 'mentionDropped', projectKey: 'loopback|/srv/app', relativePath: 'src/a.ts' })).toEqual({ projectKey: 'loopback|/srv/app', relativePath: 'src/a.ts' });
-    expect(ownRemoteDrop('loopback', { type: 'mentionDropped', projectKey: '/home/me/app', relativePath: 'a.ts' })).toBeUndefined();
-    expect(ownRemoteDrop('ssh+abc', { type: 'mentionDropped', projectKey: 'loopback|/srv/app', relativePath: 'a.ts' })).toBeUndefined();
-    expect(ownRemoteDrop('local', { type: 'mentionDropped', projectKey: '/home/me/app', relativePath: 'a.ts' })).toBeUndefined();
-    expect(ownRemoteDrop('loopback', { type: 'mentionDropped', projectKey: 'loopback|/srv/app', relativePath: '../escape' })).toBeUndefined();
+    expect(ownRemoteDrop('loopback', drop('loopback|/srv/app', 'src/a.ts'))).toEqual({ projectKey: 'loopback|/srv/app', relativePaths: ['src/a.ts'] });
+    expect(ownRemoteDrop('loopback', drop('loopback|/srv/app', 'src/b.ts', 'a.ts', 'src/c.ts'))).toEqual({ projectKey: 'loopback|/srv/app', relativePaths: ['src/b.ts', 'a.ts', 'src/c.ts'] });
+    expect(ownRemoteDrop('loopback', drop('/home/me/app', 'a.ts'))).toBeUndefined();
+    expect(ownRemoteDrop('ssh+abc', drop('loopback|/srv/app', 'a.ts'))).toBeUndefined();
+    expect(ownRemoteDrop('local', drop('/home/me/app', 'a.ts'))).toBeUndefined();
+  });
+
+  it('refuses a remote drop with a bad path anywhere in its list, an empty list, and the one-path form', () => {
+    for (const relativePaths of [['../escape'], ['../escape', 'a.ts', 'b.ts'], ['a.ts', '/etc/passwd', 'b.ts'], ['a.ts', 'b.ts', 'C:\\x'], ['a.ts', 'a.ts'], [], ['a.ts', 7]]) {
+      expect(ownRemoteDrop('loopback', { type: 'mentionDropped', projectKey: 'loopback|/srv/app', relativePaths }), JSON.stringify(relativePaths)).toBeUndefined();
+    }
+    expect(ownRemoteDrop('loopback', { type: 'mentionDropped', projectKey: 'loopback|/srv/app', relativePath: 'a.ts' })).toBeUndefined();
+    expect(ownRemoteDrop('loopback', { type: 'mentionDropped', projectKey: 'loopback|/srv/app', relativePaths: 'a.ts' })).toBeUndefined();
   });
 
   it('lets content attachments through: pasted images and attached text name no file', () => {

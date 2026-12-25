@@ -155,6 +155,7 @@ const STEP_BUTTON = 'size-5 shrink-0 rounded-md text-current hover:bg-(--tone)/1
             :project-key="current.wsl.projectKey"
             :project-name="current.wsl.projectName"
             :distro="current.wsl.distro"
+            @show-log="api.showHostLog($event)"
           />
           <p
             v-else

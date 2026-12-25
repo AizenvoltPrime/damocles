@@ -31,11 +31,17 @@ export function knownHostsRemoveCommand(host: string): string {
 const CONNECT_ERROR = /^(?:ssh: )?connect to host \S+ port \S+: (.+?)\r?$|^channel \d+: open failed: connect failed: (.+?)\r?$/m;
 // The identification exchange failing, which ssh before 8.2 prefixes ssh_ and a ProxyJump leg that failed also ends with.
 const EXCHANGE_FAILED = /^(?:kex|ssh)_exchange_identification: (.+?)\r?$/m;
+// sshconnect.c's banner exchange failing with an errno; `UNKNOWN port -1` is a socket that never connected, as Win32-OpenSSH
+// reports a failed connect
+const BANNER_FAILED = /^banner exchange: Connection to \S+ port \S+: (.+?)\r?$/m;
+// ssh names a connection over a pipe, a ProxyJump's or a ProxyCommand's, `UNKNOWN port 65535`
+const PIPE_CLOSED = /^Connection closed by UNKNOWN port 65535\r?$/m;
 
 function errnoFailure(text: string): SshFailureCode | undefined {
   if (/^Connection refused/.test(text)) return 'refused';
   if (/^(?:Connection|Operation) timed out/.test(text)) return 'timedOut';
-  if (/^(?:No route to host|Network is unreachable|Host is down)/.test(text)) return 'unreachable';
+  // Win32-OpenSSH's C runtime has no other text for WSAENETDOWN, WSAENETUNREACH, WSAEHOSTDOWN and WSAEHOSTUNREACH
+  if (/^(?:No route to host|Network is unreachable|Host is down|Unknown error$)/.test(text)) return 'unreachable';
   if (/^(?:Name or service not known|Temporary failure in name resolution|nodename nor servname provided|No address associated with hostname|No such host is known)/.test(text)) return 'unresolved';
   return undefined;
 }
@@ -50,8 +56,9 @@ export function classifySshStderr(stderr: string): SshStderrFailure | undefined 
   const exchange = EXCHANGE_FAILED.exec(stderr);
   const denied = /^(?:(\S+@\S+): )?Permission denied \(/m.exec(stderr);
   if (denied) {
-    // a denial before an identification exchange that never finished came from a jump host on the way, not the target
-    const hop = exchange && denied[1] !== undefined ? denied[1].slice(0, MAX_HOP_CHARS) : undefined;
+    // the target's own denial ends ssh, so one with a connection that never finished came from a jump host on the way, for which
+    // OpenSSH 9.5 and later print the pipe's close alone
+    const hop = (exchange || PIPE_CLOSED.test(stderr)) && denied[1] !== undefined ? denied[1].slice(0, MAX_HOP_CHARS) : undefined;
     return { code: 'permissionDenied', params: hop !== undefined ? { hop } : {} };
   }
   if (/^(?:Received disconnect from .*)?Too many authentication failures/m.test(stderr)) return { code: 'permissionDenied', params: {} };
@@ -59,12 +66,15 @@ export function classifySshStderr(stderr: string): SshStderrFailure | undefined 
   const connect = CONNECT_ERROR.exec(stderr);
   const connectCode = connect && errnoFailure(connect[1] ?? connect[2]!);
   if (connectCode) return { code: connectCode, params: {} };
+  const banner = BANNER_FAILED.exec(stderr);
+  const bannerCode = banner && errnoFailure(banner[1]!);
+  if (bannerCode) return { code: bannerCode, params: {} };
   if (/^Connection timed out during banner exchange|^Timeout, server \S+ not responding\./m.test(stderr)) return { code: 'timedOut', params: {} };
   if (exchange) {
-    const reason = exchange[1]!;
-    if (/timed out/.test(reason)) return { code: 'timedOut', params: {} };
+    const reason = exchange[1]!.replace(/^(?:read|write): /, '');
     // a port that accepts and then closes (a proxy or load balancer in front of a stopped sshd) is unreachable as a refusal is
-    if (/^Connection closed by remote host|^read: Connection reset by peer/.test(reason)) return { code: 'refused', params: {} };
+    const code = /^Connection (?:closed by remote host|reset)/.test(reason) ? 'refused' : errnoFailure(reason);
+    if (code) return { code, params: {} };
   }
   return undefined;
 }

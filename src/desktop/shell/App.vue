@@ -13,6 +13,8 @@ import FocusOverlay from './editor/FocusOverlay.vue';
 import ConnectionBanner from './components/ConnectionBanner.vue';
 import ChatPlaceholder from './components/ChatPlaceholder.vue';
 import SafeStartBanner from './components/SafeStartBanner.vue';
+import PrivateHomeBanner from './components/PrivateHomeBanner.vue';
+import MarkedHostsBanner from './components/MarkedHostsBanner.vue';
 import KeepChangesBanner from './components/KeepChangesBanner.vue';
 import ShowInWindowStrip from './components/ShowInWindowStrip.vue';
 import ScreenshotNotice from './components/ScreenshotNotice.vue';
@@ -68,6 +70,27 @@ const selectedProject = computed(() => state.value?.projects.find((project) => p
 // The selected project's remote host, whose banner shows under the chat's header while it is offline or waits for a sign-in,
 // only while the sidebar is hidden: while it is shown, its notices card names the host instead (main tells the chat page so too).
 const bannerHost = computed(() => (state.value?.layout.sidebarVisible !== false ? undefined : projectHost(state.value.hosts, selectedProject.value)));
+// The hosts that still trust a key Damocles no longer has; Not now hides their banner until Damocles starts again.
+const markedHosts = computed(() => state.value?.hosts.filter((host) => host.revokePending === true) ?? []);
+const markedHidden = ref(false);
+// The result of this computer's folder repair lists those hosts itself while it shows, with the same button.
+const listsMarkedHosts = computed(() => {
+  const home = state.value?.privateHome;
+  if (home === undefined) return false;
+  return [...('exposed' in home ? home.exposed ?? [] : []), ...('left' in home ? home.left ?? [] : [])].some((item) => item.secret === 'sshKey');
+});
+// The first words of this computer's folder banner while it says them, from a region that is on the page before it.
+const homeSaid = ref('');
+const homeBanner = ref<InstanceType<typeof PrivateHomeBanner> | null>(null);
+const markedBanner = ref<InstanceType<typeof MarkedHostsBanner> | null>(null);
+const markedShown = computed(() => !markedHidden.value && !listsMarkedHosts.value && markedHosts.value.length > 0);
+// A banner that goes takes the button that had focus with it.
+for (const [banner, isShown] of [[homeBanner, () => state.value?.privateHome !== undefined], [markedBanner, () => markedShown.value]] as const) {
+  watch(isShown, (shown) => {
+    const root: unknown = banner.value?.$el;
+    if (!shown && root instanceof HTMLElement && root.contains(document.activeElement)) void nextTick(focusChats);
+  });
+}
 // The shell cannot see the chat page's design header; a design chat has one for its whole life, so the edge follows its role.
 const designEdgeShown = computed(() => state.value?.selectedChat?.design !== undefined && state.value.chatViewShown && !editor.focusOverlay.value);
 
@@ -264,6 +287,30 @@ onBeforeUnmount(() => {
       :reason="state.safeStart.reason"
       @use-mine="void api.useMyTheme()"
       @open-settings="void api.openSettings('appearance')"
+    />
+    <p
+      class="sr-only"
+      aria-live="polite"
+      data-testid="local-private-appeared"
+    >
+      {{ homeSaid }}
+    </p>
+    <PrivateHomeBanner
+      v-if="state.privateHome"
+      ref="homeBanner"
+      :state="state.privateHome"
+      :platform="state.platform"
+      :hosts="markedHosts"
+      @act="void api.privateHomeAction($event)"
+      @replace="void api.replaceHostKeys()"
+      @appeared="homeSaid = $event"
+    />
+    <MarkedHostsBanner
+      v-if="markedShown"
+      ref="markedBanner"
+      :hosts="markedHosts"
+      @replace="void api.replaceHostKeys()"
+      @not-now="markedHidden = true"
     />
     <!-- F6 parts: focus anywhere in the banner is its part; main keeps it in the cycle only while it counts. -->
     <KeepChangesBanner

@@ -184,8 +184,7 @@ describe('exclusions', () => {
     expect(isHomeWideFolder('/proc/self', home)).toBe(false);
   });
 
-  it('calls a folder directly under /Volumes home-wide on macOS, where every other volume is mounted', () => {
-    if (process.platform !== 'darwin') return;
+  it.runIf(process.platform === 'darwin')('calls a folder directly under /Volumes home-wide on macOS, where every other volume is mounted', () => {
     const home = os.homedir();
     expect(isHomeWideFolder('/Volumes/Backup', home)).toBe(true);
     expect(isHomeWideFolder('/Volumes/Backup/project', home)).toBe(false);

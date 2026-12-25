@@ -90,7 +90,7 @@ async function seedInfra(fixture: SshdFixture): Promise<void> {
   await fixture.sh(`cd ${INFRA} && ! git rebase main > /dev/null 2>&1 && test -d .git/rebase-merge`, TARGET_USER);
   const chat = storedChatFile(INFRA, { title: ROTATE, at: new Date(Date.now() - 60_000) });
   const sessions = `${TARGET_HOME}/.damocles/pi/agent/sessions/${piSessionDirName(INFRA, 'linux')}`;
-  await fixture.sh(`mkdir -p '${sessions}' && cat > '${sessions}/${chat.name}'`, TARGET_USER, chat.text);
+  await fixture.sh(`umask 077 && mkdir -p '${sessions}' && cat > '${sessions}/${chat.name}'`, TARGET_USER, chat.text);
 }
 
 const stubs: ForgeStub[] = [];

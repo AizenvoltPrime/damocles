@@ -43,7 +43,7 @@ const CHAT_STARTED = '[perf] start.total';
 
 /** Launches the app once to its first chat, so no test pays a fresh runner's first launch (docs/release.md, "Desktop end-to-end suite"). */
 async function warmFirstLaunch(): Promise<void> {
-  const home = createHermeticHome();
+  const home = await createHermeticHome();
   const started = Date.now();
   try {
     const desktop = await launchDesktop(home);

@@ -28,10 +28,10 @@ describe('buildSshArgs', () => {
     ]);
   });
 
-  it('gives the verify call the connection\'s order with its own options in place of the ControlMaster ones', () => {
+  it('gives the verify call the connection\'s order with its own options, -v for Show log, in place of the ControlMaster ones', () => {
     const verify = buildSshVerifyArgs(SAVED, 'C:\\e2e\\ssh_config', KEY);
     const connect = buildSshArgs({ configFile: 'C:\\e2e\\ssh_config', destination: SAVED, forwardAgent: false, identityFile: KEY, command: 'exit 0', controlMaster: { kind: 'off' } });
-    const own = ['-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=publickey', '-o', 'ControlMaster=no', '-o', 'ControlPath=none'];
+    const own = ['-v', '-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=publickey', '-o', 'ControlMaster=no', '-o', 'ControlPath=none'];
     const fixedEnd = 6 + FIXED_SSH_OPTIONS.length;
     expect(verify).toEqual([...connect.slice(0, fixedEnd), ...own, ...connect.slice(fixedEnd + 4)]);
     expect(buildSshVerifyArgs({ kind: 'alias', alias: 'prod-1' }, undefined, KEY)).toEqual([...FIXED_SSH_OPTIONS, ...own, '-o', 'IdentitiesOnly=yes', '-o', KEY_LINE, '-o', 'ForwardAgent=no', '--', 'prod-1', 'exit 0']);
@@ -91,8 +91,8 @@ describe('buildSshConfigQueryArgs and buildSshControlArgs', () => {
   it('carry the connection\'s -F, -l, -p and saved options, so ssh hashes %C the same', () => {
     expect(buildSshConfigQueryArgs(address, '/e2e/config')).toEqual(['-F', '/e2e/config', '-l', 'dev', '-p', '2200', '-o', 'ProxyJump="jump"', '-G', '--', 'prod']);
     expect(buildSshConfigQueryArgs({ kind: 'alias', alias: 'prod-1' }, undefined)).toEqual(['-G', '--', 'prod-1']);
-    expect(buildSshControlArgs(address, undefined, '/home/me/.damocles/ssh/cm/%C')).toEqual(['-l', 'dev', '-p', '2200', '-o', 'ProxyJump="jump"', '-o', 'ControlPath="/home/me/.damocles/ssh/cm/%C"', '-O', 'exit', '--', 'prod']);
-    expect(buildSshControlArgs({ kind: 'alias', alias: 'prod-1' }, '/e2e/config', '/a b/%C')).toEqual(['-F', '/e2e/config', '-o', 'ControlPath="/a b/%C"', '-O', 'exit', '--', 'prod-1']);
-    expect(() => buildSshControlArgs({ kind: 'alias', alias: 'prod-1' }, undefined, '/a"b/%C')).toThrow(SshArgumentError);
+    expect(buildSshControlArgs(address, undefined, '/home/me/.damocles/ssh/cm/%C', 'exit')).toEqual(['-l', 'dev', '-p', '2200', '-o', 'ProxyJump="jump"', '-o', 'ControlPath="/home/me/.damocles/ssh/cm/%C"', '-O', 'exit', '--', 'prod']);
+    expect(buildSshControlArgs({ kind: 'alias', alias: 'prod-1' }, '/e2e/config', '/a b/%C', 'check')).toEqual(['-F', '/e2e/config', '-o', 'ControlPath="/a b/%C"', '-O', 'check', '--', 'prod-1']);
+    expect(() => buildSshControlArgs({ kind: 'alias', alias: 'prod-1' }, undefined, '/a"b/%C', 'exit')).toThrow(SshArgumentError);
   });
 });

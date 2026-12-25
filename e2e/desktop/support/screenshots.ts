@@ -8,7 +8,7 @@ import { activeChat, nextChat } from './fixtures';
 import { captureWindow, pageFramesShown } from './browser';
 import { REPO_ROOT } from './hermetic';
 import { overlayViewState } from './overlay';
-import { overlayPage, shellPage, shellState, THEME_RENDER_URL } from './shell';
+import { onMainWindow, overlayPage, shellPage, shellState, THEME_RENDER_URL } from './shell';
 import { addProject, chatInput, clickMenu, setLook } from './ui';
 import { closeWindowAt } from './windows';
 
@@ -118,6 +118,11 @@ export async function showShellTheme(app: ElectronApplication, theme: Theme): Pr
   const shell = await shellPage(app);
   await expect(shell.locator('body')).toHaveClass(new RegExp(`(^| )vscode-${theme}( |$)`));
   await settled(shell);
+}
+
+/** Lets setContentSize take a design's width, narrower than the window main lets a user make (MIN_WINDOW_WIDTH, 900 DIP). */
+export async function allowDesignWidths(app: ElectronApplication): Promise<void> {
+  await onMainWindow(app, ({ window }) => window.setMinimumSize(1, window.getMinimumSize()[1]!));
 }
 
 /** Emulates the OS reduced-motion preference on the shell and the overlay. */

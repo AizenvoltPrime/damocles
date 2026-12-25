@@ -91,7 +91,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(dir, { recursive: true, force: true });
+  // Windows keeps the files of a process that was just ended open for a moment
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 async function until(check: () => boolean, ms: number): Promise<void> {

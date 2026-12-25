@@ -2,9 +2,10 @@ import { shallowReactive } from 'vue';
 import type { DamoclesShellApi, ShellPlatform, ShellProject, ReopenInWslResult } from '../../preload/shell-channels';
 import type { WslDistroInfo } from '../../preload/overlay-channels';
 import { visibleText } from '@shared/visible-text';
-import { wslVersionName } from '../overlay/connect-text';
+import { failureText, wslVersionName } from '../overlay/connect-text';
 
-type Translate = (key: string, values?: Record<string, unknown>) => string;
+// plural: picks the message's plural form for that count
+type Translate = (key: string, values?: Record<string, unknown>, plural?: number) => string;
 
 /** The distro a local project's Reopen in WSL notice names, while the notice was not dismissed and the folder is there. */
 export function wslNoticeDistro(project: Pick<ShellProject, 'authority' | 'wsl' | 'wslNoticeDismissed' | 'presence'>): string | undefined {
@@ -29,10 +30,17 @@ export function distroHint(distro: WslDistroInfo, t: Translate): string {
   ].join(' · ');
 }
 
-/** A refused reopen in the user's language; wslpath's own text follows its failure, since it says what was wrong. */
-export function reopenFailureText(result: Extract<ReopenInWslResult, { ok: false }>, names: { readonly name: string; readonly distro: string }, t: Translate): string {
+/** A reopen that failed; one the user cancelled is none. */
+export type WslReopenFailure = Exclude<ReopenInWslResult, { readonly ok: true } | { readonly code: 'cancelled' }>;
+
+/**
+ * A refused reopen in the user's language, with why: wslpath's own text, or the failed connection in the Connect dialog's words.
+ * Both can hold the distro's text, so hidden characters show as escapes.
+ */
+export function reopenFailureText(result: WslReopenFailure, names: { readonly name: string; readonly distro: string }, t: Translate, locale: string): string {
+  if (result.code === 'connectFailed') return visibleText(t('wsl.failure.connectFailed', { name: names.name, reason: failureText(result.failure, names.distro, t, locale) }));
   const text = t(`wsl.failure.${result.code}`, names);
-  return result.code === 'wslpathFailed' && result.message !== undefined && result.message !== '' ? `${text} ${visibleText(result.message)}` : text;
+  return result.code === 'wslpathFailed' && result.message !== '' ? `${text} ${visibleText(result.message)}` : text;
 }
 
 export interface WslReopening {
@@ -43,7 +51,7 @@ export interface WslReopening {
 }
 
 /** Why the WSL notice's last reopen or dismissal failed. */
-export type WslNoticeFailure = Extract<ReopenInWslResult, { ok: false }> | { readonly ok: false; readonly code: 'dismissFailed' };
+export type WslNoticeFailure = WslReopenFailure | { readonly ok: false; readonly code: 'dismissFailed' };
 
 /**
  * The sidebar's reopens in WSL, by project key, which the rail's menu and the WSL notice share: one reopen of a project at a
@@ -69,7 +77,7 @@ export function createWslReopens(api: Pick<DamoclesShellApi, 'reopenInWsl' | 'di
       if (from === 'notice') failures.delete(project.key);
       try {
         const result = await (picked ? api.reopenInWsl(project.key, distro) : api.reopenInWsl(project.key));
-        if (from === 'notice' && !result.ok) failures.set(project.key, result);
+        if (from === 'notice' && !result.ok && result.code !== 'cancelled') failures.set(project.key, result);
         return result;
       } catch (error) {
         console.error('[wsl] reopening the folder in WSL failed', error);

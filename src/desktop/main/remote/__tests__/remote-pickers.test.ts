@@ -66,6 +66,7 @@ async function setup(renderer: Renderer, roots: () => readonly Project[] = () =>
     connect: () => new Promise(() => undefined),
     connection: () => undefined,
     changed: () => undefined,
+    keyRefused: () => undefined,
     log: () => undefined,
   });
   const logged: string[] = [];
@@ -118,9 +119,10 @@ async function setup(renderer: Renderer, roots: () => readonly Project[] = () =>
     forgetLocalData: async () => undefined,
     confirmCloseTabs: async () => () => undefined,
     disconnect: async () => undefined,
+    hasOpenViews: () => false,
     openSettings: () => undefined,
     keySetup: { folder: '/nonexistent', clientName: 'laptop', resolveKeygen: async () => undefined, resolveSsh: async () => undefined, run: async () => { throw new Error('no process starts here'); }, sshQuery: async () => { throw new Error('no process starts here'); }, askpass: async () => { throw new Error('no askpass here'); }, sshVersion: async () => undefined, env: {}, log: () => undefined },
-    runRemovalStage: async () => { throw new Error('no removal here'); },
+    runFixedStage: async () => { throw new Error('no removal here'); },
     exitControlMaster: async () => undefined,
     listDistros: async () => ({ ok: true, distros: [] }),
     setWslVersion: async () => 0,

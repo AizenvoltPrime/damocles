@@ -77,12 +77,13 @@ const previewLines = computed(() => (props.request.preview ?? []).map((line) => 
     <div
       v-if="previewLines.length > 0"
       data-testid="overlay-message-preview"
-      class="max-h-40 overflow-auto rounded-7 border border-(--d-border) bg-(--d-code) px-2.5 py-2 font-mono text-11.5/relaxed text-(--d-text)"
+      class="max-h-44 overflow-auto rounded-7 border border-(--d-border) bg-(--d-code) px-2.5 py-2 font-mono text-11.5/relaxed text-(--d-text)"
     >
       <div
         v-for="(line, index) in previewLines"
         :key="index"
-        class="min-h-lh whitespace-pre"
+        class="min-h-lh"
+        :class="request.wrapPreview ? 'whitespace-pre-wrap wrap-anywhere' : 'whitespace-pre'"
       >
         <span
           v-for="(part, partIndex) in line"

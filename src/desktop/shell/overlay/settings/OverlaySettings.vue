@@ -686,7 +686,7 @@ provideScopeHost({
       await attachScope('machine');
     }
     // a failed attempt's code is worded as the Connect dialog words it, in the language shown when it renders
-    if (answer?.failure) return { ok: false, error: failureMessage(answer.failure, scopes.value?.host.name ?? '') };
+    if (answer?.failure) return { ok: false, error: failureMessage(answer.failure, scopes.value?.host.name ?? '', locale.value) };
     return answer;
   },
   update: () => answerOf(props.api.updateScopeHost()),

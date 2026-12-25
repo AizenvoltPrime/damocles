@@ -3,8 +3,8 @@ import type { DamoclesOverlayApi, HostOperations } from '../../preload/overlay-c
 import { answerOf } from './popup-answer';
 
 /**
- * A host's setup and removal as main holds them: read from main when the view mounts or names another host, then each
- * snapshot main publishes. Snapshots may arrive out of order with the read's answer, so the highest revision wins.
+ * A host's setup, removal, conversion, rebuild and repair as main holds them: read from main when the view mounts or names
+ * another host, then each snapshot main publishes. Snapshots may arrive out of order with the read's answer, so the highest revision wins.
  */
 export function useHostOperations(api: DamoclesOverlayApi, hostId: () => string): ShallowRef<HostOperations | undefined> {
   const operations = shallowRef<HostOperations | undefined>();

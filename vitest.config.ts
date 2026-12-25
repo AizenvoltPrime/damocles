@@ -14,6 +14,8 @@ const sharedTest = {
   globalSetup: ['src/__mocks__/test-home.global-setup.ts'],
   // hermetic-home redirects the home through process.env, which a worker thread cannot do.
   pool: 'forks' as const,
+  // the slowest plain test takes 2.6 s alone, and up to five times that beside a full run's other workers
+  testTimeout: 15_000,
   // A test's markup must not reach the network (src/webview/__tests__/test-dom-network.test.ts).
   environmentOptions: {
     happyDOM: {
@@ -30,7 +32,7 @@ const sharedTest = {
 const hermeticHome = 'src/__mocks__/hermetic-home.setup.ts';
 const fakePlatform = 'src/__mocks__/fake-platform.setup.ts';
 
-// Main imports the remote stage scripts as text, as esbuild's text loader bundles them (esbuild.config.ts desktopMainOptions).
+// Main, core and the extension import the stage scripts as text, as esbuild's text loader bundles them (esbuild.config.ts).
 const stageScriptText = {
   name: 'stage-script-text',
   enforce: 'pre' as const,
@@ -48,6 +50,7 @@ export default defineConfig({
       {
         // No `vscode` alias: a core file that imports vscode fails to resolve, since no runtime package exists.
         // `@` is there because parity tests join a core producer to the webview handler that consumes its messages.
+        plugins: [stageScriptText],
         resolve: { alias: { ...sharedAlias, ...webviewAlias } },
         test: {
           ...sharedTest,
@@ -60,6 +63,7 @@ export default defineConfig({
         },
       },
       {
+        plugins: [stageScriptText],
         resolve: {
           alias: {
             ...sharedAlias,

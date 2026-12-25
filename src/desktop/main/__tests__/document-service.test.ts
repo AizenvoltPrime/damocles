@@ -554,6 +554,20 @@ describe('save, conflicts and reloads', () => {
     expect(document.orphaned).toBe(false);
   });
 
+  it('reads each open file of a folder again once its paused watches resumed, one that moved away with it then deleted', async () => {
+    const moved = write('src/moved.ts', 'old');
+    write('src/changed.ts', 'one');
+    const documents = [await open('src/moved.ts'), await open('src/changed.ts'), await open(path.relative(projectDir, write('beside.ts', 'one')))];
+    fs.renameSync(moved, path.join(outside, 'moved.ts'));
+    write('src/changed.ts', 'two');
+    write('beside.ts', 'two');
+    service.watchesResumed(path.join(projectDir, 'src'));
+    await waitFor(() => documents[0]!.orphaned && documents[1]!.text === 'two');
+    expect(documents[0]!.text).toBe('old');
+    // outside the folder, whose watch never stopped
+    expect(documents[2]!.text).toBe('one');
+  });
+
   it('turns an orphaned buffer dirty only by an edit, and clears the mark once the file is back', async () => {
     const file = write('gone.ts', 'kept');
     const document = await open('gone.ts');

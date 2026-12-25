@@ -156,7 +156,7 @@ const {
 
 const { postMessage } = usePlatformBridge();
 
-// A file dragged from the desktop sidebar or an editor tab: the composer shows a drop target, and core resolves the drop into
+// Files dragged from the desktop sidebar or an editor tab: the composer shows a drop target, and core resolves each file into
 // the same mention an @ pick inserts (insertMention). Counting enters and leaves keeps the target up over child elements.
 const fileDropDepth = ref(0);
 const fileDropping = computed(() => fileDropDepth.value > 0);
@@ -185,7 +185,8 @@ function onFileDrop(event: DragEvent): void {
   if (!carriesFile(event)) return;
   event.preventDefault();
   const payload = parseFileDragPayload(event.dataTransfer?.getData(FILE_DRAG_MIME));
-  if (payload) postMessage({ type: "mentionDropped", projectKey: payload.projectKey, relativePath: payload.relativePath });
+  // One message for the whole drop: core handles messages concurrently, so one per file could mention them out of order.
+  if (payload) postMessage({ type: "mentionDropped", projectKey: payload.projectKey, relativePaths: [...payload.relativePaths] });
 }
 
 const voiceJarvisStore = useVoiceJarvisStore();

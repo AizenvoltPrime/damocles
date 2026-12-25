@@ -3,7 +3,7 @@
 // kind's size cap. A built-in example's wallpaper or sprite is packed with the app rather than stored under blobs/, and a copy
 // of that theme names it too.
 import { createHash } from 'node:crypto';
-import { createReadStream, promises as fs } from 'node:fs';
+import { createReadStream, promises as fs, type ReadStream } from 'node:fs';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
 import { log } from '../../../core/logger';
@@ -144,7 +144,36 @@ const inMemory = (blob: ThemeBlob): ServedBlob => ({
 const checkedVideos = new Map<string, { readonly mime: string; readonly size: number; readonly mtimeMs: number }>();
 const MAX_CHECKED_VIDEOS = 64;
 
+// the videos main reads for the pages now: a media element holds a read open while its buffer is full
+const videoReads = new Set<ReadStream>();
+let videosPaused = false;
+
+/**
+ * Ends every video read and opens none until the returned resume, so no video of the theme store is open; a page that asks for
+ * one meanwhile takes it as failed.
+ */
+export async function pauseVideoReads(): Promise<() => void> {
+  videosPaused = true;
+  await Promise.all([...videoReads].map((read) => new Promise<void>((resolve) => {
+    read.once('close', () => resolve());
+    read.destroy();
+  })));
+  return () => {
+    videosPaused = false;
+  };
+}
+
+function readVideo(file: string, start: number, end: number): ReadableStream<Uint8Array> {
+  // a blob opened just before the pause
+  if (videosPaused) return new ReadableStream({ start: (controller) => controller.error(new Error('the theme folder is about to move')) });
+  const read = createReadStream(file, { start, end });
+  videoReads.add(read);
+  read.once('close', () => videoReads.delete(read));
+  return Readable.toWeb(read) as ReadableStream<Uint8Array>;
+}
+
 async function openVideo(file: string, sha256: string, mime: string, rule: ThemePathRule): Promise<ServedBlob | undefined> {
+  if (videosPaused) return undefined;
   let stat;
   try {
     await rule.readable(file);
@@ -163,7 +192,7 @@ async function openVideo(file: string, sha256: string, mime: string, rule: Theme
   return {
     mime,
     size: stat.size,
-    body: (start, end) => Readable.toWeb(createReadStream(file, { start, end })) as ReadableStream<Uint8Array>,
+    body: (start, end) => readVideo(file, start, end),
   };
 }
 

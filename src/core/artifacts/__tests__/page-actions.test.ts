@@ -6,6 +6,7 @@ import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import { MAX_ARTIFACT_SEND_BYTES } from '../../../shared/artifact-page-api';
 import { ARTIFACT_MODEL_TIMEOUT_MS, MAX_ARTIFACT_MODEL_REPLY_BYTES, MAX_ARTIFACT_MODEL_TOKENS } from '../../../shared/types/artifacts';
 import { STEER_INSTRUCTION_PREFIX } from '../../../shared/steer';
+import { installLogSink } from '../../logger';
 import { DAMOCLES_ARTIFACTS_DIR } from '../../paths';
 import { artifactFolderOf, INDEX_FILE } from '../artifact-paths';
 import { SessionArtifacts } from '../session-artifacts';
@@ -96,6 +97,16 @@ describe('openPageFile', () => {
     const d = deps();
     expect(await openPageFile(d, BOARD, 'src/leak.txt', 1)).toBe('refused');
     expect(d.open).not.toHaveBeenCalled();
+  });
+
+  it('refuses a file that cannot be read, and logs that without the path the page named', async () => {
+    const lines: string[] = [];
+    installLogSink({ appendLine: (line) => void lines.push(line), show: () => undefined, dispose: () => undefined });
+    const d = deps();
+    const unreadable = { ...d, mention: { ...d.mention, confinement: { confineExisting: async () => ({ ok: false as const, reason: 'failed' as const }) } } };
+    expect(await openPageFile(unreadable, BOARD, 'src/x.ts', 1)).toBe('refused');
+    expect(lines).toEqual([expect.stringContaining(`a path artifact ${BOARD} named could not be resolved: unreadable`)]);
+    expect(lines.join()).not.toContain('x.ts');
   });
 
   it('throws for an artifact the chat may not open and for a line out of range', async () => {

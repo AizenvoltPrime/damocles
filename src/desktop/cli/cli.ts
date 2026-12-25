@@ -5,7 +5,9 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
+import type { ToolRunner } from '../../core/owner-only-acl';
 import { DAMOCLES_HOME_DIR } from '../../core/paths';
+import { ensurePrivateDamoclesHome } from '../../core/private-home/create-home';
 import { readFileSync } from '../../core/resource-fs';
 import { launchLanguage, normalizeLanguage, readLanguageSetting } from '../local-services/localization-service';
 import { argErrorText, openItem, parseArgs, switchWarningText, usageText } from './args';
@@ -37,6 +39,8 @@ export interface LocalCliIo {
   readonly execPath: string;
   // the folder holding dist/cli.js: app.asar.unpacked/dist in a package, the checkout's dist/ in a development build
   readonly distDir: string;
+  // makes a missing ~/.damocles as the user's alone, before the markers' folder would make it
+  readonly ensureHome: () => Promise<void>;
   // the --wait markers' folder, waitMarkerFolder of ~/.damocles
   readonly waitDir: string;
   readonly out: (text: string) => void;
@@ -112,6 +116,7 @@ export async function runLocalCli(io: LocalCliIo): Promise<number> {
   for (const option of switches) io.err(`${switchWarningText(option, t)}\n`);
   if (waitMarker !== undefined) {
     try {
+      await io.ensureHome();
       await fs.mkdir(io.waitDir, { recursive: true, mode: 0o700 });
       await fs.writeFile(waitMarker, '', { flag: 'wx' });
     } catch (err) {
@@ -169,6 +174,15 @@ function lostApp(io: LocalCliIo, marker: string, started: LaunchedApp, t: Transl
   return exit !== undefined && (exit.code !== 0 || exit.signal !== null) ? t('damocles: Damocles exited before it took the request.') : undefined;
 }
 
+// the command installs no process launcher
+const spawnedTool: ToolRunner = (file, args) => new Promise((resolve, reject) => {
+  const child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  let stdout = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+  child.once('error', reject);
+  child.once('close', (code) => resolve({ code, stdout }));
+});
+
 if (require.main === module) {
   void runLocalCli({
     argv: process.argv.slice(2),
@@ -177,6 +191,7 @@ if (require.main === module) {
     platform: process.platform,
     execPath: process.execPath,
     distDir: __dirname,
+    ensureHome: () => ensurePrivateDamoclesHome({ run: spawnedTool, log: (line) => void process.stderr.write(`${line}\n`) }),
     waitDir: waitMarkerFolder(DAMOCLES_HOME_DIR),
     out: (value) => process.stdout.write(value),
     err: (value) => process.stderr.write(value),

@@ -55,8 +55,10 @@ port.on('message', (request: WatchRequest) => {
   if (request.kind === 'watch') {
     watch(request.id, request.dir, request.base, request.report);
   } else if (request.kind === 'unwatch') {
-    watches.get(request.id)?.dispose();
-    watches.delete(request.id);
+    const { id } = request;
+    watches.get(id)?.dispose();
+    watches.delete(id);
+    void host.released().then(() => post({ kind: 'unwatched', id }));
   } else {
     for (const each of watches.values()) each.dispose();
     watches.clear();

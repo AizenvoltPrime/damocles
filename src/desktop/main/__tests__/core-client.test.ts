@@ -66,6 +66,18 @@ describe('CoreClient', () => {
     expect(client.chatOfView('view-1')).toBeUndefined();
   });
 
+  it('mentions files in a chat of this computer\'s core as one drop on its page, in order, whose handler warns once per reason', async () => {
+    const { client, core } = connect();
+    core.publish('chats', { panelId: 'host-1', entry: chat });
+    const posted: unknown[] = [];
+    core.onPanel((panelId, envelope) => posted.push([panelId, envelope.op, envelope.payload]));
+    const mentioned = vi.fn();
+    core.serve('chats.mention', mentioned);
+    await client.mentionFiles('host-1', { projectKey: 'a', relativePaths: ['b.ts', 'a.ts'] });
+    expect(posted).toEqual([['view-1', 'message', { message: { type: 'mentionDropped', projectKey: 'a', relativePaths: ['b.ts', 'a.ts'] } }]]);
+    expect(mentioned).not.toHaveBeenCalled();
+  });
+
   it('reads why a chat\'s session bound from its entry', () => {
     const { client, core } = connect();
     core.publish('chats', { panelId: 'host-1', entry: { ...chat, sessionBinding: 'resume' } });

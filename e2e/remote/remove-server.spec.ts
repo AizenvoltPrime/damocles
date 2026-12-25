@@ -1,4 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { closeSettingsModal } from '../desktop/support/settings';
 import { answerDialogs } from '../desktop/support/ui';
@@ -7,8 +9,8 @@ import { openTerminal, runInTerminal } from '../desktop/support/terminal';
 import { writeUserSettings } from '../desktop/support/hermetic';
 import { connectDialog, hostCard, openConnect, openInBrowser } from './support/connect-ui';
 import { fakeLoginctl, lingering, loginctlCalls, newPassword, userAuthorizedKeys, usePasswords } from './support/credentials';
-import { serverProcesses } from './support/daemon-teardown';
-import { connectAnswering, openRemoteHostSettings, removeServerDialog, storedHost } from './support/host-settings-ui';
+import { serverProcesses, shutdownHostDaemon } from './support/daemon-teardown';
+import { connectAnswering, openRemoteHostSettings, removeServerDialog, sshFingerprint, storedHost } from './support/host-settings-ui';
 import { terminalHosts } from './support/older-server';
 import { addHost, expect, hostNamed, openRemoteFolder, remoteEnv, remoteProjectKey, SSH_TAG, test } from './support/remote';
 import { TARGET_HOME, type SshdFixture } from './support/sshd';
@@ -118,7 +120,7 @@ test('Remove Damocles server lists the running terminal, leaves only its removed
   await card.keyboard.press('Escape');
   const damoclesKey = (await userAuthorizedKeys(fixture)).find((line) => line !== other)!;
   expect(damoclesKey).toMatch(/ damocles@\S+$/);
-  expect(storedHost(home, host.hostId)).toMatchObject({ lingerEnabledByDamocles: true, installedKeyFingerprint: expect.stringMatching(/^SHA256:/) });
+  expect(storedHost(home, host.hostId)).toMatchObject({ lingerEnabledByDamocles: true, installedKey: { fingerprint: expect.stringMatching(/^SHA256:/) } });
 
   // A terminal running on prod-1 is listed as running work.
   await openTerminal(app);
@@ -174,8 +176,11 @@ test('Remove Damocles server lists the running terminal, leaves only its removed
   expect(await lingering(fixture)).toBe(false);
   expect((await loginctlCalls(fixture)).filter((line) => line.includes('disable-linger'))).toEqual(['--no-ask-password disable-linger dev']);
   const stored = storedHost(home, host.hostId);
-  expect(stored?.installedKeyFingerprint).toBeUndefined();
+  expect(stored?.installedKey).toBeUndefined();
   expect(stored?.lingerEnabledByDamocles).toBeUndefined();
+  // the key went with its line
+  const keyFile = path.join(home.damoclesDir, 'ssh', `id_ed25519-${host.hostId}`);
+  expect([fs.existsSync(keyFile), fs.existsSync(`${keyFile}.pub`)]).toEqual([false, false]);
 
   // Forget host from the card forgets it, and the dialog goes back to its host list.
   const forgetting = await openCard(app);
@@ -192,4 +197,54 @@ test('Remove Damocles server lists the running terminal, leaves only its removed
   await expect(connectDialog(forgetting.overlay)).toBeVisible();
   await forgetting.overlay.keyboard.press('Escape');
   await expect(forgetting.overlay.getByTestId('connect-dialog')).toHaveCount(0);
+});
+
+test('two host records on one account each get their own key, and removing one with its key box checked leaves the other signing in without a password', { tag: SSH_TAG }, async ({ foreground: _foreground, home, launch, mirror, ssh, sshd }) => {
+  test.setTimeout(900_000);
+  const config = ['PreferredAuthentications publickey,password'];
+  const fixture = await sshd('prod-1', { config });
+  ssh.addHost('prod-2', fixture, config);
+  const password = newPassword();
+  await usePasswords(fixture, { dev: password });
+  const { app } = await launch({ env: remoteEnv(ssh, mirror) });
+  await answerDialogs(app, { 'on prod-1?': 'Trust Folder', 'on prod-2?': 'Trust Folder' });
+
+  // Each record connects with the password, sets up passwordless login, and its daemon ends.
+  const ids: Record<string, string> = {};
+  const keys: Record<string, string> = {};
+  for (const name of ['prod-1', 'prod-2']) {
+    const hostId = await addHost(app, { alias: name, name });
+    const host = await hostNamed(app, name);
+    const connect = await openConnect(app);
+    await connectAnswering(app, connect, hostId, () => hostCard(connect, name).click(), { "dev@127.0.0.1's password:": { answer: password } });
+    await openInBrowser(connect, name, APP);
+    await remoteProjectKey(app, host, APP);
+    const settings = await openRemoteHostSettings(app, hostId);
+    await settings.block.getByRole('button', { name: 'Set up passwordless login', exact: true }).click();
+    await expect(settings.block.locator('[data-testid="passwordless-step"][data-step="verify"]')).toHaveAttribute('data-state', 'done', { timeout: 60_000 });
+    await closeSettingsModal(settings.overlay);
+    await shutdownHostDaemon(app, hostId, fixture);
+    ids[name] = hostId;
+    keys[name] = fs.readFileSync(`${storedHost(home, hostId)!.identityFile!}.pub`, 'utf8').trim();
+  }
+  const damoclesKeys = async (): Promise<string[]> => (await userAuthorizedKeys(fixture)).filter((line) => / damocles@\S+$/.test(line));
+
+  // prod-1 signs in with its key, and its server goes with the key box checked.
+  await openRemoteFolder(app, ids['prod-1']!, APP);
+  const removal = await openRemoval(app, ids['prod-1']!);
+  await expect(removal.dialog.getByRole('checkbox', { name: REMOVE_KEY, exact: true })).toBeChecked();
+  await remove(removal.overlay, removal.dialog, fixture);
+
+  // prod-2 connects and asks nothing: ssh signs in with its own key.
+  const before = (await fixture.authentications()).length;
+  const connect = await openConnect(app);
+  expect(await connectAnswering(app, connect, ids['prod-2']!, () => hostCard(connect, 'prod-2').click(), {})).toEqual([]);
+  const signIns = (await fixture.authentications()).slice(before);
+  expect(signIns).toContain(`Accepted publickey dev ${sshFingerprint(keys['prod-2']!)}`);
+  expect(signIns.filter((line) => line.startsWith('Accepted password'))).toEqual([]);
+  // each record has its own key pair, and only prod-1's line left the account
+  expect(keys['prod-2']).not.toBe(keys['prod-1']);
+  expect(storedHost(home, ids['prod-2']!)!.identityFile).toBe(path.join(home.damoclesDir, 'ssh', `id_ed25519-${ids['prod-2']!}`));
+  expect(await damoclesKeys()).toEqual([keys['prod-2']]);
+  await shutdownHostDaemon(app, ids['prod-2']!, fixture);
 });

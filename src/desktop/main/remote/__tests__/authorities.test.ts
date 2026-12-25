@@ -51,6 +51,9 @@ function authorities(transport: () => Promise<PassThrough> = async () => new Pas
     attached: (_key, connection) => {
       attached.push(connection);
     },
+    replaced: (key, by) => {
+      changes.push(`${key} replaced by ${by}`);
+    },
     notConnected: (key) => new NotConnectedError(`${key} is not connected.`),
     searchUnsupported: () => 'Update the Damocles server on this host to search it.',
     log: () => undefined,
@@ -410,6 +413,18 @@ describe('Disconnect Host during an attempt', () => {
 });
 
 describe('a fresh connection', () => {
+  it('replaces the other authority that holds a connection to its daemon, by the core epoch both name, and no other', async () => {
+    const of = (coreEpoch: string | null) => Object.assign(connection().value, { coreEpoch });
+    connect.mockResolvedValueOnce(of('daemon 1')).mockResolvedValueOnce(of('daemon 2')).mockResolvedValueOnce(of(null)).mockResolvedValueOnce(of(null)).mockResolvedValueOnce(of('daemon 1'));
+    const { subject, changes } = authorities();
+    // a daemon that runs no core yet names no epoch, which matches none
+    for (const key of ['ssh+a', 'ssh+b', 'ssh+c', 'ssh+d']) await subject.connect(key);
+    const replaced = (): string[] => changes.filter((change) => change.includes('replaced'));
+    expect(replaced()).toEqual([]);
+    await subject.connect('ssh+e');
+    expect(replaced()).toEqual(['ssh+a replaced by ssh+e']);
+  });
+
   it('is reported attached once, never again for a resume or a cleared suspect state', async () => {
     const first = resumable(async () => 'resumed');
     const second = connection();

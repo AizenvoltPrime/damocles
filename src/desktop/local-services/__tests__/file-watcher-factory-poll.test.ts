@@ -21,7 +21,7 @@ vi.mock('node:fs', async (importOriginal) => {
 const fs = await import('node:fs');
 const { DesktopFileWatcherFactory } = await import('../file-watcher-factory');
 
-const noWindowsTree: FsWatchTreeHost = { start: () => { throw new Error('no Windows tree on Linux'); }, close: async () => undefined };
+const noWindowsTree: FsWatchTreeHost = { start: () => { throw new Error('no Windows tree on Linux'); }, released: async () => undefined, close: async () => undefined };
 const folders = { folders: () => [], onDidChange: () => ({ dispose: () => undefined }) };
 
 // the factory chooses a mode only where it watches with the inotify tree

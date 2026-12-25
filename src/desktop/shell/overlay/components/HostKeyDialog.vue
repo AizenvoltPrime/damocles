@@ -16,8 +16,8 @@ const props = defineProps<{
   // absent when main names no host
   changed?: { readonly host?: string | undefined; readonly command?: string | undefined } | undefined;
   hostName: string;
-  // false: the dialog is closing
-  copyCommand: () => Promise<boolean>;
+  // changed's copy; false: the dialog is closing
+  copyCommand?: () => Promise<boolean>;
 }>();
 const emit = defineEmits<{ answer: [answer: 'connect' | 'cancel']; close: [] }>();
 const { t } = useI18n();
@@ -33,7 +33,7 @@ const closeButton = ref<InstanceType<typeof Button> | null>(null);
 
 async function copy(): Promise<void> {
   try {
-    if (await props.copyCommand()) copyState.value = 'copied';
+    if (await props.copyCommand?.()) copyState.value = 'copied';
   } catch {
     copyState.value = 'failed';
   }

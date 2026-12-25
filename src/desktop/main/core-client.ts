@@ -39,6 +39,7 @@ import { parsedCallText, SCM_CALL_LOCALIZED_TEXT, WORKTREE_CALL_LOCALIZED_TEXT, 
 import type { ReviewSession } from './chat-review-host';
 import type { RelayView } from './core-services/host-services';
 import { finishHold, type DroppingConnection, type FinishHold } from './worktrees/engine';
+import type { FileRefs } from '../preload/shell-channels';
 import type { AuthorityMentionTarget } from './mention-authority';
 import { chatEntryToShell, folderTargetToShell, mentionToCore, scmEventToShell, scmPatchToShell, storedSessionToShell, type ProjectKeys } from './remote/remote-project-keys';
 import { DRAFTS_FEATURE } from './chat-drafts';
@@ -465,6 +466,21 @@ export class CoreClient implements Disposable {
 
   async mention(panelId: string, target: AuthorityMentionTarget): Promise<void> {
     return this.request('chats.mention', { panelId, target: mentionToCore(this.keys, target) });
+  }
+
+  /**
+   * Mentions project files in a loaded chat, in their order. This computer's core takes them as one drop on the chat's page,
+   * whose handler warns once per refusal reason; a host's core gets one request per file and warns once per refused file.
+   */
+  async mentionFiles(panelId: string, files: FileRefs): Promise<void> {
+    if (this.keys.authorityKey === 'local') {
+      const viewId = this.chat(panelId)?.viewId;
+      if (viewId === undefined) throw new Error('The chat is not loaded');
+      const message: WebviewToExtensionMessage = { type: 'mentionDropped', projectKey: this.keys.toCore(files.projectKey), relativePaths: [...files.relativePaths] };
+      this.endpoint.postPanel(viewId, 'message', { message });
+      return;
+    }
+    for (const relativePath of files.relativePaths) await this.mention(panelId, { projectKey: files.projectKey, relativePath });
   }
 
   addAttachment(panelId: string, attachment: ChatAttachmentInput, prompt: string | undefined): Promise<boolean> {

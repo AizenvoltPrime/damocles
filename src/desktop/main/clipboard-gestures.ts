@@ -113,6 +113,10 @@ export async function askShellMenu(request: OverlayRequest, deps: ShellMenuDeps)
   if (!picked || !isClipboardItem(picked)) return answer;
   if (picked.clipboard === 'terminalPaste') deps.allowTerminalPaste();
   else if (!deps.page.isDestroyed() && deps.page.isFocused()) deps.page[picked.clipboard]();
-  else deps.log(`[overlay] not running ${picked.clipboard}: the shell page lost keyboard focus`);
+  else {
+    deps.log(`[overlay] not running ${picked.clipboard}: the shell page lost keyboard focus`);
+    // the shell waits for the clipboard event of a pick it is told of, and none follows
+    return { kind: 'dismissed' };
+  }
   return answer;
 }

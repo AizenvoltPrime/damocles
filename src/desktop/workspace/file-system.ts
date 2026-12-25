@@ -27,6 +27,8 @@ export interface EntryIdentity {
   readonly birthtimeNs: bigint;
 }
 
+export const isSameEntry = (a: EntryIdentity, b: EntryIdentity): boolean => a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
+
 // refusal and error: the confinement's, as ConfineRefusal carries them; sessionFile: the action would reach a session store
 // or its leases (reachesSessions), which only their engine changes
 export type EntryResult<R extends LinkRefusal = LinkRefusal> =
@@ -740,7 +742,7 @@ export function createFileSystem(deps: FileSystemDeps): LocalFileSystem {
       if (await reachesSessions(entry.path, deps.damoclesHome, true)) return SESSION_FILE_REFUSAL;
       try {
         const now = await fs.lstat(entry.path, { bigint: true });
-        if (now.dev !== confirmed.dev || now.ino !== confirmed.ino || now.birthtimeNs !== confirmed.birthtimeNs) return { ok: false, reason: 'changed' };
+        if (!isSameEntry(now, confirmed)) return { ok: false, reason: 'changed' };
         await remove(entry.path);
       } catch (err) {
         return { ok: false, reason: 'failed', message: errorText(err) };

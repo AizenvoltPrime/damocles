@@ -4,11 +4,13 @@ import type { Locator, Page } from '@playwright/test';
 import { REMOTE_AUTO_FORWARD_PORTS_SETTING } from '../../src/desktop/local-services/desktop-configuration';
 import { expect, test } from './support/fixtures';
 import { writeUserSettings, type HermeticHome } from './support/hermetic';
-import { activeTab, bufferText, codeEditor, DOCUMENT_END, editorShows, editorState, editorTab, quickOpen, quickPick, saveWithKeyboard } from './support/editor';
+import { activeTab, bufferText, codeEditor, DOCUMENT_END, editorShows, editorState, editorTab, filesRow, quickOpen, quickPick, saveWithKeyboard } from './support/editor';
+import { endedTransfers, recordTransfers, tree } from './support/file-drops';
 import { newLoopbackChat, sendPrompt, startLoopbackStub, targetDamoclesDir } from './support/loopback-agent';
 import { cleanUp, endLeftoverDaemon, LOCAL_DAEMON, loopbackHome, LOOPBACK_ENV, LOOPBACK_TAG, openThroughLocalDaemon } from './support/loopback';
-import { shellPage } from './support/shell';
-import { awaitTurnEnd, postFromWebview } from './support/ui';
+import { menuItem, overlayMenu } from './support/overlay';
+import { overlayPage, recordedToasts, recordToasts, shellPage } from './support/shell';
+import { answerOpenDialog, awaitTurnEnd, chatInput, postFromWebview } from './support/ui';
 
 const PLAN_NAME = 'ship-the-release-0123abcd.md';
 // the shown card: one that answered leaves through a transition while the next one enters
@@ -180,5 +182,56 @@ test('with the loopback project selected, Ctrl+P lists the host\'s home on ~/ wi
     throw error;
   } finally {
     await cleanUp(testInfo, failure, () => endLeftoverDaemon(current, home));
+  }
+});
+
+test('S2 several Files rows of a loopback project offer Download and Delete Permanently, download into one picked folder as one transfer, and Mention names their files in the host\'s chat in order, warning once per refused file', { tag: LOOPBACK_TAG }, async ({ foreground: _foreground, home, launch }, testInfo) => {
+  test.setTimeout(300_000);
+  const stub = await startLoopbackStub(home);
+  const folder = remoteFolder(home);
+  for (const [relativePath, text] of [['logs/app.log', 'log'], ['logs/deep/old.log', 'old'], ['a.txt', 'a'], ['b.txt', 'b'], ['kept.txt', 'kept']] as const) write(path.join(folder, ...relativePath.split('/')), text);
+  const picked = path.join(home.root, 'downloads');
+  fs.mkdirSync(picked);
+  // the loopback daemon sees every port this computer listens on; their forward toasts would open the popup while keys go to the shell
+  writeUserSettings(home, { [REMOTE_AUTO_FORWARD_PORTS_SETTING]: false });
+  const { app } = await launch(LOOPBACK_ENV);
+  let failure: unknown;
+  try {
+    await recordToasts(app);
+    await recordTransfers(app);
+    const { key, tab } = await newLoopbackChat(app, folder);
+    const shell = await shellPage(app);
+    const overlay = await overlayPage(app);
+    await filesRow(shell, 'logs').click();
+    for (const name of ['b.txt', 'a.txt']) await filesRow(shell, name).click({ modifiers: ['ControlOrMeta'] });
+    const openMenu = async (): Promise<void> => {
+      await filesRow(shell, 'a.txt').click({ button: 'right' });
+      await expect(overlay.getByRole('menu', { name: 'Actions for 3 items' })).toBeVisible();
+    };
+
+    await openMenu();
+    expect(await overlayMenu(overlay).locator('[data-menu-item]').evaluateAll((items) => items.map((item) => item.getAttribute('data-item-id')))).toEqual(['mention', 'cut', 'copy', 'paste', 'download', 'delete', 'copyPath', 'copyRelativePath']);
+    await expect(menuItem(overlay, 'delete')).toContainText('Delete Permanently');
+    await answerOpenDialog(app, picked);
+    await menuItem(overlay, 'download').click();
+    await expect.poll(() => endedTransfers(app), { timeout: 60_000 }).toEqual(['done']);
+    expect(tree(picked)).toEqual(['a.txt', 'b.txt', 'logs/', 'logs/app.log', 'logs/deep/', 'logs/deep/old.log']);
+    expect(fs.readFileSync(path.join(picked, 'logs', 'deep', 'old.log'), 'utf8')).toBe('old');
+    const messages = async (): Promise<string[]> => (await recordedToasts(app)).map((toast) => toast.message);
+    await expect.poll(messages).toContain(`Downloaded 3 items to ${picked}.`);
+
+    await openMenu();
+    await menuItem(overlay, 'mention').click();
+    await expect(chatInput(tab)).toHaveValue('@a.txt @b.txt ');
+    // a host's core takes each file as a mention of its own, so each refused one has its warning
+    await shell.evaluate((files) => window.damoclesShell!.mentionFiles(files), { projectKey: key, relativePaths: ['gone-1.txt', 'kept.txt', 'gone-2.txt'] });
+    await expect(chatInput(tab)).toHaveValue('@a.txt @b.txt @kept.txt ');
+    await expect.poll(async () => (await messages()).filter((message) => message.endsWith('no longer exists.'))).toEqual(['\'gone-1.txt\' no longer exists.', '\'gone-2.txt\' no longer exists.']);
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    await cleanUp(testInfo, failure, () => endLeftoverDaemon(app, home));
+    await stub.close();
   }
 });

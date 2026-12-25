@@ -26,7 +26,7 @@ test('the shared home notification and the host card notice', async ({ launch, m
   test.setTimeout(300_000);
   const fixture = await sshd('prod-1');
   const record = JSON.stringify({ version: '3.7.0', pid: 4242, hostname: 'lab-03', endpoint: '/tmp/damocles-lab03/daemon.sock', socketFolder: '/tmp/damocles-lab03', updatedAt: Date.now() });
-  await fixture.sh(`mkdir -p ${TARGET_HOME}/.damocles/server/run-0123456789abcdef && cat > ${TARGET_HOME}/.damocles/server/run-0123456789abcdef/daemon.pid`, TARGET_USER, `${record}\n`);
+  await fixture.sh(`umask 077 && mkdir -p ${TARGET_HOME}/.damocles/server/run-0123456789abcdef && cat > ${TARGET_HOME}/.damocles/server/run-0123456789abcdef/daemon.pid`, TARGET_USER, `${record}\n`);
   const { app } = await launch({ env: remoteEnv(ssh, mirror) });
   const hostId = await addHost(app, { alias: 'prod-1', name: 'prod-1' });
   await openRemoteFolder(app, hostId, '/srv/app');

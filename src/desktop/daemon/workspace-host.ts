@@ -10,9 +10,9 @@ import { streamBytes, writeBytes } from '../../remote/tunnel-pipe';
 import { englishText } from '../../shared/localized-text';
 import type { HostLinkRefusal, LinkRule } from '../local-services/confine';
 import type { DeleteResult, EntryIdentity, EntryResult, LocalFileSystem, OutsideRangeResult, WorkspaceFileSystem } from '../workspace/file-system';
-import type { MoveResult, ReadRangeResult, ReadResult, TransferEntry, TransferResult } from '../workspace/transfer-ops';
+import type { ClashesResult, MoveResult, ReadRangeResult, ReadResult, TransferEntry, TransferResult } from '../workspace/transfer-ops';
 import type { Formatter } from '../workspace/format/formatter';
-import { CLIENT_TO_WORKSPACE, WORKSPACE_TO_CLIENT, type ClientToWorkspace, type TerminalResponding, type WalkPage, type WireConfinedEntry, type WireReadOutsideRangeResult, type WireReadRangeResult, type WireReadResult, type WireIdentity, type WireTransferEntry, type WorkspaceToClient } from '../workspace/messages';
+import { CLIENT_TO_WORKSPACE, WORKSPACE_TO_CLIENT, type ClientToWorkspace, type TerminalResponding, type WalkPage, type WireClashesResult, type WireConfinedEntry, type WireReadOutsideRangeResult, type WireReadRangeResult, type WireReadResult, type WireIdentity, type WireTransferEntry, type WorkspaceToClient } from '../workspace/messages';
 import type { QuickOpenListing } from '../workspace/quick-open-listing';
 import type { SearchRunner } from '../workspace/search/search-runner';
 import type { DaemonTerminalBackend } from '../workspace/terminal/terminal-backend';
@@ -71,6 +71,11 @@ type SessionFileRefusable = EntryResult<HostLinkRefusal> | DeleteResult<HostLink
 const wireIdentity = (identity: EntryIdentity): WireIdentity => ({ dev: identity.dev.toString(), ino: identity.ino.toString(), birthtimeNs: identity.birthtimeNs.toString() });
 const fromWireIdentity = (identity: WireIdentity): EntryIdentity => ({ dev: BigInt(identity.dev), ino: BigInt(identity.ino), birthtimeNs: BigInt(identity.birthtimeNs) });
 const wireEntry = (entry: TransferEntry): WireTransferEntry => ({ ...entry, identity: wireIdentity(entry.identity) });
+const wireClashes = (found: ClashesResult<HostLinkRefusal>): WireClashesResult => (found.ok ? {
+  ok: true,
+  clashes: found.clashes.map((clash) => clash && { name: clash.name, kind: clash.kind, ...(clash.identity ? { identity: wireIdentity(clash.identity) } : {}) }),
+  ...(found.folder ? { folder: wireIdentity(found.folder) } : {}),
+} : found);
 // A request that does not ask to follow links out of the project never does.
 const ruleOf = (links: 'follow' | undefined): LinkRule => (links === 'follow' ? 'throughLinks' : 'withinProject');
 
@@ -182,7 +187,7 @@ export function createWorkspaceHost(modules: WorkspaceModules, log: (line: strin
         walks.delete(walkId);
         await walk?.return?.();
       });
-      endpoint.serve('files.clashes', ({ project, relativeDir, names, links }) => files.under(ruleOf(links)).clashes(project, relativeDir, names));
+      endpoint.serve('files.clashes', async ({ project, relativeDir, names, links }) => wireClashes(await files.under(ruleOf(links)).clashes(project, relativeDir, names)));
       endpoint.serve('files.receiveFile', async ({ project, relativeDir, name, stream, mode, mtimeMs, replace, size, links }) => {
         const bytes = claim(stream);
         try {

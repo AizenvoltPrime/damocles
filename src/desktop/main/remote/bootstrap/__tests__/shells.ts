@@ -1,13 +1,13 @@
 // Real shells for the stage tests: a POSIX sh (Git for Windows' sh on Windows) and PowerShell (Windows PowerShell 5.1 on
 // Windows, pwsh elsewhere when installed). Scripts run from files, so no argument quoting sits between a test and the shell.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll } from 'vitest';
 import { processLauncher, runProcess, type RunOutput, type SpawnSpec } from '../../../../../core/process-launcher';
 import { findBash, findPwsh, windowsPowerShell } from '../../../../../core/system-tools';
 import { parseStageLine, type StageMessage } from '../probe-parse';
-import { WINDOWS_STDIO_SETUP } from '../stage0';
+import { WINDOWS_ADD_TYPE, WINDOWS_STDIO_SETUP } from '../stage0';
 import POSIX_STAGE1 from '../stage1-posix.sh';
 import WINDOWS_STAGE1 from '../stage1-windows.ps1';
 import { stageDefinitions } from '../stage1';
@@ -61,6 +61,13 @@ export function scratchDir(prefix: string): string {
   return dir;
 }
 
+/** The root of a drive this machine does not have, as an unplugged one leaves its paths. */
+export function absentDrive(): string {
+  const letter = [...'QXYJKVUWTR'].find((each) => !existsSync(`${each}:\\`));
+  if (letter === undefined) throw new Error('every drive letter the tests may name is taken');
+  return `${letter}:\\`;
+}
+
 function scriptFile(text: string, extension: string): string {
   const file = path.join(scratchDir('stage-script-'), `script${extension}`);
   writeFileSync(file, text);
@@ -74,14 +81,22 @@ export async function runSh(script: string, input?: string): Promise<RunOutput> 
 
 // PowerShell 5.1 reads a script file without a BOM in the ANSI code page, so the file starts with one. It gets no PSModulePath
 // and builds its default, unless psModulePath names one: the one PowerShell 7 sets, when the tests run under it, names modules
-// 5.1 cannot load.
+// 5.1 cannot load. This machine's own CODEX_HOME stays out too.
 export async function runPowerShell(shell: string, script: string, input?: string, options: { readonly psModulePath?: string } = {}): Promise<RunOutput> {
-  const env: Record<string, string | undefined> = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PSMODULEPATH'));
+  const env: Record<string, string | undefined> = Object.fromEntries(Object.entries(process.env).filter(([name]) => !['PSMODULEPATH', 'CODEX_HOME'].includes(name.toUpperCase())));
   if (options.psModulePath !== undefined) env['PSModulePath'] = options.psModulePath;
   return runProcess(
     { file: shell, args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptFile(`\uFEFF${script}`, '.ps1')], env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
     { timeoutMs: 120_000, ...(input !== undefined ? { input } : {}) },
   );
+}
+
+/** The stage with line inserted right after the first line that is anchor, its indent aside; throws when no line is. */
+export function insertAfter(stage: string, anchor: string, line: string): string {
+  const lines = stage.split('\n');
+  const at = lines.findIndex((each) => each.trim() === anchor.trim());
+  if (at < 0) throw new Error(`the stage has no line ${anchor}`);
+  return [...lines.slice(0, at + 1), line, ...lines.slice(at + 1)].join('\n');
 }
 
 /** POSIX stage 1's definitions, then `body`, which calls them. */
@@ -90,7 +105,7 @@ export function withPosixDefinitions(body: string): string {
 }
 
 // pwsh off Windows has no kernel32, so there stage 1 gets the console streams
-const STDIO_SETUP = process.platform === 'win32' ? WINDOWS_STDIO_SETUP : ['$DamoclesIn = [Console]::OpenStandardInput()', '$DamoclesOut = [Console]::OpenStandardOutput()'];
+const STDIO_SETUP = process.platform === 'win32' ? WINDOWS_STDIO_SETUP : [WINDOWS_ADD_TYPE, '$DamoclesIn = [Console]::OpenStandardInput()', '$DamoclesOut = [Console]::OpenStandardOutput()'];
 
 /** Windows stage 1's definitions with the stdin and stdout streams stage 0 opens, then `body`. */
 export function withWindowsDefinitions(body: string): string {
@@ -102,6 +117,85 @@ export function withWindowsDefinitions(body: string): string {
     '',
   ].join('\n');
 }
+
+/** PowerShell giving `target` a protected DACL of the SDDL `aces`, in their order; SetFileSecurity writes them as given. */
+export const protectedAcl = (target: string, aces: string): string => [
+  "Add-Type -Namespace DamoclesTest -Name Sd -MemberDefinition '[DllImport(\"advapi32.dll\", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool SetFileSecurity(string name, int info, byte[] sd);'",
+  `$staleSd = New-Object Security.AccessControl.RawSecurityDescriptor "D:P${aces}"`,
+  '$staleBytes = New-Object byte[] $staleSd.BinaryLength',
+  '$staleSd.GetBinaryForm($staleBytes, 0)',
+  `if (-not [DamoclesTest.Sd]::SetFileSecurity('${target}', 4, $staleBytes)) { throw 'SetFileSecurity failed' }`,
+].join('\n');
+
+/**
+ * PowerShell giving folder `target` a protected DACL that holds an entry marked inherited (Users read) beside the user's own, as
+ * a restored backup leaves one; the APIs that apply inheritance drop the mark.
+ */
+export const protectedStaleAce = (target: string): string =>
+  protectedAcl(target, '(A;OICIID;0x1200a9;;;BU)(A;OICI;FA;;;$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value))');
+
+/**
+ * PowerShell taking this user's right to read and change the permissions of the empty folder or the file `target`, as another
+ * account's entry refuses them: an OWNER RIGHTS entry takes the owner's own. What is left lets the test remove it.
+ */
+export const permissionsDenied = (target: string): string => [
+  '/reset',
+  // /grant:r keeps an entry of other inheritance flags, which the reset drops
+  "/inheritance:r /grant:r \"*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(RD,RA,D,S)\" '*S-1-3-4:(RD,RA,D,S)'",
+].map((args) => `[void](& (Join-Path $env:SystemRoot 'System32\\icacls.exe') '${target}' ${args})`).join('\n');
+
+/**
+ * Accounts as Windows' permissions name them: `deleted` of this machine's own numbering and held by none, as a deleted account
+ * leaves it, `guest` this machine's built-in one, which none can delete, and `foreign` another machine's or an unreachable domain's.
+ */
+export async function windowsAccounts(shell: string): Promise<{ readonly deleted: string; readonly guest: string; readonly foreign: string }> {
+  // the built-in Administrator's SID shows the machine's, which the user's own may not: that may be a domain's
+  const { stdout, stderr } = await runPowerShell(shell, "[Console]::Out.Write((Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=TRUE' | Where-Object { $_.SID -like '*-500' }).SID)");
+  const machine = /^(S-1-5-21(?:-\d+){3})-500$/.exec(stdout.toString('utf8').trim())?.[1];
+  if (machine === undefined) throw new Error(`this machine names no built-in Administrator: ${stderr.toString('utf8')}`);
+  return { deleted: `${machine}-987654321`, guest: `${machine}-501`, foreign: 'S-1-5-21-1-2-3-4567' };
+}
+
+// the ACL of `target` alone, which Set-Acl would write with an audit list only an administrator may
+const changedAcl = (target: string, change: string): string => [
+  `$changedItem = Get-Item -LiteralPath '${target}' -Force`,
+  `$changedAcl = New-Object Security.AccessControl.$(if ($changedItem.PSIsContainer) { 'Directory' } else { 'File' })Security('${target}', [Security.AccessControl.AccessControlSections]::Access)`,
+  change,
+  "if ($PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::SetAccessControl($changedItem, $changedAcl) } else { $changedItem.SetAccessControl($changedAcl) }",
+].join('\n');
+
+/** PowerShell granting account `sid` the .NET `rights` on `target`, or denying them, handed down or not; icacls refuses an account Windows does not know. */
+export const grantSid = (target: string, sid: string, rights: string, handedDown = false, type: 'Allow' | 'Deny' = 'Allow'): string =>
+  changedAcl(target, `$changedAcl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier '${sid}'), '${rights}', '${handedDown ? 'ContainerInherit, ObjectInherit' : 'None'}', 'None', '${type}')))`);
+
+/** An account as Codex's Windows sandbox makes them up: four random numbers, which no machine or domain has. */
+export const MADE_UP = 'S-1-5-21-1111111111-2222222222-3333333333-1234567890';
+
+/**
+ * A Windows stage's text as a computer joined to a domain or to Entra runs it, by `[from, to]` in its C#. The folders above `home` are
+ * left out of who could change Codex's list, since a machine's %TEMP% may grant other accounts something; `home` has no short names.
+ */
+export const joinedAt = (home: string): readonly (readonly [string, string])[] => [
+  ['role != 0 && role != 2', 'role < 99'],
+  ['int others = Others(', `int others = at.Length < ${home.length} ? 0 : Others(`],
+];
+
+/**
+ * PowerShell leaving what Codex leaves once it ran with the profile `home` as its workspace: its entry for the account it made up on
+ * all of it, its list, and the deny entry that keeps its sandbox from changing the list.
+ */
+export const codexRanIn = (home: string, sid: string = MADE_UP): string => [
+  `[void][IO.Directory]::CreateDirectory('${home}\\.codex')`,
+  `[IO.File]::WriteAllText('${home}\\.codex\\cap_sid', '{"workspace":"${MADE_UP.replace(/\d+$/, '1')}","readonly":"${MADE_UP.replace(/\d+$/, '2')}","workspace_by_cwd":{"${home.toLowerCase().split('\\').join('/')}":"${sid}"}}')`,
+  grantSid(home, sid, 'ReadAndExecute, Write, Delete', true),
+  grantSid(`${home}\\.codex`, sid, 'Write, Delete, DeleteSubdirectoriesAndFiles', true, 'Deny'),
+].join('\n');
+
+/** PowerShell taking every explicit entry of account `sid` off `target`. */
+export const revokeSid = (target: string, sid: string): string => changedAcl(target, `$changedAcl.PurgeAccessRules((New-Object Security.Principal.SecurityIdentifier '${sid}'))`);
+
+/** Windows PowerShell as on a machine whose policy keeps paths past 260 characters off; PowerShell 7 reads them everywhere. */
+export const SHORT_PATHS = "if ($PSEdition -ne 'Core') { [IO.File].Assembly.GetType('System.AppContextSwitches').GetField('_blockLongPaths', [Reflection.BindingFlags]'NonPublic, Static').SetValue($null, 1) }";
 
 /** The stage messages on stdout, in order; lines without the marker are left out. */
 export function stageMessages(output: RunOutput): StageMessage[] {

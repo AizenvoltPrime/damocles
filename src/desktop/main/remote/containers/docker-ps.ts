@@ -56,6 +56,8 @@ export interface InspectedContainer {
   readonly paused: boolean;
   // the named volumes mounted, by their folder in the container
   readonly volumes: readonly { readonly name: string; readonly destination: string }[];
+  // each mount's folder on the engine's host, where a volume mounted by its path shows as a bind; absent when one is not named
+  readonly mountSources?: readonly { readonly destination: string; readonly source: string }[];
   // the user "configured" attaches as: the devcontainer metadata's last remoteUser, else the image's user; absent is root
   readonly user?: string;
   // the configured user is one no exec takes, so attaching as it is refused
@@ -88,6 +90,15 @@ function volumeMounts(value: unknown): InspectedContainer['volumes'] {
   });
 }
 
+function mountSources(value: unknown): Pick<InspectedContainer, 'mountSources'> {
+  if (!Array.isArray(value)) return {};
+  const sources = value.flatMap((mount) => {
+    const [source, destination] = isRecord(mount) ? [own(mount, 'Source'), own(mount, 'Destination')] : [];
+    return typeof source === 'string' && typeof destination === 'string' ? [{ destination, source: source.replace(/(?<=.)\/+$/, '') }] : [];
+  });
+  return sources.length === value.length ? { mountSources: sources } : {};
+}
+
 /** `inspect --type container` output: the containers that pass every check, by full id. */
 export function parseInspect(stdout: string): InspectedContainer[] {
   let raw: unknown;
@@ -107,7 +118,7 @@ export function parseInspect(stdout: string): InspectedContainer[] {
     if (!isContainerId(id) || !isContainerName(name) || !isContainerText(image, MAX_CONTAINER_TEXT)) return [];
     const labels = isRecord(config['Labels']) ? config['Labels'] : {};
     const paused = state['Paused'] === true;
-    const found = { id, name, image, running: state['Running'] === true && !paused, paused, volumes: volumeMounts(item['Mounts']) };
+    const found = { id, name, image, running: state['Running'] === true && !paused, paused, volumes: volumeMounts(item['Mounts']), ...mountSources(item['Mounts']) };
     const configured = metadataRemoteUser(labels['devcontainer.metadata']) ?? config['User'];
     if (configured === undefined || configured === '') return [found];
     // a user no exec may take is never replaced by root

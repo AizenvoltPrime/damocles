@@ -80,15 +80,40 @@ export async function connectAnswering(app: ElectronApplication, overlay: Page, 
   }
 }
 
+/** ssh's password prompt for the fixtures' account at 127.0.0.1. */
+export const PASSWORD_PROMPT = "dev@127.0.0.1's password:";
+
+/** Records in the page every distinct state of the passwordless steps inside the host notice `code`; read with `recordedNoticeSteps`. */
+export async function recordNoticeSteps(overlay: Page, code: 'keyRefused' | 'sharedKey'): Promise<void> {
+  await overlay.evaluate((notice) => {
+    const seen: string[] = [];
+    (window as unknown as { __e2eNoticeSteps: string[] }).__e2eNoticeSteps = seen;
+    new MutationObserver(() => {
+      const steps = [...document.querySelectorAll<HTMLElement>(`[data-code="${notice}"] [data-testid="passwordless-step"]`)].map((step) => step.dataset['state']).join(',');
+      if (steps !== '' && seen.at(-1) !== steps) seen.push(steps);
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-state'] });
+  }, code);
+}
+export const recordedNoticeSteps = (overlay: Page): Promise<string[]> => overlay.evaluate(() => (window as unknown as { __e2eNoticeSteps: string[] }).__e2eNoticeSteps);
+
 export const gitConsent = (overlay: Page): Locator => overlay.getByTestId('git-consent');
 export const removeServerDialog = (overlay: Page): Locator => overlay.getByTestId('remove-server-dialog');
+
+interface StoredInstalledKey {
+  readonly fingerprint: string;
+  readonly entry: string;
+  // absent while the install never answered
+  readonly file?: string;
+}
 
 interface StoredSshHost {
   readonly color?: string;
   readonly name: string;
   readonly settings: Record<string, unknown>;
   readonly identityFile?: string;
-  readonly installedKeyFingerprint?: string;
+  readonly installedKey?: StoredInstalledKey;
+  readonly retiredKeys?: readonly StoredInstalledKey[];
+  readonly sharedInstalledKey?: StoredInstalledKey;
   readonly lingerEnabledByDamocles?: true;
   readonly alwaysCredentialHosts?: readonly string[];
 }

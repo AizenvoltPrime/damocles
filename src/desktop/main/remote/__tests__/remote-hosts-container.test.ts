@@ -10,7 +10,7 @@ import { RemoteConnections, type RemoteConnectionsDeps } from '../connections';
 import { OVERLAY_CHANNELS, type OverlayAnswer, type OverlayRequest } from '../../../preload/overlay-channels';
 import type { WslListResult } from '../wsl/wsl-list';
 import { RemoteHosts, type RemoteHostsDeps } from '../remote-hosts';
-import { parseSshCommand } from '../ssh';
+import { parseSshCommand, SshConnectError } from '../ssh';
 import type { RemoteConnection } from '../connection';
 import type { ContainerSide } from '../containers/container-side';
 import { attachKey } from '../containers/container-key';
@@ -63,6 +63,7 @@ async function setup(overrides: Partial<RemoteHostsDeps> = {}, connectionOverrid
     connect: (hostId) => connections.transport(hostId).then(() => undefined),
     connection: () => undefined,
     changed: () => undefined,
+    keyRefused: () => undefined,
     log: () => undefined,
     ...connectionOverrides(() => connections),
   });
@@ -106,9 +107,10 @@ async function setup(overrides: Partial<RemoteHostsDeps> = {}, connectionOverrid
     forgetLocalData: vi.fn(async () => undefined),
     confirmCloseTabs: async () => () => undefined,
     disconnect,
+    hasOpenViews: () => false,
     openSettings: vi.fn(),
     keySetup: { folder: path.join(userData, 'ssh'), clientName: 'laptop', resolveKeygen: async () => undefined, resolveSsh: async () => undefined, run: vi.fn(), sshQuery: vi.fn(), askpass: vi.fn(), sshVersion: vi.fn(), env: {}, log: () => undefined },
-    runRemovalStage: vi.fn(async () => ({ code: 0, lines: [] })),
+    runFixedStage: vi.fn(async () => ({ code: 0, lines: [] })),
     exitControlMaster: vi.fn(async () => undefined),
     listDistros: async () => ({ ok: false, reason: 'notWindows' }),
     setWslVersion: async () => 0,
@@ -279,6 +281,81 @@ function heldConnects() {
     fail: (hostId: string) => pending.get(hostId)!.reject(new Error('the handshake failed')),
   };
 }
+
+describe('Make private on a container', () => {
+  const KEY = 'c'.repeat(32);
+  const READ = new SshConnectError('folderNotPrivate', { folder: '/home/node/.damocles', exposure: 'read', entry: '/home/node/.damocles', access: 'read', whoKind: 'everyone', whoName: '', acl: 0, sshKeys: 0 }, '');
+  const QUARANTINE = '/var/lib/damocles-data/.damocles-quarantine-20260714-143207-*';
+  const FRESH = ['{"kind":"step","step":"stop"}', '{"kind":"step","step":"private"}', '{"kind":"step","step":"quarantine"}', JSON.stringify({ kind: 'quarantine', path: QUARANTINE }), '{"kind":"moved"}', JSON.stringify({ kind: 'quarantined', path: QUARANTINE })];
+  const volume = [{ Type: 'volume', Name: `damocles-data-${KEY}`, Source: `/var/lib/docker/volumes/damocles-data-${KEY}/_data`, Destination: '/var/lib/damocles-data' }];
+  // the devcontainer runs, and so do the containers in others, each with its mounts
+  const engine = (others: Readonly<Record<string, readonly unknown[]>> = {}): ContainerSide => {
+    const mounts: Record<string, readonly unknown[]> = { [ID]: volume, ...others };
+    return {
+      ...engineSide(),
+      list: async () => ran(Object.keys(mounts).map((id, index) => JSON.stringify({ ID: id, Names: `c${index}`, Image: 'node:24', Status: 'Up', State: 'running' })).join('\n')),
+      inspect: async () => ran(JSON.stringify(Object.entries(mounts).map(([id, list], index) => ({ Id: id, Name: `/c${index}`, State: { Running: true }, Config: { Image: 'node:24', Labels: {} }, Mounts: list })))),
+    };
+  };
+
+  // A devcontainer whose first connect stage 1 refused, and whose later ones succeed.
+  async function refusedContainer(runFixedStage: RemoteHostsDeps['runFixedStage'], containerSide: ContainerSide = engine()) {
+    let connects = 0;
+    const made = await setup({ runFixedStage, containerSide: () => containerSide }, () => ({
+      connect: async () => {
+        connects += 1;
+        if (connects === 1) throw READ;
+      },
+    }));
+    const { id } = await addDevcontainer(made.store, KEY);
+    await made.store.recordContainer(id, { containerId: ID, remoteUser: 'node', image: 'node:24' });
+    await made.connections.outcome(made.connections.connect(id, false))?.catch(() => undefined);
+    expect(made.connections.failure(id)?.code).toBe('folderNotPrivate');
+    return { ...made, id, connects: () => connects - 1 };
+  }
+
+  it('makes a read-class folder private in the container, then connects again as the user, watched by nobody, so it builds nothing', async () => {
+    const stage = vi.fn<RemoteHostsDeps['runFixedStage']>(async () => ({ code: 0, lines: ['{"kind":"exposed","secret":"mcp","entry":"mcp/oauth/a"}', '{"kind":"privated"}'] }));
+    const { hosts, id, connections, disconnect, connects } = await refusedContainer(stage);
+    const connect = vi.spyOn(connections, 'connect');
+    expect(await hosts.makePrivate(id, 'read')).toEqual({ ok: true, exposed: [{ secret: 'mcp', entry: 'mcp/oauth/a' }] });
+    expect(disconnect).toHaveBeenCalledWith(id);
+    expect(stage.mock.calls[0]![0]).toBe(id);
+    expect(connect).toHaveBeenCalledWith(id, false, { user: true });
+    expect(connects()).toBe(1);
+  });
+
+  // a rebuilt container has a new host name, so its predecessor's records would otherwise count as another machine's
+  it('starts a write-class folder fresh, telling the stage the data volume is this container\'s alone while no other running one mounts it', async () => {
+    const stage = vi.fn<RemoteHostsDeps['runFixedStage']>(async () => ({ code: 0, lines: FRESH }));
+    const alone = await refusedContainer(stage, engine({ [ID2]: [] }));
+    expect(await alone.hosts.makePrivate(alone.id, 'write')).toEqual({ ok: true, exposed: [], quarantine: QUARANTINE, left: [] });
+    expect(alone.connects()).toBe(1);
+    expect(stage.mock.calls[0]![1]).toContain("\nD_UNSHARED_FOLDER='/var/lib/damocles-data'\n");
+    fs.rmSync(userData, { recursive: true, force: true });
+    fs.mkdirSync(userData);
+    const shared = await refusedContainer(stage, engine({ [ID2]: volume }));
+    await shared.hosts.makePrivate(shared.id, 'write');
+    expect(stage.mock.calls[1]![1]).toContain("\nD_UNSHARED_FOLDER=''\n");
+  });
+
+  it('names a stage\'s failure, a cancel, a container that does not run and an SSH host that is away, connecting nothing', async () => {
+    const outcomes = [
+      [async () => ({ code: 1, lines: ['{"kind":"step","step":"stop"}', '{"kind":"fail","code":"stageFailed","params":{"code":"userName"}}'] }), { ok: false, code: 'stageFailed', params: { code: 'userName' } }],
+      [() => Promise.reject(new SshConnectError('cancelled', {}, '')), { ok: false, code: 'cancelled', params: {} }],
+      [() => Promise.reject(new SshConnectError('containerNotRunning', { name: 'app c' }, '')), { ok: false, code: 'connectFailed', params: {}, failure: { code: 'containerNotRunning', params: { name: 'app c' } } }],
+      [() => Promise.reject(new SshConnectError('viaNotConnected', { host: 'box' }, '')), { ok: false, code: 'connectFailed', params: {}, failure: { code: 'viaNotConnected', params: { host: 'box' } } }],
+    ] as const;
+    for (const [stage, result] of outcomes) {
+      // an engine that cannot be asked leaves the reason to the stage
+      const { hosts, id, connects } = await refusedContainer(stage, { ...engine(), list: () => Promise.reject(new SshConnectError('viaNotConnected', { host: 'box' }, '')) });
+      expect(await hosts.makePrivate(id, 'write')).toEqual(result);
+      expect(connects()).toBe(0);
+      fs.rmSync(userData, { recursive: true, force: true });
+      fs.mkdirSync(userData);
+    }
+  });
+});
 
 describe('a saved devcontainer started from the Connect dialog', () => {
   it('opens its folder once the start connected and closes the dialog showing it: the saved card, a picked folder with a record and the banner\'s Retry', async () => {

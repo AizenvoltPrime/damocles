@@ -86,6 +86,16 @@ describe('LastChats', () => {
     expect(remote).toEqual([]);
   });
 
+  it('marks an authority\'s stored chats gone once their files moved away, keeping its new chats and every other authority\'s', () => {
+    const { chats, local, remote } = lastChats();
+    const R = 'c:\\work\\r';
+    chats.seed([{ projectKey: P, sessionId: 's-1' }, { projectKey: Q, panelId: 'panel-q' }, { projectKey: R }, { projectKey: REMOTE, sessionId: 's-r' }]);
+    chats.forgetStoredChats('local');
+    expect([P, Q, R, REMOTE].map((key) => chats.remembered(key))).toEqual([null, 'new:panel-q', null, 's-r']);
+    expect(local).toEqual([[{ projectKey: P }, { projectKey: Q, panelId: 'panel-q' }, { projectKey: R }]]);
+    expect(remote).toEqual([]);
+  });
+
   it('a list change keeps a moved project\'s entry re-keyed before the list names its new key, and drops it once the old key left too', () => {
     const { chats, remote } = lastChats();
     const moved = 'ssh+h1|/srv/app-moved';

@@ -1,12 +1,16 @@
-import { describe, expect, it } from 'vitest';
-import type { ProcessExit } from '../../../../../core/process-launcher';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { processLauncher, runProcess, type ProcessExit } from '../../../../../core/process-launcher';
+import { findOnAbsolutePathAsync } from '../../../../../core/system-tools';
+import { POSIX_STAGE0_SCRIPT } from '../../../../../remote/stage0-script';
 import { CONTAINER_DATA_FOLDER, execStageArgs } from '../../../../daemon/container-commands';
 import type { ServerManifest } from '../../server-manifest-format';
 import { SshConnectError, type StageProcess } from '../../ssh/ssh-transport';
-import type { ContainerSide, CopyResult } from '../container-side';
-import { startContainerTransport, type ContainerTransportOptions } from '../container-transport';
+import { localContainerSide, type ContainerSide, type CopyResult } from '../container-side';
+import { runContainerStage, startContainerTransport, type ContainerStageOptions, type ContainerTransportOptions } from '../container-transport';
 
 const ID = '28f4e6f33d7eb0c2fa0a1a525fdb39d5ef72c206dbca3f397ed48e8b10aa3a24';
+// pinned as scripts/server-targets.ts ALPINE_TARGET_IMAGE pins it
+const ALPINE_IMAGE = 'alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a';
 const manifest: ServerManifest = {
   version: '3.7.0',
   packages: { 'alpine-x64': { file: 'damocles-server-3.7.0-alpine-x64.tar.gz', sha256: 'a'.repeat(64), size: 10, serverVersion: '3.7.0+0123456789ab' } },
@@ -147,8 +151,73 @@ describe('the container transport', () => {
   });
 
   it('execs stage 0 with /bin/sh as a checked user and container id only', () => {
-    expect(execStageArgs(ID, 'node')).toEqual(['exec', '-i', '-u', 'node', '-e', 'SSH_AUTH_SOCK=', ID, '/bin/sh', '-c', 'IFS= read -r n; s=$(dd bs=1 count="$n" 2>/dev/null); eval "$s"']);
+    expect(execStageArgs(ID, 'node')).toEqual(['exec', '-i', '-u', 'node', '-e', 'SSH_AUTH_SOCK=', ID, '/bin/sh', '-c', POSIX_STAGE0_SCRIPT]);
     expect(() => execStageArgs(ID, '-uroot')).toThrow(RangeError);
     expect(() => execStageArgs('--privileged', 'node')).toThrow(RangeError);
+  });
+});
+
+describe('a fixed stage in a container', () => {
+  const SCRIPT = 'echo repair';
+  const stage = (containerSide: ContainerSide, overrides: Partial<ContainerStageOptions> = {}): ContainerStageOptions => ({ side: containerSide, engine: 'docker', containerId: ID, user: 'node', signal: new AbortController().signal, log: () => undefined, ...overrides });
+
+  it('execs as the user a connect runs as, and takes the exit code from the script, since an exec through an SSH host\'s daemon ends with none', async () => {
+    const calls: unknown[][] = [];
+    const exec = fakeExec((_stdin, emit) => {
+      emit('@@DAMOCLES {"kind":"privated"}');
+      emit('@@DAMOCLES {"kind":"exit","code":0}');
+      // container-side.ts streamProcess ends with a null code
+      exec.process.kill();
+    });
+    const seen: string[] = [];
+    expect(await runContainerStage(stage(side(exec.process, 'copied', calls), { onLine: (line) => seen.push(line) }), SCRIPT)).toEqual({ code: 0, lines: ['{"kind":"privated"}'] });
+    expect(calls).toEqual([['exec', 'docker', ID, 'node']]);
+    expect(seen).toEqual(['{"kind":"privated"}']);
+    expect(exec.stdin()).toContain(SCRIPT);
+  });
+
+  it('fails with containerEngineMissing when no engine is found, and with execExited when the exec ends before the script', async () => {
+    await expect(runContainerStage(stage(side('engineMissing', 'copied', [])), SCRIPT)).rejects.toMatchObject({ code: 'containerEngineMissing', params: { engine: 'docker' } });
+    const stopped = fakeExec((_stdin, _emit, exit) => exit(137));
+    await expect(runContainerStage(stage(side(stopped.process, 'copied', [])), SCRIPT)).rejects.toMatchObject({ code: 'unknown', params: { reason: 'execExited', exitCode: 137 } });
+  });
+
+  it('ends the exec and rejects with cancelled on an abort, writing no script when it came while the exec started', async () => {
+    const early = new AbortController();
+    const starting = fakeExec(() => undefined);
+    const cancelling: ContainerSide = { ...side(starting.process, 'copied', []), exec: async () => { early.abort(); return starting.process; } };
+    await expect(runContainerStage(stage(cancelling, { signal: early.signal }), SCRIPT)).rejects.toMatchObject({ code: 'cancelled' });
+    expect(starting.stdin()).toBe('');
+
+    const controller = new AbortController();
+    const running = fakeExec((_stdin, emit) => emit('@@DAMOCLES {"kind":"step","step":"stop"}'));
+    await expect(runContainerStage(stage(side(running.process, 'copied', []), { signal: controller.signal, onLine: () => controller.abort() }), SCRIPT)).rejects.toMatchObject({ code: 'cancelled' });
+  });
+});
+
+describe('a fixed stage in a running container', { timeout: 120_000 }, async () => {
+  const docker = await findOnAbsolutePathAsync(process.platform === 'win32' ? 'docker.exe' : 'docker', process.platform, process.env);
+  const run = async (...args: string[]): Promise<string> => (await runProcess({ file: docker!, args, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }, { timeoutMs: 90_000 })).stdout.toString('utf8').trim();
+  const linux = docker !== undefined && (await run('info', '--format', '{{.OSType}}')) === 'linux';
+  const engine = localContainerSide({ launcher: processLauncher, env: process.env, execPath: process.execPath, cliPath: '', artifacts: () => Promise.reject(new Error('no package')) });
+  let id = '';
+  beforeAll(async () => {
+    if (linux) id = await run('run', '-d', '--rm', ALPINE_IMAGE, 'sleep', '110');
+  }, 120_000);
+  afterAll(async () => {
+    if (id !== '') await run('rm', '-f', id);
+  });
+
+  it.skipIf(!linux)('ends the script inside the container when the user cancels, though the engine keeps an exec whose client ended (needs Docker with Linux containers)', async () => {
+    const controller = new AbortController();
+    const options: ContainerStageOptions = { side: engine, engine: 'docker', containerId: id, user: 'root', signal: controller.signal, log: () => undefined, onLine: () => controller.abort() };
+    await expect(runContainerStage(options, 'echo first > /tmp/steps\nprintf \'@@DAMOCLES first\\n\'\nsleep 3\necho second >> /tmp/steps')).rejects.toMatchObject({ code: 'cancelled' });
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    expect(await run('exec', id, 'cat', '/tmp/steps')).toBe('first');
+  });
+
+  it.skipIf(!linux)('gives the script\'s exit code and its user\'s home (needs Docker with Linux containers)', async () => {
+    const options: ContainerStageOptions = { side: engine, engine: 'docker', containerId: id, user: 'nobody', signal: new AbortController().signal, log: () => undefined };
+    expect(await runContainerStage(options, 'printf \'@@DAMOCLES %s %s\\n\' "$(id -un)" "$HOME"\nexit 4')).toEqual({ code: 4, lines: ['nobody /'] });
   });
 });

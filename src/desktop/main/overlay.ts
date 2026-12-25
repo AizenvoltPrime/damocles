@@ -1662,6 +1662,7 @@ export function parseMessageRequest(raw: unknown): Extract<OverlayRequest, { kin
   const cancelLabel = field(raw, 'cancelLabel');
   const defaultAction = field(raw, 'defaultAction');
   const preview = field(raw, 'preview');
+  const wrapPreview = field(raw, 'wrapPreview');
   const address = field(raw, 'address');
   const checkbox = field(raw, 'checkbox');
   if (severity !== 'info' && severity !== 'warning' && severity !== 'danger') return undefined;
@@ -1673,7 +1674,8 @@ export function parseMessageRequest(raw: unknown): Extract<OverlayRequest, { kin
   if (defaultAction !== undefined && !isIndexBelow(defaultAction, actions.length)) return undefined;
   // Without a Cancel button the first focus must land on an action.
   if (cancelLabel === undefined && (actions.length === 0 || defaultAction === undefined)) return undefined;
-  if (preview !== undefined && !(Array.isArray(preview) && preview.length <= MAX_MESSAGE_PREVIEW_LINES && (preview as unknown[]).every((line) => isText(line, MAX_OVERLAY_LABEL_LENGTH)))) return undefined;
+  if (preview !== undefined && !(wrapPreview === true ? isWrappingPreview(preview) : Array.isArray(preview) && preview.length <= MAX_MESSAGE_PREVIEW_LINES && (preview as unknown[]).every((line) => isText(line, MAX_OVERLAY_LABEL_LENGTH)))) return undefined;
+  if (wrapPreview !== undefined && (wrapPreview !== true || preview === undefined)) return undefined;
   if (address !== undefined && !isNonEmptyText(address, MAX_MESSAGE_ADDRESS_LENGTH)) return undefined;
   const box = checkbox === undefined ? undefined : parseMessageCheckbox(checkbox);
   if (checkbox !== undefined && !box) return undefined;
@@ -1686,9 +1688,16 @@ export function parseMessageRequest(raw: unknown): Extract<OverlayRequest, { kin
     ...(cancelLabel !== undefined ? { cancelLabel } : {}),
     ...(defaultAction !== undefined ? { defaultAction } : {}),
     ...(preview !== undefined ? { preview: [...(preview as string[])] } : {}),
+    ...(wrapPreview === true ? { wrapPreview } : {}),
     ...(address !== undefined ? { address } : {}),
     ...(box ? { checkbox: box } : {}),
   };
+}
+
+// A wrapping preview scrolls, so its characters together are bounded, each line's break counted, not its lines.
+function isWrappingPreview(raw: unknown): boolean {
+  if (!Array.isArray(raw) || raw.length > MAX_OVERLAY_TEXT_LENGTH || !(raw as unknown[]).every((line) => isText(line, MAX_OVERLAY_TEXT_LENGTH))) return false;
+  return (raw as string[]).reduce((sum, line) => sum + line.length + 1, 0) <= MAX_OVERLAY_TEXT_LENGTH;
 }
 
 function parseMessageCheckbox(raw: unknown): MessageCheckbox | undefined {
@@ -1862,6 +1871,10 @@ export function parseOverlayAnswer(raw: unknown, request: OverlayRequest): Overl
   if (request.kind === 'gitCredentialConsent') {
     const choice = field(raw, 'choice');
     return Object.keys(raw).length === 2 && (GIT_CREDENTIAL_CONSENT_CHOICES as readonly unknown[]).includes(choice) ? { kind: 'gitCredentialConsent', choice: choice as GitCredentialConsentChoice } : undefined;
+  }
+  if (request.kind === 'startFresh') {
+    const confirmed = field(raw, 'confirmed');
+    return Object.keys(raw).length === 2 && typeof confirmed === 'boolean' ? { kind: 'startFresh', confirmed } : undefined;
   }
   if (request.kind === 'allowYolo') {
     const allow = field(raw, 'allow');
@@ -2098,7 +2111,7 @@ type PageState = 'none' | 'loading' | 'loaded';
 
 // Main's questions, which only main asks: they stack above whatever is open, and only their own answer closes them.
 function stacks(request: OverlayRequest): boolean {
-  return request.kind === 'message' || request.kind === 'worktreeDialog' || request.kind === 'closeRemote' || request.kind === 'quitPdfs' || request.kind === 'gitCredentialConsent' || request.kind === 'devcontainerTrust' || request.kind === 'allowYolo' || request.kind === 'forgeChooseAccount' || request.kind === 'forgePublish' || request.kind === 'forgeFork' || request.kind === 'forgeProtectedBranch';
+  return request.kind === 'message' || request.kind === 'worktreeDialog' || request.kind === 'closeRemote' || request.kind === 'replaceKeys' || request.kind === 'startFresh' || request.kind === 'quitPdfs' || request.kind === 'gitCredentialConsent' || request.kind === 'devcontainerTrust' || request.kind === 'allowYolo' || request.kind === 'forgeChooseAccount' || request.kind === 'forgePublish' || request.kind === 'forgeFork' || request.kind === 'forgeProtectedBranch';
 }
 
 interface PendingRaster {

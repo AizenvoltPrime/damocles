@@ -209,8 +209,8 @@ export type WebviewToExtensionMessage =
   | { type: "searchSessions"; query: string; offset?: number; selectedSessionId?: string }
   | { type: "requestPromptHistory"; offset?: number }
   | { type: "requestWorkspaceFiles" }
-  /** A file dropped on the composer with FILE_DRAG_MIME (src/shared/file-drag.ts); core confines it and answers with insertMention. */
-  | { type: "mentionDropped"; projectKey: string; relativePath: string }
+  /** Files dropped on the composer with FILE_DRAG_MIME (src/shared/file-drag.ts), in drop order; core confines each and answers with insertMention per file, in order. */
+  | { type: "mentionDropped"; projectKey: string; relativePaths: string[] }
   | { type: "openFile"; filePath: string; line?: number }
   /** Reveals the design chat of the panel's own link, reopening it when closed. */
   | { type: "openDesignChat"; designId: string }

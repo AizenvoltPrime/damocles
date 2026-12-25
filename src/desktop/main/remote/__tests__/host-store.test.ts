@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { authorityOsOf, destinationLabel, groupsOf, HOST_STORE_FILE, HostStore, hostIdOfAuthority, hostOs, sshAuthorityKey } from '../host-store';
+import { authorityOsOf, destinationLabel, groupsOf, HOST_STORE_FILE, HostStore, MAX_RETIRED_KEYS, hostIdOfAuthority, hostOs, sshAuthorityKey } from '../host-store';
 import { PROJECTS_FILE, ProjectList } from '../../projects';
 import { TRUST_FILE, TrustStore } from '../../trust-store';
 import { folderKey } from '../../../../core/workspace-folders/folder-key';
@@ -232,7 +232,7 @@ describe('HostStore', () => {
     expect(sshAuthorityKey(id)).toBe(`ssh+${id}`);
     expect(hostIdOfAuthority(`ssh+${id}`)).toBe(id);
     expect(hostIdOfAuthority('loopback')).toBeUndefined();
-    await store.savePlatform(id, { os: 'win32', windowsShell: 'powershell' });
+    await store.savePlatform(id, { os: 'win32', defaultShell: 'powershell' });
     await store.touchHost(id, '/srv/app');
     await store.touchHost(id, '/srv/billing');
     await store.touchHost(id, '/srv/app');
@@ -243,7 +243,12 @@ describe('HostStore', () => {
     // an IPv6 host is bracketed, so the label reads back as the same address and port
     expect(destinationLabel({ kind: 'address', host: 'fe80::1', user: 'dev', port: 22, options: [] })).toBe('dev@[fe80::1]:22');
     expect(destinationLabel({ kind: 'address', host: 'fe80::1', options: [] })).toBe('[fe80::1]');
-    expect(host.platform).toEqual({ os: 'win32', windowsShell: 'powershell' });
+    expect(host.platform).toEqual({ os: 'win32', defaultShell: 'powershell' });
+    // an earlier version wrote a POSIX default shell as cmd, so its answer is asked again
+    const earlier = fs.readFileSync(path.join(userData, HOST_STORE_FILE), 'utf8').replace('"defaultShell": "powershell"', '"windowsShell": "cmd"');
+    expect(earlier).toContain('"windowsShell": "cmd"');
+    fs.writeFileSync(path.join(userData, HOST_STORE_FILE), earlier);
+    expect((await HostStore.open(userData, () => undefined)).sshHost(id)!.platform).toEqual({ os: 'win32' });
     expect(hostOs(host)).toBe('win32');
     expect(hostOs({ ...host, osOverride: 'linux' })).toBe('linux');
     // a host with no connection and no listed project still names its OS through its record
@@ -286,7 +291,7 @@ describe('HostStore', () => {
     await store.setHostSetting(id, { key: 'rememberPassword', value: true });
     await store.setInstallFolder(id, '/opt/damocles');
     await store.recordInstalledKey(id, { fingerprint: `SHA256:${'a'.repeat(43)}`, entry: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${'A'.repeat(43)}`, file: '/home/dev/.ssh/authorized_keys' });
-    await store.recordPasswordless(id, path.join(userData, 'ssh', 'id_ed25519'));
+    await store.recordPasswordless(id, path.join(userData, 'ssh', `id_ed25519-${id}`));
     await store.recordLingerEnabled(id);
     await store.addAlwaysCredentialHost(id, 'github.com');
     await store.addAlwaysCredentialHost(id, 'git.example.com:8443');
@@ -300,9 +305,8 @@ describe('HostStore', () => {
     expect(host).toMatchObject({
       color: 'danger',
       settings: { defaultPermissionMode: 'plan', allowBypass: true, forwardAgent: true, rememberPassword: true, installFolder: '/opt/damocles' },
-      identityFile: path.join(userData, 'ssh', 'id_ed25519'),
-      installedKeyFingerprint: `SHA256:${'a'.repeat(43)}`,
-      installedKeyFile: '/home/dev/.ssh/authorized_keys',
+      identityFile: path.join(userData, 'ssh', `id_ed25519-${id}`),
+      installedKey: { fingerprint: `SHA256:${'a'.repeat(43)}`, entry: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${'A'.repeat(43)}`, file: '/home/dev/.ssh/authorized_keys' },
       lingerEnabledByDamocles: true,
       alwaysCredentialHosts: ['git.example.com:8443'],
       // the account consent's Always is its own list, never a credential host
@@ -310,12 +314,238 @@ describe('HostStore', () => {
     });
     await store.setHostSetting(id, { key: 'allowBypass', value: false });
     await store.setHostSetting(id, { key: 'color', value: null });
-    await store.clearInstalledKey(id);
+    const entry = `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${'A'.repeat(43)}`;
+    await store.forgetKeyLines(id, [{ entry, file: '/home/dev/.ssh/authorized_keys' }], { entry, identityFile: path.join(userData, 'ssh', `id_ed25519-${id}`) });
     await store.clearLingerEnabled(id);
     const cleared = store.sshHost(id)!;
     expect(cleared.color).toBeUndefined();
     expect(cleared.settings).toEqual({ defaultPermissionMode: 'plan', forwardAgent: true, rememberPassword: true, installFolder: '/opt/damocles' });
-    expect([cleared.identityFile, cleared.installedKeyFingerprint, cleared.installedKeyEntry, cleared.lingerEnabledByDamocles]).toEqual([undefined, undefined, undefined, undefined]);
+    expect([cleared.identityFile, cleared.installedKey, cleared.sharedInstalledKey, cleared.lingerEnabledByDamocles]).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  // the flat fields always name a line of the shared key ~/.damocles/ssh/id_ed25519, whatever key identityFile names
+  it('reads a record\'s legacy key fields as its shared key whatever key ssh is given, and writes only the new fields back', async () => {
+    const fingerprint = `SHA256:${'a'.repeat(43)}`;
+    const entry = `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${'A'.repeat(43)}`;
+    const file = '/home/dev/.ssh/authorized_keys';
+    const legacy = { installedKeyFingerprint: fingerprint, installedKeyEntry: entry, installedKeyFile: file };
+    const ssh = (alias: string, fields: Record<string, unknown>): Record<string, unknown> => ({ kind: 'ssh', destination: { kind: 'alias', alias }, name: alias, recentFolders: [], settings: {}, ...fields });
+    const shared = path.join(userData, 'ssh', 'id_ed25519');
+    const other = path.join(userData, 'keys', 'mine');
+    fs.writeFileSync(path.join(userData, HOST_STORE_FILE), JSON.stringify({
+      version: 1,
+      authorities: {},
+      hosts: {
+        a: ssh('a', { identityFile: shared, ...legacy }),
+        b: ssh('b', { identityFile: other, ...legacy }),
+        c: ssh('c', legacy),
+        d: ssh('d', { identityFile: shared, ...legacy, installedKeyEntry: 'ssh-rsa AAAA' }),
+        e: ssh('e', { installedKeyFingerprint: fingerprint, installedKeyEntry: entry }),
+        f: ssh('f', { installedKey: { fingerprint, entry, file: '/home/f/.ssh/authorized_keys' }, sharedInstalledKey: { fingerprint, entry, file } }),
+        g: ssh('g', { installedKey: { fingerprint, entry: 'ssh-ed25519 short', file }, sharedInstalledKey: 'yes' }),
+      },
+    }));
+    const store = await HostStore.open(userData, () => undefined);
+    const slot = { fingerprint, entry, file };
+    const keys = (id: string) => {
+      const host = store.sshHost(id)!;
+      return { identityFile: host.identityFile, installedKey: host.installedKey, sharedInstalledKey: host.sharedInstalledKey };
+    };
+    expect(keys('a')).toEqual({ identityFile: shared, installedKey: undefined, sharedInstalledKey: slot });
+    expect(keys('b')).toEqual({ identityFile: other, installedKey: undefined, sharedInstalledKey: slot });
+    expect(keys('c')).toEqual({ identityFile: undefined, installedKey: undefined, sharedInstalledKey: slot });
+    // a malformed legacy triple or slot is dropped, never half kept
+    expect(keys('d')).toEqual({ identityFile: shared, installedKey: undefined, sharedInstalledKey: undefined });
+    expect(keys('e')).toEqual({ identityFile: undefined, installedKey: undefined, sharedInstalledKey: undefined });
+    expect(keys('f')).toEqual({ identityFile: undefined, installedKey: { ...slot, file: '/home/f/.ssh/authorized_keys' }, sharedInstalledKey: slot });
+    expect(keys('g')).toEqual({ identityFile: undefined, installedKey: undefined, sharedInstalledKey: undefined });
+    // a new setup records the record's own key beside the shared one
+    const own = { fingerprint: `SHA256:${'b'.repeat(43)}`, entry: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${'B'.repeat(43)}`, file };
+    await store.recordInstalledKey('a', own);
+    expect(keys('a')).toEqual({ identityFile: shared, installedKey: own, sharedInstalledKey: slot });
+    const written = JSON.parse(fs.readFileSync(path.join(userData, HOST_STORE_FILE), 'utf8')) as { hosts: Record<string, Record<string, unknown>> };
+    for (const host of Object.values(written.hosts)) expect(Object.keys(host).filter((name) => name.startsWith('installedKey') && name !== 'installedKey')).toEqual([]);
+    expect(written.hosts.b).toMatchObject({ identityFile: other, sharedInstalledKey: slot });
+    expect((await HostStore.open(userData, () => undefined)).sshHost('a')).toMatchObject({ installedKey: own, sharedInstalledKey: slot });
+  });
+
+  describe('the key lines of a record', () => {
+    const FILE = '/home/dev/.ssh/authorized_keys';
+    const ADMINS = 'C:\\ProgramData\\ssh\\administrators_authorized_keys';
+    const letters = 'ABCDEFGHJK';
+    const slot = (letter: string, file: string | undefined = FILE) => ({ fingerprint: `SHA256:${letter.toLowerCase().repeat(43)}`, entry: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${letter.repeat(43)}`, ...(file !== undefined ? { file } : {}) });
+    // a line whose install never answered
+    const asked = (letter: string) => ({ fingerprint: slot(letter).fingerprint, entry: slot(letter).entry });
+    const keysOf = (store: HostStore, id = 'a') => {
+      const { identityFile, installedKey, retiredKeys, sharedInstalledKey, revokePending } = store.sshHost(id)!;
+      return { identityFile, installedKey, retiredKeys, sharedInstalledKey, revokePending };
+    };
+    const none = { identityFile: undefined, installedKey: undefined, retiredKeys: undefined, sharedInstalledKey: undefined, revokePending: undefined };
+    async function storeOf(hosts: Record<string, Record<string, unknown>>, log: (line: string) => void = () => undefined): Promise<HostStore> {
+      const ssh = Object.fromEntries(Object.entries(hosts).map(([id, fields]) => [id, { kind: 'ssh', destination: { kind: 'alias', alias: id }, name: id, recentFolders: [], settings: {}, ...fields }]));
+      fs.writeFileSync(path.join(userData, HOST_STORE_FILE), JSON.stringify({ version: 1, authorities: {}, hosts: ssh }));
+      return HostStore.open(userData, log);
+    }
+    const reopened = (): Promise<HostStore> => HostStore.open(userData, () => undefined);
+
+    it('names a new key\'s line before its install and its file after, and keeps every file that holds the line', async () => {
+      const store = await storeOf({ a: {} });
+      await store.recordInstalledKey('a', asked('A'));
+      expect(keysOf(await reopened())).toEqual({ ...none, installedKey: asked('A') });
+      await store.recordInstalledKey('a', slot('A'));
+      expect(keysOf(await reopened())).toEqual({ ...none, installedKey: slot('A') });
+      // asked again, an install whose answer is lost may have added the line to another file
+      await store.recordInstalledKey('a', asked('A'));
+      expect(keysOf(await reopened())).toEqual({ ...none, installedKey: { ...asked('A'), otherFiles: [FILE] } });
+      // the account became an administrator, then left the group again
+      await store.recordInstalledKey('a', slot('A', ADMINS));
+      expect(keysOf(await reopened())).toEqual({ ...none, installedKey: { ...slot('A', ADMINS), otherFiles: [FILE] } });
+      await store.recordInstalledKey('a', slot('A'));
+      expect(keysOf(await reopened())).toEqual({ ...none, installedKey: { ...slot('A'), otherFiles: [ADMINS] } });
+    });
+
+    it('retires every line of the own key, each an ordinary retired one, and keeps the lines of 8 keys however many files hold them', async () => {
+      const waiting = [...letters].slice(0, MAX_RETIRED_KEYS - 1).flatMap((letter) => [slot(letter), slot(letter, ADMINS)]);
+      const store = await storeOf({ a: { installedKey: { ...slot('Z', ADMINS), otherFiles: [FILE] }, retiredKeys: waiting }, b: { installedKey: { ...asked('Z'), otherFiles: [ADMINS] } } });
+      await store.retireInstalledKey('a', slot('Z'));
+      expect(keysOf(await reopened())).toEqual({ ...none, retiredKeys: [...waiting, slot('Z', ADMINS), slot('Z')] });
+      await store.dropOldKeyLine('a', 'own', slot('Z', ADMINS));
+      expect(keysOf(await reopened())).toEqual({ ...none, retiredKeys: [...waiting, slot('Z')] });
+      await store.recordKeyCheck('b', { orphaned: true, goneKey: slot('Z') });
+      expect(keysOf(await reopened(), 'b')).toEqual({ ...none, retiredKeys: [asked('Z'), slot('Z', ADMINS)], revokePending: true });
+    });
+
+    it('retires the own key\'s line, never overwrites one, and never takes a key given up as the key in use again', async () => {
+      const store = await storeOf({ a: { identityFile: '/k/own', installedKey: slot('A') } });
+      await expect(store.recordInstalledKey('a', slot('B'))).rejects.toThrow('another own key');
+      await store.retireInstalledKey('a', slot('B'), '/k/own');
+      expect(keysOf(store)).toEqual({ ...none, identityFile: '/k/own', installedKey: slot('A') });
+      await store.retireInstalledKey('a', slot('A'), '/k/own');
+      expect(keysOf(await reopened())).toEqual({ ...none, retiredKeys: [slot('A')] });
+      await expect(store.recordInstalledKey('a', slot('A'))).rejects.toThrow('given up');
+      await store.recordInstalledKey('a', asked('B'));
+      await store.retireInstalledKey('a', slot('B'), '/k/other');
+      expect(keysOf(await reopened())).toEqual({ ...none, retiredKeys: [slot('A'), asked('B')] });
+    });
+
+    it('holds the lines of at most 8 retired keys, refusing one more rather than losing any', async () => {
+      const full = [...letters].slice(0, MAX_RETIRED_KEYS).map((letter) => slot(letter));
+      const store = await storeOf({ a: { installedKey: slot('Z'), retiredKeys: full } });
+      await expect(store.retireInstalledKey('a', slot('Z'))).rejects.toThrow('8 retired keys');
+      await expect(store.recordKeyCheck('a', { orphaned: true, goneKey: slot('Z') })).rejects.toThrow('8 retired keys');
+      expect(keysOf(await reopened())).toEqual({ ...none, installedKey: slot('Z'), retiredKeys: full });
+    });
+
+    it('reads each retired line once, malformed ones and the key in use left out, those of 8 keys with a log line', async () => {
+      const log = vi.fn();
+      const store = await storeOf({
+        a: { installedKey: slot('A'), retiredKeys: [slot('A'), slot('A', '/elsewhere'), slot('B'), slot('B', '/elsewhere'), slot('B'), { ...slot('C'), entry: 'ssh-rsa AAAA' }, 'x', asked('D'), { ...slot('E'), file: 'relative' }] },
+        b: { retiredKeys: [...letters].map((letter) => slot(letter)) },
+        c: { retiredKeys: 'yes' },
+        d: { installedKey: { ...slot('A'), otherFiles: [ADMINS, FILE, 'relative', 3, ADMINS] } },
+        e: { installedKey: { ...slot('A'), otherFiles: 'yes' } },
+      }, log);
+      expect(keysOf(store).retiredKeys).toEqual([slot('B'), slot('B', '/elsewhere'), asked('D')]);
+      expect(keysOf(store, 'd').installedKey).toEqual({ ...slot('A'), otherFiles: [ADMINS] });
+      expect(keysOf(store, 'e').installedKey).toEqual(slot('A'));
+      expect(keysOf(store, 'b').retiredKeys).toEqual([...letters].slice(0, 8).map((letter) => slot(letter)));
+      expect(keysOf(store, 'c')).toEqual(none);
+      expect(log.mock.calls.flat()).toEqual(['[hosts] b names the lines of 10 retired keys; only the first 8 keys\' are read']);
+    });
+
+    it('drops an old line once it is gone from the host, only the line of that entry and file, the mark with the last one', async () => {
+      const store = await storeOf({ a: { identityFile: '/k/own', installedKey: slot('A'), retiredKeys: [slot('P'), asked('Q')], sharedInstalledKey: slot('S'), revokePending: true } });
+      await store.dropOldKeyLine('a', 'shared', slot('S', '/home/dev/.ssh/authorized_keys2'));
+      await store.dropOldKeyLine('a', 'shared', slot('X'));
+      await store.dropOldKeyLine('a', 'own', slot('Q'));
+      // the key in use is no old line
+      await store.dropOldKeyLine('a', 'own', slot('A'));
+      expect(keysOf(store)).toEqual({ identityFile: '/k/own', installedKey: slot('A'), retiredKeys: [slot('P'), asked('Q')], sharedInstalledKey: slot('S'), revokePending: true });
+      await store.dropOldKeyLine('a', 'shared', slot('S'));
+      await store.dropOldKeyLine('a', 'own', slot('P'));
+      expect(keysOf(await reopened())).toEqual({ ...none, identityFile: '/k/own', installedKey: slot('A'), retiredKeys: [asked('Q')], revokePending: true });
+      await store.dropOldKeyLine('a', 'own', asked('Q'));
+      expect(keysOf(await reopened())).toEqual({ ...none, identityFile: '/k/own', installedKey: slot('A') });
+    });
+
+    it('records in one write what a check of the key files found: the gone key retired, the mark, and the file ssh is no longer given', async () => {
+      const store = await storeOf({
+        a: { identityFile: '/k/id_ed25519-a', installedKey: slot('A') },
+        b: { identityFile: '/k/id_ed25519-b' },
+        // a hand-edited mark is kept only as true, and only with a line it stands for
+        c: { retiredKeys: [slot('C')], revokePending: 'yes' },
+        d: { installedKey: slot('D'), revokePending: true },
+      });
+      expect([keysOf(store, 'c').revokePending, keysOf(store, 'd').revokePending]).toEqual([undefined, undefined]);
+      let writes = 0;
+      const listening = store.onDidChange(() => writes++);
+      await store.recordKeyCheck('a', { orphaned: true, goneKey: slot('A'), dropIdentityFile: '/k/id_ed25519-a' });
+      listening.dispose();
+      expect(writes).toBe(1);
+      expect(keysOf(await reopened())).toEqual({ ...none, retiredKeys: [slot('A')], revokePending: true });
+      // a key recorded since the check looked stays, and so does its file
+      await store.recordInstalledKey('a', slot('B'));
+      await store.recordPasswordless('a', path.resolve('/k/new'));
+      await store.recordKeyCheck('a', { orphaned: false, goneKey: slot('A'), dropIdentityFile: '/k/id_ed25519-a' });
+      expect(keysOf(store)).toEqual({ ...none, identityFile: path.resolve('/k/new'), installedKey: slot('B'), retiredKeys: [slot('A')], revokePending: true });
+      // a record that names no line to remove takes no mark; its missing key file still goes
+      await store.recordKeyCheck('b', { orphaned: true, dropIdentityFile: '/k/id_ed25519-b' });
+      expect(keysOf(await reopened(), 'b')).toEqual(none);
+      await store.clearRevokePending('a');
+      expect(keysOf(await reopened()).revokePending).toBeUndefined();
+    });
+
+    it('keeps the shared line given up in the write that sets the mark, which goes with the last line given up, a shared one in use none', async () => {
+      const givenUp = { ...slot('S'), givenUp: true };
+      const store = await storeOf({
+        a: { sharedInstalledKey: slot('S') },
+        b: { retiredKeys: [slot('P')], sharedInstalledKey: slot('S'), revokePending: true },
+        // a mark with no retired line stands for the shared one
+        c: { sharedInstalledKey: slot('S'), revokePending: true },
+        d: { sharedInstalledKey: { ...slot('S'), givenUp: 'yes' } },
+      });
+      expect(['b', 'c', 'd'].map((id) => keysOf(store, id).sharedInstalledKey)).toEqual([slot('S'), givenUp, slot('S')]);
+      await store.recordKeyCheck('a', { orphaned: true, sharedGone: true });
+      expect(keysOf(await reopened())).toEqual({ ...none, sharedInstalledKey: givenUp, revokePending: true });
+      await store.dropOldKeyLine('a', 'shared', slot('S'));
+      expect(keysOf(await reopened())).toEqual(none);
+      await store.dropOldKeyLine('b', 'own', slot('P'));
+      expect(keysOf(await reopened(), 'b')).toEqual({ ...none, sharedInstalledKey: slot('S') });
+    });
+
+    it('forgets only the lines a removal took out, with the identity file it names', async () => {
+      const store = await storeOf({ a: { identityFile: '/k/own', installedKey: slot('B'), retiredKeys: [slot('P'), slot('Q')], sharedInstalledKey: slot('S'), revokePending: true } });
+      const given = { entry: slot('B').entry, identityFile: '/k/own' };
+      await store.forgetKeyLines('a', [slot('A'), slot('P'), slot('Q', ADMINS), slot('S')], given);
+      expect(keysOf(await reopened())).toEqual({ ...none, identityFile: '/k/own', installedKey: slot('B'), retiredKeys: [slot('Q')], revokePending: true });
+      await store.forgetKeyLines('a', [slot('B'), slot('Q')], given);
+      expect(keysOf(await reopened())).toEqual(none);
+    });
+
+    it('keeps the key in use while a file its removal did not name holds its line, and forgets every line of one named without a file', async () => {
+      const store = await storeOf({ a: { identityFile: '/k/own', installedKey: { ...slot('B', ADMINS), otherFiles: [FILE] } } });
+      const given = { entry: slot('B').entry, identityFile: '/k/own' };
+      await store.forgetKeyLines('a', [slot('B', ADMINS)], given);
+      expect(keysOf(await reopened())).toEqual({ ...none, identityFile: '/k/own', installedKey: slot('B') });
+      await store.recordInstalledKey('a', asked('B'));
+      await store.forgetKeyLines('a', [slot('B')], given);
+      expect(keysOf(await reopened())).toEqual({ ...none, identityFile: '/k/own', installedKey: asked('B') });
+      await store.recordInstalledKey('a', slot('B'));
+      await store.forgetKeyLines('a', [asked('B')], given);
+      expect(keysOf(await reopened())).toEqual(none);
+    });
+  });
+
+  it('records the shared key line a record signs in with only while it holds none', async () => {
+    const fingerprint = `SHA256:${'a'.repeat(43)}`;
+    const slot = (letter: string, file = '/home/dev/.ssh/authorized_keys') => ({ fingerprint, entry: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${letter.repeat(43)}`, file });
+    const store = await HostStore.open(userData, () => undefined);
+    const added = await store.addHost({ destination: { kind: 'alias', alias: 'prod-1' }, name: 'prod-1' });
+    if (!added.ok) throw new Error('setup');
+    await store.recordSharedInstalledKey(added.host.id, slot('S'));
+    await store.recordSharedInstalledKey(added.host.id, slot('T', '/elsewhere'));
+    expect((await HostStore.open(userData, () => undefined)).sshHost(added.host.id)!.sharedInstalledKey).toEqual(slot('S'));
+    await expect(store.recordSharedInstalledKey(added.host.id, { ...slot('S'), entry: 'ssh-rsa AAAA' })).rejects.toThrow('Not an installed key record');
   });
 
   it('keeps a palette tone or a #rrggbbaa color, canonicalizes a hand-edited hex, and refuses anything else at the file boundary', async () => {

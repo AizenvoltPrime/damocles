@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Bot, Laptop, SquareTerminal, Trash2 } from 'lucide-vue-next';
+import { Bot, Laptop, SquareTerminal, Trash2, Users } from 'lucide-vue-next';
 import { AlertDialog, AlertDialogContent } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -32,8 +32,23 @@ const devices = computed(() => {
   if (names.length === 0) return undefined;
   return t('remote.removeServer.devices', { devices: new Intl.ListFormat(locale.value, { type: 'conjunction' }).format(names.map((name) => visibleText(name))), name: props.hostName }, names.length);
 });
+// the other records on the shared key, which ask for a password after its line goes if they sign in to the same account
+const sharedKeyHosts = computed(() => shown.value?.sharedKeyHosts.map((name) => visibleText(name)) ?? []);
+// one or two hosts are named in the sentence; from three the count leads and a list names each
+const SHARED_KEY_NAMED = 2;
+const sharedKeyNote = computed(() => {
+  const names = sharedKeyHosts.value;
+  if (names.length > SHARED_KEY_NAMED) return t('remote.removeServer.sharedKeyHostsMany', { count: shown.value?.sharedKeyHostCount ?? 0, name: props.hostName });
+  return t('remote.removeServer.sharedKeyHosts', { hosts: new Intl.ListFormat(locale.value, { type: 'conjunction' }).format(names), name: props.hostName }, names.length);
+});
+// the hosts past those main names
+const sharedKeyMore = computed(() => (shown.value?.sharedKeyHostCount ?? 0) - sharedKeyHosts.value.length);
 const keyId = useId();
 const lingerId = useId();
+const sharedKeyNoteId = useId();
+const showsSharedKeyNote = computed(() => removeKey.value && sharedKeyHosts.value.length > 0);
+// what the key box and the confirm button do to those hosts, for as long as the note says it
+const describedByNote = computed(() => (shown.value?.offerRemoveKey && showsSharedKeyNote.value ? sharedKeyNoteId : undefined));
 const cancelButton = ref<InstanceType<typeof Button> | null>(null);
 
 function confirm(): void {
@@ -56,7 +71,7 @@ const CHECKBOX = 'size-3.75 shrink-0 rounded-xs border-(--d-border2) data-[state
   >
     <AlertDialogContent
       data-testid="remove-server-dialog"
-      class="max-w-lg gap-0 overflow-hidden border-(--d-danger-fill)/50 p-0"
+      class="flex max-h-[calc(100%-2.5rem)] max-w-lg flex-col gap-0 overflow-hidden border-(--d-danger-fill)/50 p-0"
       @open-auto-focus="focusCancel"
     >
       <ConfirmDialogLayout
@@ -103,12 +118,13 @@ const CHECKBOX = 'size-3.75 shrink-0 rounded-xs border-(--d-border2) data-[state
         </p>
         <div
           v-if="shown.offerRemoveKey"
-          class="flex items-center gap-2"
+          class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2"
         >
           <Checkbox
             :id="keyId"
             :checked="removeKey"
             data-testid="remove-server-key"
+            :aria-describedby="describedByNote"
             :class="CHECKBOX"
             @update:checked="removeKey = $event"
           />
@@ -116,6 +132,48 @@ const CHECKBOX = 'size-3.75 shrink-0 rounded-xs border-(--d-border2) data-[state
             :for="keyId"
             class="cursor-pointer text-12.5"
           >{{ t('remote.removeServer.removeKey') }}</label>
+          <div
+            v-if="showsSharedKeyNote"
+            data-testid="remove-server-shared-key"
+            class="col-start-2 flex gap-2 rounded-8 bg-(--d-warning-fill)/12 px-2.5 py-2 text-12/relaxed text-(--d-warning-text) forced-colors:border"
+          >
+            <Users
+              aria-hidden="true"
+              class="mt-0.5 size-3.5 shrink-0"
+            />
+            <div class="flex min-w-0 flex-1 flex-col gap-2">
+              <p
+                :id="sharedKeyNoteId"
+                class="wrap-anywhere"
+              >
+                {{ sharedKeyNote }}
+              </p>
+              <ul
+                v-if="sharedKeyHosts.length > SHARED_KEY_NAMED"
+                role="list"
+                :aria-label="t('remote.removeServer.sharedKeyHostsList')"
+                tabindex="0"
+                class="grid max-h-39 auto-rows-[1.5rem] grid-cols-[repeat(auto-fill,minmax(min(100%,5.75rem),1fr))] gap-x-2 overflow-y-auto overscroll-contain rounded-7 border border-(--d-warning-fill)/25 bg-(--d-bg)/40 px-2.5 py-1.5 focus-visible:outline-2 focus-visible:outline-(--d-accent-fill)"
+              >
+                <li
+                  v-for="host in sharedKeyHosts"
+                  :key="host"
+                  class="flex min-w-0 items-center font-mono text-11 text-(--d-text)"
+                >
+                  <span
+                    class="min-w-0 truncate"
+                    :title="host"
+                  >{{ host }}</span>
+                </li>
+                <li
+                  v-if="sharedKeyMore > 0"
+                  class="flex min-w-0 items-center text-11 text-(--d-text)"
+                >
+                  {{ t('remote.marked.more', { count: sharedKeyMore }) }}
+                </li>
+              </ul>
+            </div>
+          </div>
         </div>
         <div
           v-if="shown.offerDisableLinger"
@@ -150,6 +208,7 @@ const CHECKBOX = 'size-3.75 shrink-0 rounded-xs border-(--d-border2) data-[state
             variant="destructive"
             size="sm"
             data-testid="remove-server-confirm"
+            :aria-describedby="describedByNote"
             class="h-7.5 gap-1.5 rounded-9 px-3.5 text-12.5 font-semibold [&_svg]:size-3.25"
             @click="confirm"
           >

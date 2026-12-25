@@ -214,7 +214,8 @@ export class ProjectRelocations implements Disposable {
         ...this.store.records().filter(isPendingRecord).map((record) => record.folders[0]!.from),
         ...this.store.foreignPending().flatMap((source) => source.folders.slice(0, 1).map((folder) => folder.from)),
       ],
-      inChatWorktree: (folder) => this.chatWorktreeOf(folder, all) !== undefined,
+      // no chats are offered from a folder that ever was a chat's worktree, which the user did not ask about
+      inChatWorktree: (folder) => this.chatWorktreeOf(folder, all, false) !== undefined,
       presence: (target) => folderPresenceProbe.path(target),
       chatsOf: async (from) => (await this.chatFilesOf(from, (await this.worktreeRecordsOf(from)).records)).length,
       rootsOfTarget: () => this.recordedRootsOr(to, identity),
@@ -298,7 +299,7 @@ export class ProjectRelocations implements Disposable {
       presence: (target) => checkWhenAdmitted(() => folderPresenceProbe.path(target), folderPresenceProbe),
       volumeOf: (target) => folderPresenceProbe.volumeOf(target),
       worktrees: () => ({ records, unreadable, known }),
-      chatWorktreeOf: (folder) => this.chatWorktreeOf(folder, all),
+      chatWorktreeOf: (folder) => this.chatWorktreeOf(folder, all, known && !unreadable),
       repositoryDirs,
       relinkable: async (commonDir, dotGit) => (await adminDirNaming(commonDir, dotGit)) !== undefined,
       ...(this.deps.worktreeActivity ? { worktreeActivity: this.deps.worktreeActivity } : {}),
@@ -346,8 +347,8 @@ export class ProjectRelocations implements Disposable {
     return fs.promises.access(file).then(() => true, () => false);
   }
 
-  private chatWorktreeOf(folder: string, records: readonly WorktreeRecord[]): { readonly projectPath?: string } | undefined {
-    return chatWorktreeOwner(folder, records, this.worktreesRoot(), currentRelocations().pendingPairs);
+  private chatWorktreeOf(folder: string, records: readonly WorktreeRecord[], allRead: boolean): { readonly projectPath?: string } | undefined {
+    return chatWorktreeOwner(folder, records, allRead ? undefined : this.worktreesRoot(), currentRelocations().pendingPairs);
   }
 
   // Where `folder`, a path of `record`'s project once it ran, is now by the relocations after it; an abandoned one ran neither

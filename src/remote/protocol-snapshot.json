@@ -109,7 +109,9 @@
   "chats.newChatDefaults",
   "design.exportPages",
   "files.readOutsideRange",
-  "files.readRange.stamp"
+  "files.readRange.stamp",
+  "ssh.installAuthorizedKey.unsafePath",
+  "ssh.removeAuthorizedKey"
  ],
  "frozenFeatures": [
   "control.handOver"
@@ -79249,6 +79251,25 @@
                 "null",
                 {
                  "object": {
+                  "identity": {
+                   "optional": true,
+                   "type": {
+                    "object": {
+                     "birthtimeNs": {
+                      "optional": false,
+                      "type": "string"
+                     },
+                     "dev": {
+                      "optional": false,
+                      "type": "string"
+                     },
+                     "ino": {
+                      "optional": false,
+                      "type": "string"
+                     }
+                    }
+                   }
+                  },
                   "kind": {
                    "optional": false,
                    "type": {
@@ -79267,6 +79288,25 @@
                  }
                 }
                ]
+              }
+             }
+            },
+            "folder": {
+             "optional": true,
+             "type": {
+              "object": {
+               "birthtimeNs": {
+                "optional": false,
+                "type": "string"
+               },
+               "dev": {
+                "optional": false,
+                "type": "string"
+               },
+               "ino": {
+                "optional": false,
+                "type": "string"
+               }
               }
              }
             },
@@ -86582,6 +86622,103 @@
               "union": [
                "\"installed\"",
                "\"present\""
+              ]
+             }
+            },
+            "unsafePath": {
+             "optional": true,
+             "type": {
+              "object": {
+               "mode": {
+                "optional": false,
+                "type": "number"
+               },
+               "path": {
+                "optional": false,
+                "type": "string"
+               },
+               "problem": {
+                "optional": false,
+                "type": {
+                 "union": [
+                  "\"owner\"",
+                  "\"writable\""
+                 ]
+                }
+               },
+               "rootOwned": {
+                "optional": true,
+                "type": "boolean"
+               }
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    },
+    "ssh.removeAuthorizedKey": {
+     "optional": false,
+     "type": {
+      "object": {
+       "params": {
+        "optional": false,
+        "type": {
+         "object": {
+          "entry": {
+           "optional": false,
+           "type": "string"
+          }
+         }
+        }
+       },
+       "result": {
+        "optional": false,
+        "type": {
+         "union": [
+          {
+           "object": {
+            "code": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"accountFailed\"",
+               "\"aclFailed\"",
+               "\"ownership\"",
+               "\"writeFailed\""
+              ]
+             }
+            },
+            "path": {
+             "optional": false,
+             "type": "string"
+            },
+            "reason": {
+             "optional": true,
+             "type": "string"
+            },
+            "result": {
+             "optional": false,
+             "type": "\"failed\""
+            }
+           }
+          },
+          {
+           "object": {
+            "path": {
+             "optional": false,
+             "type": "string"
+            },
+            "result": {
+             "optional": false,
+             "type": {
+              "union": [
+               "\"absent\"",
+               "\"removed\""
               ]
              }
             }
@@ -130223,9 +130360,11 @@
        "optional": false,
        "type": "string"
       },
-      "relativePath": {
+      "relativePaths": {
        "optional": false,
-       "type": "string"
+       "type": {
+        "array": "string"
+       }
       },
       "type": {
        "optional": false,

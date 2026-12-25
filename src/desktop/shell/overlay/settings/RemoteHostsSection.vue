@@ -964,6 +964,7 @@ watch(() => host.value?.hostId, () => {
             :passwordless="host.facts.passwordless"
             :os="host.os"
             :containers="entries!.some((entry) => entry.container?.via?.hostId === host!.hostId)"
+            @show-log="showLog(host!)"
           />
         </div>
       </template>

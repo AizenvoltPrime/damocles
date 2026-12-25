@@ -4,8 +4,9 @@ import * as path from 'node:path';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { OVERLAY_CHANNELS, type ConnectStepEvent, type HostCardInfo, type WslDistroInfo } from '../../../src/desktop/preload/overlay-channels';
 import { activeChat, expect, test } from '../support/fixtures';
+import { answerOverlayCall, holdMainPushes, toOverlay } from '../support/overlay-standins';
 import { setReducedMotion, settled, showShellTheme, THEMES } from '../support/screenshots';
-import { OVERLAY_URL, overlayPage } from '../support/shell';
+import { overlayPage } from '../support/shell';
 import { chatInput, clickMenu } from '../support/ui';
 
 // Review captures of the Connect dialog: a saved WSL host whose distro is not listed, Forget host with and without container
@@ -34,33 +35,7 @@ const CONNECTED: ConnectStepEvent = { attemptId: 'a1', hostId: 'c1', transport: 
 
 test.setTimeout(300_000);
 
-// Main's own host lists and steps stop reaching the overlay, so only the stand-ins show; the stand-ins go through the original send.
-async function holdMainPushes(app: ElectronApplication): Promise<void> {
-  await app.evaluate(({ webContents }, [url, held]) => {
-    const overlay = webContents.getAllWebContents().find((contents) => contents.getURL() === url)! as Electron.WebContents & { standIn?: Electron.WebContents['send'] };
-    if (overlay.standIn) return;
-    const send = overlay.send.bind(overlay);
-    overlay.standIn = send;
-    overlay.send = (channel: string, ...args: unknown[]) => {
-      if (!(held as readonly string[]).includes(channel)) send(channel, ...args);
-    };
-  }, [OVERLAY_URL, [OVERLAY_CHANNELS.connectHosts, OVERLAY_CHANNELS.connectDistros, OVERLAY_CHANNELS.connectStep]] as const);
-}
-
-async function toOverlay(app: ElectronApplication, channel: string, payload: unknown): Promise<void> {
-  await app.evaluate(({ webContents }, [url, name, value]) => {
-    (webContents.getAllWebContents().find((contents) => contents.getURL() === url)! as Electron.WebContents & { standIn: Electron.WebContents['send'] }).standIn(name as string, value);
-  }, [OVERLAY_URL, channel, payload] as const);
-}
-
-// Answers a host call of the overlay as main does for a saved host, which the stand-ins are not.
-async function answer(app: ElectronApplication, channel: string, value: unknown): Promise<void> {
-  await app.evaluate(({ webContents }, [url, name, result]) => {
-    const overlay = webContents.getAllWebContents().find((contents) => contents.getURL() === url)!;
-    overlay.ipc.removeHandler(name as string);
-    overlay.ipc.handle(name as string, () => ({ ok: true, value: result }));
-  }, [OVERLAY_URL, channel, value] as const);
-}
+const HELD = [OVERLAY_CHANNELS.connectHosts, OVERLAY_CHANNELS.connectDistros, OVERLAY_CHANNELS.connectStep];
 
 async function capture(app: ElectronApplication, page: Page, name: string, target: Locator, motion: 'full' | 'reduced'): Promise<void> {
   for (const theme of THEMES) {
@@ -85,9 +60,9 @@ test('the Connect dialog: an unlisted WSL host, Forget host with containers, and
   const { app } = await launch({ env: { DAMOCLES_E2E_HOOKS: '1' } });
   await expect(chatInput(await activeChat(app))).toBeVisible();
   const overlay = await overlayPage(app);
-  await holdMainPushes(app);
-  await answer(app, OVERLAY_CHANNELS.hostsRuns, []);
-  await answer(app, OVERLAY_CHANNELS.connectStart, { ok: true, attemptId: 'a1', hostId: 'c1' });
+  await holdMainPushes(app, HELD);
+  await answerOverlayCall(app, OVERLAY_CHANNELS.hostsRuns, []);
+  await answerOverlayCall(app, OVERLAY_CHANNELS.connectStart, { ok: true, attemptId: 'a1', hostId: 'c1' });
 
   for (const motion of ['full', 'reduced'] as const) {
     await setReducedMotion(app, motion === 'reduced');
@@ -96,7 +71,7 @@ test('the Connect dialog: an unlisted WSL host, Forget host with containers, and
     await capture(app, overlay, 'hosts-unlisted-wsl', dialog, motion);
 
     for (const [host, name] of [[PROD, 'forget-with-containers'], [LAB, 'forget-without-containers']] as const) {
-      await answer(app, OVERLAY_CHANNELS.hostsOperations, { hostId: host.hostId, revision: 0 });
+      await answerOverlayCall(app, OVERLAY_CHANNELS.hostsOperations, { hostId: host.hostId, revision: 0 });
       await overlay.getByRole('button', { name: `Details for ${host.name}` }).click();
       await dialog.getByTestId('forget-host').click();
       const forget = overlay.locator('[data-testid="forget-host-dialog"][data-state="open"]');

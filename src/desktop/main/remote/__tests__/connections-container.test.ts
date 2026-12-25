@@ -1,7 +1,7 @@
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILD_LOG_PUSH_MS, RemoteConnections, type ContainerStartRequest } from '../connections';
-import type { ContainerHostRecord } from '../host-store';
+import type { ContainerHostRecord, WslHostRecord } from '../host-store';
 import { SshConnectError } from '../ssh/ssh-transport';
 
 const record: ContainerHostRecord = { id: 'c1', kind: 'container', key: 'c'.repeat(32), engine: 'docker', origin: 'devcontainer', workspaceFolder: '/srv/app', configPath: '/srv/app/.devcontainer.json', name: 'app', recentFolders: [], settings: {} };
@@ -33,6 +33,7 @@ describe('a container attempt', () => {
       },
       connection: () => undefined,
       changed,
+      keyRefused: () => undefined,
       log: () => undefined,
     });
     const attemptId = connections.connect('c1', true);
@@ -83,6 +84,7 @@ describe('a container attempt', () => {
       },
       connection: () => undefined,
       changed,
+      keyRefused: () => undefined,
       log: () => undefined,
     });
     return { connections, requests, changed, settle: (err) => settle(err) };
@@ -148,6 +150,7 @@ describe('a container attempt', () => {
       },
       connection: () => undefined,
       changed: () => undefined,
+      keyRefused: () => undefined,
       log: () => undefined,
     });
     expect(connections.needsWatchedAttempt('c1')).toBe(false);
@@ -155,4 +158,39 @@ describe('a container attempt', () => {
     expect(connections.failure('c1')?.code).toBe('containerNeedsBuild');
     expect(connections.needsWatchedAttempt('c1')).toBe(true);
   });
+});
+
+describe('a stage on a host reached over no ssh', () => {
+  const distro: WslHostRecord = { id: 'w1', kind: 'wsl', distro: 'Ubuntu', name: 'Ubuntu', recentFolders: [], settings: {} };
+  const refusal = new SshConnectError('folderNotPrivate', { folder: '/home/me/.damocles' }, '');
+
+  for (const [host, transport] of [[record, 'container'], [distro, 'wsl']] as const) {
+    it(`shows as the ${transport} host's attempt, which never authenticates, and Cancel ends it while a connect waits its turn`, async () => {
+      const connections: RemoteConnections = new RemoteConnections({
+        host: () => host,
+        startSsh: () => Promise.reject(new Error('no ssh')),
+        startWsl: () => Promise.reject(refusal),
+        startContainer: () => Promise.reject(refusal),
+        savePlatform: async () => undefined,
+        installFolderSettled: async () => undefined,
+        connect: async (hostId) => {
+          await connections.transport(hostId);
+        },
+        connection: () => undefined,
+        changed: () => undefined,
+        keyRefused: () => undefined,
+        log: () => undefined,
+      });
+      await connections.outcome(connections.connect(host.id, false))?.catch(() => undefined);
+      const refused = connections.attempt(host.id);
+      expect(refused).toMatchObject({ step: 'failed', failure: { code: 'folderNotPrivate' } });
+      const stage = connections.withPrompts(host.id, (_prompt, signal) => new Promise<string>((resolve) => signal.addEventListener('abort', () => resolve('ended'), { once: true })));
+      const running = connections.attempt(host.id)!;
+      expect(running).toMatchObject({ transport, step: 'connecting', visited: ['connecting'] });
+      expect(() => connections.connect(host.id, false, { user: true })).toThrow(`A stage runs on ${host.id}`);
+      connections.cancel(running.attemptId);
+      await expect(stage).resolves.toBe('ended');
+      expect(connections.attempt(host.id)).toEqual(refused);
+    });
+  }
 });

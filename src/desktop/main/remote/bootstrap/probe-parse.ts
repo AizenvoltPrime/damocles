@@ -1,18 +1,19 @@
 // Stage 1's status lines, `@@DAMOCLES {json}` on its stdout, until the bridge line hands stdout to the protocol. Text a
 // target produces crosses only as a code plus parameters main localizes, so every line is validated before it is used.
+import { STAGE_MARKER } from '../../../../core/private-home';
 import type { HostNotice, SshFailureCode } from '../../../preload/overlay-channels';
 import { isAppVersion } from '../../../../shared/app-version';
 import { FLOOR_UNREADABLE_REASON } from '../../../../shared/host-connection';
 import { SERVER_TARGETS, type ServerTarget } from '../server-manifest-format';
 
-export const STAGE_MARKER = '@@DAMOCLES ';
+export { STAGE_MARKER };
 // a status line, or anything a login script printed, longer than this ends the attempt
 export const MAX_STAGE_LINE_BYTES: number = 64 * 1024;
 const MAX_PARAM_CHARS = 4096;
 const MAX_PARAMS = 8;
 
 export type ProbeFailureCode = Extract<SshFailureCode,
-  'unsupportedOs' | 'glibcTooOld' | 'glibcxxMissing' | 'kernelTooOld' | 'macosTooOld' | 'windowsBuildTooOld' | 'nixLdMissing' | 'noexec' | 'lowSpace' | 'installFolderUnsafe' | 'hashMismatch' | 'downloadAndUploadFailed' | 'selfTestFailed' | 'bridgeFailed' | 'belowFloor' | 'floorUnreadable' | 'serverRemoved' | 'unknown'>;
+  'unsupportedOs' | 'glibcTooOld' | 'glibcxxMissing' | 'kernelTooOld' | 'macosTooOld' | 'windowsBuildTooOld' | 'nixLdMissing' | 'noexec' | 'lowSpace' | 'installFolderUnsafe' | 'folderNotPrivate' | 'repairPending' | 'hashMismatch' | 'downloadAndUploadFailed' | 'selfTestFailed' | 'bridgeFailed' | 'belowFloor' | 'floorUnreadable' | 'serverRemoved' | 'unknown'>;
 export type ProbeNoticeCode = 'noLinger' | 'lowInotify' | 'noGitBash' | 'wmiBlocked';
 
 // The failures stage 1 reports, with the parameters each one carries; a reason may always be added.
@@ -27,6 +28,10 @@ export const PROBE_FAILURES: Readonly<Record<ProbeFailureCode, readonly string[]
   noexec: ['folder'],
   lowSpace: ['folder', 'freeMb', 'neededMb'],
   installFolderUnsafe: ['folder'],
+  // stage 1's classify_damocles_home: the class and the first entry another account could read or change
+  folderNotPrivate: ['folder', 'exposure', 'entry', 'access', 'whoKind', 'whoName', 'acl', 'sshKeys'],
+  // ~/.damocles/server/repair-pending: the other hosts its lines name, space-separated
+  repairPending: ['folder', 'hosts'],
   hashMismatch: [],
   downloadAndUploadFailed: [],
   selfTestFailed: [],
@@ -77,6 +82,28 @@ const MAX_DOWNLOAD_ATTEMPTS = 4;
 const DOWNLOAD_FAILURE_REASON = /^(?:http\d{3}|[a-z][A-Za-z]{0,39})$/;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isSafeText = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max && !UNSAFE_TEXT.test(value);
+// host names as the stage keeps them from the marker's lines, space-separated
+const REPAIR_HOSTS = /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,252}(?: [A-Za-z0-9][A-Za-z0-9._-]{0,252})*)?$/;
+const oneOf = (value: unknown, allowed: readonly unknown[]): boolean => allowed.includes(value);
+
+// A folderNotPrivate refusal names a file and an account, either of which may hold a control or format character: each such
+// character shows as U+FFFD, as Make private's parser shows it (privatize.ts), rather than refusing the line.
+function withNamesShown(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  const shown: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    Object.defineProperty(shown, key, { value: typeof value === 'string' && ['folder', 'entry', 'whoName'].includes(key) ? value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, '\uFFFD') : value, enumerable: true });
+  }
+  return shown;
+}
+
+// Each value of a folderNotPrivate refusal picks a text, so only the stage's own values pass.
+function isEvidence(params: StageParams): boolean {
+  const { exposure, access, whoKind, whoName, acl, sshKeys, entry } = params;
+  return oneOf(exposure, ['read', 'write']) && oneOf(access, ['read', 'change']) && oneOf(whoKind, ['user', 'group', 'everyone'])
+    && typeof whoName === 'string' && typeof entry === 'string' && entry !== '' && oneOf(acl, [0, 1])
+    && Number.isInteger(sshKeys) && (sshKeys as number) >= 0;
+}
 
 // Exactly the named keys, each a bounded plain string or a finite number; a `reason` may be left out.
 function parseParams(raw: unknown, keys: readonly string[]): StageParams | undefined {
@@ -112,10 +139,12 @@ function parseMessage(raw: unknown): StageMessage | undefined {
     case 'fail': {
       const code = raw['code'];
       if (typeof code !== 'string' || !Object.hasOwn(PROBE_FAILURES, code)) return undefined;
-      const params = parseParams(raw['params'], PROBE_FAILURES[code as ProbeFailureCode]);
+      const params = parseParams(code === 'folderNotPrivate' ? withNamesShown(raw['params']) : raw['params'], PROBE_FAILURES[code as ProbeFailureCode]);
       // belowFloor's floor is an app version, as security-floor.ts writes it
       if (code === 'belowFloor' && !isAppVersion(params?.['floor'])) return undefined;
       if (code === 'floorUnreadable' && !(typeof params?.['reason'] === 'string' && FLOOR_UNREADABLE_REASON.test(params['reason']))) return undefined;
+      if (code === 'folderNotPrivate' && !(params && isEvidence(params))) return undefined;
+      if (code === 'repairPending' && !(typeof params?.['hosts'] === 'string' && REPAIR_HOSTS.test(params['hosts']))) return undefined;
       return params ? { kind: 'fail', code: code as ProbeFailureCode, params } : undefined;
     }
     case 'probe': {
@@ -152,7 +181,8 @@ export function parseStageLine(line: string): StageMessage | undefined {
   if (at < 0) return undefined;
   let raw: unknown;
   try {
-    raw = JSON.parse(line.slice(at + STAGE_MARKER.length));
+    // the stage's json_str writes a control character of a path or a name as DEL, which isSafeText refuses
+    raw = JSON.parse(line.slice(at + STAGE_MARKER.length).replaceAll('\x7f', '\uFFFD'));
   } catch {
     throw new StageProtocolError('a status line that is not JSON');
   }

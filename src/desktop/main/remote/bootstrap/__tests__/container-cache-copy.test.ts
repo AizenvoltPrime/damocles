@@ -54,10 +54,10 @@ describe('stage 1 in a container, in a real sh', { timeout: 120_000 }, () => {
     expect(readFileSync(record, 'utf8')).toBe(`-s /var/lib/damocles-data ${shellPath(fresh)}/.damocles\n`);
   });
 
-  it('fails a home that cannot hold the ~/.damocles link as a folder the install cannot write', async () => {
+  it('fails a home that cannot hold the ~/.damocles link as one another install folder cannot help', async () => {
     const home = path.join(scratchDir('container-data-'), 'home');
     mkdirSync(home);
     const output = await runSh(withPosixDefinitions(`HOME='${shellPath(home)}'; D_DATA_FOLDER='/var/lib/damocles-data'\nln() { return 1; }\nlink_data_folder`), '');
-    expect(stageMessages(output)).toEqual([{ kind: 'fail', code: 'noexec', params: { folder: `${shellPath(home)}/.damocles`, reason: 'notWritable' } }]);
+    expect(stageMessages(output)).toEqual([{ kind: 'fail', code: 'noexec', params: { folder: `${shellPath(home)}/.damocles`, reason: 'homeNotWritable' } }]);
   });
 });

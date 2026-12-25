@@ -51,6 +51,17 @@ describe('the confirm option', () => {
   });
 });
 
+describe('the answer to Make private and start fresh', () => {
+  // it moves the user's whole ~/.damocles aside, so nothing but the button's own answer confirms it
+  it('is confirmed or not, with exactly its own fields', () => {
+    const request: OverlayRequest = { kind: 'startFresh', folder: '/home/ada/.damocles', sshKeys: 1, terminals: 0 };
+    for (const confirmed of [true, false]) expect(parseOverlayAnswer({ kind: 'startFresh', confirmed }, request)).toEqual({ kind: 'startFresh', confirmed });
+    for (const bad of [{ kind: 'startFresh' }, { kind: 'startFresh', confirmed: 'true' }, { kind: 'startFresh', confirmed: 1 }, { kind: 'startFresh', confirmed: true, folder: '/' }, { kind: 'confirm', confirmed: true }]) {
+      expect(parseOverlayAnswer(bad, request), JSON.stringify(bad)).toBeUndefined();
+    }
+  });
+});
+
 describe('drop zones and Quick Open requests', () => {
   it('takes a drop zones request from the shell only with a pane, a permutation of slots, a grid and a pointer', () => {
     expect(parseOverlayRequest({ kind: 'dropZones', pane: 'terminal', slots, grid, pointer: { x: 10, y: 50 }, extra: 1 })).toEqual({ kind: 'dropZones', pane: 'terminal', slots, grid, pointer: { x: 10, y: 50 } });
@@ -362,6 +373,17 @@ describe('terminal quick picks, menu glyphs and the paste preview', () => {
     expect(parseMessageRequest({ ...message, preview: Array.from({ length: MAX_MESSAGE_PREVIEW_LINES + 1 }, () => 'a') })).toBeUndefined();
     expect(parseMessageRequest({ ...message, preview: ['a'.repeat(MAX_OVERLAY_LABEL_LENGTH + 1)] })).toBeUndefined();
     expect(parseMessageRequest({ ...message, preview: 'a' })).toBeUndefined();
+  });
+
+  it('bounds a wrapping message preview by its characters together, not by its lines', () => {
+    const message = { kind: 'message', severity: 'info', message: '20 stayed.', actions: ['OK'], defaultAction: 0, wrapPreview: true } as const;
+    const lines = Array.from({ length: MAX_MESSAGE_PREVIEW_LINES * 2 }, () => 'a: permission denied');
+    expect(parseMessageRequest({ ...message, preview: lines })).toMatchObject({ preview: lines });
+    const longest = 'a'.repeat(MAX_OVERLAY_TEXT_LENGTH - 1);
+    expect(parseMessageRequest({ ...message, preview: [longest] })).toMatchObject({ preview: [longest] });
+    expect(parseMessageRequest({ ...message, preview: [longest, ''] })).toBeUndefined();
+    expect(parseMessageRequest({ ...message, preview: Array.from({ length: MAX_OVERLAY_TEXT_LENGTH + 1 }, () => '') })).toBeUndefined();
+    expect(parseMessageRequest({ ...message, preview: ['a', 7] })).toBeUndefined();
   });
 });
 

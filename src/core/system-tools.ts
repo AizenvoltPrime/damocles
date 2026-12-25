@@ -312,6 +312,12 @@ export function windowsSystemTool(name: 'taskkill' | 'tasklist' | 'icacls' | 'wh
   return path.win32.join(windowsSystemDirectory(env), `${name}.exe`);
 }
 
+/** The POSIX shell every POSIX system has. */
+export const POSIX_SHELL = '/bin/sh';
+
+/** macOS' own tools that read and change ACLs, never a PATH's: Homebrew's coreutils know no macOS ACL. */
+export const macosAclTool = (name: 'chmod' | 'ls'): string => `/bin/${name}`;
+
 /** `%SystemRoot%\explorer.exe`, File Explorer, which Windows keeps beside System32. */
 export function windowsExplorer(env: Env = process.env): string {
   return path.win32.join(path.win32.dirname(windowsSystemDirectory(env)), 'explorer.exe');
@@ -323,9 +329,9 @@ export function windowsPowerShell(env: Env = process.env): string {
 }
 
 // Where the tool is installed when no absolute PATH folder holds it: a regular user's PATH often lacks /sbin.
-const POSIX_TOOL_FOLDERS: Readonly<Record<PosixToolName, readonly string[]>> = { ldconfig: ['/sbin', '/usr/sbin'], bash: ['/bin', '/usr/bin'], ps: ['/bin', '/usr/bin'], tar: ['/bin', '/usr/bin'], loginctl: ['/bin', '/usr/bin'], restorecon: ['/sbin', '/usr/sbin'] };
+const POSIX_TOOL_FOLDERS: Readonly<Record<PosixToolName, readonly string[]>> = { ldconfig: ['/sbin', '/usr/sbin'], bash: ['/bin', '/usr/bin'], ps: ['/bin', '/usr/bin'], tar: ['/bin', '/usr/bin'], loginctl: ['/bin', '/usr/bin'], restorecon: ['/sbin', '/usr/sbin'], getent: ['/usr/bin', '/bin'], setfacl: ['/usr/bin', '/bin'] };
 
-type PosixToolName = 'ldconfig' | 'bash' | 'ps' | 'tar' | 'loginctl' | 'restorecon';
+type PosixToolName = 'ldconfig' | 'bash' | 'ps' | 'tar' | 'loginctl' | 'restorecon' | 'getent' | 'setfacl';
 
 /** A POSIX tool from an absolute PATH folder, else from the folders it is installed in, or undefined when none holds it. */
 export function posixTool(name: PosixToolName, env: Env = process.env, folders: readonly string[] = POSIX_TOOL_FOLDERS[name]): string | undefined {

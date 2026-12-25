@@ -2,12 +2,13 @@
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Button } from '@/components/ui/button';
-import { CONNECT_STEPS, type ConnectStep, type ConnectStepEvent, type InstallFolderResult } from '../../../preload/overlay-channels';
+import type { ConnectStep, ConnectStepEvent, FolderRepairMode, InstallFolderResult } from '../../../preload/overlay-channels';
 import InstallFolderField from './InstallFolderField.vue';
 import SecretPrompt from './SecretPrompt.vue';
 import TimelineStepRow from './TimelineStepRow.vue';
 import BuildLogTail from './BuildLogTail.vue';
-import { failureText, needsInstallFolder } from '../connect-text';
+import { PathText } from '../../components/path-text';
+import { connectStepLabel, connectSteps, failureEvidence, failureText, folderRepairMode, markedPaths, needsInstallFolder } from '../connect-text';
 
 type RowState = 'pending' | 'active' | 'done' | 'failed';
 
@@ -20,21 +21,16 @@ const props = defineProps<{
   setInstallFolder: (folder: string | null) => Promise<InstallFolderResult | undefined>;
 }>();
 // remember: the user asked to keep the answer on this computer, offered only when main allows it
-const emit = defineEmits<{ answer: [promptId: string, answer: string | null, remember: boolean]; retry: []; showLog: []; editHost: [] }>();
-const { t } = useI18n();
+const emit = defineEmits<{ answer: [promptId: string, answer: string | null, remember: boolean]; retry: []; showLog: []; editHost: []; repair: [mode: FolderRepairMode] }>();
+const { t, locale } = useI18n();
 
 const current = computed<ConnectStep | undefined>(() => {
   const step = props.event.step;
   return step === 'connected' || step === 'failed' ? props.event.visited.at(-1) : step;
 });
 
-// wsl.exe and docker exec need no sign-in, so only ssh authenticates; only a container builds.
-const steps = computed((): readonly ConnectStep[] => CONNECT_STEPS.filter((name) => (name !== 'authenticating' || props.event.transport === 'ssh') && (name !== 'building' || props.event.transport === 'container')));
-// A WSL attempt starts its distro and a container attempt attaches where an ssh one connects.
-const stepLabel = (step: ConnectStep): string => {
-  if (step !== 'connecting' || props.event.transport === 'ssh') return t(`remote.step.${step}`);
-  return props.event.transport === 'wsl' ? t('remote.step.wslConnecting', { name: props.hostName }) : t('remote.step.attaching');
-};
+const steps = computed(() => connectSteps(props.event.transport));
+const stepLabel = (step: ConnectStep): string => connectStepLabel(step, props.event.transport, props.hostName, t);
 
 // Every visited step, then the steps still to come; installing is gone once the attempt went past it without installing.
 const rows = computed(() => {
@@ -66,8 +62,13 @@ const valueText = computed(() => {
 // A failed step's failure, or a connected dev container whose folder main could not open, shown under the last step.
 const shownFailure = computed(() => (props.event.step === 'failed' ? props.event.failure : props.event.step === 'connected' ? props.event.folderFailure : undefined));
 const failureRow = computed(() => (props.event.step === 'failed' ? current.value : rows.value.at(-1)?.name));
-const failure = computed(() => (shownFailure.value ? failureText(shownFailure.value, props.hostName, t) : undefined));
+const failure = computed(() => (shownFailure.value ? failureText(markedPaths(shownFailure.value), props.hostName, t, locale.value) : undefined));
+const evidence = computed(() => (shownFailure.value ? failureEvidence(markedPaths(shownFailure.value), t) : undefined));
 const canRetry = computed(() => shownFailure.value?.code !== 'hostKeyChanged');
+// the repair a refused ~/.damocles offers, whose button comes first
+const repair = computed(() => folderRepairMode(shownFailure.value));
+// another action comes first: Choose install folder or the repair
+const retryDemoted = computed(() => needsInstallFolder(shownFailure.value) || repair.value !== undefined);
 const choosingFolder = ref(false);
 
 const prompt = computed(() => (props.event.prompt?.kind === 'secret' ? props.event.prompt : undefined));
@@ -141,9 +142,13 @@ const prompt = computed(() => (props.event.prompt?.kind === 'secret' ? props.eve
             role="alert"
             data-testid="connect-failure"
             :data-code="shownFailure?.code"
-            class="timeline-grow mt-1.5 rounded-8 bg-(--d-danger-fill)/12 px-2.5 py-2 font-mono text-11.5 text-(--d-danger-text)"
+            class="timeline-grow mt-1.5 rounded-8 bg-(--d-danger-fill)/12 px-2.5 py-2 font-mono text-11.5 text-(--d-danger-text) wrap-anywhere"
           >
-            {{ failure }}
+            <PathText :text="failure" />{{ ' ' }}<span
+              v-if="evidence"
+              data-testid="failure-evidence"
+              class="mt-1.5 block"
+            ><PathText :text="evidence" /></span>
           </p>
           <InstallFolderField
             v-if="choosingFolder"
@@ -165,11 +170,22 @@ const prompt = computed(() => (props.event.prompt?.kind === 'secret' ? props.eve
               {{ t('remote.installFolder.choose') }}
             </Button>
             <Button
+              v-if="repair"
+              type="button"
+              size="sm"
+              data-testid="repair-open"
+              class="h-6 rounded-7 px-2 text-11 font-semibold"
+              @click="emit('repair', repair)"
+            >
+              {{ repair === 'read' ? t('remote.repair.makePrivate') : t('remote.repair.startFresh') }}
+            </Button>
+            <Button
               v-if="canRetry"
               type="button"
-              :variant="needsInstallFolder(shownFailure) ? 'outline' : 'default'"
+              :variant="retryDemoted ? 'outline' : 'default'"
               size="sm"
-              class="h-6 rounded-7 px-2 text-11 font-semibold"
+              class="h-6 rounded-7 px-2 text-11"
+              :class="retryDemoted ? 'border-(--d-border2) bg-(--d-card)' : 'font-semibold'"
               @click="emit('retry')"
             >
               {{ t('remote.timeline.retry') }}

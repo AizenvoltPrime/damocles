@@ -64,7 +64,7 @@ import type { LiveTerminal, TerminalBackend } from '../../workspace/terminal/ter
 import type { Workspaces } from '../workspace/workspaces';
 import { linkPathStyle, type LinkBase, type LinkPathStyle } from './terminal-links';
 import { pasteChunks } from './terminal-paste';
-import { authorityKeyOfProject, targetFolderKeyOf } from '../../../shared/project-location';
+import { authorityKeyOfProject, isInsideFolder, targetFolderKeyOf } from '../../../shared/project-location';
 import { envSpellings } from '../../../shared/env-spellings';
 import type { RemoteTerminalRecord } from '../remote/remote-state';
 import type { TerminalAppearance } from '../terminal-pick';
@@ -465,6 +465,10 @@ function processNameOf(name: string): string | null {
 function shellName(file: string, platform: NodeJS.Platform): string {
   return platform === 'win32' ? path.win32.basename(file) : path.posix.basename(file);
 }
+
+// Windows shells whose process stays in the folder it started in, whatever folder the shell reports: PowerShell's $pwd is its
+// own, and wsl.exe reports the distro's.
+const KEEPS_START_FOLDER: ReadonlySet<string> = new Set(['pwsh.exe', 'powershell.exe', 'wsl.exe']);
 
 /** Clamps a list width to the terminal list's range. */
 export function clampListWidth(rem: number): number {
@@ -1004,6 +1008,18 @@ export class TerminalService {
   /** The ids of the terminals in projectKey. */
   idsIn(projectKey: string): string[] {
     return this.terminals.filter((terminal) => terminal.projectKey === projectKey).map((terminal) => terminal.id);
+  }
+
+  /**
+   * The ids of this computer's live terminals whose shell works in folder or below, by the working directory it last reported,
+   * else the one it started in; on Windows those of KEEPS_START_FOLDER that started there too.
+   */
+  idsBelow(folder: string): string[] {
+    const { platform } = this.deps;
+    const inside = (cwd: string): boolean => isInsideFolder({ os: platform }, folder, cwd);
+    const works = ({ shell, launchCwd, profile }: Terminal): boolean => inside(shell.cwd ?? launchCwd)
+      || (platform === 'win32' && KEEPS_START_FOLDER.has(shellName(profile.file, platform).toLowerCase()) && inside(launchCwd));
+    return this.terminals.filter((terminal) => !isRemoteKey(terminal.projectKey) && terminal.status !== 'exited' && works(terminal)).map((terminal) => terminal.id);
   }
 
   /** The active pane of the group delta places from the active group, wrapping (VS Code's setActiveGroupToNext); undefined without terminals. */

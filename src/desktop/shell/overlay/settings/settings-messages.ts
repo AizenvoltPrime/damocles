@@ -3,11 +3,10 @@ import { loadShellLocale, shellI18n } from '../../i18n';
 import { ACCOUNT_PROVIDER_IDS } from '@shared/settings-sections';
 
 /**
- * The webview namespaces the settings components the overlay mounts read (the host tab's MCP panel included) and
- * `connectFailure`, which words the Connect dialog's failures. `overlay` is also a shell namespace: its webview keys must stay
- * beside the shell's, never on one of its paths (settings-messages.test.ts).
+ * The webview namespaces the settings components the overlay mounts read (the host tab's MCP panel included). `overlay` is
+ * also a shell namespace: its webview keys must stay beside the shell's, never on one of its paths (settings-messages.test.ts).
  */
-const NAMESPACES = ['settingsModal', 'settings', 'common', 'claudeAuth', 'openai', ...ACCOUNT_PROVIDER_IDS, 'providerAuth', 'providerSignIn', 'piProvider', 'piProviderAuth', 'jarvisSettings', 'voiceFirstRun', 'extensionUi', 'mcp', 'overlays', 'overlay', 'connectFailure', 'themeInstall', 'themeAgent', 'trusted'] as const;
+const NAMESPACES = ['settingsModal', 'settings', 'common', 'claudeAuth', 'openai', ...ACCOUNT_PROVIDER_IDS, 'providerAuth', 'providerSignIn', 'piProvider', 'piProviderAuth', 'jarvisSettings', 'voiceFirstRun', 'extensionUi', 'mcp', 'overlays', 'overlay', 'themeInstall', 'themeAgent', 'trusted'] as const;
 
 function pick(bundle: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(NAMESPACES.map((name) => [name, bundle[name]]));

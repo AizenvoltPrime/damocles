@@ -24,6 +24,10 @@ export interface ForgetHostDataSteps {
   readonly forgetForgeBindings: () => Promise<void>;
   // this computer's core drops its projects' own looks and character pins; a halted engine prunes them as it does the bindings
   readonly forgetThemeLooks: () => Promise<void>;
+  // the host's running setup, which could still generate keyFile; never rejects
+  readonly setupSettled: Promise<void>;
+  // the host record's own private key (hostKeyFile), never the shared id_ed25519 other records may sign in with
+  readonly keyFile: string;
   readonly log: (line: string) => void;
 }
 
@@ -61,6 +65,8 @@ export async function forgetHostData(steps: ForgetHostDataSteps): Promise<void> 
     await step(steps.forgetForgeBindings);
     await step(steps.forgetThemeLooks);
   }
+  await steps.setupSettled;
+  for (const file of [steps.keyFile, `${steps.keyFile}.pub`]) await step(() => fs.rm(file, { force: true }));
   for (const err of failures) steps.log(`[remote] a Forget host step failed: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
   if (failures.length > 0) throw failures[0];
 }

@@ -8,6 +8,7 @@ import { Worker } from 'node:worker_threads';
 import { resolveRgPath } from '../../core/chat-panel/ripgrep';
 import { installLogSink, log as coreLog } from '../../core/logger';
 import { DAMOCLES_HOME_DIR, SUBCALL_USAGE_LEDGER_PATH, WORKTREES_ROOT_DIR } from '../../core/paths';
+import { ensurePrivateDamoclesHome } from '../../core/private-home/create-home';
 import { PI_AGENT_DIR } from '../../core/pi-session/agent-dir';
 import { createLauncherPool, installProcessLauncher, lockThreadSpawns, processLauncher } from '../../core/process-launcher';
 import { CREDENTIAL_NONCE_VARIABLE, spawnCredentialVariables, type CredentialRelay, type RelayIdentity } from '../../core/scm/askpass/credential-relay';
@@ -34,7 +35,7 @@ import { activeLinkPath, pointActiveLink, throughActiveLink } from './active-lin
 import { agentKeyOfSocket, createAgentProxy, type AgentProxy } from './agent-proxy';
 import { createCliServer } from './cli-server';
 import { connectSocket, daemonAnswers } from './attach';
-import { installAuthorizedKey, systemAuthorizedKeysDeps } from './authorized-keys';
+import { installAuthorizedKey, removeAuthorizedKey, systemAuthorizedKeysDeps } from './authorized-keys';
 import { daemonChildEnv } from './child-env';
 import { createConnections, type Connections } from './connections';
 import { createContainersService } from './containers';
@@ -493,6 +494,7 @@ export function buildDaemon(deps: DaemonDeps): Daemon {
       ping: () => ({}),
       linger: () => enableLinger({ log }),
       'ssh.installAuthorizedKey': ({ publicKey }) => installAuthorizedKey(publicKey, systemAuthorizedKeysDeps(log)),
+      'ssh.removeAuthorizedKey': ({ entry }) => removeAuthorizedKey(entry, systemAuthorizedKeysDeps(log)),
       // after the answer is on its way; this connection closes only once the daemon released its lock
       shutdownForRemoval: (_params, { id, mux }) => {
         // kept at once, so a shutdown already running does not end it before the answer goes out
@@ -759,6 +761,9 @@ export async function serve(root: string): Promise<void> {
   dropInheritedVariables(process.env);
   lockThreadSpawns();
   installProcessLauncher(createLauncherPool({ workerPath: path.join(root, 'dist', 'process-launcher-worker.js'), sentinelPath: path.join(root, 'dist', 'sentinel.js') }));
+  // before the run folder, whose own creation would make ~/.damocles with the mode and ACL its parent hands down; an app's stage 1
+  // makes it on a host, this one where the daemon starts without one
+  await ensurePrivateDamoclesHome({ log: (line) => void process.stderr.write(`${line}\n`) });
   const paths = await localRunPaths();
   // icacls runs on the launcher; a failure ends the start before any token is written
   await makeRunDir(paths);

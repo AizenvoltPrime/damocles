@@ -14,13 +14,19 @@ const props = defineProps<{
   projectName: string;
   distro: string;
 }>();
-const { t } = useI18n();
+const emit = defineEmits<{ showLog: [hostId: string] }>();
+const { t, locale } = useI18n();
 
 const reopening = computed(() => props.reopens.reopening.has(props.projectKey));
 const failure = computed(() => {
   const found = props.reopens.failures.get(props.projectKey);
   if (!found) return undefined;
-  return { code: found.code, text: found.code === 'dismissFailed' ? t('wsl.notice.dismissFailed') : reopenFailureText(found, { name: props.projectName, distro: props.distro }, t) };
+  return {
+    code: found.code,
+    text: found.code === 'dismissFailed' ? t('wsl.notice.dismissFailed') : reopenFailureText(found, { name: props.projectName, distro: props.distro }, t, locale.value),
+    // the distro's saved host, whose log says more about its failed connection
+    logHostId: found.code === 'connectFailed' ? found.hostId : undefined,
+  };
 });
 
 function reopen(): void {
@@ -60,13 +66,24 @@ function dismiss(): void {
       >
         {{ failure?.text }}
       </p>
+      <Button
+        v-if="failure?.logHostId !== undefined"
+        type="button"
+        size="sm"
+        variant="link"
+        data-testid="wsl-notice-show-log"
+        class="h-auto px-0 text-12 font-semibold text-current"
+        @click="emit('showLog', failure.logHostId)"
+      >
+        {{ t('remote.banner.showLog') }}
+      </Button>
       <!-- aria-disabled, not disabled, while busy, since a disabled button drops the keyboard focus; reopens ignores the press -->
       <Button
         type="button"
         size="sm"
         variant="outline"
         data-testid="wsl-notice-reopen"
-        class="h-6 gap-1.5 rounded-6 border-(--d-info-fill)/40 bg-transparent px-2 text-11 font-semibold text-(--d-info-text) hover:bg-(--d-info-fill)/15 hover:text-(--d-info-text) aria-disabled:cursor-default aria-disabled:opacity-(--d-opacity-disabled) aria-disabled:hover:bg-transparent [&_svg]:size-3"
+        class="h-auto min-h-6 max-w-full gap-1.5 rounded-6 border-(--d-info-fill)/40 bg-transparent px-2 py-0.5 text-start text-11 font-semibold wrap-anywhere whitespace-normal text-(--d-info-text) hover:bg-(--d-info-fill)/15 hover:text-(--d-info-text) aria-disabled:cursor-default aria-disabled:opacity-(--d-opacity-disabled) aria-disabled:hover:bg-transparent [&_svg]:size-3"
         :aria-busy="reopening || undefined"
         :aria-disabled="reopening || undefined"
         @click="reopen"

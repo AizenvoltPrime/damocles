@@ -1,15 +1,17 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { ElectronApplication } from '@playwright/test';
-import { expect, test } from './support/fixtures';
+import type { ElectronApplication, Page } from '@playwright/test';
+import { expect, test, type DesktopFixtures } from './support/fixtures';
 import { overlayPage, recordedToasts, recordToasts, shellPage, pressKeys, PRIMARY } from './support/shell';
 import { menuItem, overlayMenu } from './support/overlay';
 import { openProjectChat } from './support/screenshots';
 import { activeTab, codeEditor, editorShows, editorTab, filesRow, filesTree, focusFilesRow, saveWithKeyboard } from './support/editor';
 import { expectNoAxeViolations } from './support/axe';
-import { answerMessage, dragRow, dropOnRow, endedTransfers, messageDialog, partsUnder, pasteOnRow, recordTransfers, tree } from './support/file-drops';
-import { answerOpenDialog } from './support/ui';
-import { readUserSettings } from './support/hermetic';
+import { answerMessage, dragRow, dropOnRow, endedTransfers, exists, messageDialog, partsUnder, pasteOnRow, recordTransfers, tree, writeTree } from './support/file-drops';
+import { answerOpenDialog, settledBox } from './support/ui';
+import { readUserSettings, type HermeticHome } from './support/hermetic';
+import { dragAndDrop } from './support/html-drag';
+import { PORTABLE_CONTENT_SIZE, setContentWidth } from './support/settings';
 
 const posix = process.platform !== 'win32';
 
@@ -268,4 +270,99 @@ test('Copy files here... copies the picked files, the progress row and the menu 
   const landed = fs.readdirSync(path.join(home.project, 'src', 'many'));
   expect(landed.length).toBeLessThan(3000);
   await expect.poll(() => landed.filter((name) => fs.existsSync(path.join(home.project, 'src', 'many', name)) && fs.readFileSync(path.join(home.project, 'src', 'many', name), 'utf8') !== 'x'.repeat(512))).toEqual([]);
+});
+
+// Several rows (design S5).
+
+async function openTransfers(launch: DesktopFixtures['launch'], home: HermeticHome, width: number = PORTABLE_CONTENT_SIZE.width) {
+  const { app } = await launch();
+  await recordTransfers(app);
+  await openProjectChat(app, home.project);
+  await setContentWidth(app, width);
+  return { app, shell: await shellPage(app), overlay: await overlayPage(app) };
+}
+
+async function selectRows(shell: Page, first: string, more: readonly string[]): Promise<void> {
+  await filesRow(shell, first).click();
+  for (const treePath of more) await filesRow(shell, treePath).click({ modifiers: ['ControlOrMeta'] });
+  await expect(filesTree(shell).locator('[role="treeitem"][aria-selected="true"]')).toHaveCount(1 + more.length);
+}
+
+// at the window's 900 px minimum in place of the design's 768, and at 1280
+for (const width of [900, 1280]) {
+  test(`S5 several rows dropped on a folder move after one question, journey at ${width} px`, async ({ home, launch }) => {
+    const moved = ['components/FileIcon.vue', 'files-tree.ts', 'i18n.ts', 'style.css'];
+    writeTree(home.project, ['src/core/index.ts', ...moved.map((entry) => `src/shell/${entry}`)]);
+    const { app, shell, overlay } = await openTransfers(launch, home, width);
+    await filesRow(shell, 'src').click();
+    await filesRow(shell, 'src/shell').click();
+    await selectRows(shell, 'src/shell/components', ['src/shell/files-tree.ts', 'src/shell/i18n.ts', 'src/shell/style.css']);
+    await dragRow(shell, 'src/shell/style.css', 'src/core', false);
+
+    // MessageDialog's name starts with its severity ("Information"), which the design's journey leaves out
+    const question = overlay.getByRole('alertdialog', { name: "Move 4 items into 'core'?" });
+    await expect(question).toBeVisible();
+    await expect(question).toContainText(`Open tabs follow the files. Hold ${process.platform === 'darwin' ? 'Option' : 'Ctrl'} while dropping to copy instead.`);
+    // the names as they land in the folder, a folder ending in '/' as S3's preview has it
+    for (const name of ['components/', 'files-tree.ts', 'i18n.ts', 'style.css']) await expect(question.getByText(name, { exact: true })).toBeVisible();
+    await overlay.getByLabel('Don\'t ask again', { exact: true }).click();
+    await expect(overlay.getByLabel('Don\'t ask again', { exact: true })).toBeChecked();
+    await overlay.getByRole('button', { name: 'Move', exact: true }).click();
+    await expect(question).toBeHidden();
+    // the design's "Moved 4 items into core. Moves no longer ask." is the prototype's review note; the app moves them as one transfer
+    await transfersEnd(app, done(1));
+    expect(exists(home.project, moved.map((entry) => `src/core/${entry}`))).toEqual([true, true, true, true]);
+    expect(exists(home.project, moved.map((entry) => `src/shell/${entry}`))).toEqual([false, false, false, false]);
+    expect(readUserSettings(home)['damocles.desktop.files.confirmDragAndDrop']).toBe(false);
+  });
+}
+
+test('S5 Cancel and Escape on the question for two rows move nothing, and Move moves both as one transfer', async ({ home, launch }) => {
+  writeTree(home.project, ['lib/', 'a.txt', 'b.txt']);
+  const { app, shell, overlay } = await openTransfers(launch, home);
+  await selectRows(shell, 'a.txt', ['b.txt']);
+  const question = overlay.getByRole('alertdialog', { name: "Move 2 items into 'lib'?" });
+
+  await dragRow(shell, 'b.txt', 'lib', false);
+  await expect(question).toBeVisible();
+  await question.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(question).toBeHidden();
+  expect(exists(home.project, ['a.txt', 'b.txt', 'lib/a.txt', 'lib/b.txt'])).toEqual([true, true, false, false]);
+
+  await dragRow(shell, 'a.txt', 'lib', false);
+  await expect(question).toBeVisible();
+  await overlay.keyboard.press('Escape');
+  await expect(question).toBeHidden();
+  expect(exists(home.project, ['a.txt', 'b.txt', 'lib/a.txt', 'lib/b.txt'])).toEqual([true, true, false, false]);
+  expect(await endedTransfers(app)).toEqual([]);
+
+  // the browser's own drag, whose press on a selected row keeps both rows
+  const lib = await settledBox(filesRow(shell, 'lib'));
+  await dragAndDrop(app, shell, { element: filesRow(shell, 'a.txt'), x: 60 }, { x: lib.x + 60, y: lib.y + lib.height / 2 });
+  await question.getByRole('button', { name: 'Move', exact: true }).click();
+  await transfersEnd(app, done(1));
+  expect(exists(home.project, ['a.txt', 'b.txt', 'lib/a.txt', 'lib/b.txt'])).toEqual([false, false, true, true]);
+});
+
+test('S5 two rows dropped with Ctrl held (Option on macOS) copy without a question, and Cut then Paste of two rows moves them', async ({ clipboard: _clipboard, home, launch }) => {
+  writeTree(home.project, ['lib/', 'out/', 'a.txt', 'b.txt']);
+  const { app, shell, overlay } = await openTransfers(launch, home);
+  await selectRows(shell, 'a.txt', ['b.txt']);
+
+  await dragRow(shell, 'a.txt', 'lib', true);
+  await transfersEnd(app, done(1));
+  expect(exists(home.project, ['a.txt', 'b.txt', 'lib/a.txt', 'lib/b.txt'])).toEqual([true, true, true, true]);
+  await expect(overlay.locator('[role="alertdialog"]')).toHaveCount(0);
+
+  // Cut with the keyboard, through the Edit menu's accelerators as a user presses them: both rows dim, and Paste moves both
+  await focusFilesRow(shell, 'b.txt');
+  await pressKeys(app, '/shell/', 'X', [PRIMARY]);
+  await expect(filesRow(shell, 'a.txt')).toHaveAttribute('data-cut', 'true');
+  await expect(filesRow(shell, 'b.txt')).toHaveAttribute('data-cut', 'true');
+  await expect(filesRow(shell, 'lib')).not.toHaveAttribute('data-cut');
+  await focusFilesRow(shell, 'out');
+  await pressKeys(app, '/shell/', 'V', [PRIMARY]);
+  await transfersEnd(app, done(2));
+  expect(exists(home.project, ['a.txt', 'b.txt', 'out/a.txt', 'out/b.txt'])).toEqual([false, false, true, true]);
+  await expect(filesTree(shell).locator('[data-cut]')).toHaveCount(0);
 });

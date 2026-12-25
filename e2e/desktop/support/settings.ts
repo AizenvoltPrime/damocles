@@ -137,6 +137,14 @@ export async function setContentSize(app: ElectronApplication, width: number, he
   }, OVERLAY_URL)).toEqual([]);
 }
 
+/** Sets the window's content to `width` at the portable height, and fails when the window did not take that width. */
+export async function setContentWidth(app: ElectronApplication, width: number): Promise<void> {
+  await setContentSize(app, width, PORTABLE_CONTENT_SIZE.height);
+  const taken = await onMainWindow(app, ({ window: win }) => win.getContentSize()[0]!);
+  // a display scaled by a fraction rounds the width to its own pixels
+  expect(Math.abs(taken - width), `the window took ${taken} px`).toBeLessThanOrEqual(1);
+}
+
 /** The modal's footer, "Edit settings.json": it closes the modal and opens `scope` in the selected chat's JSON editor. */
 export async function editSettingsFile(app: ElectronApplication, scope: 'user' | 'project' | 'local'): Promise<void> {
   const overlay = await openSettingsModal(app);

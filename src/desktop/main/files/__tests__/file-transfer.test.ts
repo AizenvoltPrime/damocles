@@ -10,7 +10,7 @@ import { isPartName, type TransferEntry, type TransferResult } from '../../../wo
 import type { CheckedQuestion } from '../../message-dialog';
 import { TransfersUnsupportedError } from '../../workspace/remote-workspace';
 import { NotConnectedError } from '../../workspace/workspaces';
-import { CLASHES_CHUNK_NAMES, FileTransferService, linkStaysInside, type FileTransferDeps, type TransferFiles } from '../file-transfer';
+import { CLASHES_CHUNK_NAMES, FileTransferService, linkStaysInside, type FileTransferDeps, type TransferFiles, type TransferRequest } from '../file-transfer';
 
 const posix = process.platform !== 'win32';
 let root: string;
@@ -45,6 +45,7 @@ function deps(overrides: Partial<FileTransferDeps> = {}): FileTransferDeps {
     transfers: () => true,
     local: hosts.get(LOCAL)!,
     platform: process.platform,
+    wslWindowsPaths: async () => new Map(),
     askChecked: async (question) => {
       questions.push(question);
       const answer = answers.shift();
@@ -181,6 +182,25 @@ describe('conflicts', () => {
     expect(read(PROD1, 'src/deep/fresh.ts')).toBe('fresh');
   });
 
+  it.each([['copy', 'copying'], ['move', 'moving'], ['download', 'downloading']] as const)('names what the user did in every form of the question of a %s', async (op, doing) => {
+    write(PROD1, 'src/folder', 'a file');
+    for (const name of ['app.ts', 'folder/kept.ts', 'twin.ts']) write(LOCAL, `out/${name}`, 'old');
+    for (const name of ['one/twin.ts', 'two/twin.ts']) write(PROD1, name, name);
+    fs.rmSync(at(LOCAL, 'out/twin.ts'));
+    answers.push(SKIP, { action: 1, checked: false }, { action: 1, checked: false });
+    await run({
+      op,
+      sources: ['src/app.ts', 'src/folder', 'one/twin.ts', 'two/twin.ts'].map((relativePath) => ({ kind: 'project' as const, projectKey: PROD1, relativePath })),
+      destination: op === 'download' ? { kind: 'download', folder: at(LOCAL, 'out') } : { kind: 'project', projectKey: LOCAL, relativeDir: 'out' },
+    });
+    const folder = op === 'download' ? at(LOCAL, 'out') : 'out';
+    expect(questions.map((question) => [question.message, question.detail, question.actions])).toEqual([
+      [`'app.ts' already exists in '${folder}'`, `Replace it with the one you are ${doing}, keep both, or skip it.`, ['Replace', 'Keep both', 'Skip']],
+      [`'folder' already exists in '${folder}'`, `Keep both, or skip the one you are ${doing}.`, ['Keep both', 'Skip']],
+      [`'twin.ts' in '${folder}' is taken by another item you are ${doing}`, '\'two/twin.ts\' can\'t replace \'one/twin.ts\'. Keep both, or skip \'two/twin.ts\'.', ['Keep both', 'Skip']],
+    ]);
+  });
+
   it('offers only Keep both and Skip when a file meets a folder', async () => {
     fs.mkdirSync(at(PROD1, 'src/thing'));
     write(LOCAL, 'in/thing', 'a file');
@@ -197,6 +217,163 @@ describe('conflicts', () => {
   });
 });
 
+describe('an item of a transfer never replaces another of its items', () => {
+  const inLocal = (op: 'copy' | 'move', relativeDir: string, relativePaths: readonly string[], extra: Partial<TransferRequest> = {}) => run({
+    op,
+    sources: relativePaths.map((relativePath) => ({ kind: 'project' as const, projectKey: LOCAL, relativePath })),
+    destination: { kind: 'project', projectKey: LOCAL, relativeDir },
+    ...extra,
+  });
+  // the answers of a question that offers no Replace
+  const KEEP = { action: 0, checked: false };
+  const LEAVE = { action: 1, checked: false };
+  const asked = () => questions.map((question) => [question.message, question.detail, question.actions]);
+
+  it('asks Keep both or Skip, naming both sources, when two moved files share a name in an empty folder', async () => {
+    write(LOCAL, 'src/index.ts', 'src');
+    write(LOCAL, 'test/index.ts', 'test');
+    fs.mkdirSync(at(LOCAL, 'old'));
+    answers.push(KEEP);
+    await inLocal('move', 'old', ['src/index.ts', 'test/index.ts']);
+    expect(questions).toEqual([{
+      severity: 'warning',
+      message: '\'index.ts\' in \'old\' is taken by another item you are moving',
+      detail: '\'test/index.ts\' can\'t replace \'src/index.ts\'. Keep both, or skip \'test/index.ts\'.',
+      actions: ['Keep both', 'Skip'],
+      cancelLabel: 'Cancel',
+      defaultAction: 0,
+      checkbox: { label: 'Apply to all remaining conflicts', checked: false },
+    }]);
+    expect([read(LOCAL, 'old/index.ts'), read(LOCAL, 'old/index copy.ts')]).toEqual(['src', 'test']);
+  });
+
+  it('asks about the second of two moved files although Replace answers every other clash, and Skip leaves it at its source', async () => {
+    write(LOCAL, 'a/x.ts', 'a');
+    write(LOCAL, 'b/x.ts', 'b');
+    write(LOCAL, 'c/x.ts', 'old');
+    answers.push({ action: 0, checked: true }, LEAVE);
+    await inLocal('move', 'c', ['a/x.ts', 'b/x.ts']);
+    expect(asked()).toEqual([
+      ['\'x.ts\' already exists in \'c\'', 'Replace it with the one you are moving, keep both, or skip it.', ['Replace', 'Keep both', 'Skip']],
+      ['\'x.ts\' in \'c\' is taken by another item you are moving', '\'b/x.ts\' can\'t replace \'a/x.ts\'. Keep both, or skip \'b/x.ts\'.', ['Keep both', 'Skip']],
+    ]);
+    expect([read(LOCAL, 'c/x.ts'), read(LOCAL, 'b/x.ts'), fs.readdirSync(at(LOCAL, 'c'))]).toEqual(['a', 'b', ['x.ts']]);
+  });
+
+  it('keeps Replace for all beside Keep both for all, each for the clashes it was asked about', async () => {
+    for (const name of ['x.ts', 'y.ts']) for (const dir of ['a', 'b', 'c']) write(LOCAL, `${dir}/${name}`, `${dir} ${name}`);
+    answers.push({ action: 0, checked: true }, { action: 0, checked: true });
+    await inLocal('move', 'c', ['a/x.ts', 'b/x.ts', 'a/y.ts', 'b/y.ts']);
+    expect(questions.map((question) => question.actions)).toEqual([['Replace', 'Keep both', 'Skip'], ['Keep both', 'Skip']]);
+    expect(['x.ts', 'x copy.ts', 'y.ts', 'y copy.ts'].map((name) => read(LOCAL, `c/${name}`))).toEqual(['a x.ts', 'b x.ts', 'a y.ts', 'b y.ts']);
+  });
+
+  it('answers a later clash with a file of the folder by a Skip for all, the only answer given', async () => {
+    for (const relativePath of ['a/x.ts', 'b/x.ts', 'a/z.ts', 'c/z.ts']) write(LOCAL, relativePath, relativePath);
+    answers.push({ action: 1, checked: true });
+    await inLocal('move', 'c', ['a/x.ts', 'b/x.ts', 'a/z.ts']);
+    expect(questions).toHaveLength(1);
+    expect([read(LOCAL, 'c/x.ts'), read(LOCAL, 'c/z.ts'), read(LOCAL, 'a/z.ts')]).toEqual(['a/x.ts', 'c/z.ts', 'a/z.ts']);
+  });
+
+  it('counts names that differ only in case as one on a Windows target', async () => {
+    service = new FileTransferService(deps({ target: (projectKey) => (projectKey === LOCAL ? { os: 'win32' } : { os: 'linux', host: 'prod-1' }), platform: 'win32' }));
+    write(PROD1, 'src/A.txt', 'upper');
+    write(PROD1, 'test/a.txt', 'lower');
+    fs.mkdirSync(at(LOCAL, 'old'));
+    answers.push(KEEP);
+    await run({ op: 'move', sources: ['src/A.txt', 'test/a.txt'].map((relativePath) => ({ kind: 'project' as const, projectKey: PROD1, relativePath })), destination: { kind: 'project', projectKey: LOCAL, relativeDir: 'old' } });
+    expect(asked()).toEqual([['\'a.txt\' in \'old\' is taken by another item you are moving', '\'test/a.txt\' can\'t replace \'src/A.txt\'. Keep both, or skip \'test/a.txt\'.', ['Keep both', 'Skip']]]);
+    expect([read(LOCAL, 'old/A.txt'), read(LOCAL, 'old/a copy.txt')]).toEqual(['upper', 'lower']);
+  });
+
+  it('never replaces a file of the target folder that the same copy still reads', async () => {
+    write(LOCAL, 'b/x.txt', 'b');
+    write(LOCAL, 'c/x.txt', 'c');
+    answers.push(KEEP);
+    await inLocal('copy', 'c', ['b/x.txt', 'c/x.txt'], { keepBothWithItself: true });
+    expect(asked()).toEqual([['\'x.txt\' in \'c\' is taken by another item you are copying', '\'b/x.txt\' can\'t replace \'c/x.txt\'. Keep both, or skip \'b/x.txt\'.', ['Keep both', 'Skip']]]);
+    expect(['x.txt', 'x copy.txt', 'x copy 2.txt'].map((name) => read(LOCAL, `c/${name}`))).toEqual(['c', 'b', 'c']);
+  });
+
+  it.each(['copy', 'move'] as const)('never lets a merged folder replace a file the same %s takes from the folder it merges into', async (op) => {
+    write(LOCAL, 'b/lib/y.ts', 'b');
+    write(LOCAL, 'c/lib/y.ts', 'c');
+    answers.push(KEEP);
+    await inLocal(op, 'c', ['b/lib', 'c/lib/y.ts']);
+    expect(asked()).toEqual([[`'y.ts' in 'lib' is taken by another item you are ${op === 'copy' ? 'copying' : 'moving'}`, '\'b/lib/y.ts\' can\'t replace \'c/lib/y.ts\'. Keep both, or skip \'b/lib/y.ts\'.', ['Keep both', 'Skip']]]);
+    expect([read(LOCAL, 'c/lib/y copy.ts'), read(LOCAL, 'c/y.ts')]).toEqual(['b', 'c']);
+    expect(fs.existsSync(at(LOCAL, 'c/lib/y.ts'))).toBe(op === 'copy');
+  });
+
+  it('never replaces an entry the move leaves in the target folder, nor a file in one', async () => {
+    for (const relativePath of ['b/x.txt', 'c/x.txt', 'b/lib/y.ts', 'c/lib/y.ts']) write(LOCAL, relativePath, relativePath);
+    answers.push(LEAVE, LEAVE);
+    await inLocal('move', 'c', ['b/x.txt', 'b/lib'], { stays: ['c/x.txt', 'c/lib'] });
+    expect(asked().map(([message, detail]) => [message, detail])).toEqual([
+      ['\'x.txt\' in \'c\' is taken by another item you are moving', '\'b/x.txt\' can\'t replace \'c/x.txt\'. Keep both, or skip \'b/x.txt\'.'],
+      ['\'y.ts\' in \'lib\' is taken by another item you are moving', '\'b/lib/y.ts\' can\'t replace \'c/lib/y.ts\'. Keep both, or skip \'b/lib/y.ts\'.'],
+    ]);
+    for (const relativePath of ['b/x.txt', 'c/x.txt', 'b/lib/y.ts', 'c/lib/y.ts']) expect(read(LOCAL, relativePath)).toBe(relativePath);
+  });
+
+  it('knows its own item in another project whose folder holds it', async () => {
+    write(LOCAL, 'b/x.txt', 'b');
+    write(LOCAL, 'c/x.txt', 'c');
+    projects.push({ key: 'inner', fsPath: at(LOCAL, 'c'), name: 'c' });
+    hosts.set('inner', hosts.get(LOCAL)!);
+    service = new FileTransferService(deps({ authorityOf: () => 'local', target: () => ({ os: process.platform }) }));
+    answers.push(KEEP, LEAVE);
+    await run({ op: 'copy', sources: ['b/x.txt', 'c/x.txt'].map((relativePath) => ({ kind: 'project' as const, projectKey: LOCAL, relativePath })), destination: { kind: 'project', projectKey: 'inner', relativeDir: '' } });
+    expect(questions.map((question) => question.actions)).toEqual([['Keep both', 'Skip'], ['Keep both', 'Skip']]);
+    expect([read(LOCAL, 'c/x.txt'), read(LOCAL, 'c/x copy.txt')]).toEqual(['c', 'b']);
+  });
+
+  it.each([
+    ['Skip', LEAVE, ['c/lib/empty', 'c/lib/y.ts']],
+    ['Keep both', KEEP, ['c/lib copy/empty', 'c/lib copy/y.ts']],
+  ] as const)('never merges a folder into itself through another project that holds it, and leaves it whole on %s', async (_answered, answer, left) => {
+    write(LOCAL, 'c/lib/y.ts', 'y');
+    fs.mkdirSync(at(LOCAL, 'c/lib/empty'));
+    projects.push({ key: 'inner', fsPath: at(LOCAL, 'c'), name: 'c' });
+    hosts.set('inner', hosts.get(LOCAL)!);
+    service = new FileTransferService(deps({ authorityOf: () => 'local', target: () => ({ os: process.platform }) }));
+    answers.push(answer);
+    await run({ op: 'move', sources: [{ kind: 'project', projectKey: LOCAL, relativePath: 'c/lib' }], destination: { kind: 'project', projectKey: 'inner', relativeDir: '' } });
+    expect(questions.map((question) => [question.message, question.actions])).toEqual([['\'lib\' already exists in \'c\'', ['Keep both', 'Skip']]]);
+    expect(fs.readdirSync(at(LOCAL, 'c'))).toHaveLength(1);
+    for (const entry of left) expect(fs.existsSync(at(LOCAL, entry)), entry).toBe(true);
+  });
+
+  it('counts Greek names that differ only in case as one on a Windows target, a final sigma included', async () => {
+    service = new FileTransferService(deps({ target: (projectKey) => (projectKey === LOCAL ? { os: 'win32' } : { os: 'linux', host: 'prod-1' }), platform: 'win32' }));
+    write(PROD1, 'src/ΛΟΓΟΣ.txt', 'upper');
+    write(PROD1, 'test/λογος.txt', 'lower');
+    fs.mkdirSync(at(LOCAL, 'old'));
+    answers.push(KEEP);
+    await run({ op: 'copy', sources: ['src/ΛΟΓΟΣ.txt', 'test/λογος.txt'].map((relativePath) => ({ kind: 'project' as const, projectKey: PROD1, relativePath })), destination: { kind: 'project', projectKey: LOCAL, relativeDir: 'old' } });
+    expect(questions).toHaveLength(1);
+    expect([read(LOCAL, 'old/ΛΟΓΟΣ.txt'), read(LOCAL, 'old/λογος copy.txt')]).toEqual(['upper', 'lower']);
+  });
+
+  it('offers no Replace of a file dropped from the file manager onto its own folder, and calls it no other item', async () => {
+    write(LOCAL, 'c/x.txt', 'c');
+    answers.push(LEAVE);
+    await run({ op: 'copy', sources: [{ kind: 'local', path: at(LOCAL, 'c/x.txt') }], destination: { kind: 'project', projectKey: LOCAL, relativeDir: 'c' } });
+    expect(asked()).toEqual([['\'x.txt\' already exists in \'c\'', 'Keep both, or skip the one you are copying.', ['Keep both', 'Skip']]]);
+    expect(fs.readdirSync(at(LOCAL, 'c'))).toEqual(['x.txt']);
+  });
+
+  it('names files dropped from the file manager by their whole paths', async () => {
+    write(PROD2, 'one/index.ts', 'one');
+    write(PROD2, 'two/index.ts', 'two');
+    answers.push(KEEP);
+    await run({ op: 'copy', sources: ['one/index.ts', 'two/index.ts'].map((name) => ({ kind: 'local' as const, path: at(PROD2, name) })), destination: { kind: 'project', projectKey: PROD1, relativeDir: 'src' } });
+    expect(questions[0]!.detail).toBe(`'${at(PROD2, 'two/index.ts')}' can't replace '${at(PROD2, 'one/index.ts')}'. Keep both, or skip '${at(PROD2, 'two/index.ts')}'.`);
+    expect([read(PROD1, 'src/index.ts'), read(PROD1, 'src/index copy.ts')]).toEqual(['one', 'two']);
+  });
+});
+
 describe('a destination that cannot be listed', () => {
   it('refuses the transfer with a notice naming the folder and the reason', async () => {
     write(LOCAL, 'in/a.ts', 'a');
@@ -204,6 +381,9 @@ describe('a destination that cannot be listed', () => {
     expect(await service.start({ op: 'copy', sources: [{ kind: 'local', path: at(LOCAL, 'in/a.ts') }], destination: { kind: 'project', projectKey: PROD1, relativeDir: 'src' } })).toEqual({ ok: false, reason: 'failed' });
     expect(notices.map((notice) => notice.message)).toEqual(['Damocles could not copy the files: Damocles could not read the folder \'src\': permission denied']);
     expect(progress.map((update) => update.state)).toEqual(['preparing', 'failed']);
+    write(PROD1, 'in/a.ts', 'a');
+    expect(await service.start({ op: 'move', sources: [{ kind: 'project', projectKey: PROD1, relativePath: 'in/a.ts' }], destination: { kind: 'project', projectKey: PROD1, relativeDir: 'src' } })).toEqual({ ok: false, reason: 'failed' });
+    expect(notices.at(-1)!.message).toBe('Damocles could not move the files: Damocles could not read the folder \'src\': permission denied');
   });
 });
 
@@ -213,7 +393,7 @@ describe('refusals', () => {
     for (const relativeDir of ['src', 'src/deep']) {
       expect(await service.start({ op: 'move', sources: [{ kind: 'project', projectKey: PROD1, relativePath: 'src' }], destination: { kind: 'project', projectKey: PROD1, relativeDir } })).toEqual({ ok: false, reason: 'refused' });
     }
-    expect(notices.map((notice) => notice.message)).toEqual(['Damocles can\'t copy \'src\' into itself.', 'Damocles can\'t copy \'src\' into itself.']);
+    expect(notices.map((notice) => notice.message)).toEqual(['Damocles can\'t move \'src\' into itself.', 'Damocles can\'t move \'src\' into itself.']);
     expect(read(PROD1, 'src/deep/a.ts')).toBe('a');
   });
 
@@ -604,6 +784,109 @@ describe('host refusals in the summary', () => {
 });
 
 describe('download summary', () => {
+  const download = (picked: string, ...relativePaths: string[]) => run({ op: 'download', sources: relativePaths.map((relativePath) => ({ kind: 'project' as const, projectKey: PROD1, relativePath })), destination: { kind: 'download', folder: picked } });
+
+  it('counts the entries of a download of several, a folder as one, and reveals the first that landed', async () => {
+    write(PROD1, 'logs/app.log', 'log');
+    write(PROD1, 'logs/old.log', 'old');
+    write(PROD1, 'src/app.ts', 'app');
+    write(PROD1, 'notes.md', 'notes');
+    const picked = path.join(root, 'downloads');
+    fs.mkdirSync(picked);
+    const revealed: string[] = [];
+    service = new FileTransferService(deps({
+      notify: async (severity, message, actions) => {
+        notices.push({ severity, message, actions });
+        return 0;
+      },
+      revealDownload: async (absolutePath) => {
+        revealed.push(absolutePath);
+      },
+    }));
+    expect(await download(picked, 'logs', 'src/app.ts', 'notes.md')).toMatchObject({ state: 'done', filesTotal: 4 });
+    expect(notices).toEqual([{ severity: 'info', message: `Downloaded 3 items to ${picked}.`, actions: ['Reveal in File Explorer'] }]);
+    await vi.waitFor(() => expect(revealed).toEqual([path.join(picked, 'logs')]));
+    expect(fs.readdirSync(picked).sort()).toEqual(['app.ts', 'logs', 'notes.md']);
+    expect(fs.readFileSync(path.join(picked, 'logs', 'old.log'), 'utf8')).toBe('old');
+  });
+
+  it('lands the rest of a download of several when one entry is gone, and lists that one', async () => {
+    write(PROD1, 'src/app.ts', 'app');
+    const picked = path.join(root, 'downloads');
+    fs.mkdirSync(picked);
+    const shown = withDetails();
+    await download(picked, 'src/app.ts', 'gone.md', 'gone/deep.md');
+    expect(notices).toEqual([{ severity: 'warning', message: `Downloaded 1 of 3 items to ${picked}. 2 skipped`, actions: ['Reveal in File Explorer', 'Show details'] }]);
+    await vi.waitFor(() => expect(shown).toHaveLength(1));
+    expect(shown[0]).toEqual(['gone.md: it or its folder is no longer there', 'deep.md: it or its folder is no longer there']);
+    expect(fs.readdirSync(picked)).toEqual(['app.ts']);
+  });
+
+  it('lists an entry that cannot be walked with its folder\'s refusal, or with the failure\'s own words while it is there', async () => {
+    write(PROD1, 'src/app.ts', 'app');
+    write(PROD1, 'src/stuck.ts', 'stuck');
+    const picked = path.join(root, 'downloads');
+    fs.mkdirSync(picked);
+    const source = hosts.get(PROD1)!;
+    const walk = source.walk.bind(source);
+    vi.spyOn(source, 'walk').mockImplementation((project, relativePath) => {
+      if (relativePath !== 'src/app.ts') throw new Error('EIO: i/o error, lstat');
+      return walk(project, relativePath);
+    });
+    const clashes = source.clashes.bind(source);
+    vi.spyOn(source, 'clashes').mockImplementation(async (project, dir, names) => {
+      if (dir === 'nas') return { ok: false, reason: 'outside', refusal: 'share' };
+      if (dir === 'lost') throw new Error('the lookup failed');
+      return clashes(project, dir, names);
+    });
+    const shown = withDetails();
+    await download(picked, 'nas/a.ts', 'lost/b.ts', 'src/stuck.ts', 'src/app.ts');
+    await vi.waitFor(() => expect(shown).toHaveLength(1));
+    expect(shown[0]).toEqual(['a.ts: a link on its path leads to a network share or WSL path', 'b.ts: EIO: i/o error, lstat', 'stuck.ts: EIO: i/o error, lstat']);
+    expect(fs.readdirSync(picked)).toEqual(['app.ts']);
+  });
+
+  it('reveals the first entry that landed, never one whose copy failed, and the picked folder when none landed', async () => {
+    write(PROD1, 'secret.key', 'secret');
+    write(PROD1, 'notes.md', 'notes');
+    const picked = path.join(root, 'downloads');
+    fs.mkdirSync(picked);
+    const source = hosts.get(PROD1)!;
+    const readFile = source.readFile.bind(source);
+    vi.spyOn(source, 'readFile').mockImplementation(async (project, relativePath) => (relativePath === 'secret.key' ? { ok: false, reason: 'failed', code: 'EACCES' } : readFile(project, relativePath)));
+    const revealed: string[] = [];
+    service = new FileTransferService(deps({
+      notify: async (severity, message, actions) => {
+        notices.push({ severity, message, actions });
+        return 0;
+      },
+      revealDownload: async (absolutePath) => {
+        revealed.push(absolutePath);
+      },
+    }));
+    await download(picked, 'secret.key', 'notes.md');
+    expect(notices.at(-1)!.message).toBe(`Downloaded 1 of 2 items to ${picked}. 1 skipped`);
+    await vi.waitFor(() => expect(revealed).toEqual([path.join(picked, 'notes.md')]));
+    await run({ op: 'download', sources: [{ kind: 'project', projectKey: PROD1, relativePath: 'secret.key' }], destination: { kind: 'download', folder: picked, name: 'saved.key' } });
+    await vi.waitFor(() => expect(revealed).toEqual([path.join(picked, 'notes.md'), picked]));
+  });
+
+  it('asks before one of two entries of the same name would replace the other', async () => {
+    write(PROD1, 'src/index.ts', 'src');
+    write(PROD1, 'test/index.ts', 'test');
+    const picked = path.join(root, 'downloads');
+    fs.mkdirSync(picked);
+    answers.push({ action: 0, checked: false });
+    await download(picked, 'src/index.ts', 'test/index.ts');
+    expect(questions.map((question) => [question.message, question.detail, question.actions])).toEqual([[
+      `'index.ts' in '${picked}' is taken by another item you are downloading`,
+      '\'test/index.ts\' can\'t replace \'src/index.ts\'. Keep both, or skip \'test/index.ts\'.',
+      ['Keep both', 'Skip'],
+    ]]);
+    expect([fs.readFileSync(path.join(picked, 'index.ts'), 'utf8'), fs.readFileSync(path.join(picked, 'index copy.ts'), 'utf8')]).toEqual(['src', 'test']);
+    expect(notices.at(-1)!.message).toBe(`Downloaded 2 items to ${picked}.`);
+  });
+
   it('reveals the name Keep both chose for the downloaded item', async () => {
     write(PROD1, 'logs/app.log', 'log');
     const picked = path.join(root, 'downloads');

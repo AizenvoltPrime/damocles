@@ -543,7 +543,8 @@ function activate(row: ScmRow): void {
   }
 }
 
-// Dragging a change carries its project-relative path, as a Files row does; a parent repository's file has none.
+// Dragging a change carries its project-relative path as a one-path list, the payload a Files row drag carries; a parent
+// repository's file has none.
 function onDragStart(event: DragEvent, row: Extract<ScmRow, { kind: 'change' | 'folder' }>): void {
   const current = repo.value;
   if (row.kind !== 'change' || !event.dataTransfer || props.projectKey === undefined || !current || current.kind === 'parent') {
@@ -551,7 +552,7 @@ function onDragStart(event: DragEvent, row: Extract<ScmRow, { kind: 'change' | '
     return;
   }
   const relativePath = current.displayPath === '' ? row.change.path : `${current.displayPath}/${row.change.path}`;
-  event.dataTransfer.setData(FILE_DRAG_MIME, serializeFileDragPayload({ projectKey: props.projectKey, relativePath }));
+  event.dataTransfer.setData(FILE_DRAG_MIME, serializeFileDragPayload({ projectKey: props.projectKey, relativePaths: [relativePath] }));
   event.dataTransfer.effectAllowed = 'copy';
 }
 

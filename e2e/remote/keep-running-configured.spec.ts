@@ -43,7 +43,7 @@ async function stubBothProviders(home: HermeticHome, fixture: Pick<SshdFixture, 
     },
   };
   const agentDir = `/home/${TARGET_USER}/.damocles/pi/agent`;
-  await fixture.sh(`mkdir -p ${agentDir} && cat > ${agentDir}/models.json`, TARGET_USER, JSON.stringify(models, null, 2));
+  await fixture.sh(`umask 077 && mkdir -p ${agentDir} && cat > ${agentDir}/models.json`, TARGET_USER, JSON.stringify(models, null, 2));
 }
 
 /**

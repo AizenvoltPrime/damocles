@@ -34,7 +34,7 @@ export type ReconnectEvent =
   // the loop stopped without a connection: no open views, the user cancelled or disconnected
   | { readonly kind: 'idle'; readonly authorityKey: string };
 
-const PREREQUISITES: ReadonlySet<string> = new Set(['unsupportedOs', 'glibcTooOld', 'glibcxxMissing', 'kernelTooOld', 'macosTooOld', 'windowsBuildTooOld', 'nixLdMissing', 'noexec', 'lowSpace', 'installFolderInvalid', 'installFolderUnsafe', 'floorUnreadable']);
+const PREREQUISITES: ReadonlySet<string> = new Set(['unsupportedOs', 'glibcTooOld', 'glibcxxMissing', 'kernelTooOld', 'macosTooOld', 'windowsBuildTooOld', 'nixLdMissing', 'noexec', 'lowSpace', 'installFolderInvalid', 'installFolderUnsafe', 'floorUnreadable', 'folderNotPrivate', 'repairPending']);
 const INSTALL: ReadonlySet<string> = new Set(['hashMismatch', 'downloadAndUploadFailed', 'selfTestFailed']);
 // a refusal no retry changes without the user: the server refused every key, or strict checking refused an unknown host key
 const AUTH: ReadonlySet<string> = new Set(['permissionDenied', 'hostKeyRefused']);

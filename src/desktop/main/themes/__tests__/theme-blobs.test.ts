@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { openThemeBlob, readThemeBlob, readThemeThumb, readWallpaperFlash, readWallpaperStats } from '../theme-blobs';
+import { openThemeBlob, pauseVideoReads, readThemeBlob, readThemeThumb, readWallpaperFlash, readWallpaperStats } from '../theme-blobs';
 import { sfntFont, woff2Font } from '../../../../core/themes/__tests__/font-fixtures';
 import { gif, png, webpLossy } from '../../../../shared/themes/testing/image-fixtures';
 import { FLASH_CHECK_VERSION, flashPlayable } from '../../../../shared/themes/wallpapers';
@@ -127,6 +127,28 @@ describe('openThemeBlob for moving wallpapers', () => {
     expect(await read(blob, 10, 29)).toEqual(bytes.slice(10, 30));
     expect(await read(blob, bytes.length - 8, bytes.length - 1)).toEqual(bytes.slice(-8));
     expect(await openThemeBlob(root, VIDEO, () => ({ kind: 'video', mime: 'video/webm' }))).toBeUndefined();
+  });
+
+  // Windows moves no folder a file is open in, and a media element holds its read open while its buffer is full
+  it('closes a read nobody drains and opens none until it resumes, so the folder can move', async () => {
+    const store = path.join(root, 'moving');
+    fs.mkdirSync(path.join(store, 'blobs'), { recursive: true });
+    // more than the stream buffers, so the read stays open
+    const bytes = Buffer.concat([mp4(), Buffer.alloc(2 * 1024 * 1024)]);
+    const name = sha(bytes);
+    fs.writeFileSync(path.join(store, 'blobs', name), bytes);
+    const open = () => openThemeBlob(store, name, () => ({ kind: 'video', mime: 'video/mp4' }));
+    const blob = await open();
+    const reader = blob!.body(0, blob!.size - 1).getReader();
+    await reader.read();
+    const resume = await pauseVideoReads();
+    expect(await open()).toBeUndefined();
+    await expect(read(blob, 0, 9)).rejects.toThrow();
+    fs.renameSync(store, `${store}-away`);
+    fs.renameSync(`${store}-away`, store);
+    resume();
+    expect(await read(await open(), 0, 9)).toEqual(new Uint8Array(bytes.subarray(0, 10)));
+    await reader.cancel().catch(() => undefined);
   });
 
   it('reads a video whole for the theme renderer, which decodes every frame of it', async () => {

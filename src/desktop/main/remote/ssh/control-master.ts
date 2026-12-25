@@ -130,15 +130,27 @@ export async function controlMasterPlan(deps: ControlMasterDeps, destination: Ss
 }
 
 /** `ssh -O exit` on Damocles' own master, which ends its connection and every session on it; a user's master is left alone. */
-export async function exitControlMaster(deps: ControlMasterDeps, destination: SshDestination, configFile: string | undefined, plan: ControlMasterPlan): Promise<void> {
+export function exitControlMaster(deps: ControlMasterDeps, destination: SshDestination, configFile: string | undefined, plan: ControlMasterPlan): Promise<void> {
+  return endControlMaster(deps, destination, configFile, plan, 'exit');
+}
+
+/**
+ * `ssh -O stop` on Damocles' own master: its socket goes, so its folder may move, and it ends with its last session, so a
+ * connected host stays connected. No later `ssh -O` reaches it.
+ */
+export function stopControlMaster(deps: ControlMasterDeps, destination: SshDestination, configFile: string | undefined, plan: ControlMasterPlan): Promise<void> {
+  return endControlMaster(deps, destination, configFile, plan, 'stop');
+}
+
+async function endControlMaster(deps: ControlMasterDeps, destination: SshDestination, configFile: string | undefined, plan: ControlMasterPlan, command: 'exit' | 'stop'): Promise<void> {
   if (plan.kind !== 'damocles') return;
   try {
     const ssh = await deps.resolveSsh();
     if (ssh === undefined) return;
-    const { code } = await deps.run(ssh, buildSshControlArgs(destination, configFile, plan.controlPath), EXIT_TIMEOUT_MS);
-    // ssh -O exit fails when no master runs, which leaves nothing to end
-    deps.log(`[ssh] ssh -O exit on Damocles' master ${code === 0 ? 'ended it' : `found none (exit ${String(code)})`}`);
+    const { code } = await deps.run(ssh, buildSshControlArgs(destination, configFile, plan.controlPath, command), EXIT_TIMEOUT_MS);
+    // ssh -O fails when no master runs, which leaves nothing to end
+    deps.log(`[ssh] ssh -O ${command} on Damocles' master ${code === 0 ? 'ended it' : `found none (exit ${String(code)})`}`);
   } catch (err) {
-    deps.log(`[ssh] ssh -O exit on Damocles' master failed: ${err instanceof Error ? err.message : String(err)}`);
+    deps.log(`[ssh] ssh -O ${command} on Damocles' master failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 }

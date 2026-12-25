@@ -72,13 +72,14 @@ export function planWorktrees(records: readonly ChatWorktreeRecord[], to: string
 
 /**
  * The chat worktree `folder` lies in, by the record, live or deleted, whose worktree holds it: that record's project, where it is
- * now. A folder in the worktrees root no readable record names is one too, of no known project. The worktrees step re-points a
- * record, so only a pending relocation's (`pendingPairs`) can still name the old path.
+ * now. A folder in `worktreesRoot` no record names is one too, of no known project; undefined where every record was read, since such
+ * a folder is then no chat's (a fresh start moved it with its records). The worktrees step re-points a record, so only a pending
+ * relocation's (`pendingPairs`) can still name the old path.
  */
-export function chatWorktreeOwner(folder: string, records: readonly WorktreeRecord[], worktreesRoot: string, pendingPairs: ReadonlyArray<{ readonly from: string; readonly to: string }>): { readonly projectPath?: string } | undefined {
+export function chatWorktreeOwner(folder: string, records: readonly WorktreeRecord[], worktreesRoot: string | undefined, pendingPairs: ReadonlyArray<{ readonly from: string; readonly to: string }>): { readonly projectPath?: string } | undefined {
   const record = chatRecordHolding(records, folder);
   if (record) return { projectPath: pendingPairs.find((pair) => folderKey(pair.from) === folderKey(record.projectPath))?.to ?? record.projectPath };
-  return folderContains(worktreesRoot, folder) ? {} : undefined;
+  return worktreesRoot !== undefined && folderContains(worktreesRoot, folder) ? {} : undefined;
 }
 
 export async function runPreflight(request: PreflightRequest, deps: PreflightDeps): Promise<PreflightAnswer> {

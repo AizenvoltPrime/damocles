@@ -2,16 +2,15 @@
 # The removal stage on a POSIX target, run as stage 0 runs stage 1 once the daemon exited: this machine's run folder and the
 # socket folders its daemons and terminal hosts made, the installed versions no other machine's live daemon or terminal host
 # record names and Damocles' own entries in an install folder but its security floor (never the folder), leaving a removed
-# marker in each install folder that held a server and in the one stage 1 uses, and, only when asked, the key line Damocles
+# marker in each install folder that held a server and in the one stage 1 uses, and, only when asked, the key lines Damocles
 # installed and linger. Stdout carries only say()'s status lines. Everything above "BEGIN MAIN" only defines; the tests
 # source that part and call the functions.
 # BEGIN PARAMETERS
 D_RUN_KEY=''
 D_INSTALL_FOLDER=''
 D_PREVIOUS_FOLDER=''
-D_KEY=''
-D_KEY_FILE=''
 D_DISABLE_LINGER='0'
+set --
 # END PARAMETERS
 
 # a pid file the daemon touched within this long names a live version (it touches it every 24 hours), as stage 1 reads it
@@ -35,9 +34,10 @@ say() {
   printf '@@DAMOCLES %s\n' "$1"
 }
 
-# A JSON string body: control characters dropped, backslash and quote escaped.
+# A JSON string body: each control character as DEL, which the app shows as U+FFFD, so a name altered here is never taken for
+# another entry's; backslash and quote escaped.
 json_str() {
-  printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'
+  printf '%s' "$1" | tr '\000-\037' '\177' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
 fail() {
@@ -103,7 +103,8 @@ runs_from_install() {
   if [ -d /proc/self ]; then
     exe=$(readlink "/proc/$1/exe" 2>/dev/null) || return 1
   else
-    exe=$(ps -o comm= -p "$1" 2>/dev/null)
+    # macOS ps escapes what is no character in its locale
+    exe=$(LC_ALL=en_US.UTF-8 ps -o comm= -p "$1" 2>/dev/null)
     case "$exe" in /*) ;; *) return 0 ;; esac
   fi
   [ -n "$(version_of_dir "$(dirname "$(dirname "$exe")")")" ]
@@ -193,7 +194,10 @@ hold_daemon_lock() {
   return 1
 }
 
+# Releases the daemon's lock $1 while it is this stage's: a repair of the folder moves the lock with it, or sets it aside and
+# takes its own at that path.
 release_daemon_lock() {
+  [ "$(cat "$1.owner" 2>/dev/null)" = "$(uname -n) $$" ] || return 0
   rm -f "$1.owner"
   rmdir "$1"
 }
@@ -377,27 +381,72 @@ remove_entries() {
   if [ -n "$(find "$takeover" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$takeover" 2>/dev/null; fi
 }
 
-# Deletes the lines of $2 that hold the key $1 (type and blob), keeping the file, its mode and its owner. A file that cannot
-# be read or rewritten fails with keyFile; the kept lines stay beside it when the rewrite failed.
+# Deletes the lines of $2 holding the key $1 ("ssh-ed25519 <blob>"), read as the daemon's parseKeyLine reads a line
+# (daemon/authorized-keys.ts, which remove-windows.ps1 Get-DamoclesKeyIdentity mirrors too), keeping every other line byte for
+# byte; 1 when the file is missing or no line holds the key. A file that cannot be read or rewritten fails with keyFile; the
+# kept lines stay beside it when the rewrite failed.
 remove_key() {
-  if [ ! -f "$2" ]; then
-    notice keyNotFound
-    return 0
-  fi
-  status=0
-  grep -q -F -- "$1" "$2" || status=$?
-  if [ "$status" -eq 1 ]; then
-    notice keyNotFound
-    return 0
-  fi
-  if [ "$status" -ne 0 ]; then fail stageFailed '"code":"keyFile"'; fi
+  [ -f "$2" ] || return 1
+  # awk cannot tell whether the last line ended in a line break; wc counts the breaks
+  newlines=$(wc -l < "$2") || fail stageFailed '"code":"keyFile"'
   kept=$(mktemp "$(dirname "$2")/.damocles-keys-XXXXXXXX") || fail stageFailed '"code":"keyFile"'
   status=0
-  grep -v -F -- "$1" "$2" > "$kept" || status=$?
-  if [ "$status" -gt 1 ]; then
+  # the key goes in through ENVIRON, which awk reads as is (-v would expand backslashes); exit 3 means no line holds it
+  D_WANTED=$1 D_NEWLINES=$newlines LC_ALL=C awk '
+    function trimmed(text) {
+      sub(/^[ \t\v\f\r]+/, "", text)
+      sub(/[ \t\v\f\r]+$/, "", text)
+      return text
+    }
+    # sshd 7.6 and older also take the ED25519 short name in any case as the type
+    function key_at(text,    type, tail) {
+      if (!match(text, /^[^ \t]+[ \t]/)) return ""
+      type = substr(text, 1, RLENGTH - 1)
+      if (type != "ssh-ed25519" && tolower(type) != "ed25519") return ""
+      text = substr(text, RLENGTH + 1)
+      sub(/^[ \t]+/, "", text)
+      if (!match(text, /^[A-Za-z0-9+\/=]+/)) return ""
+      tail = substr(text, RLENGTH + 1, 1)
+      if (tail != "" && tail != " " && tail != "\t") return ""
+      return "ssh-ed25519 " substr(text, 1, RLENGTH)
+    }
+    function identity(line,    direct, quoted, i, c) {
+      line = trimmed(line)
+      if (line == "" || substr(line, 1, 1) == "#") return ""
+      direct = key_at(line)
+      if (direct != "") return direct
+      if (line ~ /^(ssh|ecdsa|sk)-[^ \t\v\f\r]+[ \t]/) return ""
+      quoted = 0
+      for (i = 1; i <= length(line); i++) {
+        c = substr(line, i, 1)
+        if (c == "\\" && substr(line, i + 1, 1) == "\"") i++
+        else if (c == "\"") quoted = !quoted
+        else if (!quoted && (c == " " || c == "\t")) break
+      }
+      if (quoted) return ""
+      return key_at(trimmed(substr(line, i)))
+    }
+    BEGIN { wanted = identity(ENVIRON["D_WANTED"]) }
+    wanted != "" && identity($0) == wanted { found = 1; next }
+    {
+      if (last) printf "\n"
+      printf "%s", $0
+      last = NR
+    }
+    END {
+      if (last && (last < NR || NR == ENVIRON["D_NEWLINES"] + 0)) printf "\n"
+      if (!found) exit 3
+    }
+  ' "$2" > "$kept" || status=$?
+  if [ "$status" -eq 3 ]; then
+    rm -f "$kept"
+    return 1
+  fi
+  if [ "$status" -ne 0 ]; then
     rm -f "$kept"
     fail stageFailed '"code":"keyFile"'
   fi
+  # written over in place, never renamed, so the file keeps its inode, mode, owner, ACL and SELinux label
   if ! cat "$kept" > "$2"; then
     fail stageFailed '"code":"keyFile"'
   fi
@@ -462,9 +511,15 @@ if ! rmdir "$server" 2>/dev/null && [ -d "$server" ] && holds_besides_markers "$
   notice serverFolderKept
 fi
 
-if [ -n "$D_KEY" ]; then
-  remove_key "$D_KEY" "$D_KEY_FILE"
-fi
+# the parameters' key lines, two words each: the key, then the file its install named. An install that never answered named none
+# and may have added nothing: its line goes from the file the daemon installs into, and is no missing key when it is not there.
+key_missing=''
+while [ $# -ge 2 ]; do
+  if ! remove_key "$1" "${2:-$HOME/.ssh/authorized_keys}" && [ -n "$2" ]; then key_missing=1; fi
+  shift 2
+done
+# one notice for every line
+if [ -n "$key_missing" ]; then notice keyNotFound; fi
 if [ "$D_DISABLE_LINGER" = 1 ]; then
   loginctl=$(loginctl_path)
   if [ -z "$loginctl" ] || ! "$loginctl" --no-ask-password disable-linger "$user" >&2 </dev/null; then

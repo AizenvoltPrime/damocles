@@ -16,7 +16,7 @@ import { authorityKeyOfProject, isInsideFolder, targetFolderKeyOf } from '../../
 import type { SpawnSpec } from '../../../core/process-launcher';
 import { windowsExplorer } from '../../../core/system-tools';
 import type { PickOptions } from './remote-hosts';
-import { linuxToWslUnc } from './wsl/wsl-paths';
+import { linuxToWindowsPath } from './wsl/wsl-paths';
 import { OutsideFilesUnsupportedError } from '../workspace/remote-workspace';
 import { l } from '../../../core/l10n';
 import { LocalizedError } from '../../../shared/localized-text';
@@ -163,7 +163,7 @@ export function remoteServices(deps: RemoteServicesDeps): Omit<HostServicesDeps,
   const wslFolder = (target: string): string | undefined => {
     const distro = deps.wslDistro;
     if (distro === undefined || !deps.fileRoots().some((root) => isInsideFolder({ os: 'linux' }, root.fsPath, target))) return undefined;
-    return linuxToWslUnc(distro, target);
+    return linuxToWindowsPath(distro, target);
   };
   const folders: { folders(): readonly OpenFolder[]; onDidChange(cb: () => void): Disposable } = {
     folders: () => deps.projects().map((project) => ({ fsPath: project.fsPath, name: project.name })),
@@ -176,19 +176,19 @@ export function remoteServices(deps: RemoteServicesDeps): Omit<HostServicesDeps,
     clipboard: { writeText: () => refused('A clipboard write') },
     shell: {
       openExternal: (url) => deps.openLink(url),
-      // the one target path this computer opens: a WSL distro's folder inside its projects, through \\wsl.localhost, selected in
+      // the one target path this computer opens: a WSL distro's folder inside its projects, by its Windows path, selected in
       // File Explorer, which never runs a file the distro put in the folder's place as opening the path would
       openFolder: async (target) => {
-        const unc = wslFolder(target);
-        // no Windows name holds a quote, which would end Explorer's verbatim argument
-        if (unc === undefined || unc.includes('"')) return false;
+        const folder = wslFolder(target);
+        if (folder === undefined) return false;
+        // linuxToWindowsPath leaves no quote in it, which would end Explorer's verbatim argument
         // Explorer exits 1 after it opened the window
-        await deps.runProcess({ file: windowsExplorer(), args: [`/select,"${unc}"`], windowsVerbatimArguments: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] });
+        await deps.runProcess({ file: windowsExplorer(), args: [`/select,"${folder}"`], windowsVerbatimArguments: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] });
         return true;
       },
       revealPath: async (target) => {
-        const unc = wslFolder(target);
-        if (unc !== undefined) await platform.shell.revealPath(unc);
+        const folder = wslFolder(target);
+        if (folder !== undefined) await platform.shell.revealPath(folder);
       },
     },
     window: {

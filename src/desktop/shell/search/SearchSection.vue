@@ -533,7 +533,7 @@ const fileRefOf = (row: ResultRow): FileRef | undefined => {
 
 async function copyPath(row: ResultRow, relative: boolean): Promise<void> {
   const file = fileRefOf(row);
-  if (file) await props.api.copyFilePath(file, relative);
+  if (file) await props.api.copyFilePaths({ projectKey: file.projectKey, relativePaths: [file.relativePath] }, relative);
 }
 
 type Icon = Extract<OverlayMenuItem, { kind: 'item' }>['icon'];
@@ -589,7 +589,7 @@ async function openMenu(row: ResultRow, rect: DOMRect | { left: number; top: num
   switch (answer.itemId) {
     case 'open': if (row.kind !== 'folder') await openRow(row, { focus: true, toSide: false }); break;
     case 'openToSide': if (row.kind !== 'folder') await openRow(row, { focus: true, toSide: true }); break;
-    case 'mention': if (file) await props.api.mentionFile(file); break;
+    case 'mention': if (file) await props.api.mentionFiles({ projectKey: file.projectKey, relativePaths: [file.relativePath] }); break;
     case 'replace': await replaceRow(row); break;
     case 'dismiss': await store.dismiss(row); break;
     case 'restrict': if (row.kind === 'folder') searchInFolder(row.node.path, true); break;

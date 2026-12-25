@@ -223,7 +223,7 @@ test('a mention and an Add to Chat made while a reload restores the selected cha
     const shellApi = window.damoclesShell!;
     const tracked: Record<string, Settled | 'pending'> = { mention: 'pending' };
     (window as RequestGlobals).__e2eRequests = tracked;
-    shellApi.mentionFile({ projectKey: key, relativePath: 'NOTES.md' }).then((value) => (tracked['mention'] = { ok: true, value }), (error: unknown) => (tracked['mention'] = { ok: false, error: String(error) }));
+    shellApi.mentionFiles({ projectKey: key, relativePaths: ['NOTES.md'] }).then((value) => (tracked['mention'] = { ok: true, value }), (error: unknown) => (tracked['mention'] = { ok: false, error: String(error) }));
     shellApi.terminal.addToChat({ id, source: 'selection', commandId: null, text: output, omittedLines: 0 });
   }, { key: projectKey, id: terminalId, output: text });
 

@@ -6,7 +6,7 @@ import type { ElectronApplication } from '@playwright/test';
 import { clampLoadAlign } from '../../../scripts/elf-load-align.ts';
 import { seedStubModel, type HermeticHome } from '../../desktop/support/hermetic';
 import { STUB_MODEL_ID } from '../../desktop/support/openai-stub';
-import { control, expect } from './remote';
+import { control, expect, hostState } from './remote';
 import { runProgram } from './sshd';
 
 // The WSL suite: the app against this computer's WSL distros through wsl.exe (Windows only, never a Docker fixture).
@@ -15,8 +15,10 @@ export const WSL_TAG = '@wsl';
 
 // The distros the suite may use, by role; a name wsl.exe does not list skips that distro's cases with the reason.
 export const UBUNTU = process.env['DAMOCLES_E2E_WSL_UBUNTU'] ?? 'Ubuntu-24.04';
+// The ALPINE and WSL1 cases delete the distro's Damocles data, so only a distro named for this suite may take those roles.
 export const ALPINE = process.env['DAMOCLES_E2E_WSL_ALPINE'] ?? 'damocles-e2e-alpine';
 export const WSL1 = process.env['DAMOCLES_E2E_WSL1'] ?? 'damocles-e2e-wsl1';
+const TEST_DISTRO_PREFIX = 'damocles-e2e-';
 
 const WSL_EXE = `${process.env['SystemRoot'] ?? 'C:\\Windows'}\\System32\\wsl.exe`;
 const WSL_TIMEOUT_MS = 10 * 60_000;
@@ -43,10 +45,15 @@ export async function listedDistros(): Promise<ListedDistro[]> {
   });
 }
 
-/** Why the distro's cases cannot run here, or undefined when wsl.exe lists it. */
+/** Why the distro's cases cannot run here, or undefined when wsl.exe lists it and its name suits its role. */
 export async function missingDistro(distro: string): Promise<string | undefined> {
   if (process.platform !== 'win32') return 'WSL distros run only on a Windows computer';
-  return (await listedDistros()).some((listed) => listed.name === distro) ? undefined : `wsl.exe --list does not name ${distro} (set DAMOCLES_E2E_WSL_* to a distro it lists)`;
+  const erased = distro === ALPINE || distro === WSL1;
+  const setIt = erased
+    ? `set DAMOCLES_E2E_WSL_ALPINE and DAMOCLES_E2E_WSL1 to distros named ${TEST_DISTRO_PREFIX}*; these cases delete that distro's Damocles data`
+    : 'set DAMOCLES_E2E_WSL_UBUNTU to a distro it lists';
+  if (erased && !distro.startsWith(TEST_DISTRO_PREFIX)) return `${distro} is no test distro (${setIt})`;
+  return (await listedDistros()).some((listed) => listed.name === distro) ? undefined : `wsl.exe --list does not name ${distro} (${setIt})`;
 }
 
 /** The distro's state as `wsl.exe --list --verbose` shows it, which starts no instance. */
@@ -84,11 +91,12 @@ export async function endDistroDaemon(distro: string): Promise<void> {
 }
 
 /**
- * Ends the daemon a case started: through the app while it runs, else in the distro. appProcess is read at launch, since
- * Playwright's handle answers nothing once the app has closed.
+ * Ends the daemon a case started: through the app while it runs connected to the distro, else in the distro. appProcess is
+ * read at launch, since Playwright's handle answers nothing once the app has closed.
  */
 export async function endCaseDaemon(app: ElectronApplication, appProcess: ChildProcess, hostId: string, distro: string): Promise<void> {
-  if (appProcess.exitCode === null && appProcess.signalCode === null) await shutdownDistroDaemon(app, hostId, distro);
+  const running = appProcess.exitCode === null && appProcess.signalCode === null;
+  if (running && (await hostState(app, hostId)) === 'connected') await shutdownDistroDaemon(app, hostId, distro);
   else await endDistroDaemon(distro);
 }
 
@@ -114,7 +122,8 @@ export async function replaceDistroFile(distro: string, file: string, content: s
   const made = (await inDistro(distro, [...folders.map((folder) => `[ -e ${home(folder)} ] || echo ${shQuote(folder)}`), 'true'].join('; '))).split('\n').filter((line) => line !== '');
   await inDistro(distro, [
     `if [ -e ${home(file)} ] || [ -L ${home(file)} ]; then mv ${home(file)} ${home(kept)}; fi`,
-    ...(parts.length > 0 ? [`mkdir -p ${home(parts.join('/'))}`] : []),
+    // umask 077: a ~/.damocles made here before stage 1 makes it must pass its privacy check
+    ...(parts.length > 0 ? [`umask 077 && mkdir -p ${home(parts.join('/'))}`] : []),
     `printf '%s' ${shQuote(content)} > ${home(file)}`,
   ].join(' && '));
   return async () => {

@@ -71,12 +71,15 @@ export interface RemoteConnectionsDeps {
   readonly startContainer: (request: ContainerStartRequest) => Promise<SshStarted>;
   readonly savePlatform: (hostId: string, platform: CachedPlatform) => Promise<void>;
   readonly installFolderSettled: (hostId: string) => Promise<void>;
-  // Authorities.connect for the host's authority key: the transport below, then hello, welcome and attach
-  readonly connect: (hostId: string) => Promise<void>;
+  // Authorities.connect for the host's authority key: the transport below, then hello, welcome and attach, and what the attached
+  // host's connect waits on, which ends once cancelled aborts
+  readonly connect: (hostId: string, cancelled: AbortSignal) => Promise<void>;
   // the host's connection: usable, held while suspect, or neither (none, or its transport lost)
   readonly connection: (hostId: string) => 'usable' | 'suspect' | undefined;
   // an attempt, a prompt or a host's notices changed
   readonly changed: (hostId: string) => void;
+  // the transport's verdict on Damocles' key (SshAttemptHooks.keyRefused); attempt is its number, as attemptsStarted counts
+  readonly keyRefused: (hostId: string, refused: boolean, attempt: number) => void;
   readonly log: (line: string) => void;
 }
 
@@ -88,6 +91,8 @@ interface PendingPrompt {
 
 interface Attempt {
   readonly id: string;
+  // 1 for the first attempt this manager started, counting every host's
+  readonly number: number;
   readonly hostId: string;
   readonly transport: 'ssh' | 'wsl' | 'container';
   readonly controller: AbortController;
@@ -108,7 +113,7 @@ interface Attempt {
   user: boolean;
   // settles once the attempt connected or failed, rejecting with the transport's or the handshake's error
   done: Promise<void>;
-  // an ssh call that is no connect (the removal stage), which shows only its prompts
+  // a fixed stage (withPrompts), which is no connect
   readonly stage?: true;
   // a devcontainer's attempt that connected, whose workspace folder then did not open as a project
   folderFailed?: boolean;
@@ -117,8 +122,8 @@ interface Attempt {
 interface HostState {
   attempt?: Attempt;
   started?: SshStarted | undefined;
-  // ssh's stderr tail as the last bridge left it
-  lastStderr: string;
+  // the latest transport's that started or failed; a bridge that closes, that one or an older one, leaves it
+  stderrTail: () => string;
   // the device that removed the host's server (HostRemoved), until the next attempt starts
   removedBy?: string;
 }
@@ -164,6 +169,7 @@ export class RemoteConnections {
   private readonly hosts = new Map<string, HostState>();
   // hosts whose Forget host began: their records stay until the forget ends, but nothing reaches them again
   private readonly forgotten = new Set<string>();
+  private started = 0;
   private disposed = false;
 
   constructor(deps: RemoteConnectionsDeps) {
@@ -183,7 +189,7 @@ export class RemoteConnections {
     if (!record) throw new Error(`No saved host ${hostId}`);
     const state = this.stateOf(hostId);
     const running = this.running(state);
-    if (running?.stage) throw new Error(`An ssh call to ${hostId} is running; connect once it finished`);
+    if (running?.stage) throw new Error(`A stage runs on ${hostId}; connect once it finished`);
     if (running) {
       if (options.user === true) running.user = true;
       if (watched) {
@@ -197,11 +203,15 @@ export class RemoteConnections {
       if (watched) this.deps.changed(hostId);
       return state.attempt.id;
     }
-    const attempt: Attempt = { id: randomUUID(), hostId, transport: record.kind, controller: new AbortController(), step: 'connecting', visited: ['connecting'], notices: [], watched, user: options.user === true, done: Promise.resolve() };
+    const attempt: Attempt = { id: randomUUID(), number: ++this.started, hostId, transport: record.kind, controller: new AbortController(), step: 'connecting', visited: ['connecting'], notices: [], watched, user: options.user === true, done: Promise.resolve() };
     state.attempt = attempt;
     delete state.removedBy;
     this.deps.changed(hostId);
-    attempt.done = this.deps.connect(hostId).then(() => {
+    const { signal } = attempt.controller;
+    attempt.done = this.deps.connect(hostId, signal).then(() => {
+      // a cancel after the handshake reached nothing that would have thrown
+      if (signal.aborted) throw new SshConnectError('cancelled', {}, state.stderrTail());
+    }).then(() => {
       if (state.attempt !== attempt) return;
       endBuildLog(attempt, false);
       attempt.step = 'connected';
@@ -209,7 +219,7 @@ export class RemoteConnections {
       this.deps.changed(hostId);
     }, (err: unknown) => {
       // Cancel, Escape or Disconnect Host ended it, whatever the transport or the handshake threw on the way out
-      const ended = attempt.refusal ?? (attempt.controller.signal.aborted && !isCancelled(err) ? new SshConnectError('cancelled', {}, state.started?.stderrTail() ?? state.lastStderr) : err);
+      const ended = attempt.refusal ?? (signal.aborted && !isCancelled(err) ? new SshConnectError('cancelled', {}, state.stderrTail()) : err);
       if (state.attempt === attempt) this.fail(attempt, ended);
       throw ended;
     });
@@ -254,17 +264,18 @@ export class RemoteConnections {
         ? this.deps.startContainer({ host, ...common, hooks: { ...common.hooks, buildLog: (log) => this.buildLogChanged(attempt, log) }, watched: () => attempt.watched })
         : this.deps.startSsh({ host, ...common, savePlatform: (platform) => this.deps.savePlatform(hostId, platform) });
     const started = await starting.catch((err: unknown) => {
-      if (isConnectError(err) && err.stderrTail !== undefined) state.lastStderr = err.stderrTail;
+      const tail = isConnectError(err) ? err.stderrTail ?? '' : '';
+      state.stderrTail = () => tail;
       throw err;
     });
     state.started = started;
+    state.stderrTail = () => started.stderrTail();
     // the bridge's own refusal ends its stream with the failure, which the handshake reading it would report as its own
     started.stream.once('error', (err: unknown) => {
       if (isConnectError(err)) attempt.refusal = err;
     });
     // the bridge's end, a drop or a cancel during the handshake: ssh goes and its last stderr stays for Show log
     started.stream.once('close', () => {
-      state.lastStderr = started.stderrTail();
       started.dispose();
       if (state.started === started) state.started = undefined;
     });
@@ -296,15 +307,19 @@ export class RemoteConnections {
   }
 
   /**
-   * An ssh call that is no connect (the removal stage): its questions show as the host's attempt prompt while it runs, and the
-   * host's attempt is what it was afterwards. A connect meanwhile is refused.
+   * A fixed stage, which is no connect (the removal, Make private), over ssh, wsl.exe or a container's exec: ssh's questions
+   * show as the host's attempt prompt while it runs, cancelling that attempt ends it, and the host's attempt is what it was
+   * afterwards. A connect meanwhile is refused.
    */
   async withPrompts<T>(hostId: string, run: (prompt: SshAttemptHooks['prompt'], signal: AbortSignal) => Promise<T>): Promise<T> {
-    if (this.host(hostId)?.kind !== 'ssh') throw new Error(`The host ${hostId} is reached over no ssh`);
+    const host = this.host(hostId);
+    if (!host) throw new Error(`No saved host ${hostId}`);
     const state = this.stateOf(hostId);
     const previous = state.attempt;
     if (previous && previous.step !== 'connected' && previous.step !== 'failed') throw new Error(`An attempt to reach ${hostId} is running`);
-    const attempt: Attempt = { id: randomUUID(), hostId, transport: 'ssh', controller: new AbortController(), step: 'authenticating', visited: ['authenticating'], notices: [], watched: true, user: true, done: Promise.resolve(), stage: true };
+    // only ssh signs in
+    const step = host.kind === 'ssh' ? 'authenticating' : 'connecting';
+    const attempt: Attempt = { id: randomUUID(), number: ++this.started, hostId, transport: host.kind, controller: new AbortController(), step, visited: [step], notices: [], watched: true, user: true, done: Promise.resolve(), stage: true };
     state.attempt = attempt;
     this.deps.changed(hostId);
     try {
@@ -333,7 +348,7 @@ export class RemoteConnections {
   }
 
   /**
-   * Disconnect Host: the host's connect attempt in flight ends as a Cancel does; a removal stage is its own. Settles once that
+   * Disconnect Host: the host's connect attempt in flight ends as a Cancel does; a fixed stage is its own. Settles once that
    * attempt settled, whatever its outcome (its own handlers report it), so a connect after it starts afresh, never joining it.
    */
   cancelHost(hostId: string): Promise<void> {
@@ -432,6 +447,11 @@ export class RemoteConnections {
     return this.hosts.get(hostId)?.attempt?.notices ?? [];
   }
 
+  /** How many attempts this manager started, every host's and the fixed stages' counted; an attempt's number is at most this. */
+  attemptsStarted(): number {
+    return this.started;
+  }
+
   /** A notice that no longer holds (linger enabled after the probe reported none) leaves the host's card. */
   dropNotice(hostId: string, code: HostNotice['code']): void {
     const attempt = this.hosts.get(hostId)?.attempt;
@@ -442,10 +462,9 @@ export class RemoteConnections {
     this.deps.changed(hostId);
   }
 
-  /** ssh's stderr tail: the running bridge's, else what the last one left. */
+  /** The stderr tail of the host's latest transport that started or failed, '' when it wrote nothing; an attempt still starting leaves the one before it. */
   stderrTail(hostId: string): string {
-    const state = this.hosts.get(hostId);
-    return state?.started?.stderrTail() ?? state?.lastStderr ?? '';
+    return this.hosts.get(hostId)?.stderrTail() ?? '';
   }
 
   /** Every attempt in flight ends; connections themselves close with Authorities. */
@@ -473,7 +492,7 @@ export class RemoteConnections {
   private stateOf(hostId: string): HostState {
     let state = this.hosts.get(hostId);
     if (!state) {
-      state = { lastStderr: '' };
+      state = { stderrTail: () => '' };
       this.hosts.set(hostId, state);
     }
     return state;
@@ -557,8 +576,15 @@ export class RemoteConnections {
           this.deps.log(`[remote] host ${attempt.hostId}: fs.inotify.max_user_watches is ${notice.params['limit']}`);
           return;
         }
-        attempt.notices.push(notice);
+        // one per code, which also keys the card's list: a transport asked again (a refused resume) reports its notices again
+        const shown = attempt.notices.findIndex((earlier) => earlier.code === notice.code);
+        if (shown >= 0 && JSON.stringify(attempt.notices[shown]!.params) === JSON.stringify(notice.params)) return;
+        if (shown >= 0) attempt.notices.splice(shown, 1, notice);
+        else attempt.notices.push(notice);
         this.deps.changed(attempt.hostId);
+      },
+      keyRefused: (refused) => {
+        if (live()) this.deps.keyRefused(attempt.hostId, refused, attempt.number);
       },
     };
   }

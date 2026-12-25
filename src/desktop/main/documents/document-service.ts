@@ -22,7 +22,7 @@ import { decodeDocument, encodeDocument, encodedLength, languageIdForName, major
 import { isRelativeFilePath } from '../../../shared/relative-path';
 import { visibleText } from '../../../shared/visible-text';
 import type { ConfineOptions, Confined, ConfineRefusal, LinkRefusal, Project } from '../../local-services/confine';
-import { authorityKeyOfProject, isAbsoluteOn, pathFor } from '../../../shared/project-location';
+import { authorityKeyOfProject, isAbsoluteOn, isInsideFolder, pathFor } from '../../../shared/project-location';
 import type { FileBytes } from '../../../core/file-bytes';
 import { release as releaseChunks } from '../../../core/served-pages/preview-reader';
 import type { FileStamp } from '../../workspace/transfer-ops';
@@ -1916,6 +1916,20 @@ export class DocumentService {
       this.watch(document);
       // what changed while the host was away was never reported
       this.reloadLogged(document);
+    }
+  }
+
+  /**
+   * The watches of this computer's folder were stopped and started again (pauseBelow), which reports nothing of what changed
+   * meanwhile: every open file in it reads its disk again, and one that is gone shows so.
+   */
+  watchesResumed(folder: string): void {
+    for (const document of this.documents.values()) {
+      if (document.kind !== 'text' && !isViewerDocument(document)) continue;
+      const { location, watcher } = document;
+      if (!location || !watcher || this.authorityOf(location) !== 'local' || !isInsideFolder({ os: this.deps.authorityOs('local') }, folder, location.path)) continue;
+      if (document.kind === 'text') this.reloadLogged(document);
+      else this.checkViewerLogged(document, location, false);
     }
   }
 

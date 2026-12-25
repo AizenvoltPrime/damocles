@@ -116,25 +116,63 @@ describe('shell preload', () => {
     const api = H.exposed!;
     H.invoked.length = 0;
     const ref = { projectKey: 'p', relativePath: 'src', extra: 1 } as never;
+    const refs = { projectKey: 'p', relativePaths: Object.assign(['src', 'README.md'], { extra: 1 }), extra: 1 } as never;
     await api.copyFilesIn({ projectKey: 'p', relativeDir: 'src', paths: ['C:\\a.png'], withoutPath: 1, origin: 'drop', extra: 1 } as never);
     await api.pickFilesToCopyIn(ref);
-    await api.dropFilesRow({ from: ref, toDir: ref, copy: true, extra: 1 } as never);
-    await api.setFilesClipboard({ op: 'cut', ref, extra: 1 } as never);
+    await api.dropFilesRow({ from: refs, toDir: ref, copy: true, extra: 1 } as never);
+    await api.setFilesClipboard({ op: 'cut', refs, extra: 1 } as never);
     await api.clearFilesClipboard();
     await api.pasteFiles({ toDir: ref, extra: 1 } as never);
-    await api.downloadFile(ref);
+    await api.downloadFiles(refs);
     await api.cancelFilesTransfer(7);
     const folder = { projectKey: 'p', relativePath: 'src' };
+    const entries = { projectKey: 'p', relativePaths: ['src', 'README.md'] };
     expect(H.invoked).toEqual([
       ['damocles:shell:files:copy-in', { projectKey: 'p', relativeDir: 'src', paths: ['C:\\a.png'], withoutPath: 1, origin: 'drop' }],
       ['damocles:shell:files:pick-copy-in', folder],
-      ['damocles:shell:files:drop-row', { from: folder, toDir: folder, copy: true }],
-      [SHELL_CHANNELS.filesClipboardSet, { op: 'cut', ref: folder }],
+      ['damocles:shell:files:drop-row', { from: entries, toDir: folder, copy: true }],
+      [SHELL_CHANNELS.filesClipboardSet, { op: 'cut', refs: entries }],
       [SHELL_CHANNELS.filesClipboardClear, {}],
       ['damocles:shell:files:paste', { toDir: folder }],
-      ['damocles:shell:files:download', folder],
+      ['damocles:shell:files:download', entries],
       ['damocles:shell:files:transfer-cancel', { transferId: 7 }],
     ]);
+    expect(Object.keys((H.invoked[2]![1] as { from: { relativePaths: string[] } }).from.relativePaths)).toEqual(['0', '1']);
+    expect(Object.keys((H.invoked[3]![1] as { refs: { relativePaths: string[] } }).refs.relativePaths)).toEqual(['0', '1']);
+  });
+
+  it('sends a Files delete as a plain copy of its project and paths only, on its own channel', async () => {
+    await import('../shell');
+    const api = H.exposed!;
+    H.invoked.length = 0;
+    const relativePaths = Object.assign(['src', 'README.md'], { extra: 1 });
+    await api.deleteFiles({ projectKey: 'p', relativePaths, extra: 1 } as never);
+    expect(H.invoked).toEqual([['damocles:shell:files:delete-many', { projectKey: 'p', relativePaths: ['src', 'README.md'] }]]);
+    const sent = (H.invoked[0]![1] as { relativePaths: string[] }).relativePaths;
+    expect(sent).not.toBe(relativePaths);
+    expect(Object.keys(sent)).toEqual(['0', '1']);
+  });
+
+  it('sends a Files mention, copy path and download as plain copies of their project and paths only, each on its own channel', async () => {
+    await import('../shell');
+    const api = H.exposed!;
+    H.invoked.length = 0;
+    const relativePaths = Object.assign(['src/a.ts', 'README.md'], { extra: 1 });
+    const files = { projectKey: 'p', relativePaths, extra: 1 } as never;
+    await api.mentionFiles(files);
+    await api.copyFilePaths(files, true);
+    await api.downloadFiles(files);
+    const refs = { projectKey: 'p', relativePaths: ['src/a.ts', 'README.md'] };
+    expect(H.invoked).toEqual([
+      ['damocles:shell:files:mention', refs],
+      ['damocles:shell:files:copy-path', { refs, relative: true }],
+      ['damocles:shell:files:download', refs],
+    ]);
+    const sent = H.invoked.map(([, payload]) => (payload as { relativePaths?: string[]; refs?: { relativePaths: string[] } })).map((payload) => payload.relativePaths ?? payload.refs!.relativePaths);
+    for (const paths of sent) {
+      expect(paths).not.toBe(relativePaths);
+      expect(Object.keys(paths)).toEqual(['0', '1']);
+    }
   });
 
   it('invokes the theme banners with one empty object each, the shape main reads on those channels', async () => {

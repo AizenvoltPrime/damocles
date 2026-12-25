@@ -1,7 +1,7 @@
 // The SSH transport's facade: code outside ssh/ imports through it, and it exports only what that code uses.
 export { isSafeAlias } from '../../../../shared/ssh-alias';
-export { controlMasterPlan, exitControlMaster, runSsh, systemControlMasterDeps, type ControlMasterDeps, type ControlMasterPlan } from './control-master';
-export { HostNotConnectedError, keyFolder, setUpPasswordless, type KeySetupDeps } from './key-setup';
+export { controlMasterPlan, exitControlMaster, runSsh, stopControlMaster, systemControlMasterDeps, type ControlMasterDeps, type ControlMasterPlan } from './control-master';
+export { deleteRemovedKey, deleteSharedKey, derivedPublicKey, HostNotConnectedError, hostKeyFile, isSharedKeyFile, keyFolder, oldLinesOf, ownKeyEntry, removeOldLine, setUpPasswordless, sharedKeyFile, sshUser, type KeySetupDeps, type KeySetupOutcome, type OldLine, type PasswordlessReport } from './key-setup';
 export { createMainAskpassServer } from './ssh-askpass';
 export { createRememberedSecrets, type RememberedSecrets } from './remembered-secrets';
 export { sshClientChoice, sshClientPathRefusal } from './ssh-client-setting';

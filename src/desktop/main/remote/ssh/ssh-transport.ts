@@ -16,9 +16,10 @@ import { resolvePlatform } from '../bootstrap/platform-detect';
 import { createStageOutput, MAX_STAGE_LINE_BYTES, parseStageLine, STAGE_MARKER, StageProtocolError, type StageMessage } from '../bootstrap/probe-parse';
 import { buildPosixStage1, buildWindowsStage1, validateInstallFolder } from '../bootstrap/stage1';
 import { POSIX_STAGE0, stage1Frame, windowsStage0 } from '../bootstrap/stage0';
+import { stageLineReader, type FixedStageResult } from '../fixed-stage';
 import { runSsh, type ControlMasterPlan, type SshRun } from './control-master';
 import { systemAgentAnswers } from './ssh-agent-check';
-import { buildSshArgs, buildSshVersionArgs, SshArgumentError, type SshArgsInput } from './ssh-args';
+import { buildSshArgs, buildSshControlArgs, buildSshVersionArgs, SshArgumentError, type SshArgsInput } from './ssh-args';
 import { attemptPrompt, rememberedAttempt, type AttemptPromptState, type RememberedAttempt } from './ssh-askpass';
 import { passwdAccount, resolveSshHops, type SshAccount } from './ssh-config';
 import type { HostSecrets } from './remembered-secrets';
@@ -27,7 +28,7 @@ import { sshPercentLiteral } from './ssh-percent';
 import { classifySshStderr } from './ssh-stderr';
 
 // characters of ssh's and the bridge's stderr kept for the failure and Show log
-const MAX_STDERR_TAIL_CHARS = 16 * 1024;
+export const MAX_STDERR_TAIL_CHARS: number = 16 * 1024;
 const MAX_LOG_LINE_CHARS = 2000;
 // a detection command's stdout past this is not an answer to `uname -s` or the shell echo
 const MAX_DETECTION_STDOUT_BYTES = 4096;
@@ -37,9 +38,7 @@ const SSH_ERROR_EXIT = 255;
 const ASKPASS_REQUIRE_VERSION = [8, 4] as const;
 const VERSION_TIMEOUT_MS = 15_000;
 const HOPS_TIMEOUT_MS = 15_000;
-// a fixed stage's status lines: the marker stage 1 uses, and at most this many kept
-const STAGE_LINE_MARKER = '@@DAMOCLES ';
-const MAX_STAGE_LINES = 1000;
+const CONTROL_CHECK_TIMEOUT_MS = 5000;
 
 export class SshConnectError extends Error {
   override readonly name = 'SshConnectError';
@@ -62,6 +61,10 @@ export interface SshAttemptHooks {
   // hostKey answers 'connect' or 'cancel'; a secret its text, or undefined to cancel; signal aborts when ssh withdraws it
   prompt(prompt: SshPrompt, signal: AbortSignal): Promise<SshPromptAnswer | undefined>;
   notice(notice: HostNotice): void;
+  // Damocles' saved key: refused (true) once the target asked its own password prompt although the key was offered; not
+  // refused (false) once a new ssh authentication signed in without that prompt or a password prompt that names no host,
+  // never over a master it reused
+  keyRefused?(refused: boolean): void;
 }
 
 export interface ProbeReport {
@@ -168,6 +171,26 @@ export function createTail(max: number): Tail {
   };
 }
 
+/** A carrying program's stderr as it arrives: decoded text to append, and each whole line, cut to the log's length, to the log. */
+export function followStderr(child: Pick<StageProcess, 'onData' | 'closed'>, decoder: { write(chunk: Buffer): string; end(): string }, append: (text: string) => void, log: (line: string) => void): void {
+  let partial = '';
+  const logLine = (line: string): void => {
+    if (line.trim() !== '') log(line.slice(0, MAX_LOG_LINE_CHARS));
+  };
+  const take = (text: string): void => {
+    append(text);
+    const lines = (partial + text).split(/\r?\n/);
+    // past the log's length only what the log shows of the line is kept
+    partial = lines.pop()!.slice(0, MAX_LOG_LINE_CHARS);
+    lines.forEach(logLine);
+  };
+  child.onData('stderr', (chunk) => take(decoder.write(chunk)));
+  child.closed.then(() => {
+    take(decoder.end());
+    logLine(partial);
+  }, () => undefined);
+}
+
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** The major and minor version `ssh -V` names, as OpenSSH or OpenSSH_for_Windows. */
@@ -220,7 +243,7 @@ function folderFailure(options: SshTransportOptions): { readonly reason: string 
   return undefined;
 }
 
-const samePlatform = (a: CachedPlatform | undefined, b: CachedPlatform): boolean => a !== undefined && a.os === b.os && a.windowsShell === b.windowsShell;
+const samePlatform = (a: CachedPlatform | undefined, b: CachedPlatform): boolean => a !== undefined && a.os === b.os && a.defaultShell === b.defaultShell;
 
 interface LaunchedSsh {
   readonly child: LaunchedProcess;
@@ -249,25 +272,10 @@ function launchSsh(deps: SshTransportDeps, file: string, env: Record<string, str
   child.onData('stdout', () => {
     output = true;
   });
-  const decoder = new StringDecoder('utf8');
-  let partial = '';
-  const logLine = (line: string): void => {
-    if (line.trim() !== '') log(line.slice(0, MAX_LOG_LINE_CHARS));
-  };
-  const take = (text: string): void => {
+  followStderr(child, new StringDecoder('utf8'), (text) => {
     tail.append(text);
     if (!output) beforeOutput.append(text);
-    const lines = (partial + text).split(/\r?\n/);
-    // past the log's length only what the log shows of the line is kept
-    partial = lines.pop()!.slice(0, MAX_LOG_LINE_CHARS);
-    lines.forEach(logLine);
-  };
-  child.onData('stderr', (chunk) => take(decoder.write(chunk)));
-  child.closed.then(() => {
-    take(decoder.end());
-    logLine(partial);
-    partial = '';
-  }, () => undefined);
+  }, log);
   return { child, sshStderr: () => beforeOutput.text() };
 }
 
@@ -328,6 +336,25 @@ function attemptMemory(input: AttemptMemoryInput): RememberedAttempt {
   });
 }
 
+/**
+ * Whether the attempt's first ssh authenticates anew rather than over a running master: always without a master (Win32-OpenSSH
+ * has none), else as `ssh -O check` finds Damocles' own one; undefined when the user's ssh config decides the master or the
+ * check gives no answer.
+ */
+async function signsInAnew(ssh: string, options: SshTransportOptions, run: SshRun, log: (line: string) => void): Promise<boolean | undefined> {
+  const plan = options.controlMaster;
+  if (plan?.kind === 'off') return true;
+  if (plan?.kind !== 'damocles') return undefined;
+  try {
+    const { code } = await run(ssh, buildSshControlArgs(options.destination, options.sshConfigFile, plan.controlPath, 'check'), CONTROL_CHECK_TIMEOUT_MS, options.signal);
+    log(`ssh -O check on Damocles' master: ${code === 0 ? 'running' : code === null ? 'no answer in time' : `none (exit ${code})`}`);
+    return code === null ? undefined : code !== 0;
+  } catch (err) {
+    log(`ssh -O check on Damocles' master did not run: ${messageOf(err)}`);
+    return undefined;
+  }
+}
+
 /** Connects, detects the platform when needed, runs the probe and the install, and resolves once the bridge authenticated. */
 export async function startSshTransport(options: SshTransportOptions, deps: SshTransportDeps = systemSshTransportDeps(() => ({}))): Promise<SshTransportResult> {
   const { hooks, log, signal } = options;
@@ -363,12 +390,33 @@ export async function startSshTransport(options: SshTransportOptions, deps: SshT
     const version = await sshVersionOrFail(ssh, deps.run, log, failure);
     // a password typed for the detection answers stage 0's ssh too: Windows' OpenSSH has no master connection to share
     remembered = attemptMemory({ ssh, version, destination: options.destination, ...(options.sshConfigFile !== undefined ? { sshConfigFile: options.sshConfigFile } : {}), ...(options.remembered ? { remembered: options.remembered } : {}), signal, run: deps.run, userInfo: deps.userInfo, log });
-    registration = await registerOrFail(options.askpass, `ssh ${options.hostLabel}`, attemptPrompt(ask, state, log, remembered), log, failure);
+    // each verdict once per attempt, and only for a record whose Damocles key was set up
+    let targetAsked = false;
+    // a password may have signed in that no one can tell was the target's, so the sign-in proves nothing of the key
+    let unknownAsked = false;
+    const passwordAsked = options.identityFile === undefined ? undefined : (by: 'target' | 'unknown'): void => {
+      if (by === 'unknown') {
+        unknownAsked = true;
+        return;
+      }
+      if (targetAsked) return;
+      targetAsked = true;
+      log(`${options.hostLabel} asked for its password although Damocles' key was offered`);
+      hooks.keyRefused?.(true);
+    };
+    registration = await registerOrFail(options.askpass, `ssh ${options.hostLabel}`, attemptPrompt(ask, state, log, remembered, passwordAsked), log, failure);
     const env = sshCallEnv(deps.env, registration.env, version);
+    // asked before the first ssh starts, which then becomes the master or rides the one found
+    const anew = options.identityFile === undefined ? undefined : await signsInAnew(ssh, options, deps.run, log);
+    let keyTaken = false;
     // once per attempt, and only once its ssh signed in, so an attempt that never reaches the host checks nothing
     let agentCheck: Promise<void> | undefined;
     const signedIn = (): void => {
       proven();
+      if (anew === true && !targetAsked && !unknownAsked && !keyTaken) {
+        keyTaken = true;
+        hooks.keyRefused?.(false);
+      }
       if (!options.forwardAgent) return;
       agentCheck ??= deps.agentAnswers(ssh, env, log).then((answers) => {
         if (answers === false) hooks.notice(AGENT_NOT_RUNNING_NOTICE);
@@ -425,7 +473,7 @@ export async function startSshTransport(options: SshTransportOptions, deps: SshT
       ...(options.previousInstallFolder !== undefined ? { previousInstallFolder: options.previousInstallFolder } : {}),
     };
     const stage1 = platform.os === 'win32' ? buildWindowsStage1(stageParams) : buildPosixStage1(stageParams);
-    const { child, sshStderr } = spawn(platform.os === 'win32' ? windowsStage0(platform.windowsShell ?? 'cmd') : POSIX_STAGE0);
+    const { child, sshStderr } = spawn(platform.os === 'win32' ? windowsStage0(platform.defaultShell ?? 'cmd') : POSIX_STAGE0);
     const ended = (code: number | null): SshConnectError => endedFailure(code, sshStderr(), signal.aborted, state, failure);
     const result = await whileAttempting(child, runStage(child, stage1, { ...options, cache: 'none' }, failure, ended, signedIn, log));
     // the host's notices stop changing once the attempt connected
@@ -459,6 +507,8 @@ export type StageCache = 'none' | 'artifactFolder' | ((target: ServerTarget) => 
 export type StageRunOptions = Pick<SshTransportOptions, 'manifest' | 'artifacts' | 'installFolderSettled'> & {
   readonly hooks: Pick<SshAttemptHooks, 'step' | 'progress' | 'notice'>;
   readonly cache: StageCache;
+  // each stdout line before the bridge that is no status line
+  readonly onOther?: (line: string) => void;
 };
 
 // The parts of a started stage 0 runStage drives: a local process, or an exec stream through an SSH host's daemon.
@@ -645,7 +695,10 @@ export function runStage(
         const { lines, rest, error } = output.push(chunk);
         for (const { text, message } of lines) {
           if (message) handle(message);
-          else if (text.trim() !== '') log(`target output: ${text.slice(0, MAX_LOG_LINE_CHARS)}`);
+          else if (text.trim() !== '') {
+            log(`target output: ${text.slice(0, MAX_LOG_LINE_CHARS)}`);
+            options.onOther?.(text);
+          }
           if (settled) return;
         }
         if (error) throw error;
@@ -703,14 +756,15 @@ export interface SshStageOptions {
   readonly prompt: SshAttemptHooks['prompt'];
   readonly signal: AbortSignal;
   readonly log: (line: string) => void;
+  // each status line as it arrives, before the stage ends
+  readonly onLine?: (line: string) => void;
 }
 
 /**
- * A fixed script run over ssh as stage 0 runs stage 1 (the removal stage): stage 0 as the remote command and the script on
- * its stdin. Resolves the remote exit code and every `@@DAMOCLES` line the script printed; rejects with SshConnectError when
- * ssh itself failed.
+ * A fixed stage run over ssh as stage 1 is: stage 0 as the remote command and the script on its stdin. Resolves the remote exit
+ * code and every `@@DAMOCLES` line the script printed; rejects with SshConnectError when ssh itself failed.
  */
-export async function runSshStage(options: SshStageOptions, script: string, deps: SshTransportDeps = systemSshTransportDeps(() => ({}))): Promise<{ readonly code: number | null; readonly lines: readonly string[] }> {
+export async function runSshStage(options: SshStageOptions, script: string, deps: SshTransportDeps = systemSshTransportDeps(() => ({}))): Promise<FixedStageResult> {
   const { log, signal } = options;
   const stderr = createTail(MAX_STDERR_TAIL_CHARS);
   const state: AttemptPromptState = { hostKeyRefused: false, cancelled: false };
@@ -731,17 +785,13 @@ export async function runSshStage(options: SshStageOptions, script: string, deps
       destination: options.destination,
       forwardAgent: false,
       ...(options.identityFile !== undefined ? { identityFile: sshPercentLiteral(options.identityFile) } : {}),
-      command: options.platform.os === 'win32' ? windowsStage0(options.platform.windowsShell ?? 'cmd') : POSIX_STAGE0,
+      command: options.platform.os === 'win32' ? windowsStage0(options.platform.defaultShell ?? 'cmd') : POSIX_STAGE0,
       ...(options.sshConfigFile !== undefined ? { configFile: options.sshConfigFile } : {}),
       ...(options.controlMaster !== undefined ? { controlMaster: options.controlMaster } : {}),
     }, stderr, log, failure);
     const abort = (): void => child.kill();
     signal.addEventListener('abort', abort, { once: true });
-    const decoder = new StringDecoder('utf8');
-    let pending = '';
-    // past MAX_LOG_LINE_CHARS a line keeps its head, where a marker is, and the rest up to its end is dropped
-    let overlong = false;
-    const lines: string[] = [];
+    const stage = stageLineReader({ log, onLine: options.onLine });
     let proven = false;
     child.onData('stdout', (chunk) => {
       // the remote command's first output proves ssh signed in
@@ -749,32 +799,13 @@ export async function runSshStage(options: SshStageOptions, script: string, deps
         proven = true;
         remembered?.authenticated();
       }
-      let text = decoder.write(chunk);
-      if (overlong) {
-        const end = text.indexOf('\n');
-        if (end < 0) return;
-        overlong = false;
-        text = text.slice(end);
-      }
-      pending += text;
-      const complete = pending.split('\n');
-      pending = complete.pop() ?? '';
-      // a login script may print before the stage; only marked lines are the stage's
-      for (const line of complete) {
-        const at = line.indexOf(STAGE_LINE_MARKER);
-        if (at >= 0 && lines.length < MAX_STAGE_LINES) lines.push(line.slice(at + STAGE_LINE_MARKER.length).replace(/\r$/, '').slice(0, MAX_LOG_LINE_CHARS));
-        else if (line.trim() !== '') log(`stage output: ${line.slice(0, MAX_LOG_LINE_CHARS)}`);
-      }
-      if (pending.length > MAX_LOG_LINE_CHARS) {
-        pending = pending.slice(0, MAX_LOG_LINE_CHARS);
-        overlong = true;
-      }
+      stage.push(chunk);
     });
     // an ssh that ended before reading the script reports through its exit
     child.write(stage1Frame(script)).catch((err: unknown) => log(`writing the stage failed: ${messageOf(err)}`));
     const exit = await exitOf(child, log, failure).finally(() => signal.removeEventListener('abort', abort));
     if (signal.aborted || state.cancelled || state.hostKeyRefused || exit.code === SSH_ERROR_EXIT) throw endedFailure(exit.code, sshStderr(), signal.aborted, state, failure);
-    return { code: exit.code, lines };
+    return { code: exit.code, lines: stage.lines };
   } finally {
     remembered?.end();
     registration?.dispose();

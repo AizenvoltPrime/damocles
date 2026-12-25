@@ -9,7 +9,7 @@ import { HostStore } from '../host-store';
 import { RemoteConnections } from '../connections';
 import { OVERLAY_CHANNELS, type HostOperations, type OverlayRequest, type WslDistroInfo } from '../../../preload/overlay-channels';
 import { RemoteHosts, type RemoteHostsDeps } from '../remote-hosts';
-import { parseSshCommand } from '../ssh';
+import { parseSshCommand, SshConnectError } from '../ssh';
 import type { RemoteConnection } from '../connection';
 import type { WslListResult } from '../wsl/wsl-list';
 
@@ -43,6 +43,7 @@ async function setup(overrides: Partial<RemoteHostsDeps> = {}, connect: () => Pr
     },
     connection: () => undefined,
     changed: () => undefined,
+    keyRefused: () => undefined,
     log: () => undefined,
   });
   const sent: Array<[string, unknown]> = [];
@@ -82,9 +83,10 @@ async function setup(overrides: Partial<RemoteHostsDeps> = {}, connect: () => Pr
     forgetLocalData: vi.fn(async () => undefined),
     confirmCloseTabs: async () => () => undefined,
     disconnect: vi.fn(async () => void order.push('disconnect')),
+    hasOpenViews: () => false,
     openSettings: vi.fn(),
     keySetup: { folder: path.join(userData, 'ssh'), clientName: 'laptop', resolveKeygen: async () => undefined, resolveSsh: async () => undefined, run: vi.fn(), sshQuery: vi.fn(), askpass: vi.fn(), sshVersion: vi.fn(), env: {}, log: () => undefined },
-    runRemovalStage: vi.fn(async () => ({ code: 0, lines: [] })),
+    runFixedStage: vi.fn(async () => ({ code: 0, lines: [] })),
     exitControlMaster: vi.fn(async () => undefined),
     listDistros: async () => listed,
     setWslVersion: async (_distro, line) => {
@@ -174,6 +176,83 @@ describe('WSL distros as hosts', () => {
     const { hosts } = await setup({ listDistros: async () => ({ ok: false, reason: 'wsl.exe did not start: ENOENT' }), log: (line) => logs.push(line) });
     expect(await hosts.refreshDistros()).toEqual([]);
     expect(logs).toEqual(['[remote] listing the WSL distros failed: wsl.exe did not start: ENOENT']);
+  });
+});
+
+describe('Make private on a WSL distro', () => {
+  const FOLDER = '/home/me/.damocles';
+  const refusal = (exposure: 'read' | 'write') => new SshConnectError('folderNotPrivate', { folder: FOLDER, exposure, entry: FOLDER, access: 'read', whoKind: 'everyone', whoName: '', acl: 0, sshKeys: 0 }, '');
+  const QUARANTINE = '/home/me/.damocles-quarantine-20260714-143207';
+  const FRESH = ['{"kind":"step","step":"stop"}', '{"kind":"step","step":"private"}', '{"kind":"step","step":"quarantine"}', JSON.stringify({ kind: 'quarantine', path: QUARANTINE }), '{"kind":"moved"}', JSON.stringify({ kind: 'quarantined', path: QUARANTINE })];
+
+  // A distro whose first connect stage 1 refused, and whose later ones succeed.
+  async function refusedDistro(exposure: 'read' | 'write', runFixedStage: RemoteHostsDeps['runFixedStage']) {
+    let connects = 0;
+    const made = await setup({ runFixedStage }, async () => {
+      connects += 1;
+      if (connects === 1) throw refusal(exposure);
+    });
+    const added = await made.store.addWslHost('Ubuntu-24.04', 'Ubuntu-24.04');
+    if (!added.ok) throw new Error('setup');
+    const id = added.host.id;
+    await made.connections.outcome(made.connections.connect(id, false))?.catch(() => undefined);
+    expect(made.connections.failure(id)?.code).toBe('folderNotPrivate');
+    made.order.length = 0;
+    return { ...made, id };
+  }
+
+  it('makes a read-class folder private in the distro, then connects again as the user', async () => {
+    const stage = vi.fn<RemoteHostsDeps['runFixedStage']>(async () => ({ code: 0, lines: ['{"kind":"privated"}'] }));
+    const { hosts, id, order, connections } = await refusedDistro('read', stage);
+    const connect = vi.spyOn(connections, 'connect');
+    expect(await hosts.makePrivate(id, 'read')).toEqual({ ok: true, exposed: [] });
+    expect(order).toEqual(['disconnect', 'reconnect']);
+    expect(stage.mock.calls[0]).toEqual([id, expect.stringContaining('# Make private\'s stage on a POSIX target'), expect.any(Function)]);
+    expect(connect).toHaveBeenCalledWith(id, false, { user: true });
+  });
+
+  it('starts a write-class folder fresh with the distro\'s install folders, whose records of other machines all count', async () => {
+    const stage = vi.fn<RemoteHostsDeps['runFixedStage']>(async () => ({ code: 0, lines: FRESH }));
+    const { hosts, id, order, store } = await refusedDistro('write', stage);
+    await store.setInstallFolder(id, '/opt/old');
+    await store.installFolderSettled(id);
+    await store.setInstallFolder(id, '/opt/new');
+    // the stage named no evidence, which the refusal did
+    expect(await hosts.makePrivate(id, 'write')).toEqual({ ok: true, exposed: [], quarantine: QUARANTINE, left: [], evidence: { entry: FOLDER, access: 'read', whoKind: 'everyone', whoName: '', acl: 0 } });
+    expect(order).toEqual(['disconnect', 'reconnect']);
+    expect(stage.mock.calls[0]![1]).toContain("\nD_INSTALL_FOLDER='/opt/new'\nD_PREVIOUS_FOLDER='/opt/old'\nD_UNSHARED_FOLDER=''\n");
+  });
+
+  it('connects nothing after a stage failure, naming the POSIX command\'s OS', async () => {
+    const { hosts, id, order } = await refusedDistro('write', async () => ({ code: 1, lines: ['{"kind":"step","step":"stop"}', '{"kind":"fail","code":"stillRunning","params":{"pids":"41"}}'] }));
+    expect(await hosts.makePrivate(id, 'write')).toEqual({ ok: false, code: 'stillRunning', params: { pids: '41', os: 'posix' } });
+    expect(order).toEqual(['disconnect']);
+  });
+
+  it('still names what the stage deleted before a cancel ended it, which no later run can tell', async () => {
+    const { hosts, id } = await refusedDistro('read', (_hostId, _script, onLine) => {
+      onLine?.('{"kind":"exposed","secret":"sshKey","entry":"ssh/id_ed25519"}');
+      return Promise.reject(new SshConnectError('cancelled', {}, ''));
+    });
+    expect(await hosts.makePrivate(id, 'read')).toEqual({ ok: false, code: 'cancelled', params: {}, exposed: [{ secret: 'sshKey', entry: 'ssh/id_ed25519' }] });
+    expect(hosts.repairLog(id).join('\n')).toContain('deleted ssh/id_ed25519 (sshKey), which other accounts could read');
+  });
+
+  it('ends cancelled when Cancel ended wsl.exe, and names a distro WSL no longer lists, in either repair', async () => {
+    for (const mode of ['read', 'write'] as const) {
+      const cancelled = await refusedDistro(mode, () => Promise.reject(new SshConnectError('cancelled', {}, '')));
+      expect(await cancelled.hosts.makePrivate(cancelled.id, mode)).toEqual({ ok: false, code: 'cancelled', params: {} });
+      expect(cancelled.order).toEqual(['disconnect']);
+      fs.rmSync(userData, { recursive: true, force: true });
+      fs.mkdirSync(userData);
+      const gone = await refusedDistro(mode, () => Promise.reject(new SshConnectError('distroNotListed', { distro: 'Ubuntu-24.04' }, 'the list named others\n')));
+      expect(await gone.hosts.makePrivate(gone.id, mode)).toEqual({ ok: false, code: 'connectFailed', params: {}, failure: { code: 'distroNotListed', params: { distro: 'Ubuntu-24.04' } } });
+      expect(gone.order).toEqual(['disconnect']);
+      // the failure's text sends the user to Show log, which holds what the program wrote
+      expect(gone.hosts.repairLog(gone.id).join('\n')).toContain('the list named others');
+      fs.rmSync(userData, { recursive: true, force: true });
+      fs.mkdirSync(userData);
+    }
   });
 });
 

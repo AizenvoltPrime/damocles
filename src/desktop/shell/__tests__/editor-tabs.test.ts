@@ -962,8 +962,11 @@ describe('reordering tabs', () => {
     const shifts = (): string[] => ['a', 'b', 'l'].map((id) => (tab(id).element as HTMLElement).style.transform);
     const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
     const start = dragEvent('dragstart', {});
+    const setData = vi.spyOn(start.dataTransfer!, 'setData');
     tab('a').element.dispatchEvent(start);
     expect(start.dataTransfer!.types).toEqual([EDITOR_TAB_DRAG_MIME, FILE_DRAG_MIME]);
+    // the tab's file as a one-path list, the payload a Files row drag carries
+    expect(setData).toHaveBeenCalledWith(FILE_DRAG_MIME, JSON.stringify({ projectKey: 'home', relativePaths: ['src/a.ts'] }));
     expect(start.dataTransfer!.effectAllowed).toBe('copyMove');
 
     // over its own place and the next tab's first half a drop moves nothing: the drag is not taken, and its gap is its own slot

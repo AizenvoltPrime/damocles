@@ -11,7 +11,7 @@ test('a daemon of another machine in the target\'s home shows one notification p
   const fixture = await sshd('prod-1');
   // as lab-03's daemon leaves its run folder in a home it shares with prod-1, touched just now
   const record = JSON.stringify({ version: '3.7.0', pid: 4242, hostname: 'lab-03', endpoint: '/tmp/damocles-lab03/daemon.sock', socketFolder: '/tmp/damocles-lab03', updatedAt: Date.now() });
-  await fixture.sh(`mkdir -p ${TARGET_HOME}/.damocles/server/run-0123456789abcdef && cat > ${TARGET_HOME}/.damocles/server/run-0123456789abcdef/daemon.pid`, TARGET_USER, `${record}\n`);
+  await fixture.sh(`umask 077 && mkdir -p ${TARGET_HOME}/.damocles/server/run-0123456789abcdef && cat > ${TARGET_HOME}/.damocles/server/run-0123456789abcdef/daemon.pid`, TARGET_USER, `${record}\n`);
   const { app } = await launch({ env: remoteEnv(ssh, mirror) });
   await recordToasts(app);
   const hostId = await addHost(app, { alias: 'prod-1', name: 'prod-1' });

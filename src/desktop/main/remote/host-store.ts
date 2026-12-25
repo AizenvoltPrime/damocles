@@ -6,7 +6,7 @@ import { jsonConfigWritesSettled, writeJsonConfig } from '../../../core/config/j
 import { folderKeyOn } from '../../../core/workspace-folders/folder-key';
 import type { ShellPlatform } from '../../preload/shell-channels';
 import { MAX_RELOCATED } from '../projects';
-import { HOST_SWITCH_KEYS, isAlwaysForgeAccount, MAX_HOST_NAME_LENGTH, MAX_OVERLAY_ID_LENGTH, type AlwaysForgeAccount, type CachedPlatform, type HostSettingChange, type NameCheck } from '../../preload/overlay-channels';
+import { HOST_SWITCH_KEYS, isAlwaysForgeAccount, MAX_HOST_NAME_LENGTH, MAX_OVERLAY_ID_LENGTH, type AlwaysForgeAccount, type CachedPlatform, type HostSettingChange, type NameCheck, type WindowsShell } from '../../preload/overlay-channels';
 import { HOST_ID } from '../../daemon/control-messages';
 import { authorityKeyOfProject, pathFor } from '../../../shared/project-location';
 import { canonicalHostColor, isHostTone, type HostColor } from '../../../shared/host-colors';
@@ -72,13 +72,19 @@ export interface SshHostRecord {
   readonly settings: SshHostSettings;
   // the install folder before the last change, null for the default; dropped once an install in the new one succeeded
   readonly previousInstallFolder?: string | null;
-  // what Damocles changed on the host, so removing its server undoes only that: the passwordless key it set up (absolute,
-  // under ~/.damocles/ssh/), that key's SHA256 fingerprint as installed on the host, and linger it turned on
+  // what Damocles changed on the host, so removing its server undoes only that
+  // the key ssh is given: absolute, under ~/.damocles/ssh/
   readonly identityFile?: string;
-  readonly installedKeyFingerprint?: string;
-  // the installed key's type and blob ("ssh-ed25519 AAAA..."), and the host file it went into, which removal edits alone
-  readonly installedKeyEntry?: string;
-  readonly installedKeyFile?: string;
+  // the own key this computer holds and uses, ~/.damocles/ssh/id_ed25519-<id>; a setup uses the pair there again only while its
+  // private key is this one
+  readonly installedKey?: KeyInUse;
+  // the lines of own keys given up, oldest first, of at most MAX_RETIRED_KEYS keys; each waits for its removal, and none is
+  // installedKey's
+  readonly retiredKeys?: readonly InstalledKey[];
+  // the line of the shared key ~/.damocles/ssh/id_ed25519, which other records on the account may sign in with
+  readonly sharedInstalledKey?: SharedKeyLine;
+  // a retired line, or the shared one given up, trusts a key this computer gave up; the next connect removes it (D20)
+  readonly revokePending?: true;
   readonly lingerEnabledByDamocles?: boolean;
   // credential hosts (git over https) this host may use without asking
   readonly alwaysCredentialHosts?: readonly string[];
@@ -247,9 +253,105 @@ export const isHostFilePath = (value: unknown): value is string => typeof value 
 
 /** What an install appended, kept so removing the server undoes exactly that. */
 export interface InstalledKey {
+  // SHA256, as installed on the host
   readonly fingerprint: string;
+  // type and blob ("ssh-ed25519 AAAA..."), what removal matches lines by
   readonly entry: string;
-  readonly file: string;
+  // the host file the line went into, which removal edits alone; absent until the host answered the install, which may have
+  // added the line although its answer was lost
+  readonly file?: string;
+}
+
+/** The own key in use: its line in the last install's file, and in each earlier file that still holds it. */
+export interface KeyInUse extends InstalledKey {
+  // edited by Remove Damocles server alone while the key is in use: ssh.removeAuthorizedKey names no file, so it would take the
+  // line out of the file in use
+  readonly otherFiles?: readonly string[];
+}
+
+/** The shared key's line; givenUp: this computer gave that key up here, which a key file that comes back does not undo. */
+export interface SharedKeyLine extends InstalledKey {
+  readonly givenUp?: true;
+}
+
+/** The most own keys a record holds the lines of for removal; a setup makes no new key at the bound, so none is pushed out. */
+export const MAX_RETIRED_KEYS = 8;
+
+/** How many keys these lines are of. */
+export const keyCount = (lines: readonly InstalledKey[]): number => new Set(lines.map((line) => line.entry)).size;
+
+/** Every line of the own key in use, the last install's first. */
+export function linesOf({ otherFiles = [], ...last }: KeyInUse): InstalledKey[] {
+  return [last, ...otherFiles.map((file) => ({ ...last, file }))];
+}
+
+// linesOf's inverse; undefined for no line
+function keyInUse([last, ...others]: readonly InstalledKey[]): KeyInUse | undefined {
+  const otherFiles = others.flatMap((line) => line.file ?? []);
+  return last && { ...last, ...(otherFiles.length > 0 ? { otherFiles } : {}) };
+}
+
+function parseInstalledKey(value: unknown): InstalledKey | undefined {
+  if (!isRecordValue(value)) return undefined;
+  const fingerprint = own(value, 'fingerprint');
+  const entry = own(value, 'entry');
+  const file = own(value, 'file');
+  if (!(typeof fingerprint === 'string' && FINGERPRINT.test(fingerprint) && typeof entry === 'string' && KEY_ENTRY.test(entry) && (file === undefined || isHostFilePath(file)))) return undefined;
+  return { fingerprint, entry, ...(file !== undefined ? { file } : {}) };
+}
+
+function parseKeyInUse(value: unknown): KeyInUse | undefined {
+  const last = parseInstalledKey(value);
+  const others = isRecordValue(value) ? own(value, 'otherFiles') : undefined;
+  if (!last) return undefined;
+  const files = new Set(Array.isArray(others) ? others.filter(isHostFilePath) : []);
+  return keyInUse([last, ...[...files].filter((file) => file !== last.file).map((file) => ({ ...last, file }))]);
+}
+
+// recorded only from an install that answered, so a shared line with no file is malformed
+function parseSharedKey(value: unknown): SharedKeyLine | undefined {
+  const line = parseInstalledKey(value);
+  if (line?.file === undefined) return undefined;
+  return isRecordValue(value) && own(value, 'givenUp') === true ? { ...line, givenUp: true } : line;
+}
+
+// An app before per-host keys had one key pair, ~/.damocles/ssh/id_ed25519, so its flat fields name a line of the shared key.
+const legacyInstalledKey = (value: Record<string, unknown>): InstalledKey | undefined =>
+  parseSharedKey({ fingerprint: own(value, 'installedKeyFingerprint'), entry: own(value, 'installedKeyEntry'), file: own(value, 'installedKeyFile') });
+
+// Each retired line once, and never the line in use, which a removal would take from the key ssh is given.
+function parseRetiredKeys(id: string, value: unknown, inUse: InstalledKey | undefined, log: (line: string) => void): readonly InstalledKey[] {
+  const lines: InstalledKey[] = [];
+  for (const raw of Array.isArray(value) ? value : []) {
+    const line = parseInstalledKey(raw);
+    if (line && line.entry !== inUse?.entry && !lines.some((held) => held.entry === line.entry && held.file === line.file)) lines.push(line);
+  }
+  const keys = [...new Set(lines.map((line) => line.entry))];
+  if (keys.length > MAX_RETIRED_KEYS) log(`[hosts] ${id} names the lines of ${keys.length} retired keys; only the first ${MAX_RETIRED_KEYS} keys' are read`);
+  const read = keys.slice(0, MAX_RETIRED_KEYS);
+  return lines.filter((line) => read.includes(line.entry));
+}
+
+// The record with these retired lines; its mark stands for a line to remove, so it goes with the last one.
+function withRetiredKeys(record: SshHostRecord, retiredKeys: readonly InstalledKey[]): SshHostRecord {
+  const { retiredKeys: _before, revokePending, ...rest } = record;
+  const waits = retiredKeys.length > 0 || record.sharedInstalledKey?.givenUp === true;
+  return { ...rest, ...(retiredKeys.length > 0 ? { retiredKeys } : {}), ...(revokePending && waits ? { revokePending } : {}) };
+}
+
+// The own key's lines move to the retired ones; a full list refuses, since a line pushed out would stay on the host unnamed.
+function withOwnKeyRetired(record: SshHostRecord): SshHostRecord {
+  const { installedKey, ...rest } = record;
+  if (installedKey === undefined) return record;
+  const waiting = record.retiredKeys ?? [];
+  if (keyCount(waiting) >= MAX_RETIRED_KEYS) throw new Error(`The record names ${keyCount(waiting)} retired keys already`);
+  return withRetiredKeys(rest, [...waiting, ...linesOf(installedKey)]);
+}
+
+// Only while the record names that file, so a key recorded meanwhile stays.
+function withoutIdentityFile(record: SshHostRecord, file: string | undefined): SshHostRecord {
+  const { identityFile, ...rest } = record;
+  return file !== undefined && identityFile === file ? rest : record;
 }
 
 interface AuthorityRecord {
@@ -483,9 +585,9 @@ function parseSettings(id: string, value: unknown, log: (line: string) => void):
 function parsePlatform(value: unknown): CachedPlatform | undefined {
   if (!isRecordValue(value)) return undefined;
   const os = own(value, 'os');
-  const shell = own(value, 'windowsShell');
-  if (!TARGET_OSES.includes(os) || (shell !== undefined && shell !== 'cmd' && shell !== 'powershell')) return undefined;
-  return { os: os as ShellPlatform, ...(shell !== undefined ? { windowsShell: shell as 'cmd' | 'powershell' } : {}) };
+  const shell = own(value, 'defaultShell');
+  if (!TARGET_OSES.includes(os) || (shell !== undefined && shell !== 'cmd' && shell !== 'powershell' && shell !== 'posix')) return undefined;
+  return { os: os as ShellPlatform, ...(shell !== undefined ? { defaultShell: shell as WindowsShell } : {}) };
 }
 
 // A record as written, its name not yet checked against the others (parseHostFile does, in file order).
@@ -597,10 +699,12 @@ function parseHost(id: string, value: unknown, log: (line: string) => void): Unn
   const recent = own(value, 'recentFolders');
   const previous = own(value, 'previousInstallFolder');
   const identityFile = own(value, 'identityFile');
-  const fingerprint = own(value, 'installedKeyFingerprint');
-  const keyEntry = own(value, 'installedKeyEntry');
-  const keyFile = own(value, 'installedKeyFile');
-  const installed = typeof fingerprint === 'string' && FINGERPRINT.test(fingerprint) && typeof keyEntry === 'string' && KEY_ENTRY.test(keyEntry) && typeof keyFile === 'string' && HOST_FILE.test(keyFile);
+  const installedKey = parseKeyInUse(own(value, 'installedKey'));
+  const retiredKeys = parseRetiredKeys(id, own(value, 'retiredKeys'), installedKey, log);
+  const marked = own(value, 'revokePending') === true;
+  const sharedLine = parseSharedKey(own(value, 'sharedInstalledKey')) ?? legacyInstalledKey(value);
+  // with no retired line the mark stands for the shared one, which an app that does not know givenUp writes without it
+  const sharedInstalledKey: SharedKeyLine | undefined = sharedLine && marked && retiredKeys.length === 0 ? { ...sharedLine, givenUp: true } : sharedLine;
   const always = own(value, 'alwaysCredentialHosts');
   const alwaysAccounts = parseAlwaysAccounts(own(value, 'alwaysForgeAccounts'));
   const ports = parsePorts(id, sshAuthorityKey(id), own(value, 'ports'), log);
@@ -617,7 +721,10 @@ function parseHost(id: string, value: unknown, log: (line: string) => void): Unn
     settings: parseSettings(id, own(value, 'settings'), log),
     ...(previous === null || isText(previous) ? { previousInstallFolder: previous } : {}),
     ...(isText(identityFile) && path.isAbsolute(identityFile) ? { identityFile } : {}),
-    ...(installed ? { installedKeyFingerprint: fingerprint, installedKeyEntry: keyEntry, installedKeyFile: keyFile } : {}),
+    ...(installedKey ? { installedKey } : {}),
+    ...(retiredKeys.length > 0 ? { retiredKeys } : {}),
+    ...(sharedInstalledKey ? { sharedInstalledKey } : {}),
+    ...(marked && (retiredKeys.length > 0 || sharedInstalledKey) ? { revokePending: true as const } : {}),
     ...(own(value, 'lingerEnabledByDamocles') === true ? { lingerEnabledByDamocles: true } : {}),
     ...(Array.isArray(always) ? { alwaysCredentialHosts: [...new Set(always.filter(isCredentialHost))] } : {}),
     ...(alwaysAccounts ? { alwaysForgeAccounts: alwaysAccounts } : {}),
@@ -1070,10 +1177,69 @@ export class HostStore {
     await this.updateHost(hostId, (record) => (record.settings.defaultTerminalProfile === profileId ? record : { ...record, settings: { ...record.settings, defaultTerminalProfile: profileId } }));
   }
 
-  /** Set up passwordless login appended Damocles' key line on the host, whether or not its check passes afterwards. */
+  /**
+   * The own key's line, recorded before the host is asked to add it and again with the file it went into; every other file that
+   * holds it stays named. The lines of another own key must be retired first, and a key given up is never recorded again.
+   */
   async recordInstalledKey(hostId: string, installed: InstalledKey): Promise<void> {
-    if (!(FINGERPRINT.test(installed.fingerprint) && KEY_ENTRY.test(installed.entry) && HOST_FILE.test(installed.file))) throw new Error('Not an installed key record');
-    await this.updateSshHost(hostId, (record) => ({ ...record, installedKeyFingerprint: installed.fingerprint, installedKeyEntry: installed.entry, installedKeyFile: installed.file }));
+    const last = parseInstalledKey(installed);
+    if (!last) throw new Error('Not an installed key record');
+    await this.updateSshHost(hostId, (record) => {
+      const held = record.installedKey;
+      if (held !== undefined && held.entry !== last.entry) throw new Error('The record holds the line of another own key');
+      if (record.retiredKeys?.some((line) => line.entry === last.entry)) throw new Error('This own key was given up');
+      const others = held === undefined ? [] : linesOf(held).filter((line) => line.file !== last.file);
+      return { ...record, installedKey: keyInUse([last, ...others])! };
+    });
+  }
+
+  /**
+   * The own key is given up: its lines wait for removal from now on, and ssh is no longer given dropIdentityFile. Nothing once
+   * the record names another key; refused when it holds the lines of MAX_RETIRED_KEYS already.
+   */
+  async retireInstalledKey(hostId: string, line: Pick<InstalledKey, 'entry'>, dropIdentityFile?: string): Promise<void> {
+    await this.updateSshHost(hostId, (record) => (record.installedKey?.entry === line.entry ? withoutIdentityFile(withOwnKeyRetired(record), dropIdentityFile) : record));
+  }
+
+  /** The host no longer has an old line (removed, or absent from its file): the record drops it, unless it changed meanwhile. */
+  async dropOldKeyLine(hostId: string, key: 'own' | 'shared', line: Pick<InstalledKey, 'entry' | 'file'>): Promise<void> {
+    const isLine = (held: InstalledKey | undefined): boolean => held?.entry === line.entry && held.file === line.file;
+    await this.updateSshHost(hostId, (record) => {
+      const waiting = record.retiredKeys ?? [];
+      if (key === 'own') return waiting.some(isLine) ? withRetiredKeys(record, waiting.filter((held) => !isLine(held))) : record;
+      if (!isLine(record.sharedInstalledKey)) return record;
+      const { sharedInstalledKey: _shared, ...rest } = record;
+      return withRetiredKeys(rest, waiting);
+    });
+  }
+
+  /** A setup found the shared key's line the record signs in with but never recorded (an install that answered present). */
+  async recordSharedInstalledKey(hostId: string, installed: InstalledKey): Promise<void> {
+    const sharedInstalledKey = parseSharedKey(installed);
+    if (!sharedInstalledKey) throw new Error('Not an installed key record');
+    await this.updateSshHost(hostId, (record) => (record.sharedInstalledKey ? record : { ...record, sharedInstalledKey }));
+  }
+
+  /**
+   * What a check of the key files found (D20), in one write: goneKey, an own key whose file is gone, is retired; sharedGone: the
+   * shared line is given up; a record that trusts a key given up is marked; ssh is no longer given dropIdentityFile, a file
+   * that is gone.
+   */
+  async recordKeyCheck(hostId: string, found: { readonly orphaned: boolean; readonly goneKey?: Pick<InstalledKey, 'entry'>; readonly sharedGone?: boolean; readonly dropIdentityFile?: string }): Promise<void> {
+    await this.updateSshHost(hostId, (record) => {
+      const retired = found.goneKey !== undefined && record.installedKey?.entry === found.goneKey.entry ? withOwnKeyRetired(record) : record;
+      const checked: SshHostRecord = found.sharedGone && retired.sharedInstalledKey ? { ...retired, sharedInstalledKey: { ...retired.sharedInstalledKey, givenUp: true } } : retired;
+      const marked = found.orphaned ? withRetiredKeys({ ...checked, revokePending: true }, checked.retiredKeys ?? []) : checked;
+      return withoutIdentityFile(marked, found.dropIdentityFile);
+    });
+  }
+
+  /** No line of a key given up is left on the host. */
+  async clearRevokePending(hostId: string): Promise<void> {
+    await this.updateSshHost(hostId, (record) => {
+      const { revokePending, ...rest } = record;
+      return revokePending ? rest : record;
+    });
   }
 
   /** Passwordless login set up and verified: the key ssh is given from now on. */
@@ -1082,9 +1248,19 @@ export class HostStore {
     await this.updateSshHost(hostId, (record) => ({ ...record, identityFile }));
   }
 
-  /** The removal took out the key Damocles installed: ssh stops offering it. */
-  async clearInstalledKey(hostId: string): Promise<void> {
-    await this.updateSshHost(hostId, ({ identityFile: _file, installedKeyFingerprint: _fingerprint, installedKeyEntry: _entry, installedKeyFile: _keyFile, ...rest }) => rest);
+  /**
+   * Remove Damocles server took these lines out, one with no file from the file the host keeps keys in, whichever that is: the
+   * record forgets them alone. ssh is no longer given given's identity file once no line of that key is left.
+   */
+  async forgetKeyLines(hostId: string, lines: ReadonlyArray<Pick<InstalledKey, 'entry' | 'file'>>, given?: { readonly entry: string; readonly identityFile: string }): Promise<void> {
+    await this.updateSshHost(hostId, (record) => {
+      const { installedKey, sharedInstalledKey, ...rest } = record;
+      const stays = (line: InstalledKey): boolean => !lines.some((gone) => gone.entry === line.entry && (gone.file === undefined || gone.file === line.file));
+      const inUse = installedKey && keyInUse(linesOf(installedKey).filter(stays));
+      const shared = sharedInstalledKey && stays(sharedInstalledKey) ? sharedInstalledKey : undefined;
+      const kept = withRetiredKeys({ ...rest, ...(inUse ? { installedKey: inUse } : {}), ...(shared ? { sharedInstalledKey: shared } : {}) }, (record.retiredKeys ?? []).filter(stays));
+      return given === undefined || inUse?.entry === given.entry || shared?.entry === given.entry ? kept : withoutIdentityFile(kept, given.identityFile);
+    });
   }
 
   /** Allow background work turned linger on, so removing the server may turn it off. */

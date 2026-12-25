@@ -37,6 +37,8 @@ const KEYS: Record<string, { code: number; functionKey?: boolean }> = {
   F12: { code: 0x6f, functionKey: true },
   PageUp: { code: 0x74, functionKey: true },
   PageDown: { code: 0x79, functionKey: true },
+  // kVK_Delete, a Mac keyboard's Delete key, which a page reads as Backspace
+  Backspace: { code: 0x33 },
   // kVK_Help, where a PC keyboard's Insert sits, and kVK_ForwardDelete
   Insert: { code: 0x72, functionKey: true },
   Delete: { code: 0x75, functionKey: true },

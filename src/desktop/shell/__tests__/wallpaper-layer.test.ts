@@ -280,6 +280,20 @@ describe('the wallpaper layer', () => {
     expect(videoOf(A).style.visibility).toBe('hidden');
   });
 
+  it('asks again for a video that failed while main held it, and for no other', async () => {
+    pane('editor', { x: 0, y: 0, width: 800, height: 800 });
+    pane('chat', { x: 800, y: 0, width: 480, height: 800 });
+    const loads: string[] = [];
+    stub(HTMLVideoElement.prototype, 'load', { value(this: HTMLVideoElement) { loads.push(this.dataset['wallpaperVideo']!); } });
+    const wrapper = await layer([video('editor', A), video('chat', B)]);
+    await wrapper.setProps({ paused: true });
+    stub(videoOf(A), 'error', { value: { code: 2 } });
+    place(wrapper);
+    expect(loads).toEqual([]);
+    await wrapper.setProps({ paused: false });
+    expect(loads).toEqual([A]);
+  });
+
   it('is drawn once every shown region\'s image has decoded, a paused video\'s still included, and not when one does not load', async () => {
     const decoded: string[] = [];
     stub(HTMLImageElement.prototype, 'decode', {

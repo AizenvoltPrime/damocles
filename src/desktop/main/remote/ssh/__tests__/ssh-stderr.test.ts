@@ -55,6 +55,22 @@ describe('classifySshStderr', () => {
     expect(classifySshStderr('kex_exchange_identification: read: Connection timed out\n')?.code).toBe('timedOut');
     expect(classifySshStderr('Connection timed out during banner exchange\n')?.code).toBe('timedOut');
     expect(classifySshStderr('Timeout, server prod-1 not responding.\r\n')?.code).toBe('timedOut');
+    // Win32-OpenSSH's refused connect, as the e2e fixture's closed port gives it
+    expect(classifySshStderr('banner exchange: Connection to UNKNOWN port -1: Connection refused\r\n')?.code).toBe('refused');
+    expect(classifySshStderr('banner exchange: Connection to 10.0.0.9 port 22: Connection timed out\n')?.code).toBe('timedOut');
+    expect(classifySshStderr('banner exchange: Connection to 10.0.0.9 port 22: invalid format\n')).toBeUndefined();
+  });
+
+  it('reads the other texts Win32-OpenSSH gives a connect that failed', () => {
+    // its C runtime names no Winsock error for a host or network that cannot be reached
+    expect(classifySshStderr('banner exchange: Connection to UNKNOWN port -1: Unknown error\r\n')?.code).toBe('unreachable');
+    expect(classifySshStderr('ssh: connect to host 10.0.0.9 port 22: Unknown error\r\n')?.code).toBe('unreachable');
+    // 8.1 prints the errno in the identification exchange
+    expect(classifySshStderr('kex_exchange_identification: write: Connection refused\r\n')?.code).toBe('refused');
+    expect(classifySshStderr('kex_exchange_identification: write: Unknown error\r\n')?.code).toBe('unreachable');
+    expect(classifySshStderr('kex_exchange_identification: write: Connection timed out\r\n')?.code).toBe('timedOut');
+    expect(classifySshStderr('kex_exchange_identification: read: Connection reset\r\n')?.code).toBe('refused');
+    expect(classifySshStderr('kex_exchange_identification: banner line contains invalid characters\r\n')).toBeUndefined();
   });
 
   it('reads a host that cannot be reached as unreachable', () => {
@@ -80,6 +96,9 @@ describe('classifySshStderr', () => {
     expect(classifySshStderr(`channel 0: open failed: connect failed: Connection refused\nstdio forwarding failed\n${JUMP_FAILED}`)?.code).toBe('refused');
     expect(classifySshStderr(`channel 0: open failed: connect failed: Name or service not known\nstdio forwarding failed\n${JUMP_FAILED}`)?.code).toBe('unresolved');
     expect(classifySshStderr(`jump@bastion: Permission denied (publickey).\n${JUMP_FAILED}`)).toEqual({ code: 'permissionDenied', params: { hop: 'jump@bastion' } });
+    // OpenSSH 9.5 and later print the pipe's close alone
+    expect(classifySshStderr('jump@bastion: Permission denied (publickey).\r\nConnection closed by UNKNOWN port 65535\r\n')).toEqual({ code: 'permissionDenied', params: { hop: 'jump@bastion' } });
+    expect(classifySshStderr('Connection closed by UNKNOWN port 65535\r\n')).toBeUndefined();
   });
 
   it('reads nothing from a banner or a remote tool whose text shares the tail', () => {

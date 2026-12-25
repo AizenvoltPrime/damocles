@@ -46,6 +46,8 @@ const extensionOptions: BundleOptions = {
   // the bundle and the package can't drift. Adding a new external there auto-includes it (+ its
   // production-dependency closure) in the VSIX via scripts/sync-vscodeignore.ts (the `vscode:prepublish` step).
   external: EXTENSION_EXTERNALS,
+  // this computer's ~/.damocles repairs run the stage scripts of src/core/private-home as text, as desktop main does
+  loader: { '.sh': 'text', '.ps1': 'text' },
   format: 'cjs',
   platform: 'node',
   target: 'node24',

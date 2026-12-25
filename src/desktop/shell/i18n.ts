@@ -1,18 +1,21 @@
 import { createI18n } from 'vue-i18n';
 import type { ShellLocale } from '../preload/shell-channels';
 import { LOCALE_HOLD_BOUND_MS } from '../../shared/locale-hold';
-import en from './locales/en.json' with { type: 'json' };
+import shellEn from './locales/en.json' with { type: 'json' };
+import connectFailureEn from '../../shared/locales/connect-failure.en.json' with { type: 'json' };
+
+const en = { ...shellEn, connectFailure: connectFailureEn };
 
 export const shellI18n = createI18n({
   legacy: false,
   locale: 'en' satisfies ShellLocale,
   fallbackLocale: 'en' satisfies ShellLocale,
-  messages: { en } as Partial<Record<ShellLocale, typeof en>>,
+  messages: { en } as Partial<Record<ShellLocale, typeof shellEn>>,
 });
 
 // English ships in the entry; any other language is its own lazy chunk.
 const LOADERS: Readonly<Record<Exclude<ShellLocale, 'en'>, () => Promise<typeof en>>> = {
-  el: () => import('./locales/el.json', { with: { type: 'json' } }).then((catalog) => catalog.default),
+  el: () => Promise.all([import('./locales/el.json', { with: { type: 'json' } }), import('../../shared/locales/connect-failure.el.json', { with: { type: 'json' } })]).then(([shell, connectFailure]) => ({ ...shell.default, connectFailure: connectFailure.default })),
 };
 
 const loaded = new Set<ShellLocale>(['en']);

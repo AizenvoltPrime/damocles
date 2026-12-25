@@ -102,7 +102,7 @@ test('a folder opened through the local daemon has its host badge, and its files
     await expect(filesRow(shell, 'renamed.txt')).toBeVisible();
     const overlay = await overlayPage(app);
     const dialog = overlay.getByRole('alertdialog');
-    const deleted = shell.evaluate((projectKey) => window.damoclesShell!.deleteFile({ projectKey, relativePath: 'renamed.txt' }), key);
+    const deleted = shell.evaluate((projectKey) => window.damoclesShell!.deleteFiles({ projectKey, relativePaths: ['renamed.txt'] }), key);
     await expect(dialog).toContainText(`It is deleted permanently on ${LOCAL_DAEMON}, which has no trash. This action is irreversible.`);
     await expect(dialog.getByRole('button', { name: 'Move to Trash' })).toHaveCount(0);
     await dialog.getByRole('button', { name: 'Delete Permanently' }).click();

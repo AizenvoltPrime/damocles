@@ -4,8 +4,9 @@ import { parseConnectTarget, registerConnectChannels, type ConnectActions } from
 
 vi.mock('electron', () => ({}));
 
-function setup(open = true) {
+function setup(open: boolean | ((kind: string) => boolean) = true) {
   const handlers = new Map<string, (raw: unknown) => unknown>();
+  const log = vi.fn();
   const actions: { [K in keyof ConnectActions]: ReturnType<typeof vi.fn> } = {
     checkName: vi.fn(() => ({ ok: true, name: 'n' })),
     rename: vi.fn(async () => ({ ok: true, name: 'n' })),
@@ -31,7 +32,12 @@ function setup(open = true) {
     deliverHeldMemory: vi.fn(async () => ({ ok: true })),
     discardHeldMemory: vi.fn(async () => ({ ok: false, code: 'gone' })),
     setUpPasswordless: vi.fn(async () => ({ ok: true })),
-    removalInfo: vi.fn(async () => ({ runs: [], offerRemoveKey: false, offerDisableLinger: false, otherDevices: [] })),
+    retryOldKey: vi.fn(async () => ({ ok: true })),
+    openReplaceKeys: vi.fn(async () => undefined),
+    startReplaceKeys: vi.fn(),
+    stopReplaceKeys: vi.fn(),
+    retryReplaceKey: vi.fn(async () => undefined),
+    removalInfo: vi.fn(async () => ({ runs: [], offerRemoveKey: false, offerDisableLinger: false, otherDevices: [], sharedKeyHosts: [], sharedKeyHostCount: 0 })),
     conversionInfo: vi.fn(async () => ({ runs: [] })),
     convertToWsl2: vi.fn(async () => undefined),
     rebuildInfo: vi.fn(async () => ({ runs: [] })),
@@ -41,19 +47,21 @@ function setup(open = true) {
     checkContainerFolder: vi.fn(async (_via: string, folder: string) => ({ ok: false as const, code: 'noDevcontainerConfig' as const, folder })),
     removeServer: vi.fn(async () => ({ ok: true, notices: [] })),
     retryRemoval: vi.fn(async () => ({ ok: true, notices: [] })),
+    makePrivate: vi.fn(async () => ({ ok: true, exposed: [] })),
+    cancelRepair: vi.fn(),
     operations: vi.fn(() => ({ hostId: 'h', revision: 1 })),
     forget: vi.fn(async () => undefined),
     openSettings: vi.fn(),
   };
   // handleWhileOpen as OverlayHost has it: closed answers a value, an open popup runs the handler
   registerConnectChannels({
-    isOpen: () => open,
+    isOpen: (kind) => (typeof open === 'function' ? open(kind) : open),
     handleWhileOpen: (channel, isOpen, handler) => {
       handlers.set(channel, async (raw) => (isOpen() ? { ok: true, value: await handler(raw) } : { ok: false, reason: 'closed' }));
     },
-  }, actions as unknown as ConnectActions);
+  }, actions as unknown as ConnectActions, log);
   const call = (channel: string, raw: unknown): Promise<unknown> => Promise.resolve().then(() => handlers.get(channel)!(raw));
-  return { actions, call, handlers };
+  return { actions, call, handlers, log };
 }
 
 describe('the Connect dialog channels', () => {
@@ -94,6 +102,32 @@ describe('the Connect dialog channels', () => {
     for (const bad of [{ hostId: '' }, { hostId: 'h', hostPid: 41 }, {}]) await expect(call(OVERLAY_CHANNELS.hostsEndTerminalHost, bad)).rejects.toThrow('Malformed');
     await expect(call(OVERLAY_CHANNELS.hostsOpenRun, { hostId: 'h', runId: 'term-1', projectKey: 'x' })).rejects.toThrow('Malformed');
     await expect(call(OVERLAY_CHANNELS.connectStart, { target: { hostId: 'h', input: 'x' } })).rejects.toThrow('Malformed');
+  });
+
+  it('opens the key replacement on a card\'s hosts and passes the batch\'s calls through, refusing anything else', async () => {
+    const { actions, call, log } = setup();
+    actions.openReplaceKeys.mockRejectedValueOnce(new Error('No window shows the key replacement'));
+    await expect(call(OVERLAY_CHANNELS.hostsReplaceKeys, { hostId: 'h1' })).resolves.toEqual({ ok: true, value: undefined });
+    expect(actions.openReplaceKeys).toHaveBeenCalledWith('h1');
+    await vi.waitFor(() => expect(log).toHaveBeenCalledWith('[remote] h1: the key replacement did not open: No window shows the key replacement'));
+    await expect(call(OVERLAY_CHANNELS.hostsRetryOldKey, { hostId: 'h1' })).resolves.toEqual({ ok: true, value: { ok: true } });
+    await call(OVERLAY_CHANNELS.replaceKeysStart, { batchId: 'b1' });
+    await call(OVERLAY_CHANNELS.replaceKeysStop, { batchId: 'b1' });
+    await call(OVERLAY_CHANNELS.replaceKeysRetry, { batchId: 'b1', hostId: 'h2' });
+    expect([actions.startReplaceKeys.mock.calls, actions.stopReplaceKeys.mock.calls, actions.retryReplaceKey.mock.calls]).toEqual([[['b1']], [['b1']], [['h2', 'b1']]]);
+    for (const [channel, raw] of [
+      [OVERLAY_CHANNELS.hostsReplaceKeys, { hostIds: ['h1'] }],
+      [OVERLAY_CHANNELS.hostsReplaceKeys, {}],
+      [OVERLAY_CHANNELS.hostsReplaceKeys, { hostId: 7 }],
+      [OVERLAY_CHANNELS.replaceKeysStart, { batchId: 'b1', extra: 1 }],
+      [OVERLAY_CHANNELS.replaceKeysRetry, { batchId: 'b1' }],
+    ] as const) await expect(call(channel, raw)).rejects.toThrow('Malformed');
+    const closed = setup(false);
+    await expect(closed.call(OVERLAY_CHANNELS.replaceKeysStart, { batchId: 'b1' })).resolves.toEqual({ ok: false, reason: 'closed' });
+    // a batch row's prompt is cancelled from the key replacement alone
+    const batchOnly = setup((kind) => kind === 'replaceKeys');
+    await batchOnly.call(OVERLAY_CHANNELS.connectCancel, { attemptId: 'a2' });
+    expect(batchOnly.actions.cancel).toHaveBeenCalledWith('a2');
   });
 
   it('passes a host update action of the closed list through and refuses anything else', async () => {
@@ -137,6 +171,15 @@ describe('the Remote hosts channels', () => {
     expect(actions.conversionInfo).toHaveBeenCalledWith('h');
     expect(actions.convertToWsl2).toHaveBeenCalledWith('h');
     expect(actions.retryRemoval).toHaveBeenCalledWith('h');
+    const again = false;
+    for (const raw of [{ hostId: 'h' }, { hostId: 'h', mode: 'read' }, { hostId: 'h', mode: 'read', again: 1 }, { hostId: 'h', mode: 'pending', again }, { hostId: 'h', mode: 'read', again, force: true }, { hostId: '', mode: 'read', again }]) {
+      await expect(call(OVERLAY_CHANNELS.hostsMakePrivate, raw)).rejects.toThrow('Malformed');
+    }
+    await call(OVERLAY_CHANNELS.hostsMakePrivate, { hostId: 'h', mode: 'read', again: true });
+    expect(actions.makePrivate).toHaveBeenCalledWith('h', 'read', true);
+    for (const raw of [{}, { hostId: '' }, { hostId: 'h', mode: 'read' }, 'h']) await expect(call(OVERLAY_CHANNELS.hostsCancelRepair, raw)).rejects.toThrow('Malformed');
+    await call(OVERLAY_CHANNELS.hostsCancelRepair, { hostId: 'h' });
+    expect(actions.cancelRepair.mock.calls).toEqual([['h']]);
     await expect(call(OVERLAY_CHANNELS.hostsOperations, { hostId: 'h', revision: 1 })).rejects.toThrow('Malformed');
     await expect(call(OVERLAY_CHANNELS.hostsOperations, { hostId: '' })).rejects.toThrow('Malformed');
     expect(await call(OVERLAY_CHANNELS.hostsOperations, { hostId: 'h' })).toEqual({ ok: true, value: { hostId: 'h', revision: 1 } });

@@ -11,6 +11,19 @@ export function isRelativeFilePath(value: unknown): value is string {
   return value.split('/').every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
 }
 
+/** The paths not inside another of paths ('' holds every path), first occurrence kept, in their order. */
+export function distinctParents(paths: readonly string[]): string[] {
+  const all = new Set(paths);
+  if (all.has('')) return [''];
+  const seen = new Set<string>();
+  return paths.filter((path) => {
+    if (seen.has(path)) return false;
+    seen.add(path);
+    for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1)) if (all.has(path.slice(0, slash))) return false;
+    return true;
+  });
+}
+
 /** The file a decoded URL path below a served root names: '' and a path ending in '/' name that folder's index.html. */
 export function folderIndexPath(path: string): string {
   return path === '' || path.endsWith('/') ? `${path}index.html` : path;

@@ -2559,6 +2559,42 @@ describe('confirm before kill', () => {
     expect(h.service.hasTerminals()).toBe(false);
   });
 
+  it('names the live local terminals that work in a folder: where they started, else where their shell says it is now', async () => {
+    const h = harness();
+    h.profiles = [BASH];
+    h.settings = { shellIntegration: true };
+    for (const project of [ALPHA, ALPHA, BETA, BETA]) h.service.create({ profileId: 'git-bash', target: { project: project.key } }, false);
+    await settle();
+    // the second left alpha, the third entered it, and the fourth's shell ended there
+    h.ptys[1]!.emit(osc(`P;Cwd=C:\\x5cwork\\x5cbeta;${nonceOf(h, 1)}`));
+    h.ptys[2]!.emit(osc(`P;Cwd=C:\\x5cwork\\x5calpha\\x5csrc;${nonceOf(h, 2)}`));
+    h.ptys[3]!.emit(osc(`P;Cwd=C:\\x5cwork\\x5calpha;${nonceOf(h, 3)}`));
+    h.ptys[3]!.exit(1);
+    await settle(EXIT_FLUSH_MS);
+    expect(h.service.idsBelow('C:\\work\\alpha')).toEqual(['term-1', 'term-3']);
+    expect(h.service.idsBelow('C:\\work\\al')).toEqual([]);
+  });
+
+  // PowerShell's Set-Location moves $pwd alone, so the process still works in the folder it started in, which then cannot move
+  it('names a PowerShell terminal of a folder though its shell reports another, on Windows alone', async () => {
+    const cases = [
+      { platform: 'win32', file: PWSH.file, from: 'C:\\work\\alpha', to: 'C:\\work\\beta', reported: 'C:\\x5cwork\\x5cbeta', listed: ['term-1'] },
+      { platform: 'linux', file: '/usr/bin/pwsh', from: '/srv/alpha', to: '/srv/beta', reported: '/srv/beta', listed: [] },
+    ] as const;
+    for (const { platform, file, from, to, reported, listed } of cases) {
+      const h = harness({ platform });
+      h.profiles = [{ ...PWSH, file }];
+      h.settings = { shellIntegration: true };
+      h.projects = [{ ...ALPHA, fsPath: from }];
+      h.service.create({ profileId: 'pwsh', target: { project: ALPHA.key } }, false);
+      await settle();
+      h.ptys[0]!.emit(osc(`P;Cwd=${reported};${nonceOf(h, 0)}`));
+      await settle(TERMINAL_BATCH_MS);
+      expect(h.service.idsBelow(from), platform).toEqual(listed);
+      expect(h.service.idsBelow(to), platform).toEqual(['term-1']);
+    }
+  });
+
   it('asks about every live terminal with always, and about none with never or for an exited one', async () => {
     const h = harness();
     h.profiles = [PWSH, CMD];

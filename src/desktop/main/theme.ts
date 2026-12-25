@@ -95,7 +95,7 @@ let cycleIndex: (look: CycleLook) => number = () => 0;
 // what pauses moving wallpapers besides the settings main reads itself; osReducedMotion is undefined until the shell page
 // reports it, and counts as reduced until then
 let motion: Omit<MotionInputs, 'reduceMotion' | 'forcedColors' | 'wallpapersShown'> & { readonly osReducedMotion: boolean | undefined } = {
-  focused: true, visible: true, minimized: false, onBattery: false, batterySaver: false, osReducedMotion: undefined,
+  focused: true, visible: true, minimized: false, onBattery: false, batterySaver: false, osReducedMotion: undefined, filesHeld: false,
 };
 let followed: { readonly settings: ThemeSettings; readonly library: ThemeLibrary | undefined } | undefined;
 let signature = '';

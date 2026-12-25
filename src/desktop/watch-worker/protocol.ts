@@ -1,7 +1,10 @@
 // Watch worker messages, shared by main and the worker thread; no electron import.
 import type { RawEventType } from './fs-watch-tree';
 
-/** main → worker. close: stop every watch, wait for the scans still running, then answer closed. */
+/**
+ * main → worker. unwatch: stop the watch, and answer unwatched once it holds no handle and runs no scan. close: stop every watch,
+ * wait for the scans still running, then answer closed.
+ */
 export type WatchRequest =
   | { readonly kind: 'watch'; readonly id: number; readonly dir: string; readonly base: string; readonly report: boolean }
   | { readonly kind: 'unwatch'; readonly id: number }
@@ -18,6 +21,7 @@ export type WatchReply =
   | { readonly kind: 'events'; readonly id: number; readonly events: readonly WatchEvent[] }
   | { readonly kind: 'lost'; readonly id: number }
   | { readonly kind: 'ready'; readonly id: number }
+  | { readonly kind: 'unwatched'; readonly id: number }
   | { readonly kind: 'failed'; readonly id: number; readonly message: string }
   | { readonly kind: 'log'; readonly line: string }
   | { readonly kind: 'closed' };
@@ -50,7 +54,7 @@ export function parseWatchReply(raw: unknown): WatchReply | undefined {
   }
   const id = own(value, 'id');
   if (!isId(id)) return undefined;
-  if (kind === 'lost' || kind === 'ready') return { kind, id };
+  if (kind === 'lost' || kind === 'ready' || kind === 'unwatched') return { kind, id };
   if (kind === 'failed') {
     const message = own(value, 'message');
     return typeof message === 'string' ? { kind, id, message } : undefined;

@@ -204,6 +204,11 @@ describe('chatWorktreeOwner', () => {
     }
   });
 
+  it('leaves a folder in the worktrees folder that no record names to Locate once every record was read, as after a fresh start', () => {
+    expect(chatWorktreeOwner(path.join(worktreesRoot, 'gone-123456', 'dddd4444'), [record('aaaa1111', main)], undefined, [])).toBeUndefined();
+    expect(chatWorktreeOwner(record('aaaa1111', main).workingFolder, [record('aaaa1111', main)], undefined, [])).toEqual({ projectPath: main });
+  });
+
   it('names no project for a folder in the worktrees folder that no record names, and nothing outside it or in an adopted worktree', () => {
     const adoptedRoot = p('adopted');
     const adopted = { id: 'cccc3333', kind: 'adopted' as const, repositoryRoot: main, worktreeRoot: adoptedRoot, workingFolder: adoptedRoot, createdAt: 1 };

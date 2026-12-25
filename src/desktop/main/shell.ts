@@ -49,6 +49,8 @@ import {
   MAX_WORKTREE_ORDER,
   MAX_TAG_LENGTH,
   parsePageMotion,
+  PRIVATE_HOME_ACTIONS,
+  type PrivateHomeAction,
   SHELL_CHANNELS,
   SHELL_FOCUS_PARTS,
   SCREENSHOT_NOTICE_HOLDS,
@@ -74,6 +76,7 @@ import {
   type EditorTextChange,
   type EditorTextRequest,
   type FileRef,
+  type FileRefs,
   type FilesClipboardChanged,
   type FilesClipboardSetRequest,
   type FilesCopyInRequest,
@@ -82,7 +85,7 @@ import {
   type FilesPasteResult,
   type FilesTransferProgress,
   type FilesTransferStartResult,
-  type FilesDeleteResult,
+  type FilesDeleteManyResult,
   type FilesListResult,
   type FilesMutationResult,
   type GridPane,
@@ -219,7 +222,7 @@ import {
 } from '../preload/scm-channels';
 import { parseTerminalName } from './terminal/terminal-service';
 import { isTerminalId } from '../pty-host/protocol';
-import { isRelativeFilePath } from '../../shared/relative-path';
+import { distinctParents, isRelativeFilePath } from '../../shared/relative-path';
 import { MAX_CONTEXT_LINES, MAX_REPLACEMENT_LENGTH, MAX_SEARCH_GLOBS_LENGTH, MAX_SEARCH_PATTERN_LENGTH, type SearchQuery, type SearchRange } from '../../shared/text-search';
 import { GestureGrant, isActivationKey, isContextMenuKey, isContextMenuMouse, isPrimaryClick } from './clipboard-gestures';
 import { isRelativeOrRoot } from '../local-services/confine';
@@ -307,6 +310,7 @@ export interface ShellActions {
   openHostFolder(hostId: string): Promise<void>;
   reconnectHost(hostId: string): Promise<void>;
   signInHost(hostId: string): Promise<void>;
+  replaceHostKeys(hostId: string | undefined): Promise<void>;
   showHostLog(hostId: string): Promise<void>;
   // a busy daemon of another protocol: switch once its agents finish, or now after a confirmation (false: the user kept it)
   switchHostWhenIdle(hostId: string): Promise<void>;
@@ -337,6 +341,7 @@ export interface ShellActions {
   setTimeZone(zone: string): void;
   endThemeDockPeek(): void;
   useMyTheme(): void;
+  privateHomeAction(action: PrivateHomeAction): Promise<void>;
   // the keep-changes banner's Keep and Revert, and the Show in window strip's Stop showing
   keepThemeChanges(): Promise<void>;
   revertThemeChanges(): Promise<void>;
@@ -620,17 +625,17 @@ export interface ShellFilesActions {
   collapsed(folder: FileRef): void;
   create(request: FilesCreateRequest): Promise<FilesMutationResult>;
   rename(file: FileRef, newName: string): Promise<FilesMutationResult>;
-  delete(file: FileRef): Promise<FilesDeleteResult>;
-  copyPath(file: FileRef, relative: boolean): Promise<void>;
+  deleteMany(files: FileRefs): Promise<FilesDeleteManyResult>;
+  copyPaths(files: FileRefs, relative: boolean): Promise<void>;
   reveal(file: FileRef): Promise<void>;
-  mention(file: FileRef): Promise<void>;
+  mention(files: FileRefs): Promise<void>;
   copyIn(request: FilesCopyInRequest): Promise<FilesTransferStartResult>;
   pickCopyIn(folder: FileRef): Promise<FilesTransferStartResult>;
   dropRow(request: FilesDropRowRequest): Promise<FilesTransferStartResult>;
   setClipboard(request: FilesClipboardSetRequest): void;
   clearClipboard(): void;
   paste(toDir: FileRef): Promise<FilesPasteResult>;
-  download(file: FileRef): Promise<FilesTransferStartResult>;
+  download(files: FileRefs): Promise<FilesTransferStartResult>;
   cancelTransfer(transferId: number): void;
 }
 
@@ -1532,7 +1537,7 @@ export function parseFileRef(raw: unknown, allowRoot: boolean): FileRef | undefi
 }
 
 // what one drop can carry; past MAX_COPY_IN_PATHS main refuses it with a notice
-const MAX_COPY_IN_REQUEST_PATHS = 100 * MAX_COPY_IN_PATHS;
+export const MAX_COPY_IN_REQUEST_PATHS: number = 100 * MAX_COPY_IN_PATHS;
 // the UTF-16 units of all of one request's paths together
 export const MAX_COPY_IN_REQUEST_CHARS: number = 64 * 1024 * 1024;
 
@@ -1554,17 +1559,32 @@ export function parseFilesCopyIn(raw: unknown): FilesCopyInRequest | undefined {
   return { projectKey: folder.projectKey, relativeDir: folder.relativePath, paths: [...paths], withoutPath, origin };
 }
 
+/**
+ * Entries of one project the shell acts on together: exact fields, at least one path, none '' or inside another or named twice,
+ * within the copy-in request bounds. Past MAX_COPY_IN_PATHS it parses, so each action refuses it with its own notice.
+ */
+export function parseFileRefs(raw: unknown): FileRefs | undefined {
+  const value = exactFields(raw, ['projectKey', 'relativePaths']);
+  if (!value) return undefined;
+  const { projectKey, relativePaths } = value;
+  if (!isShellId(projectKey) || !Array.isArray(relativePaths) || relativePaths.length === 0 || relativePaths.length > MAX_COPY_IN_REQUEST_PATHS) return undefined;
+  let chars = 0;
+  if (!relativePaths.every((entry): entry is string => isRelativeFilePath(entry) && (chars += entry.length) <= MAX_COPY_IN_REQUEST_CHARS)) return undefined;
+  if (distinctParents(relativePaths).length !== relativePaths.length) return undefined;
+  return { projectKey, relativePaths: [...relativePaths] };
+}
+
 export function parseFilesDropRow(raw: unknown): FilesDropRowRequest | undefined {
   const value = exactFields(raw, ['from', 'toDir', 'copy']);
-  const from = value && exactFileRef(value['from'], false);
+  const from = value && parseFileRefs(value['from']);
   const toDir = value && exactFileRef(value['toDir'], true);
   return from && toDir && typeof value['copy'] === 'boolean' ? { from, toDir, copy: value['copy'] } : undefined;
 }
 
 export function parseFilesClipboardSet(raw: unknown): FilesClipboardSetRequest | undefined {
-  const value = exactFields(raw, ['op', 'ref']);
-  const ref = value && exactFileRef(value['ref'], false);
-  return ref && (value['op'] === 'copy' || value['op'] === 'cut') ? { op: value['op'], ref } : undefined;
+  const value = exactFields(raw, ['op', 'refs']);
+  const refs = value && parseFileRefs(value['refs']);
+  return refs && (value['op'] === 'copy' || value['op'] === 'cut') ? { op: value['op'], refs } : undefined;
 }
 
 export function parseFilesCreate(raw: unknown): FilesCreateRequest | undefined {
@@ -1906,6 +1926,11 @@ export class ShellHost {
       if (!call || !isHostId(call['hostId'])) throw new Error('Malformed sign-in from the shell');
       return this.actions.signInHost(call['hostId']);
     });
+    this.handle(SHELL_CHANNELS.hostsReplaceKeys, (raw) => {
+      const call = exactRecord(raw, []) ?? exactRecord(raw, ['hostId']);
+      if (!call || (call['hostId'] !== undefined && !isHostId(call['hostId']))) throw new Error('Malformed key replacement from the shell');
+      return this.actions.replaceHostKeys(call['hostId'] as string | undefined);
+    });
     this.handle(SHELL_CHANNELS.hostsShowLog, (raw) => {
       const call = exactRecord(raw, ['hostId']);
       if (!call || !isHostId(call['hostId'])) throw new Error('Malformed show log from the shell');
@@ -1968,6 +1993,11 @@ export class ShellHost {
       this.actions.endThemeDockPeek();
     });
     this.handle(SHELL_CHANNELS.useMyTheme, () => this.actions.useMyTheme());
+    this.handle(SHELL_CHANNELS.privateHome, (raw) => {
+      const action = PRIVATE_HOME_ACTIONS.find((known) => known === exactRecord(raw, ['action'])?.['action']);
+      if (action === undefined) throw new Error('Malformed private folder action from the shell');
+      return this.actions.privateHomeAction(action);
+    });
     this.handle(SHELL_CHANNELS.keepThemeChanges, () => this.actions.keepThemeChanges());
     this.handle(SHELL_CHANNELS.revertThemeChanges, () => this.actions.revertThemeChanges());
     this.handle(SHELL_CHANNELS.stopShowingProposal, () => this.actions.stopShowingProposal());
@@ -2380,16 +2410,17 @@ export class ShellHost {
       if (!ref || typeof newName !== 'string' || newName.length === 0 || newName.length > MAX_FILE_NAME_LENGTH) throw new Error('Malformed rename from the shell');
       return files.rename(ref, newName);
     });
-    this.handle(SHELL_CHANNELS.filesDelete, (raw) => {
-      const ref = parseFileRef(raw, false);
-      if (!ref) throw new Error('Malformed delete from the shell');
-      return files.delete(ref);
+    this.handle(SHELL_CHANNELS.filesDeleteMany, (raw) => {
+      const refs = parseFileRefs(raw);
+      if (!refs) throw new Error('Malformed delete from the shell');
+      return files.deleteMany(refs);
     });
     this.handle(SHELL_CHANNELS.filesCopyPath, (raw) => {
-      const ref = parseFileRef(raw, true);
-      const relative = record(raw) ? own(record(raw)!, 'relative') : undefined;
-      if (!ref || typeof relative !== 'boolean') throw new Error('Malformed copy path from the shell');
-      return files.copyPath(ref, relative);
+      const value = exactFields(raw, ['refs', 'relative']);
+      const refs = value && parseFileRefs(value['refs']);
+      const relative = value?.['relative'];
+      if (!refs || typeof relative !== 'boolean') throw new Error('Malformed copy path from the shell');
+      return files.copyPaths(refs, relative);
     });
     this.handle(SHELL_CHANNELS.filesReveal, (raw) => {
       const ref = parseFileRef(raw, true);
@@ -2397,9 +2428,9 @@ export class ShellHost {
       return files.reveal(ref);
     });
     this.handle(SHELL_CHANNELS.filesMention, (raw) => {
-      const ref = parseFileRef(raw, false);
-      if (!ref) throw new Error('Malformed mention from the shell');
-      return files.mention(ref);
+      const refs = parseFileRefs(raw);
+      if (!refs) throw new Error('Malformed mention from the shell');
+      return files.mention(refs);
     });
     // copies in start only from these gestures of the shell's own page
     this.handle(SHELL_CHANNELS.filesCopyIn, (raw) => {
@@ -2433,10 +2464,9 @@ export class ShellHost {
       return files.paste(toDir);
     });
     this.handle(SHELL_CHANNELS.filesDownload, (raw) => {
-      // the project root has no row to download from, and the summary and Reveal name the item that landed
-      const file = exactFileRef(raw, false);
-      if (!file) throw new Error('Malformed download from the shell');
-      return files.download(file);
+      const refs = parseFileRefs(raw);
+      if (!refs) throw new Error('Malformed download from the shell');
+      return files.download(refs);
     });
     this.handle(SHELL_CHANNELS.filesTransferCancel, (raw) => {
       const transferId = exactFields(raw, ['transferId'])?.['transferId'];
@@ -3017,6 +3047,8 @@ export class ShellHost {
         return await answer;
       } catch (err) {
         this.log(`[shell] ${channel} failed: ${errorText(err)}`);
+        // a quit closes the window before it stops core, so no page waits for this answer, and Electron would print it as main's error
+        if (this.disposed || this.window.isDestroyed()) return undefined;
         throw err;
       } finally {
         this.answering.delete(answer);

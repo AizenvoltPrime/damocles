@@ -111,7 +111,7 @@ test('a tampered package fails at Installing, where the hash check runs, and not
 
 test('two clients connecting at the same time install once and share one daemon', { tag: SSH_TAG }, async ({ launch, mirror, ssh, sshd }) => {
   const fixture = await sshd('prod-1');
-  const otherHome = createHermeticHome();
+  const otherHome = await createHermeticHome();
   try {
     const otherSsh = await sshClientHome(otherHome);
     await fixture.authorize(otherSsh.publicKey);
@@ -145,7 +145,8 @@ test('two clients connecting at the same time install once and share one daemon'
 test('a stale install.lock from a dead pid is taken over, and a .staging folder older than a day is removed', { tag: SSH_TAG }, async ({ launch, mirror, ssh, sshd }) => {
   const fixture = await sshd('prod-1');
   await fixture.sh([
-    `mkdir -p ${DEFAULT_INSTALL}/install.lock ${DEFAULT_INSTALL}/.staging-old0e2e00 ${DEFAULT_INSTALL}/.staging-new0e2e00`,
+    // private, as stage 1 would have made the folders it left these in
+    `umask 077 && mkdir -p ${DEFAULT_INSTALL}/install.lock ${DEFAULT_INSTALL}/.staging-old0e2e00 ${DEFAULT_INSTALL}/.staging-new0e2e00`,
     // a pid that is not running on this host, as after a crash mid-install
     `echo "$(uname -n) 4000000" > ${DEFAULT_INSTALL}/install.lock/owner`,
     `touch -d '2 days ago' ${DEFAULT_INSTALL}/.staging-old0e2e00`,

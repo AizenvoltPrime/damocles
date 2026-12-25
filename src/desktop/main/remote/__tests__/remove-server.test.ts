@@ -6,8 +6,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { runProcess, type RunOutput } from '../../../../core/process-launcher';
 import { findOnAbsolutePathAsync } from '../../../../core/system-tools';
 import { buildPosixRemoval, buildWindowsRemoval, removalOutcome, removeServer, REMOVAL_CLOSE_WAIT_MS, REMOVAL_FEATURE, type RemovalParameters } from '../remove-server';
-import { powerShell, runPowerShell, runSh, scratchDir, shellPath } from '../bootstrap/__tests__/shells';
+import { absentDrive, powerShell, runPowerShell, runSh, scratchDir, shellPath } from '../bootstrap/__tests__/shells';
 import { LOCK_STALE_MS, REMOVAL_SHUTDOWN_MAX_MS } from '../../../daemon/lock-timing';
+import REMOVE_POSIX from '../bootstrap/remove-posix.sh';
+import REMOVE_WINDOWS from '../bootstrap/remove-windows.ps1';
 
 const RUN_KEY = '0123456789abcdef';
 // a pid no process holds: above Linux's PID_MAX_LIMIT (2^22), and not a multiple of 4, as every Windows process id is
@@ -18,6 +20,8 @@ const ALPINE = 'alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968
 const ID_DEV = 'id() { if [ "$1" = -un ]; then echo dev; else command id "$@"; fi; }';
 const OTHER_RUN = 'fedcba9876543210';
 const ENTRY = `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${'A'.repeat(43)}`;
+const SHARED_ENTRY = `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${'S'.repeat(43)}`;
+const PREVIOUS_ENTRY = `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${'P'.repeat(43)}`;
 const OTHER_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBB other@host';
 // folders that only look like version folders: no version name, or no package manifest
 const LOOK_ALIKES = ['3.8.0-linux-x64', '3.8.0-win32-x64', '3.9.0-linux-x64-copy', 'MyApp-linux-x64', 'MyApp-win32-x64', 'node-v20.11.0-linux-x64', 'node-v20.11.0-win32-x64', 'notes-linux-x64', 'notes-win32-x64'];
@@ -29,23 +33,33 @@ const lines = (output: RunOutput): unknown[] => output.stdout.toString('utf8').s
 
 describe('the removal stage text', () => {
   it('fills the parameter block with quoted literals only, a folder holding a space, a quote and $ included', () => {
-    const params: RemovalParameters = { runKey: RUN_KEY, installFolder: "/opt/it's $x", key: { entry: ENTRY, file: '/home/dev/.ssh/authorized_keys' }, disableLinger: true };
+    const params: RemovalParameters = { runKey: RUN_KEY, installFolder: "/opt/it's $x", keys: [{ entry: ENTRY, file: '/home/dev/.ssh/authorized_keys' }, { entry: SHARED_ENTRY, file: '/home/dev/.ssh/authorized_keys2' }, { entry: PREVIOUS_ENTRY, file: '/home/dev/.ssh/authorized_keys3' }], disableLinger: true };
     const posix = buildPosixRemoval(params);
-    expect(posix).toContain(`D_RUN_KEY='${RUN_KEY}'\nD_INSTALL_FOLDER='/opt/it'\\''s $x'\nD_PREVIOUS_FOLDER=''\nD_KEY='${ENTRY}'\nD_KEY_FILE='/home/dev/.ssh/authorized_keys'\nD_DISABLE_LINGER='1'\n# END PARAMETERS`);
+    expect(posix).toContain(`D_RUN_KEY='${RUN_KEY}'\nD_INSTALL_FOLDER='/opt/it'\\''s $x'\nD_PREVIOUS_FOLDER=''\nD_DISABLE_LINGER='1'\nset -- '${ENTRY}' '/home/dev/.ssh/authorized_keys' '${SHARED_ENTRY}' '/home/dev/.ssh/authorized_keys2' '${PREVIOUS_ENTRY}' '/home/dev/.ssh/authorized_keys3'\n# END PARAMETERS`);
     const windows = buildWindowsRemoval({ runKey: RUN_KEY, installFolder: "D:\\it's $x", disableLinger: false });
-    expect(windows).toContain(`$D_RUN_KEY = '${RUN_KEY}'\n$D_INSTALL_FOLDER = 'D:\\it''s $x'\n$D_PREVIOUS_FOLDER = ''\n$D_KEY = ''\n$D_KEY_FILE = ''\n# END PARAMETERS`);
+    expect(windows).toContain(`$D_RUN_KEY = '${RUN_KEY}'\n$D_INSTALL_FOLDER = 'D:\\it''s $x'\n$D_PREVIOUS_FOLDER = ''\n$D_KEYS = @()\n# END PARAMETERS`);
+    const windowsKeys = buildWindowsRemoval({ runKey: RUN_KEY, keys: [{ entry: ENTRY, file: "C:\\Users\\o'neil\\.ssh\\authorized_keys" }, { entry: SHARED_ENTRY, file: 'C:\\ProgramData\\ssh\\administrators_authorized_keys' }], disableLinger: false });
+    expect(windowsKeys).toContain(`$D_KEYS = @('${ENTRY}', 'C:\\Users\\o''neil\\.ssh\\authorized_keys', '${SHARED_ENTRY}', 'C:\\ProgramData\\ssh\\administrators_authorized_keys')\n# END PARAMETERS`);
   });
 
-  it('leaves the key out and linger off unless asked', () => {
-    const posix = buildPosixRemoval({ runKey: RUN_KEY, disableLinger: false });
-    expect(posix).toContain("D_KEY=''\nD_KEY_FILE=''\nD_DISABLE_LINGER='0'");
+  it('gives an empty word for the file of a line whose install never answered', () => {
+    expect(buildPosixRemoval({ runKey: RUN_KEY, keys: [{ entry: ENTRY }], disableLinger: false })).toContain(`\nset -- '${ENTRY}' ''\n`);
+    expect(buildWindowsRemoval({ runKey: RUN_KEY, keys: [{ entry: ENTRY }], disableLinger: false })).toContain(`\n$D_KEYS = @('${ENTRY}', '')\n`);
+  });
+
+  it('leaves the keys out and linger off unless asked, and in the templates, which the tests source without a block', () => {
+    for (const posix of [buildPosixRemoval({ runKey: RUN_KEY, disableLinger: false }), REMOVE_POSIX]) expect(posix).toContain("D_DISABLE_LINGER='0'\nset --\n# END PARAMETERS");
+    expect(REMOVE_WINDOWS.replace(/\r\n/g, '\n')).toContain('$D_KEYS = @()\n# END PARAMETERS');
   });
 
   it('refuses parameters that are not what the host store records', () => {
     expect(() => buildPosixRemoval({ runKey: '../x', disableLinger: false })).toThrow(RangeError);
     expect(() => buildPosixRemoval({ runKey: RUN_KEY, installFolder: 'relative', disableLinger: false })).toThrow(RangeError);
-    expect(() => buildPosixRemoval({ runKey: RUN_KEY, key: { entry: `${ENTRY} comment`, file: '/k' }, disableLinger: false })).toThrow(RangeError);
-    expect(() => buildPosixRemoval({ runKey: RUN_KEY, key: { entry: ENTRY, file: '/k\n/x' }, disableLinger: false })).toThrow(RangeError);
+    expect(() => buildPosixRemoval({ runKey: RUN_KEY, keys: [{ entry: `${ENTRY} comment`, file: '/k' }], disableLinger: false })).toThrow(RangeError);
+    expect(() => buildPosixRemoval({ runKey: RUN_KEY, keys: [{ entry: ENTRY, file: '/k\n/x' }], disableLinger: false })).toThrow(RangeError);
+    expect(() => buildPosixRemoval({ runKey: RUN_KEY, keys: [{ entry: `command="x" ${SHARED_ENTRY}`, file: '/k' }], disableLinger: false })).toThrow(RangeError);
+    expect(() => buildWindowsRemoval({ runKey: RUN_KEY, keys: [{ entry: SHARED_ENTRY, file: 'relative\\keys' }], disableLinger: false })).toThrow(RangeError);
+    expect(() => buildPosixRemoval({ runKey: RUN_KEY, keys: [{ entry: `${PREVIOUS_ENTRY} x`, file: '/k' }], disableLinger: false })).toThrow(RangeError);
     expect(() => buildPosixRemoval({ runKey: RUN_KEY, previousInstallFolder: '/opt/a\rb', disableLinger: false })).toThrow(RangeError);
     expect(() => buildWindowsRemoval({ runKey: RUN_KEY, disableLinger: true })).toThrow('no linger');
   });
@@ -127,7 +141,17 @@ describe('removeServer', () => {
     const script = runStage.mock.calls[0]![0];
     expect(script).toContain(`D_RUN_KEY='${RUN_KEY}'`);
     expect(script).toContain("D_INSTALL_FOLDER='/opt/tools'");
-    expect(script).toContain("D_KEY=''");
+    expect(script).toContain('\nset --\n');
+  });
+
+  it('passes every key line to the stage, each with its own file', async () => {
+    const { connection, runStage, close } = daemon();
+    const removal = removeServer({ connected: () => connection, os: 'win32', keys: [{ entry: ENTRY, file: 'C:\\Users\\dev\\.ssh\\authorized_keys' }, { entry: SHARED_ENTRY, file: 'C:\\ProgramData\\ssh\\administrators_authorized_keys' }], runStage, log: () => undefined }, { disableLinger: false });
+    await vi.waitFor(() => expect(connection.shutdownForRemoval).toHaveBeenCalled());
+    close();
+    await removal;
+    const script = runStage.mock.calls[0]![0];
+    expect(script).toContain(`$D_KEYS = @('${ENTRY}', 'C:\\Users\\dev\\.ssh\\authorized_keys', '${SHARED_ENTRY}', 'C:\\ProgramData\\ssh\\administrators_authorized_keys')`);
   });
 
   it('runs the stage, which checks the daemon\'s lock, once the daemon has not ended its connection within the bound', async () => {
@@ -260,7 +284,7 @@ describe('the POSIX removal stage in a real sh', { timeout: 120_000 }, async () 
     expect(lines(untouched).at(-1)).toEqual({ kind: 'removed' });
     expect(readFileSync(keys, 'utf8')).toBe(`${OTHER_KEY}\n${ENTRY} damocles@laptop\n`);
     expect(existsSync(path.join(home, 'loginctl-args'))).toBe(false);
-    const asked = await run(home, { runKey: RUN_KEY, key: { entry: ENTRY, file: shellPath(keys) }, disableLinger: true }, prelude, folders);
+    const asked = await run(home, { runKey: RUN_KEY, keys: [{ entry: ENTRY, file: shellPath(keys) }], disableLinger: true }, prelude, folders);
     expect(lines(asked).at(-1)).toEqual({ kind: 'removed' });
     expect(readFileSync(keys, 'utf8')).toBe(`${OTHER_KEY}\n`);
     expect(readFileSync(path.join(home, 'loginctl-args'), 'utf8').trim()).toBe('--no-ask-password disable-linger dev');
@@ -275,10 +299,12 @@ describe('the POSIX removal stage in a real sh', { timeout: 120_000 }, async () 
     const keys = path.join(home, '.ssh', 'authorized_keys');
     mkdirSync(path.dirname(keys));
     writeFileSync(keys, `${OTHER_KEY}\n${ENTRY} damocles@laptop\n`);
-    const params: RemovalParameters = { runKey: RUN_KEY, key: { entry: ENTRY, file: shellPath(keys) }, disableLinger: false };
-    // grep's status 2 is a read error, which is no "key not found"
-    const unreadable = await run(home, params, `id() { echo dev; }\ngrep() { case "$*" in *authorized_keys*) return 2 ;; esac; command grep "$@"; }`);
+    const params: RemovalParameters = { runKey: RUN_KEY, keys: [{ entry: ENTRY, file: shellPath(keys) }], disableLinger: false };
+    // awk's status 2 is a read error, which is no "key not found"
+    const unreadable = await run(home, params, `id() { echo dev; }\nawk() { case "$*" in *authorized_keys*) return 2 ;; esac; command awk "$@"; }`);
     expect(lines(unreadable).at(-1)).toEqual({ kind: 'fail', code: 'stageFailed', params: { code: 'keyFile' } });
+    expect(readFileSync(keys, 'utf8')).toBe(`${OTHER_KEY}\n${ENTRY} damocles@laptop\n`);
+    expect(readdirSync(path.dirname(keys)).filter((name) => name.startsWith('.damocles-keys-'))).toEqual([]);
     const unwritable = await run(home, params, 'id() { echo dev; }\ncat() { return 1; }');
     expect(lines(unwritable).at(-1)).toEqual({ kind: 'fail', code: 'stageFailed', params: { code: 'keyFile' } });
     const kept = readdirSync(path.dirname(keys)).filter((name) => name.startsWith('.damocles-keys-'));
@@ -625,6 +651,13 @@ describe('the Windows removal stage in a real PowerShell', { timeout: 120_000 },
     expect(readdirSync(folder).sort()).toEqual(['README', 'dev']);
   });
 
+  it.skipIf(shell === undefined || process.platform !== 'win32')('finishes for a host whose install folder is on a drive that is not there', async () => {
+    const { home, server } = targetHome();
+    const output = await run(home, path.join(home, 'ProgramData'), { runKey: RUN_KEY, installFolder: `${absentDrive()}tools`, disableLinger: false });
+    expect(lines(output).at(-1), output.stderr.toString('utf8')).toEqual({ kind: 'removed' });
+    expect(existsSync(path.join(server, `run-${RUN_KEY}`))).toBe(false);
+  });
+
   it.skipIf(shell === undefined)('deletes builds\' folders as version folders, and keeps the build another machine\'s live daemon names', async () => {
     const { home, server } = targetHome();
     const kept = '3.6.0+aaaaaaaaaaaa';
@@ -649,7 +682,7 @@ describe('the Windows removal stage in a real PowerShell', { timeout: 120_000 },
     mkdirSync(path.dirname(userKeys), { recursive: true });
     writeFileSync(adminKeys, `${OTHER_KEY}\r\n${ENTRY} damocles@laptop\r\n`);
     writeFileSync(userKeys, `${ENTRY} damocles@laptop\r\n`);
-    const output = await run(home, programData, { runKey: RUN_KEY, key: { entry: ENTRY, file: adminKeys }, disableLinger: false });
+    const output = await run(home, programData, { runKey: RUN_KEY, keys: [{ entry: ENTRY, file: adminKeys }], disableLinger: false });
     expect(lines(output).at(-1)).toEqual({ kind: 'removed' });
     expect(readFileSync(adminKeys, 'utf8')).toBe(`${OTHER_KEY}\r\n`);
     expect(readFileSync(userKeys, 'utf8')).toBe(`${ENTRY} damocles@laptop\r\n`);
@@ -762,7 +795,7 @@ describe('the Windows removal stage in a real PowerShell', { timeout: 120_000 },
       "$env:USERNAME = 'dev'",
       // a running node.exe holds its file open as this does
       `$held = [IO.File]::Open('${busy}', 'Open', 'Read', 'None')`,
-      buildWindowsRemoval({ runKey: RUN_KEY, key: { entry: ENTRY, file: keys }, disableLinger: false }),
+      buildWindowsRemoval({ runKey: RUN_KEY, keys: [{ entry: ENTRY, file: keys }], disableLinger: false }),
       '',
     ].join('\n'));
     // the folder listing names the long form of an 8.3 temp path
@@ -786,7 +819,7 @@ describe('the Windows removal stage in a real PowerShell', { timeout: 120_000 },
     const keys = path.join(home, '.ssh', 'authorized_keys');
     mkdirSync(path.dirname(keys), { recursive: true });
     writeFileSync(keys, `${OTHER_KEY}\r\n${ENTRY} damocles@laptop\r\n`);
-    const params: RemovalParameters = { runKey: RUN_KEY, key: { entry: ENTRY, file: keys }, disableLinger: false };
+    const params: RemovalParameters = { runKey: RUN_KEY, keys: [{ entry: ENTRY, file: keys }], disableLinger: false };
     // another process holding the file with no sharing, as an editor or a backup tool can
     const unreadable = await runWith(home, [`$held = [IO.File]::Open('${keys}', 'Open', 'Read', 'None')`], params);
     expect(lines(unreadable).at(-1)).toEqual({ kind: 'fail', code: 'stageFailed', params: { code: 'keyFile' } });

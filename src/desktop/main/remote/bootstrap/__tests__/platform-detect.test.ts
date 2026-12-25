@@ -26,8 +26,10 @@ describe('parseWindowsShell', () => {
     expect(parseWindowsShell('%COMSPEC%~C:\\Program Files\\PowerShell\\7\r\n')).toBe('powershell');
   });
 
-  it('runs a POSIX default shell (Git Bash), which expands neither, as cmd launches stage 0', () => {
-    expect(parseWindowsShell('%COMSPEC%~\n')).toBe('cmd');
+  it('tells a POSIX default shell (Git Bash), which expands neither, from both, and takes anything else as cmd', () => {
+    expect(parseWindowsShell('%COMSPEC%~\n')).toBe('posix');
+    expect(parseWindowsShell('%COMSPEC%~$PSHOME\n')).toBe('posix');
+    expect(parseWindowsShell('no echo\n')).toBe('cmd');
   });
 });
 
@@ -42,7 +44,7 @@ describe('resolvePlatform', () => {
 
   it('follows a Windows reply with the shell echo', async () => {
     const run = answering({ [UNAME_COMMAND]: "'uname' is not recognized\r\n", [WINDOWS_SHELL_COMMAND]: '%COMSPEC%~C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\r\n' });
-    expect(await resolvePlatform(undefined, undefined, { run })).toEqual({ ok: true, platform: { os: 'win32', windowsShell: 'powershell' } });
+    expect(await resolvePlatform(undefined, undefined, { run })).toEqual({ ok: true, platform: { os: 'win32', defaultShell: 'powershell' } });
     expect(run.mock.calls).toEqual([[UNAME_COMMAND], [WINDOWS_SHELL_COMMAND]]);
   });
 
@@ -53,15 +55,15 @@ describe('resolvePlatform', () => {
   it('reuses a cached detection without running anything', async () => {
     const run = answering({});
     expect(await resolvePlatform(undefined, { os: 'darwin' }, { run })).toEqual({ ok: true, platform: { os: 'darwin' } });
-    expect(await resolvePlatform(undefined, { os: 'win32', windowsShell: 'cmd' }, { run })).toEqual({ ok: true, platform: { os: 'win32', windowsShell: 'cmd' } });
+    expect(await resolvePlatform(undefined, { os: 'win32', defaultShell: 'cmd' }, { run })).toEqual({ ok: true, platform: { os: 'win32', defaultShell: 'cmd' } });
     expect(run).not.toHaveBeenCalled();
   });
 
   it('lets the override win over the cache, and still asks a Windows override which shell it has', async () => {
     const run = answering({ [WINDOWS_SHELL_COMMAND]: 'C:\\Windows\\system32\\cmd.exe~$PSHOME\r\n' });
-    expect(await resolvePlatform('linux', { os: 'win32', windowsShell: 'cmd' }, { run })).toEqual({ ok: true, platform: { os: 'linux' } });
+    expect(await resolvePlatform('linux', { os: 'win32', defaultShell: 'cmd' }, { run })).toEqual({ ok: true, platform: { os: 'linux' } });
     expect(run).not.toHaveBeenCalled();
-    expect(await resolvePlatform('win32', { os: 'linux' }, { run })).toEqual({ ok: true, platform: { os: 'win32', windowsShell: 'cmd' } });
+    expect(await resolvePlatform('win32', { os: 'linux' }, { run })).toEqual({ ok: true, platform: { os: 'win32', defaultShell: 'cmd' } });
     expect(run.mock.calls).toEqual([[WINDOWS_SHELL_COMMAND]]);
   });
 });

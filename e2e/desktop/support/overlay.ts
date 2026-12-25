@@ -35,6 +35,11 @@ export async function overlayViewState(app: ElectronApplication): Promise<{ topm
   }, OVERLAY_URL);
 }
 
+/** Waits until main closed the overlay: a dialog leaves the page before that, and main opens the same one again only after it. */
+export async function overlayClosed(app: ElectronApplication): Promise<void> {
+  await expect.poll(async () => (await overlayViewState(app)).visible).toBe(false);
+}
+
 /** Chooses a menu item in the open overlay menu with the mouse. */
 export async function chooseMenuItem(app: ElectronApplication, itemId: string): Promise<void> {
   const overlay = await readyOverlay(app);

@@ -1,21 +1,22 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { ArrowDownToLine, ArrowLeft, Bot, Box, Check, CircleArrowUp, Clock, FileText, FolderPlus, Key, KeyRound, Laptop, LoaderCircle, Pencil, Plug, Server, ServerOff, Settings2, Shield, Sparkles, SquareTerminal, Timer, TriangleAlert, Users, X } from 'lucide-vue-next';
+import { ArrowDownToLine, ArrowLeft, Bot, Box, Check, CircleArrowUp, Clock, FileText, FolderLock, FolderPlus, Key, KeyRound, Laptop, LoaderCircle, Lock, Pencil, Plug, Server, ServerOff, Settings2, Shield, Sparkles, SquareTerminal, Timer, TriangleAlert, Users, X } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { hostUpdateState, hostUpdateTone, terminalsHold } from '@/components/banner-tone';
 import CountdownClock from '@/components/CountdownClock.vue';
 import { deadlineParts, useUpdateClock } from '@/components/host-update-clock';
 import { hostColorLook } from '@shared/host-colors';
 import { visibleText } from '@shared/visible-text';
-import type { HostCardInfo, HostRun, HostUpdateAction, InstallFolderResult, LingerResult, NameCheck, RemoteBrowseResult } from '../../../preload/overlay-channels';
+import type { FolderRepairMode, HostCardInfo, HostRun, HostUpdateAction, InstallFolderResult, LingerResult, NameCheck, RemoteBrowseResult } from '../../../preload/overlay-channels';
 import HostStatusDot from '../../components/HostStatusDot.vue';
+import { PathText } from '../../components/path-text';
 import { draining, hostStatus, removedText, updateLead } from '../../host-label';
 import LatencySparkline from './LatencySparkline.vue';
 import HostNameField from './HostNameField.vue';
 import InstallFolderField from './InstallFolderField.vue';
 import AllowBackgroundWork from './AllowBackgroundWork.vue';
-import { devicesDiffer, distroDetail, failureText, hostNotices, needsInstallFolder, otherDeviceCount } from '../connect-text';
+import { devicesDiffer, distroDetail, failureEvidence, failureText, folderRepairMode, hostNotices, markedPaths, needsInstallFolder, otherDeviceCount } from '../connect-text';
 
 // One saved host: its state, the probe's notices, what runs on it, its safety settings, Rename in place and its install
 // folder. Every action goes through the props, events and the wsl and actions slots, so any parent can show it.
@@ -35,9 +36,12 @@ const props = defineProps<{
   startRenaming?: boolean;
   // shown as a popover from a host chip, with no host list to go back to
   hideBack?: boolean;
+  // another saved host shows the sharedKey notice too, whose sign-in the move of this one may end on the same account
+  sharedKeyElsewhere?: boolean;
 }>();
-const emit = defineEmits<{ back: []; close: []; connect: []; openFolder: []; showLog: []; openSettings: []; kill: [runId: string]; openRun: [runId: string]; endTerminalHost: []; updateAction: [action: HostUpdateAction] }>();
-defineSlots<{ wsl?: () => unknown; container?: () => unknown; actions?: () => unknown }>();
+const emit = defineEmits<{ back: []; close: []; connect: []; openFolder: []; showLog: []; openSettings: []; kill: [runId: string]; openRun: [runId: string]; endTerminalHost: []; updateAction: [action: HostUpdateAction]; repair: [mode: FolderRepairMode] }>();
+// notice: a notice's own action, under its text
+defineSlots<{ wsl?: () => unknown; container?: () => unknown; actions?: () => unknown; notice?: (props: { code: string }) => unknown }>();
 const { t, locale } = useI18n();
 const clock = useUpdateClock();
 
@@ -104,6 +108,7 @@ const blockers = computed(() => {
   return rows;
 });
 
+const root = ref<HTMLElement | null>(null);
 const heading = ref<HTMLElement | null>(null);
 const updateSection = ref<HTMLElement | null>(null);
 const switchNowButton = ref<InstanceType<typeof Button> | null>(null);
@@ -122,7 +127,30 @@ watch(notResponding, (now) => {
   if (!now && active instanceof HTMLElement && terminalHostNotice.value?.contains(active)) heading.value?.focus();
 });
 const notices = computed(() => hostNotices(props.host, t, locale.value));
-const failure = computed(() => (props.host.failure ? failureText(props.host.failure, props.host.name, t) : undefined));
+// the host file a notice names, which the card sets in the mono face
+const oldKeyFile = (code: string): string => visibleText(String(props.host.notices.find((notice) => notice.code === code)?.params['file'] ?? ''));
+// the host asked for its password despite Damocles' key, so it signs in with the password until the setup runs again
+const keyRefused = computed(() => props.host.notices.some((notice) => notice.code === 'keyRefused'));
+const noticeList = ref<HTMLElement | null>(null);
+// A notice leaving under focus (its action done), or its focused action going (the host disconnected), hands focus to the
+// card's heading.
+watch([notices, () => props.host.connection], async ([now]) => {
+  const active = document.activeElement;
+  const holder = active instanceof HTMLElement ? active.closest<HTMLElement>('[data-testid="host-notice"]') : null;
+  if (!holder || !noticeList.value?.contains(holder)) return;
+  if (!now.some((notice) => notice.key === holder.dataset.code)) {
+    heading.value?.focus();
+    return;
+  }
+  await nextTick();
+  // focus a part of the card moved on stays there; the dialog's focus trap takes a removed element's focus to its container
+  const current = document.activeElement;
+  if (!active!.isConnected && !(current !== active && current instanceof HTMLElement && root.value?.contains(current))) heading.value?.focus();
+});
+const failure = computed(() => (props.host.failure ? failureText(markedPaths(props.host.failure), props.host.name, t, locale.value) : undefined));
+const evidence = computed(() => (props.host.failure ? failureEvidence(markedPaths(props.host.failure), t) : undefined));
+// the repair a refused ~/.damocles offers under the failure line, which demotes Reconnect
+const repair = computed(() => folderRepairMode(props.host.failure));
 const removed = computed(() => removedText(props.host, t));
 const others = computed(() => otherDeviceCount(props.host.devices));
 // A container's image, engine, where it runs and what it was made from, each only when known.
@@ -182,6 +210,7 @@ async function save(name: string): Promise<void> {
 
 <template>
   <section
+    ref="root"
     class="flex min-h-0 flex-1 flex-col"
     data-testid="host-card"
     :aria-labelledby="headingId"
@@ -501,10 +530,29 @@ async function save(name: string): Promise<void> {
         v-if="failure"
         role="alert"
         data-testid="host-card-failure"
-        class="rounded-8 bg-(--d-danger-fill)/12 px-2.5 py-2 font-mono text-11.5 text-(--d-danger-text)"
+        class="rounded-8 bg-(--d-danger-fill)/12 px-2.5 py-2 font-mono text-11.5 text-(--d-danger-text) wrap-anywhere"
       >
-        {{ failure }}
+        <PathText :text="failure" />{{ ' ' }}<span
+          v-if="evidence"
+          data-testid="failure-evidence"
+          class="mt-1.5 block"
+        ><PathText :text="evidence" /></span>
       </p>
+      <Button
+        v-if="repair"
+        type="button"
+        size="sm"
+        data-testid="host-card-repair"
+        data-view-focus
+        class="-mt-2.5 h-7.5 self-start rounded-8 px-3 text-12 font-semibold"
+        @click="emit('repair', repair)"
+      >
+        <component
+          :is="repair === 'read' ? Lock : FolderLock"
+          aria-hidden="true"
+        />
+        {{ repair === 'read' ? t('remote.repair.makePrivate') : t('remote.repair.startFresh') }}
+      </Button>
 
       <slot name="wsl" />
 
@@ -532,49 +580,89 @@ async function save(name: string): Promise<void> {
 
       <slot name="container" />
 
-      <ul
-        v-if="notices.length > 0"
-        :aria-label="t('remote.card.notices')"
-        class="flex flex-col gap-2"
-      >
-        <li
-          v-for="notice in notices"
-          :key="notice.key"
-          data-testid="host-notice"
-          :data-code="notice.key"
-          class="flex gap-2 rounded-8 px-2.5 py-2 text-12"
-          :class="notice.key === 'serverInUse' ? 'bg-(--d-info-fill)/12 text-(--d-info-text)' : 'bg-(--d-warning-fill)/12 text-(--d-warning-text)'"
+      <Transition name="t-banner">
+        <ul
+          v-if="notices.length > 0"
+          ref="noticeList"
+          :aria-label="t('remote.card.notices')"
+          class="flex flex-col gap-2"
         >
-          <Users
-            v-if="notice.key === 'sharedHome'"
-            aria-hidden="true"
-            class="mt-0.5 size-3.5 shrink-0"
-          />
-          <Laptop
-            v-else-if="notice.key === 'serverInUse'"
-            aria-hidden="true"
-            class="mt-0.5 size-3.5 shrink-0"
-          />
-          <TriangleAlert
-            v-else
-            aria-hidden="true"
-            class="mt-0.5 size-3.5 shrink-0"
-          />
-          <span class="flex min-w-0 flex-col gap-1.5">
-            <span>{{ notice.text }}</span>
-            <code
-              v-if="notice.command"
-              dir="ltr"
-              class="self-start rounded-6 border border-(--d-border) bg-(--d-code) px-2 py-1 font-mono text-11 text-(--d-text) select-all"
-            >{{ notice.command }}</code>
-            <AllowBackgroundWork
-              v-if="notice.key === 'noLinger' && host.connection === 'connected'"
-              :host-name="host.name"
-              :allow="allowBackgroundWork"
+          <li
+            v-for="notice in notices"
+            :key="notice.key"
+            data-testid="host-notice"
+            :data-code="notice.key"
+            class="flex gap-2 rounded-8 px-2.5 py-2 text-12"
+            :class="notice.key === 'serverInUse' || notice.key === 'sharedKey' ? 'bg-(--d-info-fill)/12 text-(--d-info-text)' : notice.key === 'oldKeyRemoved' ? 'bg-(--d-success-fill)/12 text-(--d-success-text)' : 'bg-(--d-warning-fill)/12 text-(--d-warning-text)'"
+          >
+            <Users
+              v-if="notice.key === 'sharedHome'"
+              aria-hidden="true"
+              class="mt-0.5 size-3.5 shrink-0"
             />
-          </span>
-        </li>
-      </ul>
+            <Laptop
+              v-else-if="notice.key === 'serverInUse'"
+              aria-hidden="true"
+              class="mt-0.5 size-3.5 shrink-0"
+            />
+            <KeyRound
+              v-else-if="notice.key === 'keyRefused' || notice.key === 'sharedKey' || notice.key === 'oldKeyTrusted'"
+              aria-hidden="true"
+              class="mt-0.5 size-3.5 shrink-0"
+            />
+            <Check
+              v-else-if="notice.key === 'oldKeyRemoved'"
+              aria-hidden="true"
+              class="mt-0.5 size-3.5 shrink-0"
+            />
+            <TriangleAlert
+              v-else
+              aria-hidden="true"
+              class="mt-0.5 size-3.5 shrink-0"
+            />
+            <span class="flex min-w-0 flex-1 flex-col gap-1.5">
+              <template v-if="notice.key === 'oldKeyRemoved'">
+                <i18n-t
+                  tag="span"
+                  keypath="remote.notice.oldKeyRemoved"
+                  scope="global"
+                  class="wrap-anywhere"
+                >
+                  <template #file>
+                    <span
+                      dir="ltr"
+                      class="font-mono text-11"
+                    >{{ oldKeyFile(notice.key) }}</span>
+                  </template>
+                </i18n-t>
+                <span
+                  v-if="!host.passwordless"
+                  class="text-(--d-text)"
+                >{{ t('remote.notice.oldKeyRemovedNext') }}</span>
+              </template>
+              <span v-else>{{ notice.text }}<template v-if="(notice.key === 'keyRefused' || notice.key === 'sharedKey') && host.connection !== 'connected'">{{ ' ' }}{{ t(`remote.notice.${notice.key}Offline`) }}</template></span>
+              <span
+                v-if="notice.key === 'sharedKey' && sharedKeyElsewhere"
+                data-testid="shared-key-others"
+              >{{ t('remote.notice.sharedKeyOthers', { name: host.name }) }}</span>
+              <code
+                v-if="notice.command"
+                dir="ltr"
+                class="self-start rounded-6 border border-(--d-border) bg-(--d-code) px-2 py-1 font-mono text-11 text-(--d-text) select-all"
+              >{{ notice.command }}</code>
+              <AllowBackgroundWork
+                v-if="notice.key === 'noLinger' && host.connection === 'connected'"
+                :host-name="host.name"
+                :allow="allowBackgroundWork"
+              />
+              <slot
+                name="notice"
+                :code="notice.key"
+              />
+            </span>
+          </li>
+        </ul>
+      </Transition>
 
       <section
         v-if="host.devices && !unattached"
@@ -775,7 +863,7 @@ async function save(name: string): Promise<void> {
             aria-hidden="true"
             class="size-3.5 shrink-0 text-(--d-muted)"
           />
-          <span class="min-w-0 truncate">{{ host.passwordless ? t('remote.card.signsInWithKey') : t('remote.card.signsInWithPassword') }}</span>
+          <span class="min-w-0 truncate">{{ host.passwordless && !keyRefused ? t('remote.card.signsInWithKey') : t('remote.card.signsInWithPassword') }}</span>
         </p>
         <p
           v-if="host.agentForwarding !== undefined"
@@ -872,9 +960,11 @@ async function save(name: string): Promise<void> {
         v-else-if="!unattached"
         type="button"
         size="sm"
-        data-view-focus
+        :variant="repair ? 'outline' : 'default'"
+        :data-view-focus="repair ? undefined : ''"
         data-testid="host-card-connect"
         class="ms-auto h-7.5 rounded-8 px-3 text-12 font-semibold"
+        :class="repair ? 'border-(--d-border2) bg-(--d-card)' : ''"
         @click="emit('connect')"
       >
         <Plug aria-hidden="true" />

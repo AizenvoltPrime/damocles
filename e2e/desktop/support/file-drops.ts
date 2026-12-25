@@ -95,6 +95,20 @@ export async function answerMessage(app: ElectronApplication, text: string, butt
   await expect(dialog).toHaveCount(0);
 }
 
+/** Writes paths under root; one ending in '/' is a folder. */
+export function writeTree(root: string, paths: readonly string[]): void {
+  for (const entry of paths) {
+    const full = path.join(root, entry);
+    if (entry.endsWith('/')) fs.mkdirSync(full, { recursive: true });
+    else {
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, `${entry}\n`);
+    }
+  }
+}
+
+export const exists = (root: string, entries: readonly string[]): boolean[] => entries.map((entry) => fs.existsSync(path.join(root, entry)));
+
 export function tree(root: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, prefix: string): void => {

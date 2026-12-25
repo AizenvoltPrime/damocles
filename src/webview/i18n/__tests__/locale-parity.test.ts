@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import en from '../locales/en.json' with { type: 'json' };
 import el from '../locales/el.json' with { type: 'json' };
+import connectFailureEn from '@shared/locales/connect-failure.en.json' with { type: 'json' };
+import connectFailureEl from '@shared/locales/connect-failure.el.json' with { type: 'json' };
 import nlsEn from '../../../../package.nls.json' with { type: 'json' };
 import nlsEl from '../../../../package.nls.el.json' with { type: 'json' };
 import l10nEn from '../../../../l10n/bundle.l10n.json' with { type: 'json' };
@@ -33,8 +35,8 @@ function flatten(bundle: unknown): Map<string, string> {
   return out;
 }
 
-const EN = flatten(en);
-const EL = flatten(el);
+const EN = flatten({ ...en, connectFailure: connectFailureEn });
+const EL = flatten({ ...el, connectFailure: connectFailureEl });
 
 /** package.nls.*.json holds the strings VS Code itself renders (setting titles, command names). They
  *  are a second pair of bundles with the same failure mode, so they get the same checks. */

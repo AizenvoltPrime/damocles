@@ -79,6 +79,22 @@ describe('remote project keys', () => {
     expect(seen).toEqual([NATIVE, NATIVE, { projectKey: NATIVE, relativePath: 'a.ts' }, { path: '/home/me/.damocles/plans/a.md' }]);
   });
 
+  it('mentions several files in a host\'s chat one request at a time, in order, each with the prefix stripped', async () => {
+    const { client, core } = connect();
+    core.publish('chats', { panelId: 'p1', entry: chat });
+    const asked: unknown[] = [];
+    let running = 0;
+    core.serve('chats.mention', async ({ panelId, target: mentioned }) => {
+      expect(++running).toBe(1);
+      // the first resolves last, which only one request at a time keeps in order
+      await new Promise((resolve) => setTimeout(resolve, asked.length === 0 ? 20 : 0));
+      running--;
+      asked.push([panelId, mentioned]);
+    });
+    await client.mentionFiles('p1', { projectKey: SHELL, relativePaths: ['b.ts', 'src/a.ts'] });
+    expect(asked).toEqual([['p1', { projectKey: NATIVE, relativePath: 'b.ts' }], ['p1', { projectKey: NATIVE, relativePath: 'src/a.ts' }]]);
+  });
+
   it('prefixes the scm mirror\'s view, repository and decorations keys and the catalog and scm events', () => {
     const { client, core } = connect();
     const patches: unknown[] = [];

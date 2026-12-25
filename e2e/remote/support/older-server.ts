@@ -86,7 +86,8 @@ export async function installOlderServer(fixture: SshdFixture, archive: string, 
   if (copied.code !== 0) throw new Error(`docker cp ${archive} failed: ${copied.stderr}`);
   await fixture.sh('chmod 644 /tmp/older-server.tar.gz');
   const folder = versionFolder(version);
-  await fixture.sh(`mkdir -p '${folder}' && tar -xzf /tmp/older-server.tar.gz -C '${folder}'`, 'dev');
+  // umask 077: the ~/.damocles and server folders made here before stage 1 makes them must pass its privacy check
+  await fixture.sh(`umask 077 && mkdir -p '${folder}' && tar -xzf /tmp/older-server.tar.gz -C '${folder}'`, 'dev');
   await fixture.sh('rm -f /tmp/older-server.tar.gz');
   // the package's own Node edits it, so no JSON or bundle text goes through sed
   const node = `'${folder}/node/node'`;

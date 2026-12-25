@@ -5,11 +5,12 @@ import { Trash2 } from 'lucide-vue-next';
 import { AlertDialog, AlertDialogContent } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import ConfirmDialogLayout from '@/components/ConfirmDialogLayout.vue';
+import type { HostCardInfo } from '../../../preload/overlay-channels';
 
 // Forget host, which offers Remove Damocles server first while the host is reachable. Mounted while closed so its exit plays;
 // Cancel is focused first, so Enter alone never forgets anything.
-// containers: an SSH host, whose containers' records go with it
-defineProps<{ open: boolean; hostName: string; offerRemoval: boolean; containers: boolean }>();
+// kind: only an SSH host can have a saved password and a key of its own; containers: an SSH host, whose containers' records go with it
+defineProps<{ open: boolean; hostName: string; kind: HostCardInfo['kind']; offerRemoval: boolean; containers: boolean }>();
 const emit = defineEmits<{ choose: [choice: 'cancel' | 'removeFirst' | 'forget'] }>();
 const { t } = useI18n();
 
@@ -35,7 +36,7 @@ function focusCancel(event: Event): void {
         :icon="Trash2"
         tone="danger"
         :title="t('remote.forget.title', { name: hostName })"
-        :description="t(containers ? 'remote.forget.bodyContainers' : 'remote.forget.body', { name: hostName })"
+        :description="t(`remote.forget.${containers ? 'bodyContainers' : kind === 'ssh' ? 'body' : 'bodyNoSsh'}`, { name: hostName })"
       >
         <template #footer>
           <Button

@@ -1,0 +1,124 @@
+name: WSL end-to-end nightly
+
+# The @wsl suite (e2e/remote/wsl.spec.ts) against two Alpine distros imported on a Windows runner, one on WSL 2 and one on
+# WSL 1. A workflow of its own, since release.yml waits for remote-e2e-nightly.yml (docs/release.md "WSL end-to-end nightly").
+on:
+  schedule:
+    - cron: '11 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # What the distros install. The Alpine package's node-pty is compiled in a Linux container, which a Windows runner cannot start.
+  server-packages:
+    runs-on: ubuntu-latest
+    # npm ci, the build step and the upload (docs/release.md "Time limits").
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the Linux and Alpine server packages
+        timeout-minutes: 20
+        run: node scripts/test-remote.ts --build-server-packages linux-x64,alpine-x64
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wsl-server-packages
+          path: |
+            dist/server-packages/damocles-server-*.tar.gz
+            dist/desktop/server-manifest.json
+          retention-days: 1
+          if-no-files-found: error
+
+  wsl:
+    needs: server-packages
+    # The image has WSL 2, the WSL 1 component and no distro (actions/runner-images#11242).
+    runs-on: windows-2025
+    # npm ci and the download, the import, the suite step and the upload (docs/release.md "Time limits").
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # Test homes leave the Windows OS disk, as in remote-e2e-nightly.yml, and lie on the checkout's drive, whose Electron files
+      # the spec hard-links into one; job-level env cannot read the runner context.
+      - name: Point TEMP at the runner's temp folder
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The packages land in dist/server-packages and their manifest in dist/desktop, where the dev app reads them.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wsl-server-packages
+          path: dist
+
+      # The SHA-256 is the one in Alpine's own alpine-minirootfs-<version>-x86_64.tar.gz.sha256 beside the archive. The distros
+      # live on C:, since GitHub formats D: as ReFS (actions/runner-images#15315). WSL_UTF8 stays out of the job's environment,
+      # since the spec reads wsl.exe's list as UTF-16.
+      - name: Import an Alpine distro on WSL 2 and one on WSL 1
+        timeout-minutes: 10
+        env:
+          ALPINE_VERSION: 3.24.4
+          ALPINE_SHA256: cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012
+          WSL_UTF8: '1'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $series = $env:ALPINE_VERSION -replace '\.\d+$', ''
+          $rootfs = Join-Path $env:RUNNER_TEMP 'alpine-minirootfs.tar.gz'
+          curl.exe -fsSL --proto '=https' --retry 5 -o $rootfs "https://dl-cdn.alpinelinux.org/alpine/v${series}/releases/x86_64/alpine-minirootfs-${env:ALPINE_VERSION}-x86_64.tar.gz"
+          $hash = (Get-FileHash -Algorithm SHA256 $rootfs).Hash
+          if ($hash -ne $env:ALPINE_SHA256) { throw "The Alpine minirootfs hashes to $hash, not $env:ALPINE_SHA256" }
+          wsl.exe --version
+          foreach ($distro in @('damocles-e2e-alpine', 2), @('damocles-e2e-wsl1', 1)) {
+            $name, $version = $distro
+            $folder = New-Item -ItemType Directory -Force (Join-Path $env:LOCALAPPDATA "wsl-e2e\$name")
+            wsl.exe --import $name $folder.FullName $rootfs --version $version
+            wsl.exe --distribution $name --exec cat /etc/alpine-release
+          }
+          wsl.exe --list --verbose
+
+      # The runner has no Ubuntu distro, so the name skips the spec's Ubuntu case.
+      - name: WSL suite
+        timeout-minutes: 60
+        env:
+          DAMOCLES_E2E_PREBUILT: server-packages
+          DAMOCLES_E2E_WSL_UBUNTU: none-installed
+        run: npm run test:remote -- --grep '@wsl'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: wsl-e2e-report
+          path: |
+            dist/e2e-report/remote-dev
+            dist/e2e-results/remote-dev
+          retention-days: 7
+          if-no-files-found: ignore

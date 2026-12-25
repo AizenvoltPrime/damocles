@@ -2,6 +2,7 @@ import * as path from "path";
 import * as os from "os";
 import * as fs from "fs";
 import { log } from "../logger";
+import { WINDOWS_ADD_TYPE } from "../private-home/windows-stage0";
 import { processLauncher, type LaunchedProcess } from "../process-launcher";
 import { posixTool, windowsPowerShell } from "../system-tools";
 
@@ -166,7 +167,8 @@ function startWindowsRecording(outputPath: string): Promise<void> {
   const psPath = outputPath.replace(/'/g, "''");
 
   const script = `$ErrorActionPreference = "Stop"
-Add-Type -TypeDefinition @"
+${WINDOWS_ADD_TYPE}
+Add-DamoclesType @"
 using System;
 using System.Runtime.InteropServices;
 using System.Text;

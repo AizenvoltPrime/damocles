@@ -85,6 +85,13 @@ describe('the shell\'s Greek catalog', () => {
     expect(loads.count).toBe(1);
   });
 
+  it('words a failed connection on the shell page itself, which never loads the overlay\'s settings messages', async () => {
+    const { applyShellLocale, shellI18n } = await freshShellI18n();
+    expect(shellI18n.global.t('connectFailure.timedOut', { name: 'ml-box' })).toBe('The connection to ml-box timed out.');
+    await applyShellLocale('el');
+    expect(shellI18n.global.t('connectFailure.timedOut', { name: 'ml-box' })).toBe('Η σύνδεση στο ml-box έληξε.');
+  });
+
   it('shows only the language asked for last when two switches overlap', async () => {
     const { gate, release } = gated();
     const { applyShellLocale, shellI18n } = await freshShellI18n({ gate });

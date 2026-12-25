@@ -58,7 +58,7 @@ export interface DesktopFixtures {
 export const test = base.extend<DesktopFixtures>({
   newInstall: [false, { option: true }],
   home: async ({ newInstall }, use) => {
-    const home = createHermeticHome({ newInstall });
+    const home = await createHermeticHome({ newInstall });
     await use(home);
     await home.dispose();
   },

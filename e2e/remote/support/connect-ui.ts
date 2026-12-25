@@ -94,3 +94,18 @@ export async function connectDialogClosed(overlay: Page): Promise<void> {
   // a question asked above it only hides it from the accessibility tree, so a role query would pass while main still adds
   await expect(overlay.getByTestId('connect-dialog')).toHaveCount(0);
 }
+
+/** Closes the Connect dialog with Escape and waits until it left the page. */
+export async function closeConnect(overlay: Page): Promise<void> {
+  await overlay.keyboard.press('Escape');
+  await connectDialogClosed(overlay);
+}
+
+/** Opens the Connect dialog and in it the card of the host saved under `name`. */
+export async function openCard(app: ElectronApplication, name = 'prod-1'): Promise<{ overlay: Page; card: Locator }> {
+  const overlay = await openConnect(app);
+  await connectDialog(overlay).getByRole('button', { name: `Details for ${name}`, exact: true }).click();
+  const card = overlay.getByTestId('host-card');
+  await expect(card).toBeVisible();
+  return { overlay, card };
+}

@@ -102,6 +102,7 @@ describe('a WSL distro\'s connection attempt', () => {
       },
       connection: () => undefined,
       changed: () => undefined,
+      keyRefused: () => undefined,
       log: () => undefined,
     });
     const attemptId = connections.connect(added.host.id, true);
@@ -110,6 +111,5 @@ describe('a WSL distro\'s connection attempt', () => {
     expect(startSsh).not.toHaveBeenCalled();
     expect(requests[0]?.host.distro).toBe('Ubuntu-24.04');
     expect(connections.attempt(added.host.id)).toMatchObject({ transport: 'wsl', step: 'connected', visited: ['connecting', 'checking'] });
-    await expect(connections.withPrompts(added.host.id, async () => undefined)).rejects.toThrow('reached over no ssh');
   });
 });

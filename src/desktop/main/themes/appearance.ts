@@ -45,7 +45,7 @@ export function transientPreviewOf(theme: ThemeFile, kind: LookKind, setIndex?: 
 }
 
 // Why moving wallpapers show their still frame now; none of them, and they play.
-export type MotionPause = 'unfocused' | 'hidden' | 'minimized' | 'battery' | 'batterySaver' | 'reduceMotion' | 'forcedColors' | 'wallpapersOff';
+export type MotionPause = 'unfocused' | 'hidden' | 'minimized' | 'battery' | 'batterySaver' | 'reduceMotion' | 'forcedColors' | 'wallpapersOff' | 'filesHeld';
 
 export interface MotionInputs {
   // the window has keyboard focus (BrowserWindow focus and blur)
@@ -64,6 +64,8 @@ export interface MotionInputs {
   readonly forcedColors: boolean;
   // the window shows a wallpaper at all
   readonly wallpapersShown: boolean;
+  // main reads no video of the theme store, whose folder is about to move (pauseVideoReads)
+  readonly filesHeld: boolean;
 }
 
 /** Whether moving wallpapers play, and every reason they are paused; a file its flash check blocks never plays either way. */
@@ -77,6 +79,7 @@ export function wallpaperMotion(inputs: MotionInputs): { readonly play: boolean;
   if (!inputs.focused) paused.push('unfocused');
   if (inputs.onBattery) paused.push('battery');
   if (inputs.batterySaver) paused.push('batterySaver');
+  if (inputs.filesHeld) paused.push('filesHeld');
   return { play: paused.length === 0, paused };
 }
 

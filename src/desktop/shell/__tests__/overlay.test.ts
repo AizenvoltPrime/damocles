@@ -338,6 +338,19 @@ describe('overlay requests', () => {
     expect(heading.classes()).toContain('whitespace-pre-line');
   });
 
+  // happy-dom applies no white-space rule, so this pins the classes: code lines keep their spaces and scroll, path lines wrap.
+  it('keeps a message preview\'s lines on one line each, and wraps them anywhere when main asks', async () => {
+    const wrapper = mountOverlay();
+    await flushPromises();
+    await open(wrapper, 'm1', { kind: 'message', severity: 'info', message: 'Diff?', preview: ['  a = 1'], actions: ['OK'], cancelLabel: 'Cancel' });
+    const kept = wrapper.get('[data-testid="overlay-message-preview"] > div').classes();
+    expect(kept).toContain('whitespace-pre');
+    expect(kept).not.toContain('wrap-anywhere');
+    await open(wrapper, 'm2', { kind: 'message', severity: 'info', message: 'Damocles could not delete 1 of 2 items.', preview: ['src/a-very-long-name.ts: permission denied'], wrapPreview: true, actions: ['OK'], cancelLabel: 'Cancel' });
+    const wrapped = wrapper.get('[data-overlay-id="m2"] [data-testid="overlay-message-preview"] > div').classes();
+    expect(wrapped).toEqual(expect.arrayContaining(['whitespace-pre-wrap', 'wrap-anywhere']));
+  });
+
   it('answers a message dialog\'s scrim click as Cancel, and a click inside the dialog as nothing', async () => {
     const wrapper = mountOverlay();
     await flushPromises();

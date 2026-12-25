@@ -1,6 +1,9 @@
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
+import { restrictToUserAndSystem, type ToolRunner } from '../../../src/core/owner-only-acl';
 import { SUBSCRIPTION_SOURCE } from '../../../src/core/pi-session/subscription-source';
 import { DEFAULT_DECIDED_KEY } from '../../../src/desktop/main/themes/default-theme';
 import { describeLeftovers } from './file-holders';
@@ -35,11 +38,23 @@ export const LOOPBACK_HOME_IN_USER_DATA = 'loopback-home';
 // the system config folder list of every launch, empty, so the host's /etc/xdg (a kdeglobals) stays out
 const XDG_CONFIG_DIRS_IN_ROOT = 'xdg';
 
+/** An OS tool run by the worker itself, which has no process launcher; it throws with what the tool said when it fails. */
+export const runTool: ToolRunner = async (file, args) => ({ code: 0, stdout: (await promisify(execFile)(file, [...args], { windowsHide: true })).stdout });
+
+/**
+ * ~/.damocles as Damocles makes it, for this user (and SYSTEM) alone: the runner's umask, or an ACL its temp folder hands down,
+ * would leave it open to other accounts, whose banner every spec would then show (private-home.spec.ts).
+ */
+export async function makeDamoclesDir(folder: string): Promise<void> {
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  await restrictToUserAndSystem(folder, runTool);
+}
+
 /**
  * A fresh HOME, userData and project folder under one temp root; nothing outside it is touched. Names stay short:
  * a checkpoint repo's GIT_DIR nests the encoded project path under the home, and git refuses one over 220 characters.
  */
-export function createHermeticHome(options: { readonly newInstall?: boolean } = {}): HermeticHome {
+export async function createHermeticHome(options: { readonly newInstall?: boolean } = {}): Promise<HermeticHome> {
   // Native realpath resolves the macOS /var symlink and Windows 8.3 short names; folder keys compare exact paths.
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'd')));
   const home = path.join(root, 'h');
@@ -53,6 +68,7 @@ export function createHermeticHome(options: { readonly newInstall?: boolean } = 
   // Main's first-launch seed picks System colors only where ~/.damocles and userData/state were absent at its start; the
   // marker keeps every other home on the built-in look, whose colors the specs check.
   if (options.newInstall !== true) {
+    await makeDamoclesDir(damoclesDir);
     fs.mkdirSync(agentDir, { recursive: true });
     fs.mkdirSync(path.join(userData, 'state'));
     fs.writeFileSync(path.join(userData, 'state', 'global.json'), JSON.stringify({ [DEFAULT_DECIDED_KEY]: true }));

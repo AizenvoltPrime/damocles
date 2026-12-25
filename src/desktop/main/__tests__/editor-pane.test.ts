@@ -320,6 +320,15 @@ describe('opens and focus', () => {
     expect(agentTab).not.toBe(opened.tabId);
   });
 
+  it('puts a read-only text\'s caret on the line it names, such as Show log\'s setup heading', () => {
+    pane.openReadOnly('box: ssh output', 'a\n\n── b ──\n', 'ssh-output.log', false, 3);
+    const tabId = pane.state().activeTabId!;
+    expect(events).toEqual(['showPane', `reveal:${tabId}:3`]);
+    events.length = 0;
+    pane.openReadOnly('a.ts (HEAD)', 'old', 'a.ts', false);
+    expect(events).toEqual(['showPane']);
+  });
+
   it('names every tab with control and bidi characters escaped and a plain name as it is, keeping its path raw for the shell to split', async () => {
     write('src/a\u202Eb.ts', 'a');
     write('src/plain.ts', 'p');

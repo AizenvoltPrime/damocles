@@ -10,11 +10,9 @@ import type { ContainerEngine } from '../../../daemon/container-values';
 import type { ArtifactCache } from '../artifact-cache';
 import { buildPosixStage1, validateInstallFolder } from '../bootstrap/stage1';
 import type { ServerManifest, ServerTarget } from '../server-manifest-format';
-import { createTail, runStage, SshConnectError, type Failure, type ProbeReport, type SshAttemptHooks } from '../ssh/ssh-transport';
+import { runGuardedStage, type FixedStageResult } from '../fixed-stage';
+import { createTail, followStderr, MAX_STDERR_TAIL_CHARS, runStage, SshConnectError, type Failure, type ProbeReport, type SshAttemptHooks, type StageProcess, type Tail } from '../ssh/ssh-transport';
 import type { ContainerSide } from './container-side';
-
-const MAX_STDERR_TAIL_CHARS = 16 * 1024;
-const MAX_LOG_LINE_CHARS = 2000;
 
 export interface ContainerTransportOptions {
   readonly side: ContainerSide;
@@ -49,6 +47,34 @@ export interface ContainerTransportResult {
 /** A fresh private folder name in the container's /tmp, which the stage creates mode 0700 and deletes after the copy. */
 export const containerCacheFolder = (): string => `/tmp/damocles-cache-${randomBytes(12).toString('hex')}`;
 
+/** Stage 0 under exec, its stderr to the tail and to the log line by line; ended again when the abort came while it started. */
+async function execStage0({ side, engine, containerId, user, signal, log }: Pick<ContainerTransportOptions, 'side' | 'engine' | 'containerId' | 'user' | 'signal' | 'log'>, stderr: Tail, failure: Failure): Promise<StageProcess> {
+  const child = await side.exec(engine, containerId, user);
+  if (child === 'engineMissing') throw failure('containerEngineMissing', { engine });
+  // a listener added to a signal that already aborted never runs
+  if (signal.aborted) {
+    child.kill();
+    throw failure('cancelled');
+  }
+  followStderr(child, new StringDecoder('utf8'), stderr.append, log);
+  return child;
+}
+
+export interface ContainerStageOptions extends Pick<ContainerTransportOptions, 'side' | 'engine' | 'containerId' | 'user' | 'signal' | 'log'> {
+  // each status line as it arrives, before the stage ends
+  readonly onLine?: (line: string) => void;
+}
+
+/** A fixed stage in the container, as the user stage 1 runs as: the script's status lines and exit code. */
+export async function runContainerStage(options: ContainerStageOptions, script: string): Promise<FixedStageResult> {
+  const { log, onLine, signal } = options;
+  const stderr = createTail(MAX_STDERR_TAIL_CHARS);
+  const failure: Failure = (code, params = {}) => new SshConnectError(code, params, stderr.text());
+  if (signal.aborted) throw failure('cancelled');
+  const child = await execStage0(options, stderr, failure);
+  return runGuardedStage(child, script, { signal, log, onLine, failure, ended: (code) => failure('unknown', { reason: 'execExited', exitCode: code ?? -1 }) });
+}
+
 /** Starts stage 0 in the container, runs the probe and the install, and resolves once the bridge authenticated to the daemon. */
 export async function startContainerTransport(options: ContainerTransportOptions): Promise<ContainerTransportResult> {
   const { hooks, log, signal, side } = options;
@@ -71,29 +97,7 @@ export async function startContainerTransport(options: ContainerTransportOptions
     containerCacheFolder: cacheFolder,
     ...(options.dataFolder ? { containerDataFolder: CONTAINER_DATA_FOLDER } : {}),
   });
-  const child = await side.exec(options.engine, options.containerId, options.user);
-  if (child === 'engineMissing') throw failure('containerEngineMissing', { engine: options.engine });
-  // a listener added to a signal that already aborted never runs
-  if (signal.aborted) {
-    child.kill();
-    throw failure('cancelled');
-  }
-  const decoder = new StringDecoder('utf8');
-  let partial = '';
-  const logLine = (line: string): void => {
-    if (line.trim() !== '') log(line.slice(0, MAX_LOG_LINE_CHARS));
-  };
-  const take = (text: string): void => {
-    stderr.append(text);
-    const lines = (partial + text).split(/\r?\n/);
-    partial = lines.pop()!.slice(0, MAX_LOG_LINE_CHARS);
-    lines.forEach(logLine);
-  };
-  child.onData('stderr', (chunk) => take(decoder.write(chunk)));
-  child.closed.then(() => {
-    take(decoder.end());
-    logLine(partial);
-  }, () => undefined);
+  const child = await execStage0(options, stderr, failure);
   const abort = (): void => child.kill();
   signal.addEventListener('abort', abort, { once: true });
   const fillCache = async (target: ServerTarget): Promise<boolean> => {

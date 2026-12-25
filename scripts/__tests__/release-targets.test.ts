@@ -4,6 +4,7 @@ import { join } from 'path';
 import { parse } from 'yaml';
 import { fileWeights, listedFiles, planShards, readTimings, SHARD_PLAN_SHARE, specExists } from '../e2e-shards.ts';
 import { RELEASE_TARGETS, MIN_VSIX_BYTES, DESKTOP_TARGETS, DESKTOP_ARTIFACT_PATTERN, desktopArtifacts, desktopArtifactProblems, type DesktopTargetSpec, type ReleaseTargetSpec } from '../release-targets.ts';
+import { ALPINE_TARGET_IMAGE } from '../server-targets.ts';
 
 /**
  * `scripts/release-targets.ts` and `.github/workflows/release.yml` describe the same release matrix,
@@ -688,6 +689,18 @@ type Workflow = { permissions?: unknown; jobs: Record<string, Job & { 'runs-on'?
 const readWorkflow = (name: string): Workflow => parse(readFileSync(join(__dirname, '..', '..', '.github', 'workflows', name), 'utf8')) as Workflow;
 const prWorkflow = readWorkflow('pr.yml');
 const nightlyWorkflow = readWorkflow('remote-e2e-nightly.yml');
+const wslWorkflow = readWorkflow('wsl-e2e-nightly.yml');
+
+/** What a compromised action or token could reach in any job of `file`: a read-only token no checkout keeps, pinned actions, no secret. */
+function expectContained(file: Workflow): void {
+  expect(file.permissions).toEqual({ contents: 'read' });
+  for (const [name, job] of Object.entries(file.jobs)) {
+    expect({ name, permissions: job.permissions }).toEqual({ name, permissions: undefined });
+    for (const step of job.steps.filter((candidate) => candidate.uses !== undefined)) expect(`${name}: ${step.uses}`).toMatch(/@[0-9a-f]{40}$/);
+    for (const step of job.steps.filter((candidate) => candidate.uses?.startsWith('actions/checkout@'))) expect({ name, persist: step.with?.['persist-credentials'] }).toEqual({ name, persist: false });
+    expect(JSON.stringify(job)).not.toMatch(/secrets\./);
+  }
+}
 
 // docs/release.md "Time limits": test:remote's builds before Playwright's clock starts (the app, the server packages it was not
 // given prebuilt, the fixture images) and the HTML report after.
@@ -702,6 +715,7 @@ describe('the remote suites keep a hung run\'s report (docs/release.md "Time lim
     ['release.yml reference-e2e', workflow.jobs['reference-e2e']!],
     ['remote-e2e-nightly.yml windows-target', nightlyWorkflow.jobs['windows-target']!],
     ['remote-e2e-nightly.yml darwin-target', nightlyWorkflow.jobs['darwin-target']!],
+    ['wsl-e2e-nightly.yml wsl', wslWorkflow.jobs.wsl!],
   ];
 
   for (const [name, job] of jobs) {
@@ -715,10 +729,12 @@ describe('the remote suites keep a hung run\'s report (docs/release.md "Time lim
     });
   }
 
-  it('pr.yml ssh-build: the job outlasts install, its two limited build steps and the uploads', () => {
-    const job = prWorkflow.jobs['ssh-build']!;
+  it.each([
+    ['pr.yml ssh-build', prWorkflow.jobs['ssh-build']!, 2],
+    ['wsl-e2e-nightly.yml server-packages', wslWorkflow.jobs['server-packages']!, 1],
+  ])('%s: the job outlasts install, its limited build steps and the uploads', (_name, job, count) => {
     const builds = job.steps.filter((step) => /reference-package\.mjs .*--out|--build-server-packages/.test(step.run ?? ''));
-    expect(builds).toHaveLength(2);
+    expect(builds).toHaveLength(count);
     for (const step of builds) expect(step['timeout-minutes'], step.name).toBeTypeOf('number');
     expect(job['timeout-minutes']).toBeGreaterThanOrEqual(INSTALL_BUDGET_MIN + limitedMinutes(job) + UPLOAD_BUDGET_MIN);
   });
@@ -744,8 +760,8 @@ describe('the pull request ssh jobs', () => {
 
   it('runs shards 1 to N of the suite, where N is the shard count it passes to Playwright, and reports every shard', () => {
     const matrix = ssh.strategy!.matrix as { shard: number[]; shards: number[] };
-    expect(matrix.shards).toEqual([4]);
-    expect(matrix.shard).toEqual([1, 2, 3, 4]);
+    expect(matrix.shards).toEqual([6]);
+    expect(matrix.shard).toEqual([1, 2, 3, 4, 5, 6]);
     expect(ssh.strategy!['fail-fast']).toBe(false);
     expect(ssh.steps[suiteAt]!.run).toContain('--shard="$SHARD"');
     expect(ssh.steps[suiteAt]!.env).toMatchObject({ SHARD: '${{ matrix.shard }}/${{ matrix.shards }}' });
@@ -775,13 +791,7 @@ describe('the pull request ssh jobs', () => {
   });
 
   it('keeps the token read-only, persists no credentials, pins every action to a full commit SHA and reads no secret', () => {
-    expect(prWorkflow.permissions).toEqual({ contents: 'read' });
-    for (const [name, job] of Object.entries(prWorkflow.jobs)) {
-      expect({ name, permissions: job.permissions }).toEqual({ name, permissions: undefined });
-      for (const step of job.steps.filter((candidate) => candidate.uses !== undefined)) expect(`${name}: ${step.uses}`).toMatch(/@[0-9a-f]{40}$/);
-      for (const step of job.steps.filter((candidate) => candidate.uses?.startsWith('actions/checkout@'))) expect({ name, persist: step.with?.['persist-credentials'] }).toEqual({ name, persist: false });
-      expect(JSON.stringify(job)).not.toMatch(/secrets\./);
-    }
+    expectContained(prWorkflow);
   });
 
   // A runner image update must not change the rules a pull request is checked against.
@@ -807,10 +817,64 @@ describe('the browser integration nightly (docs/release.md "Browser integration 
   });
 
   it('keeps the token read-only, persists no credentials, pins every action to a full commit SHA and reads no secret', () => {
-    expect(browserWorkflow.permissions).toEqual({ contents: 'read' });
-    expect(job.permissions).toBeUndefined();
-    for (const step of job.steps.filter((candidate) => candidate.uses !== undefined)) expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
-    for (const step of job.steps.filter((candidate) => candidate.uses?.startsWith('actions/checkout@'))) expect(step.with?.['persist-credentials']).toBe(false);
-    expect(JSON.stringify(job)).not.toMatch(/secrets\./);
+    expectContained(browserWorkflow);
+  });
+});
+
+describe('the WSL nightly (docs/release.md "WSL end-to-end nightly")', () => {
+  const build = wslWorkflow.jobs['server-packages']!;
+  const job = wslWorkflow.jobs.wsl!;
+  const suiteAt = job.steps.findIndex((step) => REMOTE_SUITE.test(step.run ?? ''));
+  const importAt = job.steps.findIndex((step) => step.run?.includes('--import'));
+  const suite = job.steps[suiteAt]!;
+  const importDistros = job.steps[importAt]!;
+
+  it('runs the @wsl specs nightly and by hand, on the Windows image that has WSL 2 and WSL 1, and no release waits for it', () => {
+    expect(Object.keys((wslWorkflow as unknown as { on: Record<string, unknown> }).on)).toEqual(['schedule', 'workflow_dispatch']);
+    expect(job['runs-on']).toBe('windows-2025');
+    expect(suite.run).toBe("npm run test:remote -- --grep '@wsl'");
+    expect(workflowText).not.toContain('wsl-e2e-nightly.yml');
+  });
+
+  // a distro wsl.exe does not list skips its cases, so a name that drifts would leave a green run that tested nothing
+  it('imports the distros the spec looks for, one on WSL 2 and one on WSL 1, before the suite', () => {
+    const support = readFileSync(join(__dirname, '..', '..', 'e2e', 'remote', 'support', 'wsl.ts'), 'utf8');
+    const nameOf = (variable: string): string | undefined => new RegExp(`process\\.env\\['${variable}'\\] \\?\\? '([\\w-]+)'`).exec(support)?.[1];
+    expect(importAt).toBeGreaterThan(-1);
+    expect(importAt).toBeLessThan(suiteAt);
+    expect(importDistros.run).toContain(`@('${nameOf('DAMOCLES_E2E_WSL_ALPINE')}', 2), @('${nameOf('DAMOCLES_E2E_WSL1')}', 1)`);
+    expect(Object.keys(suite.env ?? {}).sort()).toEqual(['DAMOCLES_E2E_PREBUILT', 'DAMOCLES_E2E_WSL_UBUNTU']);
+    expect(importDistros['timeout-minutes']).toBeTypeOf('number');
+  });
+
+  it('takes the Alpine series the server packages are built on, over https, and checks its SHA-256 before an import', () => {
+    const { ALPINE_VERSION: version, ALPINE_SHA256: sha256 } = importDistros.env!;
+    expect(ALPINE_TARGET_IMAGE).toContain(`alpine:${version!.replace(/\.\d+$/, '')}@`);
+    expect(sha256).toMatch(/^[0-9a-f]{64}$/);
+    const run = importDistros.run!;
+    expect(run).toContain('"https://dl-cdn.alpinelinux.org/alpine/v${series}/releases/x86_64/alpine-minirootfs-${env:ALPINE_VERSION}-x86_64.tar.gz"');
+    expect(run.indexOf('if ($hash -ne $env:ALPINE_SHA256) { throw')).toBeGreaterThan(run.indexOf('Get-FileHash -Algorithm SHA256 $rootfs'));
+    expect(run.indexOf('--import')).toBeGreaterThan(run.indexOf('if ($hash -ne $env:ALPINE_SHA256) { throw'));
+  });
+
+  it('builds the server packages on Linux, and the Windows job restores them where test:remote reads them and builds none', () => {
+    const upload = build.steps.find((step) => step.uses?.startsWith('actions/upload-artifact@'))!;
+    const restores = job.steps.slice(0, suiteAt).filter((step) => step.uses?.startsWith('actions/download-artifact@'));
+    expect(job.needs).toBe('server-packages');
+    expect(build.steps.some((step) => step.run === 'node scripts/test-remote.ts --build-server-packages linux-x64,alpine-x64')).toBe(true);
+    // upload-artifact roots the archive at dist, the deepest folder its two paths share
+    expect(upload.with!.path!.trim().split(/\r?\n/)).toEqual(['dist/server-packages/damocles-server-*.tar.gz', 'dist/desktop/server-manifest.json']);
+    expect(restores.map((step) => [step.with!.name, step.with!.path])).toEqual([[upload.with!.name, 'dist']]);
+    expect(suite.env?.DAMOCLES_E2E_PREBUILT).toBe('server-packages');
+    expect(job.steps.filter((step) => /build-server/.test(step.run ?? ''))).toEqual([]);
+  });
+
+  it('uploads the report unless the run was cancelled', () => {
+    const uploads = job.steps.slice(suiteAt).filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
+    expect(uploads.map((step) => ({ name: step.with!.name, if: step.if, missing: step.with!['if-no-files-found'] }))).toEqual([{ name: 'wsl-e2e-report', if: '${{ !cancelled() }}', missing: 'ignore' }]);
+  });
+
+  it('keeps the token read-only, persists no credentials, pins every action to a full commit SHA and reads no secret', () => {
+    expectContained(wslWorkflow);
   });
 });

@@ -27,6 +27,17 @@ describe('the remote e2e hooks', () => {
     expect(remoteE2eEnvironment({ packaged: false, env: { DAMOCLES_E2E_SERVER_REQUIREMENT: JSON.stringify(requirement) } })).toEqual({});
   });
 
+  it('take a stage\'s exit and status lines for a host\'s repair and for this computer\'s, under the same gate, and refuse anything else', () => {
+    const stage = { code: 1, lines: ['{"kind":"step","step":"stop"}'] };
+    const killed = { code: null, lines: [] };
+    expect(hooks({ DAMOCLES_E2E_REPAIR_STAGE: JSON.stringify(stage), DAMOCLES_E2E_HOME_STAGE: JSON.stringify(killed) })).toEqual({ repairStage: stage, homeStage: killed });
+    for (const name of ['DAMOCLES_E2E_REPAIR_STAGE', 'DAMOCLES_E2E_HOME_STAGE']) {
+      for (const text of ['', '{', 'null', '[]', '{"code":1}', '{"lines":[]}', '{"code":"1","lines":[]}', '{"code":1.5,"lines":[]}', '{"code":1,"lines":"stop"}', '{"code":1,"lines":[1]}']) expect(() => hooks({ [name]: text }), `${name} ${text}`).toThrow(name);
+      expect(remoteE2eEnvironment({ packaged: true, env: { DAMOCLES_E2E_HOOKS: '1', [name]: JSON.stringify(stage) } }), name).toEqual({});
+      expect(remoteE2eEnvironment({ packaged: false, env: { [name]: JSON.stringify(stage) } }), name).toEqual({});
+    }
+  });
+
   it('apply the requirement to the manifest, with or without an e2e version, and refuse a minimum above the app version', () => {
     const pkg = { file: 'damocles-server-3.7.0-linux-x64.tar.gz', sha256: 'a'.repeat(64), size: 10, serverVersion: '3.7.0+0123456789ab' };
     const manifest: ServerManifest = { version: '3.7.0', protocolVersion: 1, published: false, packages: { 'linux-x64': pkg } };

@@ -38,7 +38,7 @@ test('the toasts for a mention and an Add to Chat whose chat could not be loaded
   });
   await expect.poll(() => app.evaluate(() => (globalThis as HoldGlobals).__e2eRestoreHold!.reached)).toBe(true);
   await shell.evaluate(({ key, id }) => {
-    void window.damoclesShell!.mentionFile({ projectKey: key, relativePath: 'NOTES.md' });
+    void window.damoclesShell!.mentionFiles({ projectKey: key, relativePaths: ['NOTES.md'] });
     window.damoclesShell!.terminal.addToChat({ id, source: 'selection', commandId: null, text: 'npm test', omittedLines: 0 });
   }, { key: projectKey, id: terminalId });
   await app.evaluate(() => (globalThis as HoldGlobals).__e2eRestoreHold!.fail());

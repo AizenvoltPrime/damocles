@@ -36,7 +36,8 @@ export async function startTargetStub(home: HermeticHome, fixture: Pick<SshdFixt
     },
   };
   const agentDir = `/home/${user}/.damocles/pi/agent`;
-  await fixture.sh(`mkdir -p ${agentDir} && cat > ${agentDir}/models.json`, user, JSON.stringify(models, null, 2));
+  // umask 077: a ~/.damocles made here before stage 1 makes it must pass its privacy check
+  await fixture.sh(`umask 077 && mkdir -p ${agentDir} && cat > ${agentDir}/models.json`, user, JSON.stringify(models, null, 2));
   return stub;
 }
 

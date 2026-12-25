@@ -45,7 +45,7 @@ export async function proxiedSecondDevice(fixture: SshdFixture, alias: string, m
 }
 
 export async function secondDevice(fixture: SshdFixture, alias: string, mirror: Pick<ReleaseMirror, 'url'>, hostOptions: readonly string[] = []): Promise<SecondDevice> {
-  const home = createHermeticHome();
+  const home = await createHermeticHome();
   const ssh = await sshClientHome(home);
   await fixture.authorize(ssh.publicKey);
   ssh.addHost(alias, fixture, hostOptions);

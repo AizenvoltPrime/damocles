@@ -36,7 +36,7 @@ const props = defineProps<{
 }>();
 // notices: what the work column's notices card shows for the rail: its refusal, a reopen under way and what a look saved
 const emit = defineEmits<{ notices: [notices: RailNotices] }>();
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const LOCAL_GROUP = 'local';
 // the settle of an item the user moved, after the items around it slid with .t-row-move
@@ -287,7 +287,12 @@ watch([refusal, reopening, lookSaved], ([nextRefusal, nextReopening, nextLookSav
 async function reopenInWsl(project: ShellProject, distro: string, picked: boolean): Promise<void> {
   refusal.value = undefined;
   const result = await props.wslReopens.reopen(project, distro, { picked, from: 'menu' });
-  if (result?.ok === false) refusal.value = { text: reopenFailureText(result, { name: project.name, distro }, t), code: result.code };
+  if (!result || result.ok || result.code === 'cancelled') return;
+  refusal.value = {
+    text: reopenFailureText(result, { name: project.name, distro }, t, locale.value),
+    code: result.code,
+    ...(result.code === 'connectFailed' ? { action: { label: t('remote.banner.showLog'), run: () => props.api.showHostLog(result.hostId) } } : {}),
+  };
 }
 
 const DISTRO_ITEM = 'distro:';

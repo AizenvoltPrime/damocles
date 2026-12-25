@@ -12,6 +12,8 @@ import {
   type ContainerListResult,
   type HostParseResult,
   type HeldMemoryResult,
+  type FolderRepairMode,
+  type FolderRepairResult,
   type HostOperations,
   type HostRun,
   type InstallFolderResult,
@@ -26,6 +28,7 @@ import {
   type RemoveServerResult,
   type HostSettingChange,
   type HostUpdateAction,
+  type OldKeyResult,
   HOST_SWITCH_KEYS,
   HOST_UPDATE_ACTIONS,
 } from '../../preload/overlay-channels';
@@ -63,6 +66,11 @@ export interface ConnectActions {
   deliverHeldMemory(hostId: string, queueId: string): Promise<HeldMemoryResult>;
   discardHeldMemory(hostId: string, queueId: string): Promise<HeldMemoryResult>;
   setUpPasswordless(hostId: string): Promise<PasswordlessResult>;
+  retryOldKey(hostId: string): Promise<OldKeyResult>;
+  openReplaceKeys(hostId: string): Promise<void>;
+  startReplaceKeys(batchId: string): void;
+  stopReplaceKeys(batchId: string): void;
+  retryReplaceKey(hostId: string, batchId: string): Promise<unknown>;
   removalInfo(hostId: string): Promise<RemovalInfo>;
   conversionInfo(hostId: string): Promise<{ readonly runs: readonly RemovalRun[] }>;
   convertToWsl2(hostId: string): Promise<void>;
@@ -73,6 +81,8 @@ export interface ConnectActions {
   checkContainerFolder(via: string, folder: string): Promise<ContainerFolderPick>;
   removeServer(hostId: string, options: RemoveServerOptions): Promise<RemoveServerResult>;
   retryRemoval(hostId: string): Promise<RemoveServerResult>;
+  makePrivate(hostId: string, mode: FolderRepairMode, again: boolean): Promise<FolderRepairResult>;
+  cancelRepair(hostId: string): void;
   operations(hostId: string): HostOperations;
   forget(hostId: string): Promise<void>;
   openSettings(hostId: string): void;
@@ -80,7 +90,7 @@ export interface ConnectActions {
 
 export interface ConnectOverlay {
   handleWhileOpen<T>(channel: string, isOpen: () => boolean, handler: (...args: unknown[]) => T | Promise<T>): void;
-  isOpen(kind: 'connect' | 'closeRemote' | 'settings'): boolean;
+  isOpen(kind: 'connect' | 'closeRemote' | 'settings' | 'replaceKeys'): boolean;
 }
 
 // Host and attempt ids main issued, prompt ids and run ids: one bounded token.
@@ -146,7 +156,7 @@ export function parseConnectTarget(raw: unknown): ConnectTarget | undefined {
  * The Connect dialog's channels on the overlay page, each answering closed unless a connect request is open (those onHosts
  * registers also while a settings request is open); every payload is rebuilt field by field and a malformed one rejects.
  */
-export function registerConnectChannels(overlay: ConnectOverlay, actions: ConnectActions): void {
+export function registerConnectChannels(overlay: ConnectOverlay, actions: ConnectActions, log: (line: string) => void): void {
   const open = (): boolean => overlay.isOpen('connect');
   const on = <T>(channel: string, handler: (raw: unknown) => T | Promise<T>): void => overlay.handleWhileOpen(channel, open, (raw) => handler(raw));
   // the host card and Settings > Remote hosts share these
@@ -193,6 +203,24 @@ export function registerConnectChannels(overlay: ConnectOverlay, actions: Connec
     return actions.discardHeldMemory(hostId, queueId);
   });
   onHosts(OVERLAY_CHANNELS.hostsSetUpPasswordless, (raw) => actions.setUpPasswordless(hostCall(raw, 'hosts.setUpPasswordless')));
+  onHosts(OVERLAY_CHANNELS.hostsRetryOldKey, (raw) => actions.retryOldKey(hostCall(raw, 'hosts.retryOldKey')));
+  // Replace the key now opens the batch above the card and answers at once; the batch's dialog then runs on its own channels
+  on(OVERLAY_CHANNELS.hostsReplaceKeys, (raw) => {
+    const hostId = hostCall(raw, 'hosts.replaceKeys');
+    void actions.openReplaceKeys(hostId).catch((err: unknown) => log(`[remote] ${hostId}: the key replacement did not open: ${err instanceof Error ? err.message : String(err)}`));
+  });
+  const batchOpen = (): boolean => overlay.isOpen('replaceKeys');
+  const batchCall = (raw: unknown, name: string, withHost: boolean): { readonly batchId: string; readonly hostId?: string } => {
+    const call = exactFields(raw, withHost ? ['batchId', 'hostId'] : ['batchId']);
+    if (!call || !isToken(call['batchId']) || (withHost && !isToken(call['hostId']))) throw malformed(name);
+    return { batchId: call['batchId'], ...(withHost ? { hostId: call['hostId'] as string } : {}) };
+  };
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.replaceKeysStart, batchOpen, (raw) => actions.startReplaceKeys(batchCall(raw, 'replaceKeys.start', false).batchId));
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.replaceKeysStop, batchOpen, (raw) => actions.stopReplaceKeys(batchCall(raw, 'replaceKeys.stop', false).batchId));
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.replaceKeysRetry, batchOpen, async (raw) => {
+    const { batchId, hostId } = batchCall(raw, 'replaceKeys.retry', true);
+    await actions.retryReplaceKey(hostId!, batchId);
+  });
   onHosts(OVERLAY_CHANNELS.hostsRemovalInfo, (raw) => actions.removalInfo(hostCall(raw, 'hosts.removalInfo')));
   // Convert to WSL 2: the work to list, then the run, which a second call joins; its progress follows on hostsOperationsChanged
   onHosts(OVERLAY_CHANNELS.hostsConversionInfo, (raw) => actions.conversionInfo(hostCall(raw, 'hosts.conversionInfo')));
@@ -222,6 +250,12 @@ export function registerConnectChannels(overlay: ConnectOverlay, actions: Connec
   });
   onHosts(OVERLAY_CHANNELS.hostsRetryRemoval, (raw) => actions.retryRemoval(hostCall(raw, 'hosts.retryRemoval')));
   onHosts(OVERLAY_CHANNELS.hostsOperations, (raw) => actions.operations(hostCall(raw, 'hosts.operations')));
+  onHosts(OVERLAY_CHANNELS.hostsMakePrivate, (raw) => {
+    const call = exactFields(raw, ['hostId', 'mode', 'again']);
+    if (!call || !isToken(call['hostId']) || (call['mode'] !== 'read' && call['mode'] !== 'write') || typeof call['again'] !== 'boolean') throw malformed('hosts.makePrivate');
+    return actions.makePrivate(call['hostId'], call['mode'], call['again']);
+  });
+  onHosts(OVERLAY_CHANNELS.hostsCancelRepair, (raw) => actions.cancelRepair(hostCall(raw, 'hosts.cancelRepair')));
   onHosts(OVERLAY_CHANNELS.hostsForget, (raw) => actions.forget(hostCall(raw, 'hosts.forget')));
   on(OVERLAY_CHANNELS.hostsOpenSettings, (raw) => actions.openSettings(hostCall(raw, 'hosts.openSettings')));
   onHosts(OVERLAY_CHANNELS.hostsCheckName, (raw) => {
@@ -244,15 +278,17 @@ export function registerConnectChannels(overlay: ConnectOverlay, actions: Connec
     if (!target) throw malformed('connect.start');
     return actions.start(target);
   });
-  // a removal's prompt shows in Settings too
-  onHosts(OVERLAY_CHANNELS.connectAnswer, (raw) => {
+  // a removal's prompt shows in Settings too, and a batch row's in the key replacement
+  const answerOpen = (): boolean => hostsOpen() || overlay.isOpen('replaceKeys');
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.connectAnswer, answerOpen, (raw) => {
     const call = exactFields(raw, ['attemptId', 'promptId', 'answer'], ['remember']);
     const answer = call?.['answer'];
     const remember = call?.['remember'];
     if (!call || !isToken(call['attemptId']) || !isToken(call['promptId']) || !(answer === null || isBounded(answer, MAX_PROMPT_ANSWER_LENGTH)) || !(remember === undefined || typeof remember === 'boolean')) throw malformed('connect.answer');
     actions.answer(call['attemptId'], call['promptId'], answer as string | null, remember === true);
   });
-  on(OVERLAY_CHANNELS.connectCancel, (raw) => {
+  // a batch row's prompt has its own Cancel
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.connectCancel, () => open() || overlay.isOpen('replaceKeys'), (raw) => {
     const call = exactFields(raw, ['attemptId']);
     if (!call || !isToken(call['attemptId'])) throw malformed('connect.cancel');
     actions.cancel(call['attemptId']);
@@ -287,7 +323,7 @@ export function registerConnectChannels(overlay: ConnectOverlay, actions: Connec
     if (!call || !isToken(call['hostId']) || !isToken(call['runId'])) throw malformed('hosts.openRun');
     return actions.openRun(call['hostId'], call['runId']);
   });
-  onHosts(OVERLAY_CHANNELS.hostsShowLog, (raw) => {
+  overlay.handleWhileOpen(OVERLAY_CHANNELS.hostsShowLog, answerOpen, (raw) => {
     const call = exactFields(raw, ['hostId']);
     if (!call || !isToken(call['hostId'])) throw malformed('hosts.showLog');
     return actions.showLog(call['hostId']);

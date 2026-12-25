@@ -18,6 +18,7 @@ import type { HostColor } from '../../shared/host-colors';
 import type { TagColor } from '../../shared/tag-colors';
 import type { AppOutdated, HostUpdate } from '../../shared/host-update';
 import type { LocalizedText } from '../../shared/localized-text';
+import type { ExposedSecret } from '../../shared/exposed-secrets';
 import { SSH_FAILURE_CODES, type ConnectFailure, type ConnectFailureCode, type HostActionResult, type SshFailureCode } from '../../shared/connect-failure';
 import type { PermissionMode } from '../../shared/types/settings';
 import type { TerminalColor, TerminalGlyph, TerminalPickShells, TerminalProfileReport, TerminalProjectOption } from './terminal-channels';
@@ -179,8 +180,9 @@ export const OVERLAY_CHANNELS = {
   // {} → { message } | null from the Background model (D24) for the open mergeMessage dialog's worktree; answers closed unless
   // one is open, and null when no message came (main told the user why)
   worktreeGenerateMessage: 'damocles:overlay:worktree:generate-message',
-  // The Connect dialog and its host cards; each answers closed unless a connect request is open, and check-name, rename,
-  // connect answer, browse, show-log and set-install-folder also while a settings request is open.
+  // The Connect dialog and its host cards; each answers closed unless a connect request is open. check-name, rename, connect
+  // answer, browse, show-log and set-install-folder answer while a settings request is open too, and connect answer, connect
+  // cancel and show-log while a replaceKeys request is.
   // { name, hostId? } → NameCheck, the host store's own validator; hostId: the host being renamed, whose own name never clashes
   hostsCheckName: 'damocles:overlay:hosts:check-name',
   // { hostId, name } → NameCheck; saved only when it passes
@@ -191,7 +193,7 @@ export const OVERLAY_CHANNELS = {
   connectStart: 'damocles:overlay:connect:start',
   // { attemptId, promptId, answer: string | null }: a host key 'connect' or 'cancel', a secret, or null to cancel the prompt
   connectAnswer: 'damocles:overlay:connect:answer',
-  // { attemptId }: Escape or Cancel during an attempt; ends its ssh
+  // { attemptId }: Escape or Cancel during an attempt, or Cancel in a key replacement row or its prompt; ends its ssh
   connectCancel: 'damocles:overlay:connect:cancel',
   // { hostId, path?: string } → RemoteBrowseResult of a connected host; no path: the host's home
   connectBrowse: 'damocles:overlay:connect:browse',
@@ -233,6 +235,18 @@ export const OVERLAY_CHANNELS = {
   hostsDiscardHeldMemory: 'damocles:overlay:hosts:discard-held-memory',
   // { hostId } -> PasswordlessResult; a call while the host's setup runs joins it; progress follows on hostsOperationsChanged
   hostsSetUpPasswordless: 'damocles:overlay:hosts:set-up-passwordless',
+  // { hostId } -> OldKeyResult: the oldKeyTrusted notice's Try again, the old key lines' removal alone on the connected host
+  hostsRetryOldKey: 'damocles:overlay:hosts:retry-old-key',
+  // { hostId }: Replace the key now on a marked host's card; main opens the replaceKeys dialog on that host. Answers closed
+  // unless a connect request is open
+  hostsReplaceKeys: 'damocles:overlay:hosts:replace-keys',
+  // the replaceKeys dialog's own; each answers closed unless a replaceKeys request is open
+  // { batchId }: Start
+  replaceKeysStart: 'damocles:overlay:replace-keys:start',
+  // { batchId }: Cancel after this host, and Escape while it runs
+  replaceKeysStop: 'damocles:overlay:replace-keys:stop',
+  // { batchId, hostId }: Try again in a failed row, that host alone
+  replaceKeysRetry: 'damocles:overlay:replace-keys:retry',
   // { hostId } -> RemovalInfo of a connected host
   hostsRemovalInfo: 'damocles:overlay:hosts:removal-info',
   // { hostId, options: RemoveServerOptions } -> RemoveServerResult; this and hostsRetryRemoval join the host's removal while
@@ -241,8 +255,15 @@ export const OVERLAY_CHANNELS = {
   // { hostId } -> RemoveServerResult: the removal stage that refused with daemonRunning or terminalHostRunning, run again over
   // ssh alone
   hostsRetryRemoval: 'damocles:overlay:hosts:retry-removal',
-  // { hostId } -> HostOperations, the host's setup and removal as main holds them now
+  // { hostId } -> HostOperations, the host's setup, removal, conversion, rebuild and repair as main holds them now
   hostsOperations: 'damocles:overlay:hosts:operations',
+  // { hostId, mode: FolderRepairMode } -> FolderRepairResult: Make private on the host whose ~/.damocles stage 1 refused, after
+  // its confirmation, or its Try again, which goes on from what the runs before it did; a call while the host's repair runs
+  // joins it, and its progress follows on hostsOperationsChanged
+  hostsMakePrivate: 'damocles:overlay:hosts:make-private',
+  // { hostId } -> void: Cancel, and the first Escape, of a running Make private: the run takes no further step and its ssh ends,
+  // and hostsMakePrivate answers cancelled with what was done until then; nothing while no repair of the host runs
+  hostsCancelRepair: 'damocles:overlay:hosts:cancel-repair',
   // { hostId } -> { runs: readonly RemovalRun[] }: the running work Convert to WSL 2 would stop, from a connected distro's daemon
   hostsConversionInfo: 'damocles:overlay:hosts:conversion-info',
   // { hostId } -> void: starts Convert to WSL 2 for a WSL 1 distro's host, or joins the one running; progress follows on
@@ -329,7 +350,7 @@ export const OVERLAY_CHANNELS = {
   connectStep: 'damocles:overlay:connect:step',
   // main -> renderer, readonly RemoteHostEntry[] after any host change while a connect or settings request is open
   hostsEntries: 'damocles:overlay:hosts:entries',
-  // main -> renderer, HostOperations after each change of the host's setup or removal, while a connect or settings request is open
+  // main -> renderer, HostOperations after each change of one of the host's operations, while a connect or settings request is open
   hostsOperationsChanged: 'damocles:overlay:hosts:operations-changed',
   // main → renderer, readonly HostCardInfo[] after a host changed (renamed, connected, dropped) while a connect request is open
   connectHosts: 'damocles:overlay:connect:hosts',
@@ -338,6 +359,8 @@ export const OVERLAY_CHANNELS = {
   // main → renderer, readonly CloseRemoteRow[], every row whole, after a status or token note changed while a closeRemote
   // request is open
   closeRemoteRows: 'damocles:overlay:close-remote:rows',
+  // main -> renderer, KeyReplacementBatch, whole, after any change of the batch while a replaceKeys request is open
+  replaceKeysState: 'damocles:overlay:replace-keys:state',
   // main -> renderer, ForgeChanged: Git hosting accounts or host defaults changed while a settings request is open
   forgeChanged: 'damocles:overlay:forge:changed',
   // main -> renderer, ChooseAccountRows: the access check answered for an open forgeChooseAccount request
@@ -395,6 +418,7 @@ export const OVERLAY_REQUEST_PUSHES: ReadonlyMap<string, OverlayRequestPush> = n
   [OVERLAY_CHANNELS.hostsEntries, { kinds: ['connect', 'settings'], latest: true }],
   [OVERLAY_CHANNELS.hostsOperationsChanged, { kinds: ['connect', 'settings'], latest: false }],
   [OVERLAY_CHANNELS.closeRemoteRows, { kinds: ['closeRemote'], latest: true }],
+  [OVERLAY_CHANNELS.replaceKeysState, { kinds: ['replaceKeys'], latest: true }],
   // Settings > Remote hosts > Default accounts reads its accounts again after any change, so the newest push is enough
   [OVERLAY_CHANNELS.forgeChanged, { kinds: ['settings'], latest: true }],
   [OVERLAY_CHANNELS.forgeChooseAccountRows, { kinds: ['forgeChooseAccount'], latest: true }],
@@ -437,16 +461,24 @@ export type SshPrompt =
   // on and the prompt binds to exactly one hop
   | { readonly kind: 'secret'; readonly secretKind: 'password' | 'passphrase' | 'pin' | 'otp' | 'other'; readonly text: string; readonly offerRemember?: true };
 
+// A question the ssh of a run outside the Connect dialog's timeline waits on (a removal, a repair, a key replacement), answered
+// through connectAnswer with both ids.
+export type RunPrompt = { readonly attemptId: string; readonly promptId: string } & SshPrompt;
+
 // The user's answer to an SshPrompt; remember is true only when the prompt offered it and the user checked it.
 export interface SshPromptAnswer {
   readonly answer: string;
   readonly remember: boolean;
 }
 
+// The shell Win32-OpenSSH runs a command in: cmd, PowerShell, or a POSIX shell such as Git Bash.
+export type WindowsShell = 'cmd' | 'powershell' | 'posix';
+
 // A target's OS as platform detection found it once, with the shell Win32-OpenSSH runs commands in.
 export interface CachedPlatform {
   readonly os: ShellPlatform;
-  readonly windowsShell?: 'cmd' | 'powershell';
+  // a Windows host's ssh default shell; a record of an earlier version names it windowsShell, without posix, and is probed again
+  readonly defaultShell?: WindowsShell;
 }
 
 // An attempt as the timeline shows it, sent whole after every change.
@@ -848,24 +880,98 @@ export type HostSettingChange =
   | { readonly key: 'osOverride'; readonly value: ShellPlatform | null };
 
 export type PasswordlessStep = 'generate' | 'install' | 'verify';
-// path names the host file a failure concerns (ownership, notFile, writeFailed, aclFailed, restricted); keyPairIncomplete's
-// path is the half of Damocles' key pair left on this computer
+// path names the host file a failure concerns (ownership, notFile, writeFailed, aclFailed, restricted)
 // publickeyNotPreferred: the PreferredAuthentications `ssh -G` resolves for the host would try another method before Damocles'
 // key; configUnreadable: no ssh, or `ssh -G` named none
 // accountFailed: whoami could not name the Windows account the key is installed for
 // installFailed: the daemon answered the install with an error; notConnected: the connection closed first
-export type PasswordlessFailureCode = 'notConnected' | 'keygenFailed' | 'keyPairIncomplete' | 'unsupported' | 'ownership' | 'notFile' | 'writeFailed' | 'aclFailed' | 'accountFailed' | 'restricted' | 'verifyFailed' | 'publickeyNotPreferred' | 'configUnreadable' | 'installFailed';
+// unsafeWritable: {path, owner?, command?}, owner 'root' when only the host's admin can change it, command omitted when the path
+// cannot be shell-quoted; unsafeOwner: {path}
+// verifyUnanswered: {hop?, cause?}, the check got no answer from the host: hop the jump host (user@host) that refused the
+// sign-in, cause else the SshFailureCode ssh's stderr or the timeout gives
+// oldKeysFull: the record names as many own key lines to remove as it may hold, so no new key is made
+// recordFailed: {path, reason}, the host store could not record the shared key's line in path, so ssh is still given that key
+export type PasswordlessFailureCode = 'notConnected' | 'keygenFailed' | 'oldKeysFull' | 'recordFailed' | 'unsupported' | 'ownership' | 'notFile' | 'writeFailed' | 'aclFailed' | 'accountFailed' | 'restricted' | 'verifyFailed' | 'publickeyNotPreferred' | 'configUnreadable' | 'installFailed' | 'unsafeWritable' | 'unsafeOwner' | 'verifyRefused' | 'verifyUnanswered';
 export interface PasswordlessFailure {
   readonly code: PasswordlessFailureCode;
   readonly params: Readonly<Record<string, string>>;
 }
-export type PasswordlessResult = { readonly ok: true } | ({ readonly ok: false; readonly step: PasswordlessStep } & PasswordlessFailure);
+// The old key a setup's fourth step removes once the new key signed in: the key every record shared, or the record's own earlier key.
+export type PasswordlessOldKey = 'shared' | 'own';
+// Why an old key line stayed: the daemon's typed failure; unsupported: the daemon lacks ssh.removeAuthorizedKey; notConnected: the
+// connection closed first; removeFailed: the call failed otherwise; otherFile: the daemon now edits another file than the line's
+export type PasswordlessKeptCode = 'ownership' | 'writeFailed' | 'aclFailed' | 'accountFailed' | 'unsupported' | 'notConnected' | 'removeFailed' | 'otherFile';
+// One old key line after the fourth step, file the host file it is in; reason the daemon's own text (writeFailed, aclFailed);
+// other (otherFile) the file the daemon answered for
+export type PasswordlessRemoval =
+  | { readonly key: PasswordlessOldKey; readonly file: string; readonly outcome: 'removed' | 'absent' }
+  | { readonly key: PasswordlessOldKey; readonly file: string; readonly outcome: 'kept'; readonly code: PasswordlessKeptCode; readonly reason?: string; readonly other?: string };
+export type PasswordlessResult = { readonly ok: true; readonly removals?: readonly PasswordlessRemoval[] } | ({ readonly ok: false; readonly step: PasswordlessStep } & PasswordlessFailure);
 export type PasswordlessStepState = 'pending' | 'running' | 'done' | 'failed';
+// unfinished: the new key works and an old line stayed on the host
+export type PasswordlessRemoveState = 'pending' | 'running' | 'done' | 'unfinished';
 // Set up passwordless login as main runs it: running until it has a result, or failed (main's call threw).
 export interface PasswordlessRun {
   readonly steps: Readonly<Record<PasswordlessStep, PasswordlessStepState>>;
   readonly result?: PasswordlessResult;
   readonly failed?: true;
+  // the host card notice (HostNotice code) that showed when the run started, which then holds the run
+  readonly notice?: PasswordlessNoticeCode;
+  // the fourth step, while the record holds an old key line of another blob than the new key's; key: the first one it removes
+  readonly remove?: { readonly key: PasswordlessOldKey; readonly state: PasswordlessRemoveState };
+}
+// the card notices whose action is the passwordless setup; sharedKey: the record still signs in with the key every record shared
+export const PASSWORDLESS_NOTICE_CODES = ['keyRefused', 'sharedKey'] as const;
+export type PasswordlessNoticeCode = (typeof PASSWORDLESS_NOTICE_CODES)[number];
+// homeUnreadable: this computer's ~/.damocles, params.file, cannot be read, so no key was judged gone and no removal was asked for
+export type OldKeyFailureCode = PasswordlessKeptCode | 'homeUnreadable';
+// The old key lines' removal alone (the oldKeyTrusted notice's Try again): file names the host file the first kept line is in.
+// The card's notices about it: oldKeyTrusted, the record is marked revokePending, its params a failed removal's {failure:
+// OldKeyFailureCode, file, reason?, command?, other? (otherFile: the file the daemon now keeps keys in)}; oldKeyRemoved {file}, a
+// connect removed the old key lines
+export type OldKeyResult = { readonly ok: true; readonly file?: string } | { readonly ok: false; readonly code: OldKeyFailureCode; readonly params: Readonly<Record<string, string>> };
+
+// Replace the keys on {count} hosts: each marked record in turn connects, gets a new key checked, removes its old key
+// lines and goes back to the connection it had.
+export const KEY_REPLACEMENT_STEPS = ['connect', 'generate', 'install', 'verify', 'remove'] as const;
+export type KeyReplacementStep = (typeof KEY_REPLACEMENT_STEPS)[number];
+// waiting: not reached (not started once the batch stopped); pending: not signed in (not reachable, its prompt cancelled or its
+// host key refused), still marked;
+// failed: see failure
+export type KeyReplacementState = 'waiting' | 'running' | 'replaced' | 'pending' | 'failed';
+// setup: the new key's step failed, oldKey how the old lines' removal after it ended; oldKey: an old line stayed (D23's codes);
+// connect: the connect failed otherwise; threw: main's run itself failed
+export type KeyReplacementFailure =
+  | { readonly kind: 'setup'; readonly code: PasswordlessFailureCode; readonly params: Readonly<Record<string, string>>; readonly oldKey?: OldKeyResult }
+  | { readonly kind: 'oldKey'; readonly code: OldKeyFailureCode; readonly params: Readonly<Record<string, string>> }
+  | { readonly kind: 'connect'; readonly failure: ConnectFailure }
+  | { readonly kind: 'threw' };
+export interface KeyReplacementRow {
+  readonly hostId: string;
+  readonly name: string;
+  readonly destinationLabel: string;
+  readonly os?: ShellPlatform;
+  readonly state: KeyReplacementState;
+  // running: the step it is on
+  readonly step?: KeyReplacementStep;
+  // running: the connect attempt under way, which connectCancel ends
+  readonly attemptId?: string;
+  // replaced: the host file the old line left, absent when no removal named one
+  readonly file?: string;
+  // pending: the connect failure's code: cancelled when the connect or its password prompt was, hostKeyRefused when its host key was
+  readonly reason?: SshFailureCode;
+  readonly failure?: KeyReplacementFailure;
+  // running: the question the host's ssh waits on
+  readonly prompt?: RunPrompt;
+}
+// ready: before Start; stopping: Cancel after this host was pressed; stoppedAfter: the host the batch stopped after
+export interface KeyReplacementBatch {
+  readonly batchId: string;
+  readonly revision: number;
+  readonly phase: 'ready' | 'running' | 'ended';
+  readonly rows: readonly KeyReplacementRow[];
+  readonly stopping?: true;
+  readonly stoppedAfter?: string;
 }
 
 // A running chat or terminal Remove Damocles server would end, from the daemon's listRuns.
@@ -883,7 +989,12 @@ export interface RemovalInfo {
   readonly offerDisableLinger: boolean;
   // the other devices attached to the daemon, by device name, which the removal disconnects until the user connects them again
   readonly otherDevices: readonly string[];
+  // while the record holds the shared key's line: the other records still signing in with that key, at most MAX_SHARED_KEY_HOSTS
+  // of them by name, and how many there are
+  readonly sharedKeyHosts: readonly string[];
+  readonly sharedKeyHostCount: number;
 }
+export const MAX_SHARED_KEY_HOSTS = 32;
 export interface RemoveServerOptions {
   readonly removeKey: boolean;
   readonly disableLinger: boolean;
@@ -902,11 +1013,11 @@ export type RemoveServerResult =
   | { readonly ok: true; readonly notices: ReadonlyArray<{ readonly code: RemoveServerNoticeCode; readonly params: Readonly<Record<string, string>> }> }
   | { readonly ok: false; readonly code: RemoveServerFailureCode; readonly params: Readonly<Record<string, string>> };
 // Remove Damocles server or its Try again as main runs it: running until it has a result, or failed (main's call threw).
-// prompt: the secret the removal stage's ssh waits on, answered through connectAnswer with attemptId and promptId.
+// prompt: the question the removal stage's ssh waits on.
 export interface ServerRemovalRun {
   readonly result?: RemoveServerResult;
   readonly failed?: true;
-  readonly prompt?: { readonly attemptId: string; readonly promptId: string } & Extract<SshPrompt, { readonly kind: 'secret' }>;
+  readonly prompt?: RunPrompt;
 }
 // Convert to WSL 2 as main runs it: stop the daemon, run `wsl.exe --set-version <distro> 2`, connect again.
 export const WSL_CONVERSION_STEPS = ['stopping', 'converting', 'reconnecting'] as const;
@@ -935,8 +1046,89 @@ export interface ContainerRebuildRun {
   readonly result?: { readonly ok: true } | { readonly ok: false; readonly code: ContainerRebuildFailureCode; readonly message?: string };
   readonly failed?: true;
 }
-// A host's setup and removal, always whole. Main keeps a finished run while a Connect dialog or Settings shows, and drops it
-// once neither does. revision grows with every snapshot main builds, so a view keeps the highest it heard.
+// Make private on a host whose ~/.damocles stage 1 refused (folderNotPrivate): read (D16) makes it private, deletes the
+// secret-holding entries other accounts could read and connects again; write (D17) starts it fresh.
+export type FolderRepairMode = 'read' | 'write';
+export type FolderRepairStep = 'stop' | 'private' | 'replace' | 'quarantine' | 'connect';
+export const FOLDER_REPAIR_STEPS: Readonly<Record<FolderRepairMode, readonly FolderRepairStep[]>> = {
+  read: ['private', 'replace', 'connect'],
+  write: ['stop', 'private', 'quarantine', 'connect'],
+};
+// needsFullRepair: another account can now change files in the folder, with folderNotPrivate's params; notMadePrivate {folder,
+// reason, cause}: the OS's reason, or privatize.ts FolderCause; notDeleted: the folder is private, but kept stays in it;
+// stageFailed {code}: protocol, killed, runKey, userName, or exit with {exitCode}; cancelled: Cancel ended the run;
+// connectFailed: ssh, wsl.exe or the container's exec failed for the stage, or the connect after it failed, with that failure.
+// The write repair's own: stillRunning {pids, os}: proved Damocles processes outlived KILL, pids decimal and one space apart, os
+// posix or win32 for the command that ends them; otherMachines {hosts}: other machines' live records, host names one space
+// apart; daemonRunning {}: this machine's daemon lock is held; installInProgress {}: a stage holds an install lock;
+// quarantineFailed {folder, quarantine, reason, cause}: the move failed, as notMadePrivate; deleteFailed {quarantine, installFolder}:
+// version folders stay in that <folder>/<user> after the move.
+export type FolderRepairFailureCode =
+  | 'needsFullRepair'
+  | 'notMadePrivate'
+  | 'notDeleted'
+  | 'stageFailed'
+  | 'cancelled'
+  | 'connectFailed'
+  | 'stillRunning'
+  | 'otherMachines'
+  | 'daemonRunning'
+  | 'installInProgress'
+  | 'quarantineFailed'
+  | 'deleteFailed';
+// The first entry another account could read or change, and who, as the refusal, the launch check or the first run found it.
+export interface FolderRepairEvidence {
+  readonly entry: string;
+  readonly access: 'read' | 'change';
+  readonly whoKind: 'user' | 'group' | 'everyone';
+  readonly whoName: string;
+  readonly acl: 0 | 1;
+}
+// A git worktree that moved with the old folder (D25): from and to, its old and new path; project, where git runs for it; record,
+// git's record of it there; branch, absent when detached. reconnected: the project's record names the new path. review: why it
+// was not, as repair.ts WorktreeReviewCause tells each cause.
+export type WorktreeReviewCause = 'changed' | 'foreign' | 'ambiguous' | 'failed' | 'unlocked' | 'gone';
+export type RepairedWorktree = { readonly from: string; readonly to: string; readonly project?: string; readonly record?: string; readonly branch?: string } & (
+  | { readonly state: 'reconnected' }
+  | { readonly state: 'review'; readonly cause: WorktreeReviewCause }
+);
+// The write repair's move: quarantine, the old folder's new path (for a mount point, `<folder>/.damocles-quarantine-<time>-*`,
+// its entries renamed in place); left, the secret-holding entries in it, configTokens among them; evidence, absent when nothing
+// but the marker of an earlier repair was found; worktrees, at most 32 of one move, the reconnected ones first, absent when none
+// moved; moreWorktrees, how many more.
+export interface FolderRepairQuarantine {
+  readonly quarantine: string;
+  readonly left: readonly ExposedSecret[];
+  readonly evidence?: FolderRepairEvidence;
+  readonly worktrees?: readonly RepairedWorktree[];
+  readonly moreWorktrees?: number;
+}
+// Either result tells what this run and the runs it goes on from did, whichever repair they were. exposed: what they deleted
+// because other accounts could read it, and as configTokens the config files other accounts could read, which stay; kept: what
+// they could not delete; the quarantine: once the folder moved. already: a write repair found the folder private and nothing in
+// it to change, so it stopped and moved nothing. heldOpen (Windows): another account may still change the permissions of the old
+// folder, the quarantine once it moved.
+export type FolderRepairResult =
+  | ({ readonly ok: true; readonly exposed: readonly ExposedSecret[]; readonly kept?: readonly ExposedSecret[]; readonly already?: true; readonly heldOpen?: true } & Partial<FolderRepairQuarantine>)
+  | ({ readonly ok: false; readonly code: FolderRepairFailureCode; readonly params: Readonly<Record<string, string | number>>; readonly failure?: ConnectFailure; readonly exposed?: readonly ExposedSecret[]; readonly kept?: readonly ExposedSecret[]; readonly heldOpen?: true } & Partial<FolderRepairQuarantine>);
+// A Make private run as main runs it: folder is the refused ~/.damocles; connect, the steps of the connect after the stage, which
+// the ended run keeps as they stood; prompt, the question its ssh waits on. Write only: installFolder, the host's configured
+// install folder, set at the start; quarantine, the old folder's planned path, set as soon as the stage names it;
+// versionsDeleted, once the stage deleted server versions of the install folders.
+export interface FolderRepairRun {
+  readonly mode: FolderRepairMode;
+  readonly folder: string;
+  readonly installFolder?: string;
+  readonly quarantine?: string;
+  readonly versionsDeleted?: true;
+  readonly steps: Readonly<Partial<Record<FolderRepairStep, PasswordlessStepState>>>;
+  readonly connect?: { readonly step: ConnectStepEvent['step']; readonly visited: readonly ConnectStep[] };
+  readonly result?: FolderRepairResult;
+  readonly failed?: true;
+  readonly prompt?: RunPrompt;
+}
+// A host's setup, removal, conversion, rebuild and repair, always whole. Main keeps a finished run while a Connect dialog or
+// Settings shows, and drops it once neither does. revision grows with every snapshot main builds, so a view keeps the highest it heard.
 export interface HostOperations {
   readonly hostId: string;
   readonly revision: number;
@@ -944,6 +1136,7 @@ export interface HostOperations {
   readonly removal?: ServerRemovalRun;
   readonly conversion?: WslConversionRun;
   readonly rebuild?: ContainerRebuildRun;
+  readonly repair?: FolderRepairRun;
 }
 
 // Characters of a "+ New host" input, a remote path and an ssh prompt answer the Connect channels accept.
@@ -1073,7 +1266,8 @@ export const MAX_TAG_COLORS: number = MAX_OVERLAY_TAGS;
 export const MAX_OVERLAY_TEXT_LENGTH = 2000;
 // Buttons of a message dialog besides Cancel.
 export const MAX_MESSAGE_ACTIONS = 4;
-// Lines of a message dialog's preview, each at most MAX_OVERLAY_LABEL_LENGTH characters.
+// Lines of a message dialog's preview, each at most MAX_OVERLAY_LABEL_LENGTH characters; a wrapping one (wrapPreview) holds any
+// number of lines within MAX_OVERLAY_TEXT_LENGTH characters together.
 export const MAX_MESSAGE_PREVIEW_LINES = 8;
 // A message dialog's address: the longest link a viewer asks to open.
 export const MAX_MESSAGE_ADDRESS_LENGTH: number = MAX_VIEWER_LINK_CHARS;
@@ -1353,6 +1547,8 @@ export type OverlayRequest =
       readonly defaultAction?: number;
       // lines shown verbatim in the mono font under the detail, e.g. the start of a paste with its control characters as symbols
       readonly preview?: readonly string[];
+      // the preview's lines wrap anywhere instead of scrolling sideways (Files' "path: reason" lines)
+      readonly wrapPreview?: true;
       // one address shown whole as it will open, mono, left to right, wrapped anywhere and never cut (a PDF's link)
       readonly address?: string;
       // a box above the buttons ("Don't ask again"); the answer carries its state
@@ -1421,6 +1617,12 @@ export type OverlayRequest =
   // A close or quit while remote chats run (only main asks it): Keep running, Stop agents or Cancel; it stacks as a message
   // does, and its rows follow on closeRemoteRows
   | { readonly kind: 'closeRemote'; readonly rows: readonly CloseRemoteRow[] }
+  // Replace the keys on {count} hosts (only main asks it): it stacks as a message does, its state follows on replaceKeysState,
+  // and Cancel before Start and Close at the end answer dismissed
+  | { readonly kind: 'replaceKeys'; readonly batch: KeyReplacementBatch }
+  // Make private and start fresh on this computer's ~/.damocles (only main asks it). sshKeys: Damocles' SSH private keys in
+  // the folder; terminals: this app's terminals that work in it, which end
+  | { readonly kind: 'startFresh'; readonly folder: string; readonly sshKeys: number; readonly terminals: number }
   // A close or quit while PDFs hold filled fields no copy saved (only main asks it): Cancel, Don't Save or Save Copies…, the
   // default; 1 to MAX_OVERLAY_ITEMS rows; it stacks as a message does
   | { readonly kind: 'quitPdfs'; readonly pdfs: readonly QuitPdfRow[] }
@@ -1867,6 +2069,8 @@ export type OverlayAnswer =
   | { readonly kind: 'devcontainerTrust'; readonly accept: boolean }
   // every way the user closes it answers allow false
   | { readonly kind: 'allowYolo'; readonly allow: boolean }
+  // Escape and the scrim answer confirmed false
+  | { readonly kind: 'startFresh'; readonly confirmed: boolean }
   // a distinct row's id; Cancel and Escape answer dismissed
   | { readonly kind: 'clientCertificate'; readonly id: string }
   // an offered account's id, null for Git's own credentials, or signIn for "Sign in with another account..."; Cancel, Escape and
@@ -2640,7 +2844,7 @@ export interface DamoclesOverlayApi {
   continueWorktrees(): Promise<PopupAnswer<readonly ChatsContinueWorktree[]>>;
   // Generate in the open mergeMessage dialog; null: no message came, and main told the user why
   generateWorktreeMessage(): Promise<PopupAnswer<{ readonly message: string } | null>>;
-  // The Connect dialog, from here on; each answers closed unless a connect request is open
+  // The Connect dialog, from here on; each answers closed unless a connect request, or another its channel names, is open
   checkHostName(name: string, hostId?: string): Promise<PopupAnswer<NameCheck>>;
   renameHost(hostId: string, name: string): Promise<PopupAnswer<NameCheck>>;
   parseHost(input: string): Promise<PopupAnswer<HostParseResult>>;
@@ -2679,6 +2883,10 @@ export interface DamoclesOverlayApi {
   removeServer(hostId: string, options: RemoveServerOptions): Promise<PopupAnswer<RemoveServerResult>>;
   retryRemoval(hostId: string): Promise<PopupAnswer<RemoveServerResult>>;
   getHostOperations(hostId: string): Promise<PopupAnswer<HostOperations>>;
+  // Make private: after its confirmation, or again, the failed run's Try again; a second call joins the host's repair
+  makePrivate(hostId: string, mode: FolderRepairMode, again: boolean): Promise<PopupAnswer<FolderRepairResult>>;
+  // ends the host's repair before its next step; nothing while none runs
+  cancelRepair(hostId: string): Promise<PopupAnswer<void>>;
   // Convert to WSL 2: the running work to list in the confirmation, then the run itself, which a second call joins
   conversionInfo(hostId: string): Promise<PopupAnswer<{ readonly runs: readonly RemovalRun[] }>>;
   convertToWsl2(hostId: string): Promise<PopupAnswer<void>>;
@@ -2696,6 +2904,15 @@ export interface DamoclesOverlayApi {
   onHostEntries(listener: (hosts: readonly RemoteHostEntry[]) => void): () => void;
   onHostOperations(listener: (operations: HostOperations) => void): () => void;
   onCloseRemoteRows(listener: (rows: readonly CloseRemoteRow[]) => void): () => void;
+  // the oldKeyTrusted notice; answers closed unless a connect or settings request is open
+  retryOldKey(hostId: string): Promise<PopupAnswer<OldKeyResult>>;
+  // answers closed unless a connect request is open
+  replaceHostKeys(hostId: string): Promise<PopupAnswer<void>>;
+  // the replaceKeys dialog; each answers closed unless a replaceKeys request is open
+  startReplaceKeys(batchId: string): Promise<PopupAnswer<void>>;
+  stopReplaceKeys(batchId: string): Promise<PopupAnswer<void>>;
+  retryReplaceKey(batchId: string, hostId: string): Promise<PopupAnswer<void>>;
+  onReplaceKeysState(listener: (batch: KeyReplacementBatch) => void): () => void;
   // Settings > Remote hosts > Default accounts (FORGE_CHANNELS); each answers closed unless the settings modal is open
   forgeHostDefaults(authorityKey: string): Promise<PopupAnswer<HostDefaultsView>>;
   // false: not saved

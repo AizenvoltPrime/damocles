@@ -14,8 +14,8 @@ import { log } from "../../../logger";
 import { errorTextOf, l } from "../../../l10n";
 import { LocalizedError } from "../../../../shared/localized-text";
 import { openMarkdownPreview } from "../../markdown-preview";
-import { mentionInChat } from "../../mention-resolver";
-import { parseFileDragTarget } from "../../../../shared/file-drag";
+import { mentionRefusalText, resolveMention, type MentionRefusal } from "../../mention-resolver";
+import { parseFileDragList } from "../../../../shared/file-drag";
 import { WORKTREE_ACTIONS } from "../../../../shared/types/messages";
 import { isSettingsAccountId, isSettingsSectionId } from "../../../../shared/settings-sections";
 import { openAppSettingsFor } from "../../open-app-settings";
@@ -291,17 +291,30 @@ export function createWorkspaceHandlers(deps: HandlerDependencies): Partial<Hand
       postMessage(ctx.reply, { type: "contextInjectionLoaded", promptIndex: msg.promptIndex, memoryData });
     },
 
-    // A file dropped on the composer names a project and a relative path; core confines it (mention-resolver.ts).
+    // Files dropped on the composer name a project and relative paths; core confines each (mention-resolver.ts). They resolve
+    // one by one so the mentions land in drop order, and the files refused for one reason share one warning.
     mentionDropped: async (msg, ctx) => {
       if (msg.type !== "mentionDropped") return;
-      const target = parseFileDragTarget(msg.projectKey, msg.relativePath);
-      if (!target) throw new Error("Malformed file drop");
+      const dropped = parseFileDragList(msg.projectKey, msg.relativePaths);
+      if (!dropped) throw new Error("Malformed file drop");
       const instance = deps.getPanels().get(ctx.panelId);
-      await mentionInChat(
-        { folders: deps.folderRegistry, confinement: platform.confinement, trust: platform.trust, notifications: platform.notifications, post: (message) => postMessage(ctx.reply, message) },
-        target,
-        (instance?.folder ?? ctx.folder).fsPath,
-      );
+      const mentionDeps = { folders: deps.folderRegistry, confinement: platform.confinement, trust: platform.trust };
+      const folder = (instance?.folder ?? ctx.folder).fsPath;
+      const refused = new Map<MentionRefusal, string[]>();
+      for (const relativePath of dropped.relativePaths) {
+        const resolved = await resolveMention(mentionDeps, { projectKey: dropped.projectKey, relativePath }, folder);
+        if (resolved.ok) {
+          postMessage(ctx.reply, { type: "insertMention", path: resolved.path, display: resolved.display });
+          continue;
+        }
+        if (resolved.reason === "failed") log("[Mention] could not read %s", relativePath);
+        // both read the same to the user, so they share one warning
+        const reason = resolved.reason === "outsideProject" ? "outsideChat" : resolved.reason;
+        const files = refused.get(reason);
+        if (files) files.push(relativePath);
+        else refused.set(reason, [relativePath]);
+      }
+      for (const [reason, files] of refused) void platform.notifications.warn(mentionRefusalText(reason, files));
     },
 
     requestWorkspaceFiles: async (_msg, ctx) => {

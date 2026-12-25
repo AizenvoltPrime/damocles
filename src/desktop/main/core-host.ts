@@ -107,6 +107,8 @@ export class CoreHost<C extends HostedCore> {
   private launchHold: Promise<void> | undefined;
   // settles once every core this host disposed was reaped
   private reaping: Promise<void> = Promise.resolve();
+  // what the next reload runs between two cores (reloadAround)
+  private between: (() => Promise<void>) | undefined;
   // the ending signal of the core started last
   private endingCore = new AbortController();
 
@@ -230,6 +232,31 @@ export class CoreHost<C extends HostedCore> {
   }
 
   /**
+   * A reload that runs work while no core runs: once the old core's process exited, before the next one starts, which it does
+   * though work fails. A reload under way settles first. True once work ended; false when the quit came first, which waits for
+   * none; rejects when the reload failed, before work ran or after it.
+   */
+  async reloadAround(work: () => Promise<void>): Promise<boolean> {
+    while (this.reloading) await this.reloading.catch(() => undefined);
+    if (this.stopped) return false;
+    let ended = false;
+    const between = async (): Promise<void> => {
+      try {
+        await work();
+      } finally {
+        ended = true;
+      }
+    };
+    this.between = between;
+    try {
+      await this.reload();
+    } finally {
+      if (this.between === between) this.between = undefined;
+    }
+    return ended;
+  }
+
+  /**
    * Replaces a core that crashed: once any reload under way settled, a reload, unless that reload already started a core
    * other than the crashed one.
    */
@@ -334,6 +361,12 @@ export class CoreHost<C extends HostedCore> {
       if (this.stopped) return;
       // a core killed before it answered still holds its session leases until its process exits
       await Promise.race([this.reaping, this.stopping]);
+      if (this.stopped) return;
+      const between = this.between;
+      this.between = undefined;
+      const worked = between?.().catch((err: unknown) => this.deps.log(`[core] the work between two cores failed: ${errorText(err)}`));
+      // the quit's store flush waits for this reload, and has less time than a repair may take
+      await Promise.race([worked, this.stopping]);
       if (this.stopped) return;
       this.reloadStarted = true;
       const core = this.start();

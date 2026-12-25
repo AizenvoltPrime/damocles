@@ -50,6 +50,9 @@ vi.mock('../../core/chat-panel', () => ({
 }));
 vi.mock('../platform', () => ({ createVsCodePlatform: () => (core.platform = createFakePlatform()) }));
 vi.mock('../panels/sidebar-view-provider', () => ({ SidebarViewProvider: class {} }));
+// this computer's folder has its own tests (private-home-notice.test.ts, activate-private-home.test.ts)
+vi.mock('../../core/private-home', () => ({ ensurePrivateDamoclesHome: async () => undefined }));
+vi.mock('../private-home-notice', () => ({ PrivateHomeNotice: class { runRequested = async () => undefined; show = async () => undefined; } }));
 vi.mock('../relocation-offer', () => ({ registerRelocationOffer: () => undefined }));
 vi.mock('../voice/status-bar', () => ({ createVoiceStatusBarItem: () => ({ dispose: () => undefined }) }));
 vi.mock('../../core/voice/auto-disable', () => ({ setupAutoDisable: () => undefined }));

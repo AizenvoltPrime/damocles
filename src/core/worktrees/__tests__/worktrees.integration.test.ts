@@ -10,7 +10,7 @@ import { folder, git, GIT_PATH, HAS_GIT, MapMemento, makeRepo, useGitSandbox, wa
 import { approveSetup, createChatWorktree, discardChatWorktree, isSetupApproved, readSetupCommands, worktreeOptions, WorktreeCreateError } from '../create';
 import { apply, applyPlan, branchContained, isRewritten, aheadBehind, mergeInto, rebaseOnto, removeWorktree, settlePendingBase, unmergedCommits, updateFrom, worktreeFolderState, WorktreeRemoveError } from '../integrate';
 import { WorktreeRegistry, type ChatWorktreeRecord } from '../registry';
-import { folderInRepository, linkedWorktreeOf, scanLeftovers } from '../leftovers';
+import { folderInRepository, linkedWorktreeOf, pruneWorktrees, scanLeftovers } from '../leftovers';
 import { filesToMove, HandOffMoveError, moveFilesToWorktree, WORKTREE_ENTRY, worktreeGitOf } from '../hand-off';
 import { EDITOR_CONFIRM_DOCUMENT_BYTES } from '../../../shared/types/messages';
 import { piSessionDir } from '../../pi-session/session-store/session-dir';
@@ -472,6 +472,26 @@ describe.skipIf(!HAS_GIT)('worktree chats against real git', { timeout: 120_000 
     expect(findings.some((f) => f.reason === 'gitRecordOnly' && f.path.toLowerCase().endsWith('gone'))).toBe(true);
     expect(fs.existsSync(stray)).toBe(true);
     expect(git(['worktree', 'list', '--porcelain'], project)).toContain('prunable');
+  });
+
+  // Make private and start fresh moves ~/.damocles' worktrees to a quarantine: each record it handled names the new place or,
+  // when the repair was cut off, stays locked, so Damocles' own prunes keep it and Review offers no prune of it
+  it('keeps every record a repair pointed at its quarantine or left locked, through Review and a prune', async () => {
+    const { project, registry, run } = setup('quarantined');
+    const home = folder('home');
+    const old = path.join(home, '.damocles', 'worktrees', 'app');
+    const quarantine = path.join(home, '.damocles-quarantine-20260714-143207', 'worktrees', 'app');
+    for (const id of ['x1', 'y1']) git(['worktree', 'add', '--quiet', '-b', id, path.join(old, id)], project);
+    const records = path.join(project, '.git', 'worktrees');
+    write(path.join(records, 'y1', 'locked'), 'Damocles repair: this worktree moves to the quarantine\n');
+    fs.mkdirSync(path.dirname(quarantine), { recursive: true });
+    fs.renameSync(old, quarantine);
+    write(path.join(records, 'x1', 'gitdir'), `${path.join(quarantine, 'x1', '.git').replaceAll('\\', '/')}\n`);
+    const findings = await scanLeftovers({ registry, git: run, projects: [project], isTrusted: () => true });
+    expect(findings.filter((f) => f.reason === 'gitRecordOnly')).toEqual([]);
+    await pruneWorktrees(run, project);
+    expect(fs.readdirSync(records).sort()).toEqual(['x1', 'y1']);
+    expect(git(['status', '--porcelain', '--branch'], path.join(quarantine, 'x1'))).toBe('## x1\n');
   });
 
   it('scans the other open projects when one project\'s folder is gone', async () => {

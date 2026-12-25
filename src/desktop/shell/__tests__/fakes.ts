@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
-import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, type DamoclesShellApi, type DesignReplayProgress, type DropZonesPointer, type EditorCommand, type EditorDocumentChange, type EditorFlushRequest, type EditorFocus, type EditorReveal, type FileRef, type FilesChanged, type FilesClipboardChanged, type FilesTransferProgress, type SearchCommandMessage, type SearchDone, type SearchEditorHighlights, type SearchFileUpdate, type SearchFocus, type SearchResultsBatch, type ShellSearchSettings, type ChatsContinueWorktree, type ChatsWorktreeOptions, type ShellChat, type ShellChatList, type ShellEditorState, type ShellEditorTab, type ShellFocusPart, type ShellState } from '../../preload/shell-channels';
-import type { CloseRemoteRow, ConnectStepEvent, LingerResult, DamoclesOverlayApi, HeldMemoryResult, HostOperations, RemoteHostEntry, HostCardInfo, InputBrowseResult, OverlayAnswer, PaletteCommand, OverlayPrefs, OverlayRasterRequest, OverlayRequest, OverlaySettingsAttached, OverlaySettingsAway, OverlaySettingsAwayState, OverlaySettingsHostNames, OverlaySettingsPage, OverlaySettingsScope, OverlaySettingsScopes, OverlayState, OverlayToast, PopupAnswer, QuickOpenQuery, QuickOpenResponse, RemoveServerResult, WslDistroInfo } from '../../preload/overlay-channels';
+import { DEFAULT_DOCK_LAYOUT, DEFAULT_GRID_LAYOUT, type DamoclesShellApi, type DesignReplayProgress, type DropZonesPointer, type EditorCommand, type EditorDocumentChange, type EditorFlushRequest, type EditorFocus, type EditorReveal, type FileRef, type FilesChanged, type FilesClipboardChanged, type FilesDeleteManyResult, type FilesTransferProgress, type SearchCommandMessage, type SearchDone, type SearchEditorHighlights, type SearchFileUpdate, type SearchFocus, type SearchResultsBatch, type ShellSearchSettings, type ChatsContinueWorktree, type ChatsWorktreeOptions, type ShellChat, type ShellChatList, type ShellEditorState, type ShellEditorTab, type ShellFocusPart, type ShellState } from '../../preload/shell-channels';
+import type { CloseRemoteRow, KeyReplacementBatch, ConnectStepEvent, FolderRepairResult, LingerResult, DamoclesOverlayApi, HeldMemoryResult, HostOperations, RemoteHostEntry, HostCardInfo, InputBrowseResult, OverlayAnswer, PaletteCommand, OverlayPrefs, OverlayRasterRequest, OverlayRequest, OverlaySettingsAttached, OverlaySettingsAway, OverlaySettingsAwayState, OverlaySettingsHostNames, OverlaySettingsPage, OverlaySettingsScope, OverlaySettingsScopes, OverlayState, OverlayToast, PopupAnswer, QuickOpenQuery, QuickOpenResponse, RemoveServerResult, WslDistroInfo } from '../../preload/overlay-channels';
 import type { ChimeTone, NotificationCenterState } from '../../preload/notifications';
 import type { DamoclesPortsApi, PortsView } from '../../preload/ports-channels';
 import type { DamoclesTerminalApi, TerminalData, TerminalPickShells, TerminalProfileReport, TerminalRunAction, TerminalScreen, TerminalState } from '../../preload/terminal-channels';
@@ -509,6 +509,7 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     rebuildContainer: vi.fn(async () => {}),
     reconnectHost: vi.fn(async () => {}),
     signInHost: vi.fn(async () => {}),
+    replaceHostKeys: vi.fn(async () => {}),
     showHostLog: vi.fn(async () => {}),
     switchHostWhenIdle: vi.fn(async () => {}),
     switchHostNow: vi.fn(async () => true),
@@ -522,6 +523,7 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     reportTimeZone: vi.fn(),
     endThemeDockPeek: vi.fn(async () => undefined),
     useMyTheme: vi.fn(async () => undefined),
+    privateHomeAction: vi.fn(async () => undefined),
     keepThemeChanges: vi.fn(async () => undefined),
     revertThemeChanges: vi.fn(async () => undefined),
     stopShowingProposal: vi.fn(async () => undefined),
@@ -607,10 +609,10 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     filesCollapsed: vi.fn(),
     createFile: vi.fn(async () => ({ ok: true as const, relativePath: 'new.ts' })),
     renameFile: vi.fn(async () => ({ ok: true as const, relativePath: 'renamed.ts' })),
-    deleteFile: vi.fn(async () => ({ ok: true as const })),
-    copyFilePath: vi.fn(async () => {}),
+    deleteFiles: vi.fn(async (): Promise<FilesDeleteManyResult> => ({ ok: true })),
+    copyFilePaths: vi.fn(async () => {}),
     revealFile: vi.fn(async () => {}),
-    mentionFile: vi.fn(async () => {}),
+    mentionFiles: vi.fn(async () => {}),
     onFilesChanged: vi.fn(filesChanged.listen),
     copyFilesIn: vi.fn(async () => ({ ok: true as const, transferId: 1 })),
     pickFilesToCopyIn: vi.fn(async () => ({ ok: true as const, transferId: 1 })),
@@ -618,7 +620,7 @@ export function fakeShellApi(chats: readonly ShellChat[] = [], overrides: Partia
     setFilesClipboard: vi.fn(async () => {}),
     clearFilesClipboard: vi.fn(async () => {}),
     pasteFiles: vi.fn(async () => ({ ok: false as const, reason: 'empty' as const })),
-    downloadFile: vi.fn(async () => ({ ok: true as const, transferId: 1 })),
+    downloadFiles: vi.fn(async () => ({ ok: true as const, transferId: 1 })),
     cancelFilesTransfer: vi.fn(async () => {}),
     onFilesTransferProgress: vi.fn(filesTransferProgress.listen),
     onFilesClipboardChanged: vi.fn(filesClipboardChanged.listen),
@@ -754,6 +756,8 @@ export type FakeOverlayApi = DamoclesOverlayApi & {
   settingsHostNames: (names: OverlaySettingsHostNames) => void;
   // main's live rows while a closeRemote request is open
   closeRemoteRows: (rows: readonly CloseRemoteRow[]) => void;
+  // main's batch pushes while a replaceKeys request is open
+  replaceKeysState: (batch: KeyReplacementBatch) => void;
   // what forgeHostDefaults answers per authority key (absent: loading), and main's pushes
   forge: { defaults: Map<string, HostDefaultsView> };
   forgeChanged: (changed: ForgeChanged) => void;
@@ -828,6 +832,7 @@ export function fakeOverlayApi(): FakeOverlayApi {
   const connectHosts = emitter<readonly HostCardInfo[]>();
   const connectDistros = emitter<readonly WslDistroInfo[]>();
   const closeRemoteRows = emitter<readonly CloseRemoteRow[]>();
+  const replaceKeysState = emitter<KeyReplacementBatch>();
   const forgeChanged = emitter<ForgeChanged>();
   const forgeRows = emitter<ChooseAccountRows>();
   const forge: FakeOverlayApi['forge'] = { defaults: new Map() };
@@ -990,6 +995,12 @@ export function fakeOverlayApi(): FakeOverlayApi {
     onConnectDistros: vi.fn(connectDistros.listen),
     allowBackgroundWork: vi.fn(async (): Promise<PopupAnswer<LingerResult>> => opened({ result: 'enabled' })),
     onCloseRemoteRows: vi.fn(closeRemoteRows.listen),
+    onReplaceKeysState: vi.fn(replaceKeysState.listen),
+    retryOldKey: vi.fn(async () => opened({ ok: true as const })),
+    replaceHostKeys: vi.fn(async () => opened(undefined)),
+    startReplaceKeys: vi.fn(async () => opened(undefined)),
+    stopReplaceKeys: vi.fn(async () => opened(undefined)),
+    retryReplaceKey: vi.fn(async () => opened(undefined)),
     forgeHostDefaults: vi.fn(async (authorityKey: string) => opened(forge.defaults.get(authorityKey) ?? { state: 'loading' as const })),
     setForgeHostDefault: vi.fn(async () => opened(true)),
     openForgeAccounts: vi.fn(async () => opened(undefined)),
@@ -1054,10 +1065,12 @@ export function fakeOverlayApi(): FakeOverlayApi {
     deliverHeldMemory: vi.fn(async (): Promise<PopupAnswer<HeldMemoryResult>> => opened({ ok: true as const })),
     discardHeldMemory: vi.fn(async (): Promise<PopupAnswer<HeldMemoryResult>> => opened({ ok: true as const })),
     setUpPasswordless: vi.fn(async () => opened({ ok: true as const })),
-    removalInfo: vi.fn(async () => opened({ runs: [], offerRemoveKey: false, offerDisableLinger: false, otherDevices: [] })),
+    removalInfo: vi.fn(async () => opened({ runs: [], offerRemoveKey: false, offerDisableLinger: false, otherDevices: [], sharedKeyHosts: [], sharedKeyHostCount: 0 })),
     removeServer: vi.fn(async (): Promise<PopupAnswer<RemoveServerResult>> => opened({ ok: true as const, notices: [] })),
     retryRemoval: vi.fn(async (): Promise<PopupAnswer<RemoveServerResult>> => opened({ ok: true as const, notices: [] })),
     getHostOperations: vi.fn(async (hostId: string) => opened(hostOperations.get(hostId) ?? { hostId, revision: 0 })),
+    makePrivate: vi.fn(async (): Promise<PopupAnswer<FolderRepairResult>> => opened({ ok: true as const, exposed: [] })),
+    cancelRepair: vi.fn(async () => opened(undefined)),
     conversionInfo: vi.fn(async () => opened({ runs: [] })),
     convertToWsl2: vi.fn(async () => opened(undefined)),
     rebuildInfo: vi.fn(async () => opened({ runs: [] })),
@@ -1094,6 +1107,7 @@ export function fakeOverlayApi(): FakeOverlayApi {
     connectHosts: connectHosts.emit,
     connectDistros: connectDistros.emit,
     closeRemoteRows: closeRemoteRows.emit,
+    replaceKeysState: replaceKeysState.emit,
     worktree,
     request: (id, request) => {
       const full = (request.kind === 'settings' ? { ...request, page: request.page ?? fakeSettingsPage(request.generation) } : request) as OverlayRequest;

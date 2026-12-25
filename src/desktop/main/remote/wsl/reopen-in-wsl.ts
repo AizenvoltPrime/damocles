@@ -4,6 +4,7 @@
 import * as path from 'node:path';
 import { runProcess } from '../../../../core/process-launcher';
 import { windowsSystemTool } from '../../../../core/system-tools';
+import type { ConnectFailure } from '../../../../shared/connect-failure';
 import type { ReopenInWslResult } from '../../../preload/shell-channels';
 import { isWslDistroName } from './distro-name';
 import { decodeWslMessages, wslExeEnvironment } from './wsl-list';
@@ -52,28 +53,50 @@ export async function wslpathInDistro(distro: string, folder: string, run: Wslpa
   return mapped === undefined ? { ok: false, message: shown(result.stdout) } : { ok: true, path: mapped };
 }
 
+// characters of folders one wsl.exe call names, well inside Windows' 32,767 for a command line
+const MAX_ASKED_CHARS = 16_000;
+
+/**
+ * The Windows path, on a drive or a network share, of each folder of a distro that lies on a mount of one, and undefined for a folder
+ * of the distro's own, as `wslpath -w` run there says; a folder it says nothing about is left out.
+ */
+export async function windowsPathsInDistro(distro: string, folders: readonly string[], run: WslpathRun = runWslpath, env: NodeJS.ProcessEnv = process.env): Promise<ReadonlyMap<string, string | undefined>> {
+  if (!isWslDistroName(distro)) throw new RangeError('Not a WSL distro name');
+  const said = new Map<string, string | undefined>();
+  const asked = folders.filter((folder) => parseWslpathOutput(folder) !== undefined);
+  while (asked.length > 0) {
+    const chunk = [asked.shift()!];
+    for (let chars = chunk[0]!.length; asked.length > 0 && chars + asked[0]!.length <= MAX_ASKED_CHARS; chars += chunk.at(-1)!.length) chunk.push(asked.shift()!);
+    const { stdout } = await run(windowsSystemTool('wsl', env), ['-d', distro, '--exec', '/bin/sh', '-c', 'for p; do wslpath -w "$p" || echo; done', 'sh', ...chunk], { ...wslExeEnvironment(env), WSL_UTF8: '1' });
+    const lines = stdout.split('\n');
+    if (lines.length !== chunk.length + 1) continue;
+    for (const [index, folder] of chunk.entries()) {
+      const line = lines[index]!;
+      if (path.win32.isAbsolute(line) && !UNSAFE.test(line)) said.set(folder, wslUncToLinux(line) ? undefined : line);
+    }
+  }
+  return said;
+}
+
 export interface OpenInDistroDeps {
   // the distro's host record, made on its first use; undefined when wsl.exe does not list the distro
   readonly distroHost: (distro: string) => Promise<{ readonly hostId: string; readonly authorityKey: string } | undefined>;
-  // resolves once the host is connected, rejecting with the attempt's failure
-  readonly connect: (hostId: string) => Promise<void>;
+  // resolves once the attempt settled: undefined when the host is connected, else its failure
+  readonly connect: (hostId: string) => Promise<ConnectFailure | undefined>;
   // adds the folder as the authority's project (or finds it), trusted without asking when trusted, and selects it
   readonly open: (authorityKey: string, folder: string, trusted: boolean) => Promise<string>;
-  readonly failureCode: (err: unknown) => string;
   readonly log: (line: string) => void;
 }
 
-/** Opens a Linux folder of a distro as its project, connecting the distro first: Reopen in WSL's last step, and `damocles .` in WSL. */
+/** Opens a Linux folder of a distro as its project, connecting the distro first: Reopen in WSL's last step. */
 export async function openFolderInDistro(deps: OpenInDistroDeps, distro: string, folder: string, trusted: boolean): Promise<ReopenInWslResult> {
   if (!isWslDistroName(distro) || parseWslpathOutput(folder) === undefined) throw new RangeError('Not a distro and an absolute Linux folder');
   const host = await deps.distroHost(distro);
   if (!host) return { ok: false, code: 'unknownDistro' };
-  try {
-    await deps.connect(host.hostId);
-  } catch (err) {
-    const code = deps.failureCode(err);
-    deps.log(`[wsl] connecting ${distro} for its folder failed: ${code}`);
-    return { ok: false, code: 'connectFailed', message: code };
+  const failure = await deps.connect(host.hostId);
+  if (failure) {
+    deps.log(`[wsl] connecting ${distro} for its folder failed: ${failure.code}`);
+    return failure.code === 'cancelled' ? { ok: false, code: 'cancelled' } : { ok: false, code: 'connectFailed', hostId: host.hostId, failure };
   }
   return { ok: true, projectKey: await deps.open(host.authorityKey, folder, trusted) };
 }

@@ -562,7 +562,7 @@ describe("main's selected project", () => {
 });
 
 describe('wallpaperMotion', () => {
-  const playing: MotionInputs = { focused: true, visible: true, minimized: false, onBattery: false, batterySaver: false, reduceMotion: false, forcedColors: false, wallpapersShown: true };
+  const playing: MotionInputs = { focused: true, visible: true, minimized: false, onBattery: false, batterySaver: false, reduceMotion: false, forcedColors: false, wallpapersShown: true, filesHeld: false };
 
   it('plays only while the window is focused and shown, on power, with motion and wallpapers on', () => {
     expect(wallpaperMotion(playing)).toEqual({ play: true, paused: [] });
@@ -578,6 +578,7 @@ describe('wallpaperMotion', () => {
     ['motion is reduced', { reduceMotion: true }, 'reduceMotion'],
     ['a contrast theme is on', { forcedColors: true }, 'forcedColors'],
     ['wallpapers are off', { wallpapersShown: false }, 'wallpapersOff'],
+    ['the theme folder is about to move', { filesHeld: true }, 'filesHeld'],
   ] as const)('pauses while %s', (_name, change, reason) => {
     expect(wallpaperMotion({ ...playing, ...change })).toEqual({ play: false, paused: [reason] });
   });

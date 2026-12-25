@@ -47,6 +47,38 @@ const settle = async (): Promise<void> => {
   await flushPromises();
 };
 
+describe('Mention and Copy path of a result', () => {
+  it.each([
+    ['folder', 'src', false],
+    ['file', 'src/a.ts', true],
+    ['match', 'src/a.ts', true],
+  ])('names the %s\'s one path as the project\'s only entry, and offers a folder no mention', async (kind, path, mentions) => {
+    const { wrapper, api } = await mountSearch(part('p1', 0, { viewMode: 'tree' }));
+    await query(wrapper).setValue('alpha');
+    await query(wrapper).trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    const { searchId } = vi.mocked(api.startSearch).mock.lastCall![0];
+    const match = { id: 1, range: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 6 }, preview: { text: 'alpha', matchStart: 0, matchEnd: 5 } };
+    api.searchResults({ searchId, matchCase: false, files: [{ kind: 'file', relativePath: 'src/a.ts', matches: [match] }] });
+    await flushPromises();
+    const result = wrapper.get<HTMLElement>(`[data-row-kind="${kind}"]`);
+    // main answers only with an item the menu holds
+    const pick = async (itemId: string): Promise<void> => {
+      vi.mocked(api.requestOverlay).mockImplementationOnce(async (request) => (request.kind === 'menu' && request.items.some((item) => item.kind === 'item' && item.id === itemId) ? { kind: 'menu', itemId } : { kind: 'dismissed' }));
+      await result.trigger('contextmenu', { clientX: 10, clientY: 10 });
+      await flushPromises();
+    };
+    const only = { projectKey: 'p1', relativePaths: [path] };
+    await pick('mention');
+    expect(vi.mocked(api.mentionFiles).mock.calls).toEqual(mentions ? [[only]] : []);
+    await pick('copyPath');
+    await pick('copyRelativePath');
+    await result.trigger('keydown', { key: 'c', code: 'KeyC', shiftKey: true, altKey: true });
+    await flushPromises();
+    expect(vi.mocked(api.copyFilePaths).mock.calls).toEqual([[only, false], [only, true], [only, false]]);
+  });
+});
+
 describe('Search\'s saved state', () => {
   it('applies main\'s state when the project changes, never on another push, and saves each project under its own key and revision', async () => {
     const { wrapper, api } = await mountSearch(part('p1', 2, { pattern: 'alpha' }));

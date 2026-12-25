@@ -31,6 +31,7 @@ function io(waitDir: string, overrides: Partial<LocalCliIo> = {}): LocalCliIo & 
     platform: 'darwin',
     execPath: '/Applications/Damocles.app/Contents/MacOS/Damocles',
     distDir: path.join(REPO, 'dist'),
+    ensureHome: async () => undefined,
     waitDir,
     out: () => undefined,
     err: (text) => { errors.push(text); },
@@ -56,6 +57,19 @@ function io(waitDir: string, overrides: Partial<LocalCliIo> = {}): LocalCliIo & 
 const markerOf = (launch: Launch | undefined): string => parseCommandLine(launch!.args)!.waitMarker!;
 
 describe('--wait on this computer', () => {
+  it('makes ~/.damocles private before the markers\' folder in it, and only for --wait', async () => {
+    const home = await scratch();
+    const waitDir = path.join(home, '.damocles', 'cli-wait');
+    const seen: boolean[] = [];
+    const ensureHome = async (): Promise<void> => {
+      seen.push(await fs.stat(path.join(home, '.damocles')).then(() => true, () => false));
+    };
+    await runLocalCli(io(waitDir, { argv: ['a.ts'], ensureHome }));
+    expect(seen).toEqual([]);
+    await runLocalCli(io(waitDir, { argv: ['--wait', 'a.ts'], ensureHome, readMarker: async () => undefined }));
+    expect(seen).toEqual([false]);
+  });
+
   it('creates a marker in the markers\' folder, hands its path to the app, and returns once the app deleted it, polling once a second', async () => {
     const waitDir = path.join(await scratch(), 'cli-wait');
     let polls = 0;

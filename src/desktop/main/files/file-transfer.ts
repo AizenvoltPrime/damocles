@@ -1,14 +1,17 @@
 import * as path from 'node:path';
 import { folderKey } from '../../../core/workspace-folders/folder-key';
-import { pathFor } from '../../../shared/project-location';
+import { foldNameOn } from '../../../shared/name-fold';
+import { pathFor, projectKeyOf } from '../../../shared/project-location';
 import { visibleText } from '../../../shared/visible-text';
+import { linuxName, windowsName } from '../../../shared/windows-links';
 import type { Project } from '../../local-services/confine';
 import { isValidFileName } from '../../preload/file-names';
 import type { FilesChanged, FilesMutationResult, FilesTransferProgress, FilesTransferStartResult } from '../../preload/shell-channels';
 import { FILES_TRANSFER_PROGRESS_MS } from '../../preload/shell-channels';
-import type { DeleteResult, WorkspaceFileSystem } from '../../workspace/file-system';
+import type { DeleteResult, EntryIdentity, WorkspaceFileSystem } from '../../workspace/file-system';
 import type { Clash, ClashesResult, MoveResult, TransferEntry, TransferKind, TransferResult } from '../../workspace/transfer-ops';
 import type { AskCheckedMessage } from '../message-dialog';
+import { wslUncToLinux } from '../remote/wsl/wsl-paths';
 import { TransfersUnsupportedError } from '../workspace/remote-workspace';
 import { NotConnectedError } from '../workspace/workspaces';
 import type { FilesTarget } from './file-tree';
@@ -30,6 +33,8 @@ export interface TransferRequest {
   readonly destination: TransferDestination;
   // a copy into the folder it came from: its clash with itself keeps both without asking, as VS Code's paste does
   readonly keepBothWithItself?: boolean;
+  // entries of the destination project the user named too, which a move leaves in the target folder; no item replaces them
+  readonly stays?: readonly string[];
 }
 
 // why an item did not arrive, as the summary's details list it; unreadable and notListed carry their value as the message;
@@ -42,7 +47,7 @@ export interface SkippedItem {
   readonly message?: string;
 }
 
-export type TransferFiles = Pick<WorkspaceFileSystem, 'walk' | 'clashes' | 'receiveFile' | 'copy' | 'move' | 'makeFolder' | 'makeLink' | 'verifyLink' | 'removeFolder' | 'readFile' | 'deleteEntry'>;
+export type TransferFiles = Pick<WorkspaceFileSystem, 'confineExisting' | 'walk' | 'clashes' | 'receiveFile' | 'copy' | 'move' | 'makeFolder' | 'makeLink' | 'verifyLink' | 'removeFolder' | 'readFile' | 'deleteEntry'>;
 
 export interface FileTransferDeps {
   readonly projects: () => readonly Project[];
@@ -56,6 +61,8 @@ export interface FileTransferDeps {
   // this computer's operations, for local paths and downloads
   readonly local: TransferFiles;
   readonly platform: NodeJS.Platform;
+  // the Windows path of each of a WSL distro's folders on a mount of a drive, undefined for one of its own; none it cannot tell
+  readonly wslWindowsPaths: (distro: string, folders: readonly string[]) => Promise<ReadonlyMap<string, string | undefined>>;
   readonly askChecked: AskCheckedMessage;
   readonly notify: (severity: 'info' | 'warning' | 'error', message: string, actions: readonly string[]) => Promise<number | undefined>;
   readonly showDetails: (message: string, lines: readonly string[]) => Promise<void>;
@@ -72,6 +79,17 @@ export interface FileTransferDeps {
 
 class TransferCancelled extends Error {
   override readonly name = 'TransferCancelled';
+}
+
+// The target folder is a source's folder or lies inside one; item: that source's name.
+class IntoItself extends Error {
+  override readonly name = 'IntoItself';
+  readonly item: string;
+
+  constructor(item: string) {
+    super(`${item} holds the target folder`);
+    this.item = item;
+  }
 }
 
 // Settles as work does, or rejects with TransferCancelled once signal aborts first; work then goes on unobserved here.
@@ -100,6 +118,12 @@ interface Side {
   readonly project: Project;
   readonly files: TransferFiles;
   readonly os: NodeJS.Platform;
+  // the WSL distro the files are in
+  readonly wslDistro?: string;
+  // where project names the files as their distro does (onDistroOf): the folder of local sources as this computer names it, or that
+  // the shell lists the project's files as the share spells them
+  readonly shown?: string;
+  readonly listedByShare?: true;
 }
 
 interface TreeNode {
@@ -127,6 +151,18 @@ interface Plan {
 
 type Answer = 'replace' | 'keepBoth' | 'skip';
 
+// source: the clashing item's path; holder: the path of the transfer's other item that has the name
+interface OwnClash {
+  readonly source: string;
+  readonly holder: string;
+}
+
+// a name of the destination the plan gave to one of its items; source: that item's path
+interface PlannedName {
+  readonly kind: TransferKind;
+  readonly source: string;
+}
+
 // a link a step made, which the transfer follows again once every link landed (within), and whose source a move between hosts
 // deletes only after that
 interface MadeLink {
@@ -142,10 +178,90 @@ type StepResult = { readonly ok: true; readonly left: readonly string[]; readonl
 const joinRel = (dir: string, name: string): string => (dir === '' ? name : `${dir}/${name}`);
 const parentRel = (rel: string): string => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
 const isUnder = (rel: string, dir: string): boolean => rel === dir || rel.startsWith(`${dir}/`);
+const absoluteOf = (side: Side, rel: string): string => pathFor(side).resolve(side.project.fsPath, ...rel.split('/'));
+
+/**
+ * side and rel on other's connection when side is a folder of other's distro through \\wsl.localhost, so one system names and
+ * identifies both ends. The share spells a character Windows cannot hold as a drive mount stores it (linuxName).
+ */
+function onDistroOf(other: Side, side: Side, rel: string): { readonly side: Side; readonly rel: string } {
+  const distro = other.wslDistro;
+  const wsl = distro !== undefined && side.authority === 'local' ? wslUncToLinux(side.project.fsPath) : undefined;
+  if (distro === undefined || wsl?.distro.toLowerCase() !== distro.toLowerCase()) return { side, rel };
+  const fsPath = linuxName(wsl.path);
+  return {
+    side: {
+      ...side,
+      authority: other.authority,
+      project: { ...side.project, key: projectKeyOf({ kind: 'wsl', distro }, fsPath), fsPath },
+      files: other.files,
+      os: other.os,
+      wslDistro: distro,
+      ...(side.projectKey === undefined ? { shown: side.project.fsPath } : { listedByShare: true }),
+    },
+    rel: linuxName(rel),
+  };
+}
+
+// The distro and Linux path of an absolute path of side in a WSL distro.
+function inDistro(side: Side, absolute: string): { readonly distro: string; readonly path: string } | undefined {
+  const wsl = side.wslDistro !== undefined ? { distro: side.wslDistro, path: absolute } : side.authority === 'local' ? wslUncToLinux(absolute) : undefined;
+  return wsl && { distro: wsl.distro, path: linuxName(wsl.path) };
+}
+
+// What each distro, by its name in lower case, said of folders it names: the folder's Windows path on a mount of one, undefined for
+// a folder of its own (windowsPathsInDistro).
+type WindowsFolders = ReadonlyMap<string, ReadonlyMap<string, string | undefined>>;
+
+// Where a path is, by one name for every spelling this computer and a distro have for it
+interface Place {
+  readonly authority: string;
+  readonly os: NodeJS.Platform;
+  readonly path: string;
+}
+
+// An absolute path of side: a distro's file by its Linux path, and one on a mount of a Windows drive by its path there, as the distro
+// said of the nearest folder above it, else at WSL's default /mnt/<letter>.
+function placeOf(side: Side, absolute: string, known: WindowsFolders): Place {
+  const wsl = inDistro(side, absolute);
+  if (!wsl) return { authority: side.authority, os: side.os, path: absolute };
+  const distro = wsl.distro.toLowerCase();
+  const said = known.get(distro);
+  const own: Place = { authority: `wsl+${distro}`, os: 'linux', path: wsl.path };
+  const below = (mount: string, folder: string): Place => ({ authority: 'local', os: 'win32', path: path.win32.join(folder, ...wsl.path.slice(mount.length).split('/').map(windowsName)) });
+  // a path the host names may be no absolute one, whose parents end at '.'
+  for (let at = wsl.path, up = path.posix.dirname(at); ; at = up, up = path.posix.dirname(at)) {
+    if (said?.has(at)) {
+      const folder = said.get(at);
+      return folder === undefined ? own : below(at, folder);
+    }
+    if (up === at) break;
+  }
+  const mount = /^\/mnt\/[a-z](?=\/|$)/.exec(wsl.path)?.[0];
+  return mount === undefined ? own : below(mount, `${mount.slice(-1).toUpperCase()}:\\`);
+}
+
+const placeKey = (place: Place): string => `${place.authority}\0${foldNameOn(place.os, place.path)}`;
+
+// An entry's identity as a set keeps it, comparable on one authority only; undefined from a host that tells none and from a file
+// system that gives its entries no id.
+const identityKey = (identity: EntryIdentity | undefined): string | undefined => (identity === undefined || identity.ino === 0n ? undefined : `${identity.dev}:${identity.ino}:${identity.birthtimeNs}`);
+
+// Whether keys (placeKey) name place or a folder holding it.
+function holds(keys: ReadonlySet<string>, place: Place): boolean {
+  const { dirname } = pathFor(place);
+  for (let at = place.path; ; at = dirname(at)) {
+    if (keys.has(placeKey({ ...place, path: at }))) return true;
+    if (dirname(at) === at) return false;
+  }
+}
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
+
+// an error that ends the whole plan, not one source's walk
+const endsPlan = (err: unknown): boolean => err instanceof NotConnectedError || err instanceof TransferCancelled || err instanceof TransfersUnsupportedError || err instanceof IntoItself;
 
 // non-folder entries under node, node included
 function itemCount(node: TreeNode): number {
@@ -271,14 +387,19 @@ export class FileTransferService {
       void this.deps.notify('warning', this.unsupportedText(unsupported), []);
       return { ok: false, reason: 'refused' };
     }
-    const dest = this.destinationSide(request.destination);
-    if (!dest) return { ok: false, reason: 'refused' };
+    const named = this.destinationSide(request.destination);
+    if (!named) return { ok: false, reason: 'refused' };
     const destDir = request.destination.kind === 'project' ? request.destination.relativeDir : '';
-    const refused = this.intoItself(request, dest);
-    if (refused !== undefined) {
-      void this.deps.notify('warning', t('Damocles can\'t copy \'{0}\' into itself.', visibleText(refused)), []);
+    const first = request.sources[0] && this.sourceSide(request.sources[0]);
+    const onDistro = first && onDistroOf(first, named, destDir);
+    // destDir is as the shell lists it, so a folder the distro spells otherwise stays on this computer
+    const dest = onDistro?.rel === destDir ? onDistro.side : named;
+    const refuseIntoItself = (item: string): FilesTransferStartResult => {
+      void this.deps.notify('warning', request.op === 'move' ? t('Damocles can\'t move \'{0}\' into itself.', visibleText(item)) : t('Damocles can\'t copy \'{0}\' into itself.', visibleText(item)), []);
       return { ok: false, reason: 'refused' };
-    }
+    };
+    const refused = this.intoItself(request, dest);
+    if (refused !== undefined) return refuseIntoItself(refused);
     const queueKey = request.destination.kind === 'project' ? request.destination.projectKey : (request.sources[0]?.kind === 'project' ? request.sources[0].projectKey : 'local');
     const transfer: Running = {
       id: this.nextId++,
@@ -302,6 +423,7 @@ export class FileTransferService {
       const cancelled = err instanceof TransferCancelled || transfer.controller.signal.aborted;
       this.endPreparing(transfer, cancelled ? 'cancelled' : 'failed');
       if (cancelled) return { ok: false, reason: 'cancelled' };
+      if (err instanceof IntoItself) return refuseIntoItself(err.item);
       if (err instanceof NotConnectedError) {
         void this.deps.notify('warning', err.message, []);
         return { ok: false, reason: 'offline' };
@@ -312,7 +434,8 @@ export class FileTransferService {
         return { ok: false, reason: 'refused' };
       }
       this.deps.log(`[files] planning a transfer failed: ${errorText(err)}`);
-      void this.deps.notify('error', t('Damocles could not copy the files: {0}', visibleText(errorText(err))), []);
+      const reason = visibleText(errorText(err));
+      void this.deps.notify('error', request.op === 'move' ? t('Damocles could not move the files: {0}', reason) : request.op === 'download' ? t('Damocles could not download the files: {0}', reason) : t('Damocles could not copy the files: {0}', reason), []);
       return { ok: false, reason: 'failed' };
     }
     // a cancel while the last answer was awaited already ended the row
@@ -375,7 +498,8 @@ export class FileTransferService {
   private projectSide(projectKey: string): Side | undefined {
     const project = this.deps.projects().find((candidate) => candidate.key === projectKey);
     if (!project) return undefined;
-    return { authority: this.deps.authorityOf(projectKey), projectKey, project, files: this.deps.filesOf(projectKey), os: this.deps.target(projectKey).os };
+    const { os, wslDistro } = this.deps.target(projectKey);
+    return { authority: this.deps.authorityOf(projectKey), projectKey, project, files: this.deps.filesOf(projectKey), os, ...(wslDistro !== undefined ? { wslDistro } : {}) };
   }
 
   // a folder of this computer as a project, so every write under it is confined to it
@@ -387,7 +511,12 @@ export class FileTransferService {
     return destination.kind === 'project' ? this.projectSide(destination.projectKey) : this.localSide(destination.folder);
   }
 
-  // the name of a folder source the destination lies in, the project's own for its root, or undefined
+  private sourceSide(source: TransferSource): Side | undefined {
+    return source.kind === 'local' ? this.localSide(path.dirname(source.path)) : this.projectSide(source.projectKey);
+  }
+
+  // the name of a folder source the destination lies in as the shell spells both, the project's own for its root, or undefined;
+  // the plan finds one reached another way
   private intoItself(request: TransferRequest, dest: Side): string | undefined {
     const destination = request.destination;
     if (destination.kind !== 'project') return undefined;
@@ -408,10 +537,47 @@ export class FileTransferService {
     const landedTops: string[] = [];
     let items = 0;
     let bytes = 0;
+    // the answers for all remaining clashes, apart: one given where Replace was not offered never changes an earlier Replace
     let applyAll: Answer | undefined;
-    const foldsCase = dest.os === 'win32' || dest.os === 'darwin';
-    const fold = (name: string): string => (foldsCase ? name.toLowerCase() : name);
-    const folderLabel = (dir: string): string => (dir === '' ? (request.destination.kind === 'project' ? dest.project.name : dest.project.fsPath) : path.posix.basename(dir));
+    let applyAllKept: Answer | undefined;
+    const located = new Map<string, Promise<string>>();
+    // the path placeOf takes a folder of side by: the real one on this computer and in a distro, which reach one file by two paths
+    // and no comparable identity; as written on any other host and while it cannot be resolved
+    const locate = (side: Side, rel: string): Promise<string> => {
+      const written = absoluteOf(side, rel);
+      if (side.authority !== 'local' && side.wslDistro === undefined) return Promise.resolve(written);
+      const key = `${side.authority}\0${written}`;
+      const known = located.get(key) ?? side.files.confineExisting(side.project, rel, 'throughLinks').then((confined) => (confined.ok ? confined.path : written), () => written);
+      located.set(key, known);
+      return known;
+    };
+    const destAt = await locate(dest, destDir);
+    // the absolute path of a destination entry at or below destDir
+    const destPath = (rel: string): string => pathFor(dest).join(destAt, ...(destDir === '' ? rel : rel.slice(destDir.length + 1)).split('/'));
+    // folder: the real one the source lies in, or for a whole project its own
+    const sources: Array<{ readonly source: TransferSource; readonly side: Side; readonly srcRel: string; readonly srcName: string; readonly folder: string; readonly at: string }> = [];
+    for (const source of request.sources) {
+      const named = this.sourceSide(source);
+      if (!named) {
+        skipped.push({ path: source.kind === 'local' ? source.path : source.relativePath, reason: 'failed' });
+        continue;
+      }
+      const { side, rel: srcRel } = onDistroOf(dest, named, source.kind === 'local' ? path.basename(source.path) : source.relativePath);
+      const srcName = srcRel.slice(srcRel.lastIndexOf('/') + 1);
+      const folder = await locate(side, parentRel(srcRel));
+      sources.push({ source, side, srcRel, srcName, folder, at: pathFor(side).join(folder, srcName) });
+    }
+    const windowsFolders = await untilCancelled(this.windowsFolders([{ side: dest, folder: destAt }, ...sources]), transfer.controller.signal);
+    const keyOf = (side: Side, absolute: string): string => placeKey(placeOf(side, absolute, windowsFolders));
+    // every item the user named, none of which another may replace, by its path and, on the destination's authority, with all it
+    // holds by identity
+    const own = new Set([...(request.stays ?? []).map((relativePath) => keyOf(dest, destPath(relativePath))), ...sources.map(({ side, at }) => keyOf(side, at))]);
+    const ownEntries = new Set<string>();
+    let destFolder: Promise<string | undefined> | undefined;
+    // the target folder's identity, asked once; one that cannot be listed fails the plan when its clashes are asked
+    const destFolderIdentity = (): Promise<string | undefined> => (destFolder ??= dest.files.clashes(dest.project, destDir, []).then((found) => (found.ok ? identityKey(found.folder) : undefined)));
+    const fold = (name: string): string => foldNameOn(dest.os, name);
+    const folderLabel = (dir: string): string => (dir === '' ? (request.destination.kind === 'project' ? dest.project.name : request.destination.folder) : path.posix.basename(dir));
     const stopIfCancelled = (): void => {
       if (transfer.controller.signal.aborted) throw new TransferCancelled();
     };
@@ -421,15 +587,24 @@ export class FileTransferService {
       ? t('Damocles could not read the folder \'{0}\': {1}', visibleText(folderLabel(dir)), visibleText(found.message))
       : t('Damocles could not read the folder \'{0}\'.', visibleText(folderLabel(dir))));
 
-    const ask = async (name: string, dir: string, canReplace: boolean): Promise<Answer> => {
-      if (applyAll !== undefined && (canReplace || applyAll !== 'replace')) return applyAll;
+    const ask = async (name: string, dir: string, canReplace: boolean, clash: OwnClash | undefined): Promise<Answer> => {
+      const given = canReplace ? applyAll ?? applyAllKept : applyAllKept ?? (applyAll === 'replace' ? undefined : applyAll);
+      if (given !== undefined) return given;
       stopIfCancelled();
       const actions = canReplace ? [t('Replace'), t('Keep both'), t('Skip')] : [t('Keep both'), t('Skip')];
       const answers: readonly Answer[] = canReplace ? ['replace', 'keepBoth', 'skip'] : ['keepBoth', 'skip'];
+      const shown = visibleText(name);
+      const folder = visibleText(folderLabel(dir));
       const answer = await this.deps.askChecked({
         severity: 'warning',
-        message: t('\'{0}\' already exists in \'{1}\'', visibleText(name), visibleText(folderLabel(dir))),
-        detail: canReplace ? t('Replace it with the one you are copying, keep both, or skip it.') : t('Keep both, or skip the one you are copying.'),
+        message: !clash ? t('\'{0}\' already exists in \'{1}\'', shown, folder)
+          : request.op === 'move' ? t('\'{0}\' in \'{1}\' is taken by another item you are moving', shown, folder)
+            : request.op === 'download' ? t('\'{0}\' in \'{1}\' is taken by another item you are downloading', shown, folder)
+              : t('\'{0}\' in \'{1}\' is taken by another item you are copying', shown, folder),
+        detail: clash ? t('\'{0}\' can\'t replace \'{1}\'. Keep both, or skip \'{0}\'.', visibleText(clash.source), visibleText(clash.holder))
+          : request.op === 'move' ? (canReplace ? t('Replace it with the one you are moving, keep both, or skip it.') : t('Keep both, or skip the one you are moving.'))
+            : request.op === 'download' ? (canReplace ? t('Replace it with the one you are downloading, keep both, or skip it.') : t('Keep both, or skip the one you are downloading.'))
+              : canReplace ? t('Replace it with the one you are copying, keep both, or skip it.') : t('Keep both, or skip the one you are copying.'),
         actions,
         cancelLabel: t('Cancel'),
         defaultAction: 0,
@@ -437,13 +612,14 @@ export class FileTransferService {
       });
       if (answer.action === undefined) throw new TransferCancelled();
       const chosen = answers[answer.action]!;
-      if (answer.checked) applyAll = chosen;
+      if (answer.checked && canReplace) applyAll = chosen;
+      else if (answer.checked) applyAllKept = chosen;
       return chosen;
     };
 
     // the next name Keep both may take in dir, which neither exists there nor is planned; undefined once the names grow past
     // what the host allows, since a host refuses a request naming one as a protocol violation
-    const freeName = async (dir: string, name: string, folder: boolean, exists: boolean, planned: Map<string, TransferKind>): Promise<string | undefined> => {
+    const freeName = async (dir: string, name: string, folder: boolean, exists: boolean, planned: ReadonlyMap<string, PlannedName>): Promise<string | undefined> => {
       let candidate = name;
       for (;;) {
         candidate = incrementFileName(candidate, folder);
@@ -464,6 +640,8 @@ export class FileTransferService {
       readonly side: Side;
       readonly node: TreeNode;
       readonly srcRel: string;
+      // the item's absolute path below its folder's real one (locate)
+      readonly at: string;
       readonly name: string;
       readonly label: string;
       readonly withItself: boolean;
@@ -472,6 +650,9 @@ export class FileTransferService {
       // where the copied item lands in the destination; undefined for the item itself until its name is decided
       readonly root?: string;
     }
+
+    // an item's path as the user knows it: in its project, or on this computer
+    const sourceOf = ({ side, srcRel }: Placed): string => (side.shown !== undefined ? path.join(side.shown, ...srcRel.split('/')) : side.projectKey === undefined || srcRel === '' ? absoluteOf(side, srcRel) : srcRel);
 
     // each name's clash in dir, asked in requests of at most CLASHES_CHUNK_NAMES names
     const clashesIn = async (dir: string, names: readonly string[]): Promise<ReadonlyArray<Clash | null>> => {
@@ -494,7 +675,7 @@ export class FileTransferService {
         else valid.push(item);
       }
       const clashes: ReadonlyArray<Clash | null> = exists && valid.length > 0 ? await clashesIn(dir, valid.map((item) => item.name)) : valid.map(() => null);
-      const planned = new Map<string, TransferKind>();
+      const planned = new Map<string, PlannedName>();
       for (const [index, item] of valid.entries()) {
         const { node } = item;
         const kind = node.entry.kind;
@@ -507,21 +688,28 @@ export class FileTransferService {
           skipTree(item.label, 'linkOutside');
           continue;
         }
-        const plannedKind = planned.get(fold(item.name));
-        const clash = clashes[index] ?? (plannedKind !== undefined ? { name: item.name, kind: plannedKind } : null);
+        const source = sourceOf(item);
+        const taken = planned.get(fold(item.name));
+        const clash = clashes[index] ?? (taken ? { name: item.name, kind: taken.kind } : null);
         let name = item.name;
         let replace = false;
         if (clash) {
-          // a folder copied into its own folder lands beside itself, never merged into itself
-          if (kind === 'dir' && clash.kind === 'dir' && plannedKind === undefined && !item.withItself) {
+          const existing = joinRel(dir, clash.name);
+          const existingPath = destPath(existing);
+          const existingIdentity = identityKey(clash.identity);
+          const isItself = keyOf(item.side, item.at) === keyOf(dest, existingPath) || (sameHost && existingIdentity !== undefined && existingIdentity === identityKey(node.entry.identity));
+          // never merged into itself, which would remove its empty folders
+          if (kind === 'dir' && clash.kind === 'dir' && !taken && !item.withItself && !isItself) {
             // a folder clash merges into the existing folder and asks only about its files
-            planned.set(fold(clash.name), 'dir');
+            planned.set(fold(clash.name), { kind: 'dir', source });
             if (item.top) landedTops.push(clash.name);
-            await descend({ ...item, root: item.root ?? joinRel(dir, clash.name) }, joinRel(dir, clash.name), true);
+            await descend({ ...item, root: item.root ?? existing }, existing, true);
             continue;
           }
-          const canReplace = kind !== 'dir' && clash.kind !== 'dir';
-          const answer = item.withItself ? 'keepBoth' : await ask(item.name, dir, canReplace);
+          const isOwn = taken !== undefined || (existingIdentity !== undefined && ownEntries.has(existingIdentity)) || holds(own, placeOf(dest, existingPath, windowsFolders));
+          const holder = taken?.source ?? (!isOwn || isItself ? undefined : request.destination.kind === 'download' ? path.join(request.destination.folder, ...existing.split('/')) : existing);
+          const canReplace = kind !== 'dir' && clash.kind !== 'dir' && !isOwn;
+          const answer = item.withItself ? 'keepBoth' : await ask(item.name, dir, canReplace, holder === undefined ? undefined : { source, holder });
           if (answer === 'skip') {
             skipTree(item.label, 'chosen');
             continue;
@@ -537,7 +725,7 @@ export class FileTransferService {
             name = free;
           }
         }
-        planned.set(fold(name), kind);
+        planned.set(fold(name), { kind, source });
         if (item.top) landedTops.push(name);
         const target = { side: item.side, node, srcRel: item.srcRel, destDir: dir, name, replace, label: item.label, items: itemCount(node), ...(kind === 'link' && !sameHost && item.root !== undefined ? { within: item.root } : {}) };
         if (request.op === 'move' && sameHost) {
@@ -564,6 +752,7 @@ export class FileTransferService {
         side: item.side,
         node: child,
         srcRel: joinRel(item.srcRel, child.name),
+        at: pathFor(item.side).join(item.at, child.name),
         name: child.name,
         label: joinRel(item.label, child.name),
         withItself: false,
@@ -574,22 +763,23 @@ export class FileTransferService {
     };
 
     const tops: Placed[] = [];
-    for (const source of request.sources) {
-      const side = source.kind === 'local' ? this.localSide(path.dirname(source.path)) : this.projectSide(source.projectKey);
-      if (!side) {
-        skipped.push({ path: source.kind === 'local' ? source.path : source.relativePath, reason: 'failed' });
-        continue;
-      }
-      const srcRel = source.kind === 'local' ? path.basename(source.path) : source.relativePath;
+    for (const { source, side, srcRel, srcName, at } of sources) {
+      const sameHost = side.authority === dest.authority;
+      if (holds(new Set([keyOf(side, at)]), placeOf(dest, destAt, windowsFolders))) throw new IntoItself(srcName || side.project.name);
       const topName = request.destination.kind === 'download' && request.destination.name !== undefined
         ? request.destination.name
-        : srcRel === '' ? pathFor({ os: side.os }).basename(side.project.fsPath) : srcRel.slice(srcRel.lastIndexOf('/') + 1);
+        : srcRel === '' ? pathFor({ os: side.os }).basename(side.project.fsPath) : srcName;
       const entries: TransferEntry[] = [];
       try {
         for await (const page of side.files.walk(side.project, srcRel)) {
           stopIfCancelled();
           entries.push(...page);
           for (const entry of page) {
+            const identity = sameHost ? identityKey(entry.identity) : undefined;
+            if (identity !== undefined) {
+              if (entry.kind === 'dir' && identity === await destFolderIdentity()) throw new IntoItself(srcName || side.project.name);
+              ownEntries.add(identity);
+            }
             if (entry.kind === 'dir') continue;
             transfer.filesTotal += 1;
             transfer.bytesTotal += entry.size;
@@ -597,14 +787,14 @@ export class FileTransferService {
           this.send(transfer, false);
         }
       } catch (err) {
-        if (err instanceof NotConnectedError || err instanceof TransferCancelled || err instanceof TransfersUnsupportedError) throw err;
-        skipped.push({ path: topName, reason: 'failed', message: errorText(err) });
+        if (endsPlan(err)) throw err;
+        skipped.push({ path: topName, ...(await this.walkFailure(side, srcRel, err)) });
         continue;
       }
       const top = treeOf(entries, topName, skipped);
       if (!top) continue;
       const withItself = request.keepBothWithItself === true && source.kind === 'project' && request.destination.kind === 'project' && source.projectKey === request.destination.projectKey && parentRel(source.relativePath) === destDir;
-      tops.push({ side, node: top, srcRel, name: topName, label: topName, withItself, top: true });
+      tops.push({ side, node: top, srcRel, at, name: topName, label: topName, withItself, top: true });
     }
     if (request.destination.kind === 'download' && request.destination.name !== undefined) {
       // the Save dialog asked before replacing the one file it named
@@ -619,6 +809,42 @@ export class FileTransferService {
       await place(tops, destDir, true);
     }
     return { steps: [...steps, ...links, ...(links.length > 0 ? [{ kind: 'settleLinks' } as const] : []), ...removals], skipped, items, bytes, tops: landedTops };
+  }
+
+  // What each distro among the ends says of its folders there, asked only when this computer or a second distro takes part too: one
+  // system tells its own files apart by identity.
+  private async windowsFolders(ends: ReadonlyArray<{ readonly side: Side; readonly folder: string }>): Promise<WindowsFolders> {
+    const systems = new Set(ends.filter(({ side }) => side.authority === 'local' || side.wslDistro !== undefined).map(({ side }) => side.authority));
+    const asked = new Map<string, { readonly distro: string; readonly folders: Set<string> }>();
+    if (systems.size > 1) {
+      for (const { side, folder } of ends) {
+        const wsl = inDistro(side, folder);
+        if (!wsl) continue;
+        const key = wsl.distro.toLowerCase();
+        const { folders } = asked.get(key) ?? { folders: new Set<string>() };
+        asked.set(key, { distro: wsl.distro, folders: folders.add(wsl.path) });
+      }
+    }
+    return new Map(await Promise.all([...asked].map(async ([key, { distro, folders }]) => [key, await this.deps.wslWindowsPaths(distro, [...folders])] as const)));
+  }
+
+  // Why a source could not be walked, as its folder now answers for its name: gone, or the folder's refusal; the failure's own
+  // words when the entry is still there or the folder cannot be asked.
+  private async walkFailure(side: Side, srcRel: string, err: unknown): Promise<Pick<SkippedItem, 'reason' | 'message'>> {
+    const failed = { reason: 'failed', message: errorText(err) } as const;
+    const name = srcRel.slice(srcRel.lastIndexOf('/') + 1);
+    // a host ends the connection over a name it does not allow, '' (the project itself) included
+    if (!isValidFileName(name, side.os)) return failed;
+    let found: ClashesResult;
+    try {
+      found = await side.files.clashes(side.project, parentRel(srcRel), [name]);
+    } catch (lookup) {
+      if (endsPlan(lookup)) throw lookup;
+      this.deps.log(`[files] looking for ${srcRel} failed: ${errorText(lookup)}`);
+      return failed;
+    }
+    if (found.ok) return found.clashes[0] === null ? { reason: 'missing' } : failed;
+    return { reason: skipReasonOf(found), ...(found.message !== undefined ? { message: found.message } : {}) };
   }
 
   private send(transfer: Running, force: boolean): void {
@@ -659,10 +885,12 @@ export class FileTransferService {
     const touch = (side: Side, dir: string): void => {
       if (side.projectKey === undefined) return;
       const dirs = touched.get(side.projectKey) ?? new Set<string>();
-      dirs.add(dir);
+      dirs.add(side.listedByShare ? dir.split('/').map(windowsName).join('/') : dir);
       touched.set(side.projectKey, dirs);
     };
     const failedDirs: string[] = [];
+    // the names of plan.tops whose step, the one straight into destDir, failed
+    const failedTops = new Set<string>();
     const madeLinks: MadeLink[] = [];
     let landed = 0;
     let stopped: string | undefined;
@@ -691,6 +919,7 @@ export class FileTransferService {
           touch(dest, step.destDir);
           if (!made.ok) {
             failedDirs.push(joinRel(step.destDir, step.name));
+            if (step.destDir === destDir) failedTops.add(step.name);
             skipped.push({ path: step.label, reason: skipReasonOf(made), ...(made.message !== undefined ? { message: made.message } : {}) });
           }
           continue;
@@ -709,6 +938,7 @@ export class FileTransferService {
             madeLinks.push({ destDir: step.destDir, name: step.name, label: step.label, ...(step.within !== undefined ? { within: step.within } : {}), ...(moved ? { source: { side: step.side, srcRel: step.srcRel, identity: step.node.entry.identity } } : {}) });
           }
         } else {
+          if (step.destDir === destDir) failedTops.add(step.name);
           skipped.push({ path: step.label, reason: result.reason, ...(result.message !== undefined ? { message: result.message } : {}) });
         }
         transfer.filesDone += step.items;
@@ -730,7 +960,8 @@ export class FileTransferService {
       this.send(transfer, true);
       for (const [projectKey, dirs] of touched) this.deps.changed({ projectKey, relativeDirs: [...dirs] });
     }
-    this.summarize(transfer, request, dest, destDir, plan, landed, plan.items + plan.skipped.length, skipped, stopped);
+    const landedTop = plan.tops.find((name) => !failedTops.has(name));
+    this.summarize(transfer, request, dest, destDir, plan, landed, landedTop, plan.items + plan.skipped.length, skipped, stopped);
   }
 
   // A later Replace can change where a link already made leads, so each is followed again once the links landed; one that now
@@ -856,11 +1087,12 @@ export class FileTransferService {
     }
   }
 
-  private summarize(transfer: Running, request: TransferRequest, dest: Side, destDir: string, plan: Plan, landed: number, total: number, skipped: readonly SkippedItem[], stopped: string | undefined): void {
+  // landedTop: the first top-level name that landed, which a download's Reveal opens
+  private summarize(transfer: Running, request: TransferRequest, dest: Side, destDir: string, plan: Plan, landed: number, landedTop: string | undefined, total: number, skipped: readonly SkippedItem[], stopped: string | undefined): void {
     const { t } = this.deps;
     if (transfer.state === 'cancelled') return;
     const where = request.destination.kind === 'download'
-      ? dest.project.fsPath
+      ? request.destination.folder
       : dest.projectKey !== undefined && this.deps.target(dest.projectKey).host !== undefined ? this.deps.target(dest.projectKey).host! : destDir === '' ? dest.project.name : path.posix.basename(destDir);
     const counts = request.op === 'move' ? t('Moved {0} of {1} items to {2}.', landed, total, visibleText(where))
       : request.op === 'download' ? t('Downloaded {0} of {1} items to {2}.', landed, total, visibleText(where))
@@ -878,11 +1110,13 @@ export class FileTransferService {
     }
     const skippedText = skipped.length > 0 ? ` ${t('{0} skipped', skipped.length)}` : '';
     if (request.destination.kind === 'download') {
-      const top = plan.tops[0] ?? request.destination.name ?? (request.sources[0]?.kind === 'project' ? path.posix.basename(request.sources[0].relativePath) : '');
-      // only a name the plan landed or the Save dialog gave, so the unchecked reveal stays below the folder the user picked
-      const landedName = plan.tops[0] ?? request.destination.name;
-      const landedAt = landedName !== undefined ? path.join(dest.project.fsPath, landedName) : dest.project.fsPath;
-      const message = skipped.length > 0 ? `${counts}${skippedText}` : t('Downloaded \'{0}\' to {1}.', visibleText(top), visibleText(dest.project.fsPath));
+      const top = landedTop ?? (request.sources[0]?.kind === 'project' ? path.posix.basename(request.sources[0].relativePath) : '');
+      // only a name that landed, so the unchecked reveal stays below the folder the user picked
+      const { folder } = request.destination;
+      const landedAt = landedTop !== undefined ? path.join(folder, landedTop) : folder;
+      const message = skipped.length > 0 ? `${counts}${skippedText}`
+        : request.sources.length > 1 ? t('Downloaded {0} items to {1}.', plan.tops.length, visibleText(folder))
+          : t('Downloaded \'{0}\' to {1}.', visibleText(top), visibleText(folder));
       const actions = skipped.length > 0 ? [reveal, showDetails] : [reveal];
       void this.deps.notify(skipped.length > 0 ? 'warning' : 'info', message, actions).then((answer) => {
         if (answer === 0) this.deps.revealDownload(landedAt).catch((err: unknown) => this.deps.log(`[files] revealing ${landedAt} failed: ${errorText(err)}`));

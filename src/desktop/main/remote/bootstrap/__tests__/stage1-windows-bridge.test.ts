@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { build } from 'esbuild';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { restrictToUser } from '../../../../../core/owner-only-acl';
 import { processLauncher, type LaunchedProcess } from '../../../../../core/process-launcher';
 import { decode, encode } from '../../../../../remote/codec';
 import { HANDSHAKE_MAX_BYTES } from '../../../../../remote/handshake';
@@ -108,6 +109,9 @@ describe.skipIf(process.platform !== 'win32')('Windows stage 1 runs the package\
 
   // The installed version folder: Node, the attach bundle, and a daemon.js whose serve only reports its environment.
   beforeAll(async () => {
+    // private, as stage 1 makes it: the test home's temp folder may hand down grants to other accounts, which it refuses
+    mkdirSync(path.dirname(install), { recursive: true });
+    await restrictToUser(path.dirname(install));
     paths = await localRunPaths();
     const versionDir = path.join(install, `${SERVER_VERSION}-${TARGET}`);
     mkdirSync(path.join(versionDir, 'node'), { recursive: true });

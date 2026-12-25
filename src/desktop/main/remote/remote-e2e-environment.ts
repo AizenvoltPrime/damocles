@@ -14,6 +14,11 @@ export interface RemoteE2eEnvironment {
   readonly requirement?: ServerRequirement;
   // DAMOCLES_E2E_SWITCH_DRAIN_MS: how long other computers delay a switch, in place of the 15 minutes
   readonly drainMs?: number;
+  // DAMOCLES_E2E_REPAIR_STAGE: the status lines and exit Make private and start fresh reads in place of its stage, as JSON such
+  // as {"code":1,"lines":["{\"kind\":\"step\",\"step\":\"stop\"}"]}, for the failures no real host can be brought to
+  readonly repairStage?: { readonly code: number | null; readonly lines: readonly string[] };
+  // DAMOCLES_E2E_HOME_STAGE: the same for both repairs of this computer's own ~/.damocles
+  readonly homeStage?: { readonly code: number | null; readonly lines: readonly string[] };
 }
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9a-f]{12})?$/;
@@ -32,13 +37,33 @@ export function remoteE2eEnvironment(options: { readonly packaged: boolean; read
   const drain = options.env['DAMOCLES_E2E_SWITCH_DRAIN_MS'];
   const drainMs = drain === undefined ? undefined : Number(drain);
   if (drainMs !== undefined && (!Number.isSafeInteger(drainMs) || drainMs < 1)) throw new Error('DAMOCLES_E2E_SWITCH_DRAIN_MS must be a positive integer');
+  const repairStage = stageOf(options.env, 'DAMOCLES_E2E_REPAIR_STAGE');
+  const homeStage = stageOf(options.env, 'DAMOCLES_E2E_HOME_STAGE');
   return {
     ...(appVersion !== undefined ? { appVersion } : {}),
     ...(protocolVersion !== undefined ? { protocolVersion } : {}),
     ...(deviceName !== undefined ? { deviceName } : {}),
     ...(requirement !== undefined ? { requirement } : {}),
     ...(drainMs !== undefined ? { drainMs } : {}),
+    ...(repairStage !== undefined ? { repairStage } : {}),
+    ...(homeStage !== undefined ? { homeStage } : {}),
   };
+}
+
+function stageOf(env: Readonly<Record<string, string | undefined>>, name: string): RemoteE2eEnvironment['repairStage'] {
+  const text = env[name];
+  if (text === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    value = undefined;
+  }
+  const { code, lines } = (value ?? {}) as { readonly code?: unknown; readonly lines?: unknown };
+  if ((code !== null && !Number.isSafeInteger(code)) || !Array.isArray(lines) || !lines.every((line) => typeof line === 'string')) {
+    throw new Error(`${name} must be JSON such as {"code":1,"lines":["{\\"kind\\":\\"step\\",\\"step\\":\\"stop\\"}"]}`);
+  }
+  return { code: code as number | null, lines: lines as string[] };
 }
 
 // the manifest's own parser, with the minimum's bound against the version left to e2eManifest

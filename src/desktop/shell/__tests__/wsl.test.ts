@@ -5,6 +5,7 @@ import { createPinia } from 'pinia';
 import type { ConnectStepEvent, HostCardInfo, OverlayRequest, PopupAnswer, WslConversionRun, WslDistroInfo } from '../../preload/overlay-channels';
 import type { ShellProject, ShellProjectGroups } from '../../preload/shell-channels';
 import type { PortRow, PortsView } from '../../preload/ports-channels';
+import type { ConnectFailure } from '../../../shared/connect-failure';
 import OverlayApp from '../overlay/OverlayApp.vue';
 import StepTimeline from '../overlay/components/StepTimeline.vue';
 import WslConversion from '../overlay/components/WslConversion.vue';
@@ -14,18 +15,18 @@ import SidebarNotices from '../components/SidebarNotices.vue';
 import FilesSection from '../components/FilesSection.vue';
 import PortsSection from '../components/PortsSection.vue';
 import { portActions, portDotShape, portMenu } from '../components/ports-section';
-import { createWslReopens, distroHint, offersReopenInWsl, wslNoticeDistro } from '../components/wsl-reopen';
+import { createWslReopens, distroHint, offersReopenInWsl, reopenFailureText, wslNoticeDistro } from '../components/wsl-reopen';
 import { createOverlaySettingsBridge } from '../overlay/settings/overlay-bridge';
 import { failureText } from '../overlay/connect-text';
 import { createEditorStore, EDITOR_STORE } from '../editor/editor-store';
 import { createScmStore, SCM_STORE } from '../scm/scm-store';
-import { shellI18n } from '../i18n';
+import { loadShellLocale, shellI18n } from '../i18n';
 import en from '../locales/en.json' with { type: 'json' };
 import el from '../locales/el.json' with { type: 'json' };
 import { addSettingsMessages } from '../overlay/settings/settings-messages';
 import { FakeResizeObserver, PAGE_PROVIDE, STATE, contentName, fakeOverlayApi, fakePortsApi, fakeShellApi, opened, type FakeOverlayApi, type FakeShellApi } from './fakes';
 
-// the overlay's catalogs, connectFailure among them, as its page merges them at start
+// the overlay's catalogs, as its page merges them at start
 addSettingsMessages();
 
 const mounted: VueWrapper[] = [];
@@ -327,12 +328,10 @@ describe('Connect dialog distro cards', () => {
 
   it('localizes every conversion failure main sends, in en and el', () => {
     for (const locale of ['en', 'el'] as const) {
-      shellI18n.global.locale.value = locale;
-      for (const code of ['setVersionFailed', 'shutdownFailed', 'reconnectFailed', 'call', 'info']) expect(shellI18n.global.te(`remote.wsl.failure.${code}`), `${locale} ${code}`).toBe(true);
-      for (const code of ['notWindowsFolder', 'wslpathFailed', 'connectFailed', 'unknownDistro']) expect(shellI18n.global.te(`wsl.failure.${code}`), `${locale} ${code}`).toBe(true);
+      for (const code of ['setVersionFailed', 'shutdownFailed', 'reconnectFailed', 'call', 'info']) expect(shellI18n.global.te(`remote.wsl.failure.${code}`, locale), `${locale} ${code}`).toBe(true);
+      for (const code of ['notWindowsFolder', 'wslpathFailed', 'connectFailed', 'unknownDistro']) expect(shellI18n.global.te(`wsl.failure.${code}`, locale), `${locale} ${code}`).toBe(true);
     }
     expect(Object.keys(el.wsl.failure).sort()).toEqual(Object.keys(en.wsl.failure).sort());
-    shellI18n.global.locale.value = 'en';
     expect(failureText({ code: 'unknown', params: { reason: 'wslExited', exitCode: 1 } }, 'ml-box', t)).toBe('wsl.exe ended before Damocles started on ml-box (exit code 1). Show log has the details.');
   });
 });
@@ -455,6 +454,36 @@ describe('Reopen in WSL from the project rail', () => {
     expect(refusal.text()).toBe('damocles-e2e-wsl1 could not map site to a Linux path. wslpath: C:\\work\\site\\u{7}');
   });
 
+  it('says in the refusal why the distro did not connect, with its log behind Show log, and nothing for a cancelled connection', async () => {
+    const { wrapper, api } = mountSection();
+    vi.mocked(api.reopenInWsl).mockResolvedValueOnce({ ok: false, code: 'connectFailed', hostId: 'w1', failure: { code: 'glibcxxMissing', params: {} } });
+    api.answerNext({ kind: 'menu', itemId: 'reopenInWslDistro' });
+    await wrapper.get('[data-project-key="app"]').trigger('contextmenu');
+    await flushPromises();
+    const refusal = wrapper.get('[data-testid="projects-refusal"]');
+    expect(refusal.attributes('data-code')).toBe('connectFailed');
+    expect(refusal.get('[data-notice-text]').text()).toBe('app could not be reopened in WSL. Ubuntu-24.04 has no usable libstdc++ (GLIBCXX_3.4.25), which Damocles needs.');
+    const showLog = refusal.get('[data-testid="projects-refusal-action"]');
+    expect(showLog.text()).toBe('Show log');
+    await showLog.trigger('click');
+    expect(api.showHostLog).toHaveBeenCalledExactlyOnceWith('w1');
+
+    vi.mocked(api.reopenInWsl).mockResolvedValueOnce({ ok: false, code: 'cancelled' });
+    api.answerNext({ kind: 'menu', itemId: 'reopenInWslDistro' });
+    await wrapper.get('[data-project-key="app"]').trigger('contextmenu');
+    await flushPromises();
+    expect(api.reopenInWsl).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('[data-testid="projects-refusal"]').exists()).toBe(false);
+  });
+
+  it('words a failed connection in Greek, and escapes hidden characters of the distro\'s own text', async () => {
+    await loadShellLocale('el');
+    const failed = (failure: ConnectFailure): string => reopenFailureText({ ok: false, code: 'connectFailed', hostId: 'w1', failure }, { name: 'app', distro: 'Ubuntu-24.04' }, t, shellI18n.global.locale.value);
+    expect(failed({ code: 'noexec', params: { folder: '/opt/\u202ex' } })).toBe('app could not be reopened in WSL. Programs cannot run from /opt/\\u{202E}x on Ubuntu-24.04. Choose another install folder.');
+    shellI18n.global.locale.value = 'el';
+    expect(failed({ code: 'glibcxxMissing', params: {} })).toBe('Δεν ήταν δυνατό το άνοιγμα του app στο WSL. Το Ubuntu-24.04 δεν έχει χρησιμοποιήσιμο libstdc++ (GLIBCXX_3.4.25), που χρειάζεται το Damocles.');
+  });
+
   it('reopens nothing when the confirmation is cancelled, and says when no distro is installed', async () => {
     const { wrapper, api } = mountSection();
     vi.mocked(api.listWslDistros).mockResolvedValue([UBUNTU]);
@@ -488,6 +517,7 @@ describe("Reopen in WSL in the sidebar's notices card", () => {
     return { wrapper, api };
   }
   const APP = { projectKey: 'app', projectName: 'app', distro: 'Ubuntu-24.04' };
+  const TIMED_OUT = { ok: false, code: 'connectFailed', hostId: 'w1', failure: { code: 'timedOut', params: {} } } as const;
 
   it('says the reopen under way on its button, then a refused one on its failure line, from a region mounted empty', async () => {
     const { wrapper, api } = await mountCard(APP);
@@ -518,9 +548,26 @@ describe("Reopen in WSL in the sidebar's notices card", () => {
     expect(document.activeElement).toBe(button.element);
     await button.trigger('click');
     expect(api.reopenInWsl).toHaveBeenCalledOnce();
-    finish({ ok: false, code: 'connectFailed' });
+    finish(TIMED_OUT);
     await flushPromises();
     expect(document.activeElement).toBe(button.element);
+  });
+
+  it('says why the distro did not connect, with its log behind Show log, and nothing for a cancelled connection', async () => {
+    const { wrapper, api } = await mountCard(APP);
+    const failure = wrapper.get('[data-testid="wsl-notice-failure"]');
+    vi.mocked(api.reopenInWsl).mockResolvedValueOnce(TIMED_OUT);
+    await wrapper.get('[data-testid="wsl-notice-reopen"]').trigger('click');
+    await flushPromises();
+    expect(failure.text()).toBe('app could not be reopened in WSL. The connection to Ubuntu-24.04 timed out.');
+    await wrapper.get('[data-testid="wsl-notice-show-log"]').trigger('click');
+    expect(api.showHostLog).toHaveBeenCalledExactlyOnceWith('w1');
+
+    vi.mocked(api.reopenInWsl).mockResolvedValueOnce({ ok: false, code: 'cancelled' });
+    await wrapper.get('[data-testid="wsl-notice-reopen"]').trigger('click');
+    await flushPromises();
+    expect(failure.text()).toBe('');
+    expect(wrapper.find('[data-testid="wsl-notice-show-log"]').exists()).toBe(false);
   });
 
   it('keeps a reopen under way and its failure while the card shows another notice, so the project reopens once at a time', async () => {
@@ -537,7 +584,7 @@ describe("Reopen in WSL in the sidebar's notices card", () => {
     await button.trigger('click');
     expect(api.reopenInWsl).toHaveBeenCalledOnce();
     await wrapper.get('[data-testid="notice-next"]').trigger('click');
-    finish({ ok: false, code: 'connectFailed' });
+    finish(TIMED_OUT);
     await flushPromises();
     await wrapper.get('[data-testid="notice-next"]').trigger('click');
     expect(wrapper.get('[data-testid="wsl-notice-failure"]').attributes('data-code')).toBe('connectFailed');

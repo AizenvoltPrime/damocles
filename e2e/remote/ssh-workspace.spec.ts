@@ -59,7 +59,7 @@ test('on an SSH project, Files, the editor, a terminal with shell integration, s
     expect(await shell.evaluate((projectKey) => window.damoclesShell!.renameFile({ projectKey, relativePath: 'made.txt', newName: 'renamed.txt' }), key)).toEqual({ ok: true, relativePath: 'renamed.txt' });
     await expect.poll(() => exists(fixture, `${APP}/renamed.txt`)).toBe(true);
     await expect(filesRow(shell, 'renamed.txt')).toBeVisible();
-    const deleted = shell.evaluate((projectKey) => window.damoclesShell!.deleteFile({ projectKey, relativePath: 'renamed.txt' }), key);
+    const deleted = shell.evaluate((projectKey) => window.damoclesShell!.deleteFiles({ projectKey, relativePaths: ['renamed.txt'] }), key);
     const confirm = overlay.getByRole('alertdialog');
     await expect(confirm).toContainText('It is deleted permanently on prod-1, which has no trash. This action is irreversible.');
     await confirm.getByRole('button', { name: 'Delete Permanently' }).click();

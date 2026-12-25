@@ -95,6 +95,9 @@ export interface RemoteConnection {
   readonly features: readonly string[];
   // serverTime minus the midpoint of hello and welcome on this computer's clock, from the latest handshake (a resume measures again)
   readonly skewMs: number;
+  // the epoch of the daemon's core, as the welcome and then each coreState named it, drawn at random: two connections that name
+  // one reach one daemon. Null until that daemon first started a core
+  readonly coreEpoch: string | null;
   readonly control: Endpoint<ClientToControl, ControlToClient>;
   readonly workspace: Endpoint<ClientToWorkspace, WorkspaceToClient>;
   // the `ports` channel; its events flow once watched, and only from a daemon that lists PORTS_FEATURE
@@ -233,6 +236,10 @@ export async function connect(options: ConnectOptions): Promise<RemoteConnection
     modelRequests = event.modelRequests ?? 0;
     runListeners.fire(event.runs);
   });
+  let coreEpoch: string | null = null;
+  control.onEvent('coreState', (state) => {
+    coreEpoch = state.epoch;
+  });
   control.onEvent('removing', ({ deviceName }) => removingListeners.fire(deviceName));
   control.onEvent('handingOver', ({ deviceName }) => handingOverListeners.fire(deviceName));
   const protocolVersion = options.protocolVersion ?? PROTOCOL_VERSION;
@@ -262,6 +269,8 @@ export async function connect(options: ConnectOptions): Promise<RemoteConnection
     }
     protocol.startKeepAlive();
     if (closedWith !== undefined) throw new Error(`The connection closed: ${closedWith}`);
+    // a coreState read along with the welcome is the newer one
+    coreEpoch ??= answer.welcome.coreEpoch;
     log(`[remote] welcome from daemon ${answer.welcome.serverVersion} on ${answer.welcome.facts.os}, clock skew ${Math.round(answer.skewMs)} ms`);
     const { features } = answer.welcome;
     await control.request('attach', { terminalIdleDays: options.terminalIdleDays, ...(features.includes(CLIENTS_FEATURE) ? { watchClients: true } : {}), ...(features.includes(RUNS_FEATURE) ? { watchRuns: true } : {}), ...(features.includes(REMOVING_FEATURE) ? { watchRemoval: true } : {}), ...(features.includes(HANDING_OVER_FEATURE) ? { watchHandOver: true } : {}) });
@@ -310,6 +319,9 @@ export async function connect(options: ConnectOptions): Promise<RemoteConnection
     features: outcome.welcome.features,
     get skewMs() {
       return skewMs;
+    },
+    get coreEpoch() {
+      return coreEpoch;
     },
     control,
     workspace,

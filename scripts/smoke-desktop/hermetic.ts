@@ -200,9 +200,12 @@ export async function createSmokeHome({ dir, realHome, realLocalAppData, now = D
   const tmp = path.join(root, 'tmp');
   const damoclesDir = path.join(home, '.damocles');
   const agentDir = path.join(damoclesDir, 'pi', 'agent');
-  for (const folder of [userData, tmp, agentDir, path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) {
+  for (const folder of [userData, tmp, path.join(home, 'AppData', 'Roaming'), path.join(home, 'AppData', 'Local')]) {
     fs.mkdirSync(folder, { recursive: true });
   }
+  // as Damocles makes ~/.damocles, so the smoke app shows no banner about it; on Windows, where mode does nothing, the folder is as
+  // private as `dir`
+  fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
   const notices = [...retired.notices];
   const realDamocles = path.join(realHome, '.damocles');
   const realAgent = path.join(realDamocles, 'pi', 'agent');

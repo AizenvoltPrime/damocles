@@ -6,7 +6,7 @@ import type { SshPrompt, SshPromptAnswer } from '../../../../preload/overlay-cha
 import { createRememberedSecrets, type RememberedTarget } from '../remembered-secrets';
 import { attemptPrompt, rememberedAttempt, type AttemptPromptState } from '../ssh-askpass';
 import type { SshHop } from '../ssh-config';
-import { matchHopPrompt } from '../ssh-prompt-match';
+import { bindPrompt, matchHopPrompt, prefixesPrompts } from '../ssh-prompt-match';
 
 const HOME = '/home/ada';
 const JUMP: SshHop = { alias: 'bastion', hostname: 'bastion.example.com', port: 22, user: 'ada', identityFiles: ['~/.ssh/id_ed25519'] };
@@ -46,6 +46,67 @@ describe('matchHopPrompt', () => {
     for (const text of ['Verification code:', 'Password:', "deploy@prod-2's password:", "root@prod-1's password:", "deploy@prod-1's password: x", '(deploy@prod-1) Verification code:', "Enter passphrase for key '/keys/other':"]) {
       expect(matchHopPrompt(text, [JUMP, TARGET], HOME)).toBeUndefined();
     }
+  });
+});
+
+describe('prefixesPrompts', () => {
+  it('holds from OpenSSH 8.5 on, in every later major version, and never for a version ssh -V did not name', () => {
+    const versions = [[7, 9], [8, 4], [8, 5], [9, 0], [9, 2], [10, 0], undefined] as const;
+    expect(versions.map(prefixesPrompts)).toEqual([false, false, true, true, true, true, false]);
+  });
+});
+
+describe('bindPrompt', () => {
+  const HOPS = [JUMP, TARGET];
+  const isTargetPrompt = (...input: Parameters<typeof bindPrompt>): boolean => {
+    const bound = bindPrompt(...input);
+    return 'binding' in bound && bound.target;
+  };
+
+  it('names the hop of a prompt, or why it belongs to none', () => {
+    expect(bindPrompt("ada@bastion.example.com's password:", HOPS, HOME, [9, 6])).toEqual({ binding: { hop: JUMP, kind: 'password' }, target: false });
+    expect(bindPrompt("Enter passphrase for key '/keys/prod':", HOPS, HOME, [9, 6])).toEqual({ binding: { hop: TARGET, kind: 'passphrase', identityFile: '/keys/prod' }, target: false });
+    expect(bindPrompt('Password:', HOPS, HOME, [9, 6])).toEqual({ unbound: 'no hop or more than one hop asks with this text' });
+  });
+
+  it('is true for the target\'s own password prompt in both OpenSSH forms, by alias or HostName', () => {
+    for (const text of ["deploy@prod-1's password:", "deploy@10.0.0.5's password:", '(deploy@prod-1) Password:', '(deploy@10.0.0.5) Password:']) {
+      expect(isTargetPrompt(text, HOPS, HOME, [9, 6]), text).toBe(true);
+    }
+    const aliased: SshHop = { ...TARGET, hostKeyAlias: 'prod-key' };
+    expect(isTargetPrompt('(deploy@prod-key) Password:', [JUMP, aliased], HOME, [8, 5])).toBe(true);
+  });
+
+  it('is never true for a jump host, a code, a PIN, a passphrase or a prompt naming no hop', () => {
+    for (const text of [
+      "ada@bastion.example.com's password:",
+      '(ada@bastion.example.com) Password:',
+      '(deploy@prod-1) Verification code:',
+      '(deploy@prod-1) One-time password:',
+      'Enter PIN for ED25519-SK key /home/ada/.ssh/id_ed25519_sk:',
+      "Enter passphrase for key '/keys/prod':",
+      DEFAULT_KEY_PROMPT,
+      'Password:',
+      "root@prod-1's password:",
+    ]) expect(isTargetPrompt(text, HOPS, HOME, [9, 6]), text).toBe(false);
+  });
+
+  it('is never true before OpenSSH 8.5 through a jump host, which may send the target\'s text, but is for a single hop', () => {
+    for (const version of [[8, 3], [8, 4], undefined] as const) {
+      expect(isTargetPrompt("deploy@prod-1's password:", HOPS, HOME, version)).toBe(false);
+      expect(isTargetPrompt("deploy@prod-1's password:", [TARGET], HOME, version)).toBe(true);
+    }
+  });
+
+  it('is never true through a ProxyCommand, which may hide hops, nor without resolved hops', () => {
+    expect(isTargetPrompt("deploy@prod-1's password:", [{ ...TARGET, proxyCommand: true }], HOME, [9, 6])).toBe(false);
+    expect(isTargetPrompt("deploy@prod-1's password:", [], HOME, [9, 6])).toBe(false);
+  });
+
+  it('is never true for a jump host whose prompt text equals the target\'s', () => {
+    // the target is the last hop; two hops asking with one text bind neither
+    expect(isTargetPrompt("deploy@prod-1's password:", [TARGET, { ...TARGET, port: 22 }], HOME, [9, 6])).toBe(false);
+    expect(isTargetPrompt("deploy@prod-1's password:", [TARGET, JUMP], HOME, [9, 6])).toBe(false);
   });
 });
 
@@ -229,8 +290,8 @@ describe('remembered answers in an attempt', () => {
     expect(asked).toHaveLength(1);
   });
 
-  describe('on an OpenSSH client older than 8.4, whose prompts carry no (user@host) prefix', () => {
-    for (const sshVersion of [[8, 1], [8, 3], undefined] as const) {
+  describe('on an OpenSSH client older than 8.5, whose prompts carry no (user@host) prefix', () => {
+    for (const sshVersion of [[8, 1], [8, 3], [8, 4], undefined] as const) {
       it(`never gives a jump host the target's password when the jump sends the target's prompt text (${String(sshVersion)})`, async () => {
         const run = attempt({ sshVersion, answers: [{ answer: 'typed-to-the-bastion', remember: true }, { answer: 'typed-again', remember: false }] });
         await run.secrets.store(TARGET_PASSWORD, 'target-secret');
@@ -241,7 +302,7 @@ describe('remembered answers in an attempt', () => {
         await expect(run.prompt(password("deploy@prod-1's password:"), signal)).resolves.toBe('typed-again');
         await new Promise((resolve) => setImmediate(resolve));
         await expect(run.secrets.get(TARGET_PASSWORD)).resolves.toBe('target-secret');
-        expect(run.logs.some((line) => line.includes('OpenSSH before 8.4 lets a jump host send another hop\'s prompt'))).toBe(true);
+        expect(run.logs.some((line) => line.includes('OpenSSH before 8.5 lets a jump host send another hop\'s prompt'))).toBe(true);
       });
 
       it(`never gives a single-hop target the local key's passphrase when it sends a passphrase prompt (${String(sshVersion)})`, async () => {
@@ -267,8 +328,8 @@ describe('remembered answers in an attempt', () => {
     });
   });
 
-  it('binds per hop from OpenSSH 8.4 on, through a jump host too', async () => {
-    const run = attempt({ sshVersion: [8, 4] });
+  it('binds per hop from OpenSSH 8.5 on, through a jump host too', async () => {
+    const run = attempt({ sshVersion: [8, 5] });
     await run.secrets.store(TARGET_PASSWORD, 'target-secret');
     await expect(run.prompt(password('(deploy@prod-1) Password:'), signal)).resolves.toBe('target-secret');
   });

@@ -44,7 +44,7 @@ import type { ChatReviewScope, ChatReviewTab } from '../preload/review-channels'
 import type { ChangeGroup } from '../../core/scm/repository';
 import { parseRootKey } from '../preload/folder-root';
 import { authorityKeyOfProject, pathFor } from '../../shared/project-location';
-import { linuxToWslUnc } from './remote/wsl/wsl-paths';
+import { linuxToWindowsPath } from './remote/wsl/wsl-paths';
 import {
   EDITOR_AUTO_SAVES,
   EDITOR_AUTO_SAVE_SETTING,
@@ -80,14 +80,14 @@ function isLocalLocation(location: { readonly projectKey?: string; readonly host
 }
 
 /**
- * The path File Explorer reveals a document at: a local one's own, a WSL distro's through \\wsl.localhost; undefined for any
- * other host's, whose path this computer cannot open.
+ * The path File Explorer reveals a document at: a local one's own, a WSL distro's as linuxToWindowsPath names it; undefined for
+ * any other host's, whose path this computer cannot open.
  */
 export function revealPathOf(location: { readonly path: string; readonly projectKey?: string; readonly host?: string }, wslDistro: (authorityKey: string) => string | undefined): string | undefined {
   if (isLocalLocation(location)) return location.path;
   const authority = location.host ?? (location.projectKey === undefined ? undefined : authorityKeyOfProject(location.projectKey));
   const distro = authority === undefined ? undefined : wslDistro(authority);
-  return distro === undefined ? undefined : linuxToWslUnc(distro, location.path);
+  return distro === undefined ? undefined : linuxToWindowsPath(distro, location.path);
 }
 
 // Recent files Quick Open lists first, most recent first.
@@ -1426,11 +1426,14 @@ export class EditorPane implements Disposable, BrowserTabsEditor {
     this.afterOpen(tab, { focus });
   }
 
-  /** A core-originated read-only text (a git side such as HEAD:path) in its own tab, titled title, coloured as fileName. */
-  openReadOnly(title: string, content: string, fileName: string, focus: TabFocus): void {
+  /**
+   * A core-originated read-only text (a git side such as HEAD:path) in its own tab, titled title, coloured as fileName, with
+   * the caret on line when given.
+   */
+  openReadOnly(title: string, content: string, fileName: string, focus: TabFocus, line?: number): void {
     const document = this.deps.documents.openMemory(title, content, { untitled: false, languageId: languageIdForName(fileName) });
     const tab = this.addTab({ id: randomUUID(), kind: 'code', documentId: document.id });
-    this.afterOpen(tab, { focus });
+    this.afterOpen(tab, { focus, ...(line !== undefined ? { line } : {}) });
   }
 
   /** A core-originated Markdown text (a remote core's system prompt, an MCP tool's schema) as a rendered preview tab titled title. */

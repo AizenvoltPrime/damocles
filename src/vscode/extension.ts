@@ -29,6 +29,8 @@ import { isUuid } from "../shared/uuid";
 import { isFileUrl } from "../shared/served-file-url";
 import { connectGuardedFetchThroughHost } from "../core/pi-session/web-access/safe-fetch";
 import { registerRelocationOffer } from "./relocation-offer";
+import { ensurePrivateDamoclesHome } from "../core/private-home";
+import { PrivateHomeNotice } from "./private-home-notice";
 import { registerOpenSettingsCommand } from "./open-settings-command";
 
 let chatPanelProvider: ChatPanelProvider | undefined;
@@ -86,6 +88,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   installLogSink(outputChannel);
   context.subscriptions.push(outputChannel);
   log("Damocles extension activating...");
+  // both before anything below opens ~/.damocles: a missing one is made private, and a fresh start the user confirmed before this
+  // window's reload moves the old one aside
+  await ensurePrivateDamoclesHome({ log: (line) => log(line) });
+  const privateHome = new PrivateHomeNotice({ state: context.workspaceState });
+  const freshStart = await privateHome.runRequested();
+  if (freshStart !== undefined) await ensurePrivateDamoclesHome({ log: (line) => log(line) });
   void followCredentialFoldersAtStart().catch((err: unknown) => log(`[link-index] the credential folders' tables could not start: ${err instanceof Error ? err.message : String(err)}`));
   if (platform.settings.get<boolean>("damocles.debug")) {
     showLog(true);
@@ -213,6 +221,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   markSinceActivation("activate");
   log("Damocles extension activated");
+  privateHome.show(freshStart).catch((err: unknown) => log(`[home] checking ~/.damocles failed: ${err instanceof Error ? err.stack ?? err.message : String(err)}`));
 }
 
 /**

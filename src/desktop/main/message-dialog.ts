@@ -13,6 +13,8 @@ export interface MessageQuestion {
   readonly defaultAction?: number;
   // lines shown verbatim in the mono font; the caller makes control characters visible
   readonly preview?: readonly string[];
+  // the preview's lines wrap instead of scrolling sideways
+  readonly wrapPreview?: true;
   // one address shown whole as it will open, never cut
   readonly address?: string;
 }

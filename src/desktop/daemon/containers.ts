@@ -12,7 +12,7 @@ import { processLauncher, runProcess, type LaunchedProcess } from '../../core/pr
 import { findOnAbsolutePathAsync } from '../../core/system-tools';
 import type { StreamChannel } from '../../remote/mux';
 import { daemonChildEnv } from './child-env';
-import { copyPackageArgs, dataOwnerArgs, DEVCONTAINER_CONFIGS, devcontainersCliEntry, devcontainerReadArgs, devcontainerUpArgs, execStageArgs, inspectArgs, PS_ARGS } from './container-commands';
+import { copyPackageArgs, dataOwnerArgs, DEVCONTAINER_CONFIGS, devcontainersCliEntry, devcontainerReadArgs, devcontainerUpArgs, execStageArgs, inspectArgs, PS_ARGS, runInOrder } from './container-commands';
 import type { ContainerEngine } from './container-values';
 import { MAX_CONTAINER_OUTPUT_CHARS, type ContainerCliResult, type ContainerEngineResult } from './control-messages';
 import type { ControlConnection, ControlService } from './connections';
@@ -128,7 +128,7 @@ export function createContainersService(deps: ContainersDeps): ContainersService
       log(`[containers] devcontainer up for ${workspaceFolder}${removeExisting ? ', removing the existing container' : ''}`);
       return runCli(devcontainerUpArgs({ workspaceFolder, configPath, enginePath }, dataKey, removeExisting), stream);
     },
-    'containers.prepareData': ({ engine, containerId, user }) => runEngine(engine, dataOwnerArgs(containerId, user)),
+    'containers.prepareData': ({ engine, containerId, user }) => runInOrder(dataOwnerArgs(containerId, user), (args) => runEngine(engine, args)),
     'containers.readConfiguration': async ({ engine, workspaceFolder, configPath, trustReadId, stream: id }, connection) => {
       const stream = claimed(connection, id);
       const enginePath = await findEngine(engine);

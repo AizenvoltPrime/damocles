@@ -256,9 +256,22 @@ describe('clashes', () => {
   it('ignores case on win32 and darwin hosts only', async () => {
     fs.writeFileSync(at('src/App.ts'), '');
     for (const platform of ['win32', 'darwin'] as const) {
-      expect(await createTransferOps({ damoclesHome: damoclesHome(), platform, log: () => undefined }).clashes(project, 'src', ['app.ts', 'b.ts'])).toEqual({ ok: true, clashes: [{ name: 'App.ts', kind: 'file' }, null] });
+      expect(await createTransferOps({ damoclesHome: damoclesHome(), platform, log: () => undefined }).clashes(project, 'src', ['app.ts', 'b.ts'])).toMatchObject({ ok: true, clashes: [{ name: 'App.ts', kind: 'file' }, null] });
     }
-    expect(await createTransferOps({ damoclesHome: damoclesHome(), platform: 'linux', log: () => undefined }).clashes(project, 'src', ['app.ts', 'App.ts'])).toEqual({ ok: true, clashes: [null, { name: 'App.ts', kind: 'file' }] });
+    expect(await createTransferOps({ damoclesHome: damoclesHome(), platform: 'linux', log: () => undefined }).clashes(project, 'src', ['app.ts', 'App.ts'])).toMatchObject({ ok: true, clashes: [null, { name: 'App.ts', kind: 'file' }] });
+  });
+
+  it('tells the identities the walk lists, of the folder itself and of each entry, also through a link', async () => {
+    fs.symlinkSync(root, at('src/out'), 'junction');
+    fs.symlinkSync(at('src'), at('linked'), 'junction');
+    const byPath = new Map((await walked(at('src'))).map((entry) => [entry.relativePath, entry.identity]));
+    for (const relativeDir of ['src', 'linked']) {
+      expect(await ops.clashes(project, relativeDir, ['a.ts', 'out']), relativeDir).toEqual({
+        ok: true,
+        clashes: [{ name: 'a.ts', kind: 'file', identity: byPath.get('a.ts') }, { name: 'out', kind: 'link', identity: byPath.get('out') }],
+        folder: byPath.get(''),
+      });
+    }
   });
 });
 

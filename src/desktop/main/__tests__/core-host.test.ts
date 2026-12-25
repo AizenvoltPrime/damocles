@@ -25,7 +25,7 @@ async function outcome<T>(promise: Promise<T>): Promise<{ value: T } | { error: 
   return settled;
 }
 
-function host(opts: { dispose?: (core: FakeCore) => Promise<void>; reaped?: (id: number) => Promise<void>; start?: (id: number) => void; openTabs?: () => Promise<void>; drainTimeoutMs?: number } = {}) {
+function host(opts: { dispose?: (core: FakeCore) => Promise<void>; reaped?: (id: number) => Promise<void>; start?: (id: number) => void; openTabs?: () => Promise<void>; retain?: (retain: boolean) => void; drainTimeoutMs?: number } = {}) {
   const started: FakeCore[] = [];
   const retained: boolean[] = [];
   const lines: string[] = [];
@@ -46,7 +46,10 @@ function host(opts: { dispose?: (core: FakeCore) => Promise<void>; reaped?: (id:
       return core;
     },
     openTabs,
-    retainTabStates: (retain) => retained.push(retain),
+    retainTabStates: (retain) => {
+      retained.push(retain);
+      opts.retain?.(retain);
+    },
     log: (line) => lines.push(line),
     drainTimeoutMs: opts.drainTimeoutMs ?? 3_000,
     haltedChanged: () => haltedChanges.push(coreHost.halted()),
@@ -102,6 +105,103 @@ describe('CoreHost', () => {
     await coreHost.halt();
     await coreHost.reload();
     expect(openTabs.mock.calls).toEqual([[false], [true], [true]]);
+  });
+
+  describe('running work while no core runs (Make private and start fresh)', () => {
+    it('runs it once the old core\'s process exited, then starts the next core, whose requests waited', async () => {
+      const exited = deferred();
+      const order: string[] = [];
+      const { coreHost, openTabs } = host({
+        dispose: async (core) => void order.push(`dispose ${core.id}`),
+        reaped: (id) => (id === 1 ? exited.promise.then(() => void order.push('exited 1')) : Promise.resolve()),
+        start: (id) => order.push(`start ${id}`),
+      });
+      coreHost.start();
+      const working = deferred();
+      const reloaded = coreHost.reloadAround(async () => {
+        order.push('work');
+        expect(coreHost.current()).toBeUndefined();
+        await working.promise;
+        order.push('worked');
+      });
+      const request = coreHost.run('List Chats', (core) => core.id);
+      // a Restart Engine meanwhile joins it, so no core starts beside the work
+      const restarted = coreHost.reload();
+      await outcome(reloaded);
+      expect(order).toEqual(['start 1', 'dispose 1']);
+      exited.resolve();
+      await outcome(reloaded);
+      expect(order).toEqual(['start 1', 'dispose 1', 'exited 1', 'work']);
+      working.resolve();
+      await expect(reloaded).resolves.toBe(true);
+      await restarted;
+      expect(order).toEqual(['start 1', 'dispose 1', 'exited 1', 'work', 'worked', 'start 2']);
+      expect(await request).toBe(2);
+      expect(openTabs).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts the next core though the work failed, and a halted engine too', async () => {
+      const { coreHost, started, lines } = host();
+      coreHost.start();
+      await expect(coreHost.reloadAround(() => Promise.reject(new Error('the stage did not start')))).resolves.toBe(true);
+      expect(coreHost.current()?.id).toBe(2);
+      expect(lines.join('\n')).toContain('the stage did not start');
+      await coreHost.halt();
+      await coreHost.reloadAround(async () => undefined);
+      expect(coreHost.halted()).toBe(false);
+      expect(started).toHaveLength(3);
+    });
+
+    it('fails with the reload that failed before the work ran, which no later reload then runs', async () => {
+      let broken = true;
+      const { coreHost, started } = host({ retain: () => {
+        if (broken) throw new Error('the tab states could not be kept');
+      } });
+      coreHost.start();
+      const work = vi.fn(async () => undefined);
+      await expect(coreHost.reloadAround(work)).rejects.toThrow('the tab states could not be kept');
+      broken = false;
+      await coreHost.reload();
+      expect(work).not.toHaveBeenCalled();
+      expect(coreHost.current()?.id).toBe(2);
+      expect(started).toHaveLength(2);
+    });
+
+    it('waits for a reload under way, whose core it then replaces', async () => {
+      const reopening = deferred();
+      let reopened = 0;
+      const { coreHost, started } = host({ openTabs: () => (reopened++ === 0 ? reopening.promise : Promise.resolve()) });
+      coreHost.start();
+      void coreHost.reload();
+      const seen: number[] = [];
+      const around = coreHost.reloadAround(async () => void seen.push(started.length));
+      await outcome(around);
+      expect(seen).toEqual([]);
+      reopening.resolve();
+      await around;
+      expect(seen).toEqual([2]);
+      expect(coreHost.current()?.id).toBe(3);
+    });
+
+    it('starts no core once the quit stopped the host, which waits for no work, and runs none asked for after that', async () => {
+      const working = deferred();
+      const { coreHost, started, lines } = host();
+      coreHost.start();
+      const around = coreHost.reloadAround(async () => {
+        await working.promise;
+        throw new Error('the stage was cut off');
+      });
+      await outcome(around);
+      // the stores flush only once the quit's dispose settled
+      expect(await outcome(coreHost.dispose())).toEqual({ value: undefined });
+      await expect(around).resolves.toBe(false);
+      working.resolve();
+      await vi.waitFor(() => expect(lines.join('\n')).toContain('the stage was cut off'));
+      expect(started).toHaveLength(1);
+      const work = vi.fn(async () => undefined);
+      await expect(coreHost.reloadAround(work)).resolves.toBe(false);
+      expect(work).not.toHaveBeenCalled();
+    });
   });
 
   it('joins a reload requested while one runs, so only one new core starts', async () => {

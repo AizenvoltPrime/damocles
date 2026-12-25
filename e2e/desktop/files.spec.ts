@@ -1,17 +1,18 @@
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
-import { expect, test } from './support/fixtures';
+import { expect, test, type DesktopFixtures } from './support/fixtures';
 import { writeAsar } from '../../scripts/asar-archive.ts';
 import { ARCHIVE } from './support/asar';
-import { overlayPage, popupPage, popupToasts, recordedToasts, recordToasts, selectedProjectKey, shellPage, shellState, typeAsUser, viewFocused } from './support/shell';
-import { chooseMenuItem, menuItem, overlayMenu } from './support/overlay';
+import { onMainWindow, overlayPage, popupPage, popupToasts, pressKeys, PRIMARY, recordedToasts, recordToasts, selectedProjectKey, shellPage, shellState, typeAsUser, viewFocused } from './support/shell';
+import { chooseMenuItem, focusedMenuItem, menuItem, overlayClosed, overlayMenu } from './support/overlay';
 import { rootKey } from '../../src/desktop/preload/folder-root';
 import { SHELL_CHANNELS, type ShellViewStateSave } from '../../src/desktop/preload/shell-channels';
 import { holdInvoke } from './support/app';
 import { filesChip, liveRecords, optIn, send, withStub } from './support/worktree-chat';
 import { worktreeRepo } from './support/worktree-repo';
-import { openProjectChat } from './support/screenshots';
+import { dismiss, openProjectChat } from './support/screenshots';
 import { answerDialogs, answerOpenDialog, chatInput, TRUST_PROMPT } from './support/ui';
 import { activeTab, bufferText, codeEditor, currentFilesRow, DOCUMENT_END, editorPane, editorShows, editorTab, filesRow, filesRowFocused, filesTree, focusFilesRow, openInEditor, quickOpen, quickPick, saveWithKeyboard } from './support/editor';
 import { FILE_DRAG_MIME, FILES_ROW_DRAG_MIME } from '../../src/shared/file-drag';
@@ -19,9 +20,12 @@ import { clickSectionAction, projectRow, readyShell } from './support/shell-ui';
 import { dockLayout, foldTools, openTool, toolPane, toolTab } from './support/dock';
 import { writeUserSettings, type HermeticHome } from './support/hermetic';
 import { colouredPixelsPerFrame } from './support/frames';
+import { exists, writeTree } from './support/file-drops';
 import { fixture } from './support/media';
+import { PORTABLE_CONTENT_SIZE, setContentWidth } from './support/settings';
 
 const clipboardKey = (letter: string): string => (process.platform === 'darwin' ? `⌘${letter}` : `Ctrl+${letter}`);
+const DELETE_KEY = process.platform === 'darwin' ? '⌘⌫' : 'Del';
 
 test('the Files tree lists the project lazily, hides files.exclude matches, and opens a file in the editor on click', async ({ foreground: _foreground, home, launch }) => {
   fs.mkdirSync(path.join(home.project, '.git'), { recursive: true });
@@ -148,7 +152,7 @@ test('New file, New folder and Rename use inline inputs, Delete moves to the tra
   expect(await overlayMenu(overlay).locator('[data-menu-item]').allTextContents()).toEqual([
     'OpenClick', 'Open in focus overlay', 'Mention in chatDrag',
     `Cut${clipboardKey('X')}`, `Copy${clipboardKey('C')}`, `Paste${clipboardKey('V')}`,
-    'RenameF2', 'DeleteDel', 'Copy path', 'Copy relative path', 'Reveal in File Explorer',
+    'RenameF2', `Delete${DELETE_KEY}`, 'Copy path', 'Copy relative path', 'Reveal in File Explorer',
   ]);
   await menuItem(overlay, 'copyRelativePath').click();
   await expect.poll(() => clipboard.readText(app)).toBe(path.join('src', 'renamed.ts'));
@@ -189,7 +193,7 @@ test('a markdown file offers Open preview and Open source; Mention in chat and a
     row.dispatchEvent(new DragEvent('dragstart', { dataTransfer: data, bubbles: true, cancelable: true }));
     return data.getData(mime);
   }, FILE_DRAG_MIME);
-  expect(JSON.parse(payload)).toEqual({ projectKey: await selectedProjectKey(app), relativePath: 'NOTES.md' });
+  expect(JSON.parse(payload)).toEqual({ projectKey: await selectedProjectKey(app), relativePaths: ['NOTES.md'] });
   const composer = chat.getByTestId('composer');
   await composer.evaluate((card, [mime, value]) => {
     const data = new DataTransfer();
@@ -404,6 +408,27 @@ test('Files holds keyboard focus on the tree: a ring marks the current row, one 
   expect(await outline('dir00')).toBe('none');
   await shell.keyboard.press('ArrowDown');
   await filesRowFocused(shell, 'dir01');
+  // forced colors outline the selected row too, in the text color, and the current row's ring in the focus color
+  expect(await selectedRows(shell)).toEqual(['dir00']);
+  const drawn = (treePath: string): Promise<{ style: string; width: string; color: string }> => filesRow(shell, treePath).evaluate((row) => {
+    const { outlineStyle, outlineWidth, outlineColor } = getComputedStyle(row);
+    return { style: outlineStyle, width: outlineWidth, color: outlineColor };
+  });
+  const systemColor = (name: string): Promise<string> => shell.evaluate((color) => {
+    const probe = document.createElement('span');
+    probe.style.color = color;
+    document.body.append(probe);
+    const { color: resolved } = getComputedStyle(probe);
+    probe.remove();
+    return resolved;
+  }, name);
+  await shell.emulateMedia({ forcedColors: 'active' });
+  await expect.poll(() => drawn('dir01')).toEqual({ style: 'solid', width: '2px', color: await systemColor('Highlight') });
+  expect(await drawn('dir00')).toEqual({ style: 'solid', width: '2px', color: await systemColor('CanvasText') });
+  expect(await systemColor('Highlight')).not.toBe(await systemColor('CanvasText'));
+
+  await shell.keyboard.press('Escape');
+  expect(await selectedRows(shell)).toEqual([]);
   for (const forcedColors of ['none', 'active'] as const) {
     await shell.emulateMedia({ forcedColors });
     await expect.poll(() => outline('dir01'), forcedColors).toBe('solid');
@@ -630,7 +655,8 @@ test('a Files rename moves the open tab, its unsaved text and caret to a model a
 
 const HOOKS = { env: { DAMOCLES_E2E_HOOKS: '1' } };
 
-async function failFiles(app: ElectronApplication, failure: { trash?: string; remove?: string }): Promise<void> {
+// names: only entries with these base names fail; once per app, since each call wraps the hook before it.
+async function failFiles(app: ElectronApplication, failure: { trash?: string; remove?: string; names?: readonly string[] }): Promise<void> {
   await app.evaluate((_electron, arg) => {
     (globalThis as unknown as { __damoclesE2e: { failFiles(failure: object): void } }).__damoclesE2e.failFiles(arg);
   }, failure);
@@ -1082,4 +1108,606 @@ test('a chat worktree keeps its own Files place apart from its project folder\'s
     expect(viewsOf(home, otherKey, { files: [otherKey], graph: [other] })).toEqual(otherViews);
     expect(Object.keys(savedFilesPlaces(home))).toEqual([otherKey]);
   });
+});
+
+// Multi-selection (design S1, S2, S3, S6). Every file a test deletes is one it wrote into its own temp project.
+
+const selectedRows = (shell: Page): Promise<string[]> =>
+  filesTree(shell).locator('[role="treeitem"][aria-selected="true"]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-tree-path')!));
+const pageTextSelection = (shell: Page): Promise<string> => shell.evaluate(() => window.getSelection()?.toString() ?? '');
+
+async function openFiles(launch: DesktopFixtures['launch'], home: HermeticHome, width: number = PORTABLE_CONTENT_SIZE.width, hooks = false) {
+  const { app } = await launch(hooks ? HOOKS : {});
+  await openProjectChat(app, home.project);
+  await setContentWidth(app, width);
+  return { app, shell: await shellPage(app), overlay: await overlayPage(app) };
+}
+
+// A plain click opens the file and its editor takes focus; the tree takes it back, on that row, for the keys that follow.
+async function clickedFile(shell: Page, treePath: string): Promise<void> {
+  await expect(editorTab(shell, path.posix.basename(treePath))).toHaveAttribute('aria-selected', 'true');
+  await expect(codeEditor(shell).locator('.monaco-editor')).toHaveClass(/focused/);
+  await filesTree(shell).focus();
+  await filesRowFocused(shell, treePath);
+}
+
+async function clickFile(shell: Page, treePath: string): Promise<void> {
+  await filesRow(shell, treePath).click();
+  await clickedFile(shell, treePath);
+}
+
+// the journeys run at the window's 900 px minimum in place of the design's 768, and at 1280
+for (const width of [900, 1280]) {
+  test(`S1 Files selection journey at ${width} px`, async ({ home, launch }) => {
+    writeTree(home.project, ['components/FileIcon.vue', 'shared/file-drag.ts', 'notes.txt']);
+    const { shell } = await openFiles(launch, home, width);
+    const item = (name: string) => shell.getByRole('treeitem', { name, exact: true });
+    const tab = shell.getByRole('tab', { name: 'FileIcon.vue', exact: true });
+    await item('components').click();
+    await expect(item('FileIcon.vue')).toBeVisible();
+    await item('FileIcon.vue').click();
+    await expect(tab).toBeVisible();
+    await item('components').click();
+    await expect(item('FileIcon.vue')).toBeHidden();
+    // Files follows a change of the active editor, so another file is active before the tab is clicked
+    await item('notes.txt').click();
+    await expect(shell.getByRole('tab', { name: 'notes.txt', exact: true })).toBeVisible();
+    await tab.click();
+    await expect(item('FileIcon.vue')).toBeVisible();
+    await expect(item('FileIcon.vue')).toHaveAttribute('aria-selected', 'true');
+    await focusFilesRow(shell, 'shared');
+    await shell.keyboard.press('ArrowRight');
+    await expect(item('file-drag.ts')).toBeVisible();
+    await shell.keyboard.press('ArrowLeft');
+    await expect(item('file-drag.ts')).toBeHidden();
+  });
+
+  test(`S2 the menu on several Files rows, journey at ${width} px`, async ({ home, launch }) => {
+    const entries = ['src/shell/components/FileIcon.vue', 'src/shell/files-tree.ts', 'src/shell/i18n.ts', 'src/shell/style.css'];
+    writeTree(home.project, entries);
+    const { shell, overlay } = await openFiles(launch, home, width);
+    await filesRow(shell, 'src').click();
+    await filesRow(shell, 'src/shell').click();
+    await filesRow(shell, 'src/shell/components').click();
+    for (const name of ['files-tree.ts', 'i18n.ts', 'style.css']) await filesRow(shell, `src/shell/${name}`).click({ modifiers: ['ControlOrMeta'] });
+    await filesRow(shell, 'src/shell/i18n.ts').click({ button: 'right' });
+
+    await expect(overlay.getByRole('menu', { name: 'Actions for 4 items', exact: true })).toBeVisible();
+    await expect(overlay.getByTestId('overlay-menu-caption')).toHaveText('4 items in src/shell');
+    await expect(overlay.getByRole('menuitem', { name: 'Mention 3 files in chat' })).toBeVisible();
+    await expect(overlay.getByRole('menuitem', { name: 'Rename' })).toBeHidden();
+    await overlay.getByRole('menuitem', { name: 'Delete' }).click();
+    const question = overlay.getByRole('alertdialog', { name: 'Are you sure you want to delete the following 4 files and folders and their contents?' });
+    await expect(question).toBeVisible();
+    await expect(overlay.getByText('src/shell/components/', { exact: true })).toBeVisible();
+    await overlay.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(question).toBeHidden();
+    expect(exists(home.project, entries)).toEqual([true, true, true, true]);
+  });
+
+  test(`S3 one question deletes several Files rows, journey at ${width} px`, async ({ home, launch }) => {
+    // 3 folders and 8 files: the preview lists 7, then "and 4 more"
+    const entries = ['batch/d1/', 'batch/d2/', 'batch/d3/', ...Array.from({ length: 8 }, (_, index) => `batch/f${index}.txt`)];
+    writeTree(home.project, [...entries, 'batch/d1/inner.txt', 'kept.txt']);
+    const { app, shell, overlay } = await openFiles(launch, home, width);
+    await filesRow(shell, 'batch').click();
+    await filesRow(shell, 'batch/d1').click({ modifiers: ['ControlOrMeta'] });
+    await filesRow(shell, 'batch/f7.txt').click({ modifiers: ['Shift'] });
+    expect(await selectedRows(shell)).toEqual(entries.map((entry) => entry.replace(/\/$/, '')));
+    await shell.keyboard.press('Delete');
+
+    const question = overlay.getByRole('alertdialog', { name: 'Are you sure you want to delete the following 11 files and folders and their contents?' });
+    await expect(question).toBeVisible();
+    await expect(overlay.getByText('and 4 more', { exact: true })).toBeVisible();
+    // the 8 lines a preview takes at most fit whole, with nothing to scroll
+    expect(await overlay.getByTestId('overlay-message-preview').evaluate((box) => box.scrollHeight - box.clientHeight)).toBe(0);
+    await overlay.getByRole('button', { name: 'Cancel', exact: true }).press('Tab');
+    await expect(overlay.getByRole('button', { name: 'Move to Trash', exact: true })).toBeFocused();
+    await overlay.getByRole('button', { name: 'Cancel', exact: true }).click();
+    // main hears the answer once the question has left, and until then no other delete asks
+    await overlayClosed(app);
+    // the design's "Cancelled: nothing was deleted." is the prototype's review note; the app shows the files still there
+    expect(exists(home.project, entries)).toEqual(entries.map(() => true));
+    expect(await selectedRows(shell)).toHaveLength(11);
+
+    // moving onto another of the rows keeps the selection, so Delete asks about all of them again
+    await focusFilesRow(shell, 'batch/f0.txt');
+    expect(await selectedRows(shell)).toHaveLength(11);
+    await shell.keyboard.press('Delete');
+    await question.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+    await expect.poll(() => exists(home.project, entries)).toEqual(entries.map(() => false));
+    await expect(filesTree(shell).locator('[data-tree-path^="batch/"]')).toHaveCount(0);
+    expect(exists(home.project, ['batch', 'kept.txt'])).toEqual([true, true]);
+  });
+
+  test(`S6 one summary for the entries Files could not delete, journey at ${width} px`, async ({ home, launch }) => {
+    // dist and src/shell/style.css fail; nine more files move to the trash
+    const shellFiles = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].map((name) => `src/shell/${name}.ts`);
+    writeTree(home.project, ['dist/out.js', ...shellFiles, 'src/shell/style.css']);
+    const { app, shell, overlay } = await openFiles(launch, home, width, true);
+    await failFiles(app, { trash: 'permission denied', names: ['style.css', 'dist'] });
+    await filesRow(shell, 'src').click();
+    await filesRow(shell, 'src/shell').click();
+    await filesRow(shell, 'dist').click();
+    await filesRow(shell, 'src/shell/a.ts').click({ modifiers: ['ControlOrMeta'] });
+    await filesRow(shell, 'src/shell/style.css').click({ modifiers: ['Shift'] });
+    expect(await selectedRows(shell)).toHaveLength(11);
+    await shell.keyboard.press('Delete');
+    const dialog = overlay.getByRole('alertdialog');
+    await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+    await expect(dialog).toContainText('2 of 11 items could not be moved to the trash. Do you want to delete them permanently instead?');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    const popup = await popupPage(app);
+    await expect(popup.getByRole('region', { name: 'Notifications', exact: true })).toContainText('Damocles could not delete 2 of 11 items.');
+    await expect(popupToasts(popup).filter({ hasText: 'Damocles could not delete' })).toContainText('Warning');
+    await popup.getByRole('button', { name: 'Show details', exact: true }).click();
+    // MessageDialog's name starts with its severity ("Information"), which the design's journey leaves out
+    const details = overlay.getByRole('alertdialog', { name: /^Information Damocles could not delete 2 of 11 items\.$/ });
+    await expect(details).toBeVisible();
+    await expect(details).toContainText('The other 9 are in the trash.');
+    await expect(overlay.getByText('src/shell/style.css: permission denied', { exact: true })).toBeVisible();
+    await expect(overlay.getByText('dist/: permission denied', { exact: true })).toBeVisible();
+    await overlay.getByRole('button', { name: 'OK', exact: true }).click();
+    await expect(details).toBeHidden();
+    expect(exists(home.project, ['dist', 'src/shell/style.css', ...shellFiles])).toEqual([true, true, ...shellFiles.map(() => false)]);
+  });
+}
+
+test('S1 Ctrl+click adds and removes a row, Shift+click and Shift+Arrow select a range from the anchor, and none of them opens a file', async ({ home, launch }) => {
+  writeTree(home.project, ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt']);
+  const { app, shell } = await openFiles(launch, home);
+  await clickFile(shell, 'a.txt');
+  await filesRow(shell, 'c.txt').click({ modifiers: ['ControlOrMeta'] });
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'c.txt']);
+  await filesRow(shell, 'a.txt').click({ modifiers: ['ControlOrMeta'] });
+  expect(await selectedRows(shell)).toEqual(['c.txt']);
+  await filesRow(shell, 'e.txt').click({ modifiers: ['Shift'] });
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt']);
+  await expect(shell.getByTestId('files-live')).toHaveText('5 items selected');
+  await clickFile(shell, 'b.txt');
+  await shell.keyboard.press('Shift+ArrowDown');
+  await shell.keyboard.press('Shift+ArrowDown');
+  expect(await selectedRows(shell)).toEqual(['b.txt', 'c.txt', 'd.txt']);
+  await filesRowFocused(shell, 'd.txt');
+  await shell.keyboard.press('Shift+ArrowUp');
+  expect(await selectedRows(shell)).toEqual(['b.txt', 'c.txt']);
+  // only the plain clicks opened files
+  await expect.poll(async () => (await activeTab(app))?.title).toBe('b.txt');
+  await expect(editorTab(shell, 'c.txt')).toHaveCount(0);
+  await expect(editorTab(shell, 'e.txt')).toHaveCount(0);
+});
+
+test('S1 Ctrl+A selects every shown row, and so does the Edit menu\'s Select All while Files has focus, with no page text selected', async ({ home, launch }) => {
+  writeTree(home.project, ['src/x.ts', 'a.txt', 'b.txt']);
+  const { app, shell } = await openFiles(launch, home);
+  await filesRow(shell, 'src').click();
+  await clickFile(shell, 'a.txt');
+  await shell.keyboard.press('ControlOrMeta+A');
+  expect(await selectedRows(shell)).toEqual(['src', 'src/x.ts', 'a.txt', 'b.txt']);
+  await expect(shell.getByTestId('files-live')).toHaveText('4 items selected');
+  expect(await pageTextSelection(shell)).toBe('');
+
+  await clickFile(shell, 'b.txt');
+  expect(await selectedRows(shell)).toEqual(['b.txt']);
+  // the Edit menu's role selectAll runs this
+  await onMainWindow(app, ({ window }) => window.webContents.selectAll());
+  await expect.poll(() => selectedRows(shell)).toEqual(['src', 'src/x.ts', 'a.txt', 'b.txt']);
+  expect(await pageTextSelection(shell)).toBe('');
+});
+
+test('S1 Ctrl+Space and Ctrl+Shift+Enter (Cmd+Shift+Enter on macOS) add the focused row to the selection or take it out', async ({ home, launch }) => {
+  writeTree(home.project, ['a.txt', 'b.txt', 'c.txt']);
+  const { shell } = await openFiles(launch, home);
+  await clickFile(shell, 'a.txt');
+  await shell.keyboard.press('ArrowDown');
+  await shell.keyboard.press('Control+Space');
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'b.txt']);
+  await shell.keyboard.press('ArrowDown');
+  await shell.keyboard.press('ControlOrMeta+Shift+Enter');
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+  await shell.keyboard.press('ArrowUp');
+  await shell.keyboard.press('Control+Space');
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'c.txt']);
+  await shell.keyboard.press('ControlOrMeta+Shift+Enter');
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+});
+
+test('S1 Escape clears a cut first, then the selection, and says so', async ({ clipboard: _clipboard, home, launch }) => {
+  writeTree(home.project, ['a.txt', 'b.txt']);
+  const { shell } = await openFiles(launch, home);
+  await clickFile(shell, 'a.txt');
+  await filesRow(shell, 'b.txt').click({ modifiers: ['ControlOrMeta'] });
+  await shell.keyboard.press('ControlOrMeta+X');
+  await expect(filesRow(shell, 'b.txt')).toHaveAttribute('data-cut', 'true');
+  await shell.keyboard.press('Escape');
+  await expect(filesRow(shell, 'b.txt')).not.toHaveAttribute('data-cut');
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'b.txt']);
+  await shell.keyboard.press('Escape');
+  expect(await selectedRows(shell)).toEqual([]);
+  await expect(shell.getByTestId('files-live')).toHaveText('Selection cleared');
+});
+
+test('S1 a press on a selected row leaves the selection until its click, a Shift+click after Escape starts at the row that was current, and a click on the tree\'s empty space clears the selection', async ({ foreground: _foreground, home, launch }) => {
+  writeTree(home.project, ['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+  const { shell } = await openFiles(launch, home);
+  await clickFile(shell, 'b.txt');
+  await filesRow(shell, 'c.txt').click({ modifiers: ['ControlOrMeta'] });
+  await filesRow(shell, 'b.txt').hover();
+  await shell.mouse.down();
+  await filesRowFocused(shell, 'b.txt');
+  expect(await selectedRows(shell)).toEqual(['b.txt', 'c.txt']);
+  await shell.mouse.up();
+  await clickedFile(shell, 'b.txt');
+  expect(await selectedRows(shell)).toEqual(['b.txt']);
+
+  await shell.keyboard.press('Escape');
+  expect(await selectedRows(shell)).toEqual([]);
+  await filesRow(shell, 'd.txt').click({ modifiers: ['Shift'] });
+  expect(await selectedRows(shell)).toEqual(['b.txt', 'c.txt', 'd.txt']);
+  await filesRowFocused(shell, 'd.txt');
+
+  const tree = (await filesTree(shell).boundingBox())!;
+  await filesTree(shell).click({ position: { x: tree.width / 2, y: tree.height - 8 } });
+  expect(await selectedRows(shell)).toEqual([]);
+  await expect(filesTree(shell)).toBeFocused();
+  expect(await currentFilesRow(shell)).toBeNull();
+  await shell.keyboard.press('Shift+ArrowDown');
+  await shell.keyboard.press('Shift+ArrowDown');
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'b.txt']);
+});
+
+test('S1 and S2 a right-click or Shift+F10 on the selection opens its menu, and a right-click outside it opens that row\'s own menu', async ({ home, launch }) => {
+  writeTree(home.project, ['a.txt', 'b.txt', 'c.txt']);
+  const { shell, overlay } = await openFiles(launch, home);
+  await clickFile(shell, 'a.txt');
+  await filesRow(shell, 'b.txt').click({ modifiers: ['ControlOrMeta'] });
+  await filesRow(shell, 'b.txt').click({ button: 'right' });
+  await expect(overlay.getByRole('menu', { name: 'Actions for 2 items' })).toBeVisible();
+  await expect(overlay.getByTestId('overlay-menu-caption')).toHaveText(`2 items in ${path.basename(home.project)}`);
+  expect(await overlayMenu(overlay).locator('[data-menu-item]').allTextContents()).toEqual([
+    'Mention 2 files in chatDrag', `Cut${clipboardKey('X')}`, `Copy${clipboardKey('C')}`, `Paste${clipboardKey('V')}`, `Delete${DELETE_KEY}`, 'Copy path', 'Copy relative path',
+  ]);
+  await overlay.keyboard.press('Escape');
+  await expect(overlayMenu(overlay)).toBeHidden();
+
+  await focusFilesRow(shell, 'a.txt');
+  await shell.keyboard.press('Shift+F10');
+  await expect(overlay.getByRole('menu', { name: 'Actions for 2 items' })).toBeVisible();
+  await overlay.keyboard.press('Escape');
+  await expect(overlayMenu(overlay)).toBeHidden();
+
+  await filesRow(shell, 'c.txt').click({ button: 'right' });
+  await expect(overlay.getByTestId('overlay-menu-caption')).toHaveText('c.txt');
+  await expect(menuItem(overlay, 'rename')).toBeVisible();
+  await overlay.keyboard.press('Escape');
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'b.txt']);
+});
+
+test('S2 Copy relative path and Copy path put one line per selected row on the clipboard in tree order, and a row outside the selection copies itself alone', async ({ clipboard, home, launch }) => {
+  writeTree(home.project, ['docs/a.md', 'a.txt', 'b.txt', 'c.txt']);
+  const { app, shell } = await openFiles(launch, home);
+  // selected bottom to top; the lines follow the tree
+  await clickFile(shell, 'b.txt');
+  await filesRow(shell, 'docs').click({ modifiers: ['ControlOrMeta'] });
+  await filesRow(shell, 'b.txt').click({ button: 'right' });
+  await chooseMenuItem(app, 'copyRelativePath');
+  await expect.poll(() => clipboard.readText(app)).toBe(`docs${os.EOL}b.txt`);
+  await filesRow(shell, 'docs').click({ button: 'right' });
+  await chooseMenuItem(app, 'copyPath');
+  await expect.poll(() => clipboard.readText(app)).toBe(`${path.join(home.project, 'docs')}${os.EOL}${path.join(home.project, 'b.txt')}`);
+
+  await filesRow(shell, 'c.txt').click({ button: 'right' });
+  await expect((await overlayPage(app)).getByTestId('overlay-menu-caption')).toHaveText('c.txt');
+  await chooseMenuItem(app, 'copyRelativePath');
+  await expect.poll(() => clipboard.readText(app)).toBe('c.txt');
+  expect(await selectedRows(shell)).toEqual(['docs', 'b.txt']);
+});
+
+test('S2 Mention adds the selected files to the composer in tree order without the folder, files that are gone share one warning, and more than 10,000 are refused with one', async ({ home, launch }) => {
+  writeTree(home.project, ['lib/x.ts', 'a.ts', 'b.ts', 'c.ts']);
+  const { app, chat, shell } = await openFilesAndChat(launch, home);
+  await recordToasts(app);
+  await filesRow(shell, 'c.ts').click({ modifiers: ['ControlOrMeta'] });
+  await filesRow(shell, 'a.ts').click({ modifiers: ['ControlOrMeta'] });
+  await filesRow(shell, 'lib').click({ modifiers: ['ControlOrMeta'] });
+  await filesRow(shell, 'c.ts').click({ button: 'right' });
+  await expect(menuItem(await overlayPage(app), 'mention')).toHaveText('Mention 2 files in chatDrag');
+  await chooseMenuItem(app, 'mention');
+  await expect(chatInput(chat)).toHaveValue('@a.ts @c.ts ');
+  await chatInput(chat).fill('');
+
+  const projectKey = await selectedProjectKey(app);
+  const mention = (relativePaths: readonly string[]): Promise<void> => shell.evaluate((files) => window.damoclesShell!.mentionFiles(files), { projectKey, relativePaths });
+  const warned = async (): Promise<string[]> => (await recordedToasts(app)).map((toast) => toast.message);
+  await mention(['b.ts', 'gone-1.ts', 'gone-2.ts', 'a.ts']);
+  await expect(chatInput(chat)).toHaveValue('@b.ts @a.ts ');
+  await expect.poll(warned).toEqual(['2 files no longer exist.']);
+  await mention(Array.from({ length: 10_001 }, (_, index) => `f${index}.ts`));
+  await expect.poll(warned).toEqual(['2 files no longer exist.', 'Damocles mentions at most 10000 files at a time. Select fewer files.']);
+  await expect(chatInput(chat)).toHaveValue('@b.ts @a.ts ');
+});
+
+test('S2 the arrow keys, Home and End move through the menu of a selection past its separators, and Enter picks', async ({ foreground: _foreground, home, launch }) => {
+  writeTree(home.project, ['a.txt', 'b.txt']);
+  const { shell, overlay } = await openFiles(launch, home);
+  await clickFile(shell, 'a.txt');
+  await filesRow(shell, 'b.txt').click({ modifiers: ['ControlOrMeta'] });
+  // main leaves Cut, Copy and Paste out of a menu opened by input it did not observe, as a CDP key is
+  await filesRow(shell, 'b.txt').click({ button: 'right' });
+  await expect(overlay.getByRole('menu', { name: 'Actions for 2 items' })).toBeVisible();
+  for (const [key, itemId] of [['End', 'copyRelativePath'], ['ArrowUp', 'copyPath'], ['ArrowUp', 'delete'], ['Home', 'mention'], ['ArrowDown', 'cut'], ['ArrowDown', 'copy'], ['ArrowDown', 'paste'], ['ArrowDown', 'delete']] as const) {
+    await overlay.keyboard.press(key);
+    await expect.poll(() => focusedMenuItem(overlay), { message: `${key} to ${itemId}` }).toBe(itemId);
+  }
+  await overlay.keyboard.press('Enter');
+  const question = overlay.getByRole('alertdialog', { name: 'Are you sure you want to delete the following 2 files?' });
+  await expect(question).toBeVisible();
+  await overlay.keyboard.press('Escape');
+  await expect(question).toBeHidden();
+  expect(exists(home.project, ['a.txt', 'b.txt'])).toEqual([true, true]);
+});
+
+test('S2 Cut and Copy picked from the menu of a selection take every selected row, and Paste from a folder\'s menu brings them all', async ({ clipboard: _clipboard, home, launch }) => {
+  writeTree(home.project, ['lib/', 'out/', 'a.txt', 'b.txt']);
+  const { app, shell } = await openFiles(launch, home);
+  await clickFile(shell, 'a.txt');
+  await filesRow(shell, 'b.txt').click({ modifiers: ['ControlOrMeta'] });
+  const dimmed = filesTree(shell).locator('[data-cut]');
+  const pick = async (treePath: string, itemId: string): Promise<void> => {
+    await filesRow(shell, treePath).click({ button: 'right' });
+    await chooseMenuItem(app, itemId);
+  };
+  await pick('b.txt', 'cut');
+  await expect(dimmed).toHaveCount(2);
+  // the pick runs once the overlay closed; the cut it replaces going undimmed tells that it did
+  await pick('b.txt', 'copy');
+  await expect(dimmed).toHaveCount(0);
+  await pick('out', 'paste');
+  await expect.poll(() => exists(home.project, ['out/a.txt', 'out/b.txt', 'a.txt', 'b.txt'])).toEqual([true, true, true, true]);
+
+  await pick('a.txt', 'cut');
+  await expect(dimmed).toHaveCount(2);
+  await pick('lib', 'paste');
+  await expect.poll(() => exists(home.project, ['lib/a.txt', 'lib/b.txt', 'a.txt', 'b.txt'])).toEqual([true, true, false, false]);
+  await expect(dimmed).toHaveCount(0);
+});
+
+test('S2 Cut and Paste picked from a menu act on the rows it opened on, though the active editor changed while it was open', async ({ clipboard: _clipboard, home, launch }) => {
+  writeTree(home.project, ['out/', 'a.txt', 'b.txt', 'c.txt']);
+  const { app, shell, overlay } = await openFiles(launch, home);
+  const projectKey = await selectedProjectKey(app);
+  const pick = async (treePath: string, itemId: string, shown: string): Promise<void> => {
+    await filesRow(shell, treePath).click({ button: 'right' });
+    await expect(overlayMenu(overlay)).toBeVisible();
+    await openInEditor(app, { projectKey, relativePath: shown, preserveFocus: true });
+    await expect.poll(() => currentFilesRow(shell)).toBe(shown);
+    await chooseMenuItem(app, itemId);
+  };
+  await clickFile(shell, 'a.txt');
+  await filesRow(shell, 'b.txt').click({ modifiers: ['ControlOrMeta'] });
+  await pick('b.txt', 'cut', 'c.txt');
+  await expect.poll(() => filesTree(shell).locator('[data-cut]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-tree-path')))).toEqual(['a.txt', 'b.txt']);
+  await pick('out', 'paste', 'a.txt');
+  await expect.poll(() => exists(home.project, ['out/a.txt', 'out/b.txt', 'a.txt', 'b.txt', 'c.txt'])).toEqual([true, true, false, false, true]);
+});
+
+test('S2 the menu of folders alone offers no Mention, and a local project no Download', async ({ home, launch }) => {
+  writeTree(home.project, ['docs/', 'lib/', 'a.txt']);
+  const { shell, overlay } = await openFiles(launch, home);
+  await filesRow(shell, 'docs').click();
+  await filesRow(shell, 'lib').click({ modifiers: ['ControlOrMeta'] });
+  await filesRow(shell, 'lib').click({ button: 'right' });
+  await expect(overlay.getByRole('menu', { name: 'Actions for 2 items' })).toBeVisible();
+  expect(await overlayMenu(overlay).locator('[data-menu-item]').evaluateAll((items) => items.map((item) => item.getAttribute('data-item-id')))).toEqual(['cut', 'copy', 'paste', 'delete', 'copyPath', 'copyRelativePath']);
+  await overlay.keyboard.press('Escape');
+  await expect(overlayMenu(overlay)).toBeHidden();
+});
+
+test('S1 and S3 Delete asks once for the selection, Escape cancels the question, and Delete on a row outside the selection asks about that row only', async ({ home, launch }) => {
+  writeTree(home.project, ['a.txt', 'b.txt', 'c.txt']);
+  const { app, shell, overlay } = await openFiles(launch, home);
+  await clickFile(shell, 'a.txt');
+  await filesRow(shell, 'b.txt').click({ modifiers: ['ControlOrMeta'] });
+  await shell.keyboard.press('Delete');
+  const both = overlay.getByRole('alertdialog', { name: 'Are you sure you want to delete the following 2 files?' });
+  await expect(both).toBeVisible();
+  await dismiss(app, overlay, both);
+  expect(exists(home.project, ['a.txt', 'b.txt'])).toEqual([true, true]);
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'b.txt']);
+
+  await focusFilesRow(shell, 'c.txt');
+  await shell.keyboard.press('Delete');
+  const one = overlay.getByRole('alertdialog', { name: "Are you sure you want to delete 'c.txt'?" });
+  await expect(one).toBeVisible();
+  await one.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await expect.poll(() => exists(home.project, ['a.txt', 'b.txt', 'c.txt'])).toEqual([true, true, false]);
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'b.txt']);
+});
+
+test('S3 Cmd+Backspace on macOS asks about the selected rows, naming their count, then moves them to the trash', async ({ foreground: _foreground, home, launch }) => {
+  test.skip(process.platform !== 'darwin', 'Cmd+Backspace deletes in Files on macOS alone; elsewhere the Delete tests cover the same question');
+  writeTree(home.project, ['a.txt', 'b.txt', 'c.txt']);
+  const { app, shell, overlay } = await openFiles(launch, home);
+  await clickFile(shell, 'a.txt');
+  await filesRow(shell, 'b.txt').click({ modifiers: ['ControlOrMeta'] });
+  expect(await selectedRows(shell)).toEqual(['a.txt', 'b.txt']);
+  await pressKeys(app, '/shell/', 'Backspace', [PRIMARY]);
+  const question = overlay.getByRole('alertdialog', { name: 'Are you sure you want to delete the following 2 files?' });
+  await expect(question).toBeVisible();
+  expect(exists(home.project, ['a.txt', 'b.txt'])).toEqual([true, true]);
+  await question.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await expect.poll(() => exists(home.project, ['a.txt', 'b.txt', 'c.txt'])).toEqual([false, false, true]);
+});
+
+test('S3 after a delete in several folders the next row left is current, and the next Delete asks about that row alone', async ({ home, launch }) => {
+  writeTree(home.project, ['kept/z.txt', 'lib/x.ts', 'src/y.ts', 'a.txt', 'b.txt', 'c.txt']);
+  const { shell, overlay } = await openFiles(launch, home);
+  await filesRow(shell, 'lib').click();
+  await filesRow(shell, 'src').click();
+  await filesRow(shell, 'a.txt').click({ modifiers: ['ControlOrMeta'] });
+  await filesRow(shell, 'lib/x.ts').click({ modifiers: ['ControlOrMeta'] });
+  // the current row goes with its folder, which is selected
+  await filesRow(shell, 'src/y.ts').click({ modifiers: ['ControlOrMeta'] });
+  expect(await selectedRows(shell)).toEqual(['lib/x.ts', 'src', 'src/y.ts', 'a.txt']);
+  await shell.keyboard.press('Delete');
+  const dialog = overlay.getByRole('alertdialog');
+  await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await expect.poll(() => exists(home.project, ['lib/x.ts', 'src', 'a.txt', 'b.txt'])).toEqual([false, false, false, true]);
+  await filesRowFocused(shell, 'b.txt');
+  expect(await selectedRows(shell)).toEqual([]);
+
+  await shell.keyboard.press('Delete');
+  await expect(dialog).toContainText("Are you sure you want to delete 'b.txt'?");
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await filesRowFocused(shell, 'b.txt');
+  expect(exists(home.project, ['b.txt', 'c.txt', 'lib', 'kept/z.txt'])).toEqual([true, true, true, true]);
+});
+
+test('S3 the entries the trash refused get one follow-up, and Delete Permanently deletes exactly those', async ({ home, launch }) => {
+  writeTree(home.project, ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt']);
+  const { app, shell, overlay } = await openFiles(launch, home, undefined, true);
+  await failFiles(app, { trash: 'The Recycle Bin is not available', names: ['b.txt', 'c.txt'] });
+  await recordToasts(app);
+  await clickFile(shell, 'a.txt');
+  await filesRow(shell, 'd.txt').click({ modifiers: ['Shift'] });
+  await shell.keyboard.press('Delete');
+  const dialog = overlay.getByRole('alertdialog');
+  await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await expect(dialog).toContainText('2 of 4 items could not be moved to the trash. Do you want to delete them permanently instead?');
+  await expect(dialog).toContainText('The other 2 are in the trash. This action is irreversible.');
+  await expect(overlay.getByText('b.txt: The Recycle Bin is not available', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Delete Permanently', exact: true }).click();
+  await expect.poll(() => exists(home.project, ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt'])).toEqual([false, false, false, false, true]);
+  await expect(filesRow(shell, 'd.txt')).toHaveCount(0);
+
+  // a later delete's failure toast shows, so a toast of this one would have been sent by then
+  await failFiles(app, { trash: 'The Recycle Bin is not available', remove: 'EBUSY: resource busy or locked' });
+  await focusFilesRow(shell, 'e.txt');
+  await shell.keyboard.press('Delete');
+  await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Delete Permanently', exact: true }).click();
+  const failures = async (): Promise<string[]> => (await recordedToasts(app)).map((toast) => toast.message).filter((message) => message.includes('could not delete'));
+  await expect.poll(async () => (await failures()).length).toBeGreaterThan(0);
+  expect(await failures()).toEqual(['Damocles could not delete e.txt: EBUSY: resource busy or locked']);
+});
+
+test('S6 nothing deleted is an Error toast whose details say so', async ({ home, launch }) => {
+  writeTree(home.project, ['a.txt', 'b.txt']);
+  const { app, shell, overlay } = await openFiles(launch, home, undefined, true);
+  await failFiles(app, { trash: 'permission denied' });
+  await clickFile(shell, 'a.txt');
+  await filesRow(shell, 'b.txt').click({ modifiers: ['Shift'] });
+  await shell.keyboard.press('Delete');
+  const dialog = overlay.getByRole('alertdialog');
+  await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const popup = await popupPage(app);
+  const toast = popupToasts(popup).filter({ hasText: 'Damocles could not delete 2 of 2 items.' });
+  await expect(toast).toContainText('Error');
+  await toast.getByRole('button', { name: 'Show details', exact: true }).click();
+  const details = overlay.getByRole('alertdialog', { name: /^Information Damocles could not delete 2 of 2 items\.$/ });
+  await expect(details).toContainText('Nothing was deleted.');
+  await overlay.getByRole('button', { name: 'OK', exact: true }).click();
+  expect(exists(home.project, ['a.txt', 'b.txt'])).toEqual([true, true]);
+});
+
+test('S6 Dismiss notification closes the summary toast', async ({ home, launch }) => {
+  writeTree(home.project, ['a.txt', 'b.txt']);
+  const { app, shell, overlay } = await openFiles(launch, home, undefined, true);
+  await failFiles(app, { trash: 'permission denied', names: ['b.txt'] });
+  await clickFile(shell, 'a.txt');
+  await filesRow(shell, 'b.txt').click({ modifiers: ['Shift'] });
+  await shell.keyboard.press('Delete');
+  const dialog = overlay.getByRole('alertdialog');
+  await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const popup = await popupPage(app);
+  const toast = popupToasts(popup).filter({ hasText: 'Damocles could not delete 1 of 2 items.' });
+  await expect(toast).toHaveCount(1);
+  await toast.getByRole('button', { name: 'Dismiss notification', exact: true }).click();
+  await expect(toast).toHaveCount(0);
+});
+
+// Dragging the selection into the chat (design S4).
+
+async function openFilesAndChat(launch: DesktopFixtures['launch'], home: HermeticHome, width: number = PORTABLE_CONTENT_SIZE.width) {
+  const { app } = await launch();
+  const chat = await openProjectChat(app, home.project);
+  await setContentWidth(app, width);
+  return { app, chat, shell: await shellPage(app) };
+}
+
+// The tree's own drag from a row: dragstart fills the DataTransfer, whose two payloads this returns ('' for one not set).
+async function dragFromRow(shell: Page, treePath: string): Promise<{ rows: string; files: string }> {
+  return filesRow(shell, treePath).evaluate((row, [rowMime, fileMime]) => {
+    const data = new DataTransfer();
+    row.dispatchEvent(new DragEvent('dragstart', { dataTransfer: data, bubbles: true, cancelable: true }));
+    row.dispatchEvent(new DragEvent('dragend', { dataTransfer: data, bubbles: true }));
+    return { rows: data.getData(rowMime), files: data.getData(fileMime) };
+  }, [FILES_ROW_DRAG_MIME, FILE_DRAG_MIME] as const);
+}
+
+// The composer's side of that drag: over it, then dropped, with the FILE_DRAG_MIME payload the drag set.
+async function dropOnComposer(chat: Page, payload: string): Promise<void> {
+  const composer = chat.getByTestId('composer');
+  const send = (types: readonly string[]): Promise<void> => composer.evaluate((card, [mime, value, kinds]) => {
+    const data = new DataTransfer();
+    data.setData(mime, value);
+    for (const kind of kinds) card.dispatchEvent(new DragEvent(kind, { dataTransfer: data, bubbles: true, cancelable: true }));
+  }, [FILE_DRAG_MIME, payload, types] as const);
+  await send(['dragenter', 'dragover']);
+  // the drag data is protected until the drop, so the composer cannot count the files on the way in
+  await expect(chat.getByTestId('composer-drop-target')).toHaveText('Drop to mention in chat');
+  await send(['drop']);
+  await expect(chat.getByTestId('composer-drop-target')).toBeHidden();
+}
+
+const dragChip = (shell: Page) => shell.getByTestId('files-drag-image');
+
+for (const width of [900, 1280]) {
+  test(`S4 a file and folder selection dragged into the chat mentions the files only, in order, journey at ${width} px`, async ({ home, launch }) => {
+    writeTree(home.project, ['src/core/index.ts', 'src/shell/components/FileIcon.vue', 'src/shell/files-tree.ts', 'src/shell/i18n.ts', 'src/shell/style.css']);
+    const { app, chat, shell } = await openFilesAndChat(launch, home, width);
+    await filesRow(shell, 'src').click();
+    await filesRow(shell, 'src/shell').click();
+    await filesRow(shell, 'src/shell/components').click();
+    for (const name of ['files-tree.ts', 'i18n.ts', 'style.css']) await filesRow(shell, `src/shell/${name}`).click({ modifiers: ['ControlOrMeta'] });
+    const projectKey = await selectedProjectKey(app);
+
+    const payload = await dragFromRow(shell, 'src/shell/style.css');
+    expect(JSON.parse(payload.rows)).toEqual({ projectKey, relativePaths: ['src/shell/components', 'src/shell/files-tree.ts', 'src/shell/i18n.ts', 'src/shell/style.css'] });
+    expect(JSON.parse(payload.files)).toEqual({ projectKey, relativePaths: ['src/shell/files-tree.ts', 'src/shell/i18n.ts', 'src/shell/style.css'] });
+    await expect(dragChip(shell)).toHaveText('@3 files · 1 folder');
+    await expect(dragChip(shell).getByText('@', { exact: true })).toHaveClass(/text-\(--d-accent-text\)/);
+    await dropOnComposer(chat, payload.files);
+    await expect(chatInput(chat)).toHaveValue('@src/shell/files-tree.ts @src/shell/i18n.ts @src/shell/style.css ');
+
+    const item = (name: string) => shell.getByRole('treeitem', { name, exact: true });
+    await item('core').click();
+    await expect(item('index.ts')).toBeVisible();
+  });
+}
+
+test('S4 two files dragged into the chat are mentioned in their order, and a folders-only drag offers the chat nothing', async ({ home, launch }) => {
+  writeTree(home.project, ['docs/', 'lib/', 'b.ts', 'a.ts']);
+  const { app, chat, shell } = await openFilesAndChat(launch, home);
+  const projectKey = await selectedProjectKey(app);
+  await filesRow(shell, 'b.ts').click();
+  await filesRow(shell, 'a.ts').click({ modifiers: ['ControlOrMeta'] });
+
+  const files = await dragFromRow(shell, 'b.ts');
+  expect(JSON.parse(files.files)).toEqual({ projectKey, relativePaths: ['a.ts', 'b.ts'] });
+  expect(files.rows).toBe(files.files);
+  await expect(dragChip(shell)).toHaveText('@2 files');
+  await dropOnComposer(chat, files.files);
+  await expect(chatInput(chat)).toHaveValue('@a.ts @b.ts ');
+
+  await filesRow(shell, 'docs').click();
+  await filesRow(shell, 'lib').click({ modifiers: ['ControlOrMeta'] });
+  const folders = await dragFromRow(shell, 'lib');
+  expect(JSON.parse(folders.rows)).toEqual({ projectKey, relativePaths: ['docs', 'lib'] });
+  expect(folders.files).toBe('');
+  await expect(dragChip(shell)).toHaveText('2 folders');
+  await expect(dragChip(shell).getByText('@', { exact: true })).toHaveCount(0);
 });

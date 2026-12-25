@@ -12,6 +12,16 @@ export type RawListener = (type: RawEventType, fsPath: string) => void;
 export type Log = (line: string) => void;
 // Records watcher work still running (a @parcel/watcher subscribe or unsubscribe, a Windows tree scan) and hands the same promise back.
 export type TrackWork = <T>(work: Promise<T>) => Promise<T>;
+
+/** A TrackWork that keeps each promise in every one of sets until it settled. */
+export const trackIn = (...sets: ReadonlyArray<Set<Promise<unknown>>>): TrackWork => (work) => {
+  for (const set of sets) set.add(work);
+  const settled = (): void => {
+    for (const set of sets) set.delete(work);
+  };
+  work.then(settled, settled);
+  return work;
+};
 // ready: FileWatcher.ready's contract (src/platform/file-watcher.ts).
 export type StartedWatch = Disposable & { readonly ready: Promise<void> };
 
@@ -383,11 +393,16 @@ function startFsWatchTree(dir: string, base: string, report: boolean, emit: RawL
   return { dispose: stop, ready };
 }
 
+/** A closed fs.watch gives its handle back on the loop's next turn. */
+export const handlesReturned = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
 /** Where the Windows recursive watches run: this thread's event loop; main uses the watch worker's (watch-worker-host.ts). */
 export interface FsWatchTreeHost {
   // report: the first scan reports what the root holds as created. lost: the root is gone, and its files were reported deleted.
   // base: the watch's base folder, below which a link off its share counts as the root gone (presentBelow).
   start(dir: string, report: boolean, emit: RawListener, lost: () => void, base: string): StartedWatch;
+  // Settles once every watch disposed so far holds no handle and runs no scan.
+  released(): Promise<void>;
   // Settles once no scan of a watch it started is running; the caller has disposed every watch first.
   close(): Promise<void>;
 }
@@ -395,16 +410,24 @@ export interface FsWatchTreeHost {
 /** Runs each watch on this thread's event loop. */
 export function createInProcessTreeHost(log: Log): FsWatchTreeHost {
   const work = new Set<Promise<unknown>>();
-  const track: TrackWork = (promise) => {
-    work.add(promise);
-    const settled = (): void => {
-      work.delete(promise);
-    };
-    promise.then(settled, settled);
-    return promise;
-  };
+  // the scans of disposed watches
+  const ending = new Set<Promise<unknown>>();
   return {
-    start: (dir, report, emit, lost, base) => startFsWatchTree(dir, base, report, emit, lost, log, track),
+    start: (dir, report, emit, lost, base) => {
+      const own = new Set<Promise<unknown>>();
+      const watch = startFsWatchTree(dir, base, report, emit, lost, log, trackIn(work, own));
+      return {
+        ready: watch.ready,
+        dispose: () => {
+          watch.dispose();
+          void trackIn(ending)(settlePending(() => own));
+        },
+      };
+    },
+    released: async () => {
+      await settlePending(() => ending);
+      await handlesReturned();
+    },
     close: () => settlePending(() => work),
   };
 }

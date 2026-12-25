@@ -3,9 +3,9 @@
 // says so.
 import type { UserContentBlock } from '../../shared/types/content';
 import { visibleText } from '../../shared/visible-text';
-import { MAX_MESSAGE_PREVIEW_LINES, MAX_OVERLAY_LABEL_LENGTH } from '../preload/overlay-channels';
 import type { RemoveProjectResult } from '../preload/shell-channels';
 import type { AskMessage, MessageQuestion } from './message-dialog';
+import { previewLines } from './message-preview';
 import type { KillListEntry } from './terminal/terminal-service';
 
 /**
@@ -89,8 +89,6 @@ async function confirmRemoval(key: string, name: string, waiting: readonly Waiti
 export function removeProjectQuestion(projectName: string, chats: readonly WaitingChat[], terminals: number, t: Translate): MessageQuestion {
   const name = visibleText(projectName);
   const one = chats.length === 1;
-  const fits = chats.length <= MAX_MESSAGE_PREVIEW_LINES;
-  const shown = fits ? chats : chats.slice(0, MAX_MESSAGE_PREVIEW_LINES - 1);
   const discards = one ? t('Removing it discards the message and the worktree being prepared for it.') : t('Removing it discards the messages and the worktrees being prepared for them.');
   const stops = terminals === 0 ? [] : [terminals === 1 ? t('It also terminates an active terminal session.') : t('It also terminates {0} active terminal sessions.', String(terminals))];
   return {
@@ -99,7 +97,7 @@ export function removeProjectQuestion(projectName: string, chats: readonly Waiti
       ? t('{0} has a chat whose first message is waiting for its worktree. Do you want to remove the project?', name)
       : t('{0} has {1} chats whose first messages are waiting for their worktrees. Do you want to remove the project?', name, String(chats.length)),
     detail: [discards, ...stops].join(' '),
-    preview: [...shown.map((chat) => chatLine(chat, t)), ...(fits ? [] : [t('and {0} more', String(chats.length - shown.length))])],
+    preview: previewLines(chats.map((chat) => chatLine(chat, t)), t),
     actions: [t('Remove Project')],
     cancelLabel: t('Cancel'),
   };
@@ -107,7 +105,7 @@ export function removeProjectQuestion(projectName: string, chats: readonly Waiti
 
 // The chat's title, else a short excerpt of its waiting message on one line.
 function chatLine(chat: WaitingChat, t: Translate): string {
-  if (chat.title !== '') return clip(visibleText(chat.title), MAX_OVERLAY_LABEL_LENGTH);
+  if (chat.title !== '') return visibleText(chat.title);
   const text = chat.prompt.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join(' ').replace(/\s+/g, ' ').trim();
   return text === '' ? t('A message with images only') : visibleText(clip(text, EXCERPT_LENGTH));
 }

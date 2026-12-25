@@ -19,7 +19,7 @@ import {
   type FileRef,
   type FilesChanged,
   type FilesClipboardChanged,
-  type FilesDeleteResult,
+  type FilesDeleteManyResult,
   type FilesListResult,
   type FilesMutationResult,
   type FilesPasteResult,
@@ -403,6 +403,7 @@ const api: DamoclesShellApi = {
   openHostFolder: (hostId) => ipcRenderer.invoke(SHELL_CHANNELS.hostsOpenFolder, { hostId }) as Promise<void>,
   reconnectHost: (hostId) => ipcRenderer.invoke(SHELL_CHANNELS.hostsReconnect, { hostId }) as Promise<void>,
   signInHost: (hostId) => ipcRenderer.invoke(SHELL_CHANNELS.hostsSignIn, { hostId }) as Promise<void>,
+  replaceHostKeys: (hostId) => ipcRenderer.invoke(SHELL_CHANNELS.hostsReplaceKeys, hostId === undefined ? {} : { hostId }) as Promise<void>,
   showHostLog: (hostId) => ipcRenderer.invoke(SHELL_CHANNELS.hostsShowLog, { hostId }) as Promise<void>,
   switchHostWhenIdle: (hostId) => ipcRenderer.invoke(SHELL_CHANNELS.hostsSwitchWhenIdle, { hostId }) as Promise<void>,
   switchHostNow: (hostId) => ipcRenderer.invoke(SHELL_CHANNELS.hostsSwitchNow, { hostId }) as Promise<boolean>,
@@ -434,6 +435,7 @@ const api: DamoclesShellApi = {
   },
   endThemeDockPeek: () => ipcRenderer.invoke(SHELL_CHANNELS.themeDockPeek, false) as Promise<void>,
   useMyTheme: () => ipcRenderer.invoke(SHELL_CHANNELS.useMyTheme, {}) as Promise<void>,
+  privateHomeAction: (action) => ipcRenderer.invoke(SHELL_CHANNELS.privateHome, { action }) as Promise<void>,
   keepThemeChanges: () => ipcRenderer.invoke(SHELL_CHANNELS.keepThemeChanges, {}) as Promise<void>,
   revertThemeChanges: () => ipcRenderer.invoke(SHELL_CHANNELS.revertThemeChanges, {}) as Promise<void>,
   stopShowingProposal: () => ipcRenderer.invoke(SHELL_CHANNELS.stopShowingProposal, {}) as Promise<void>,
@@ -582,10 +584,10 @@ const api: DamoclesShellApi = {
     ipcRenderer.invoke(SHELL_CHANNELS.filesCreate, { projectKey: request.projectKey, relativeDir: request.relativeDir, name: request.name, kind: request.kind }) as Promise<FilesMutationResult>,
   renameFile: (request) =>
     ipcRenderer.invoke(SHELL_CHANNELS.filesRename, { projectKey: request.projectKey, relativePath: request.relativePath, newName: request.newName }) as Promise<FilesMutationResult>,
-  deleteFile: (file) => ipcRenderer.invoke(SHELL_CHANNELS.filesDelete, { projectKey: file.projectKey, relativePath: file.relativePath }) as Promise<FilesDeleteResult>,
-  copyFilePath: (file, relative) => ipcRenderer.invoke(SHELL_CHANNELS.filesCopyPath, { projectKey: file.projectKey, relativePath: file.relativePath, relative }) as Promise<void>,
+  deleteFiles: (files) => ipcRenderer.invoke(SHELL_CHANNELS.filesDeleteMany, { projectKey: files.projectKey, relativePaths: [...files.relativePaths] }) as Promise<FilesDeleteManyResult>,
+  copyFilePaths: (files, relative) => ipcRenderer.invoke(SHELL_CHANNELS.filesCopyPath, { refs: { projectKey: files.projectKey, relativePaths: [...files.relativePaths] }, relative }) as Promise<void>,
   revealFile: (file) => ipcRenderer.invoke(SHELL_CHANNELS.filesReveal, { projectKey: file.projectKey, relativePath: file.relativePath }) as Promise<void>,
-  mentionFile: (file) => ipcRenderer.invoke(SHELL_CHANNELS.filesMention, { projectKey: file.projectKey, relativePath: file.relativePath }) as Promise<void>,
+  mentionFiles: (files) => ipcRenderer.invoke(SHELL_CHANNELS.filesMention, { projectKey: files.projectKey, relativePaths: [...files.relativePaths] }) as Promise<void>,
   onFilesChanged: (listener) => subscribe<FilesChanged>(SHELL_CHANNELS.filesChanged, listener),
   copyFilesIn: (request) =>
     ipcRenderer.invoke(SHELL_CHANNELS.filesCopyIn, {
@@ -598,15 +600,15 @@ const api: DamoclesShellApi = {
   pickFilesToCopyIn: (folder) => ipcRenderer.invoke(SHELL_CHANNELS.filesPickCopyIn, { projectKey: folder.projectKey, relativePath: folder.relativePath }) as Promise<FilesTransferStartResult>,
   dropFilesRow: (request) =>
     ipcRenderer.invoke(SHELL_CHANNELS.filesDropRow, {
-      from: { projectKey: request.from.projectKey, relativePath: request.from.relativePath },
+      from: { projectKey: request.from.projectKey, relativePaths: [...request.from.relativePaths] },
       toDir: { projectKey: request.toDir.projectKey, relativePath: request.toDir.relativePath },
       copy: request.copy,
     }) as Promise<FilesTransferStartResult>,
   setFilesClipboard: (request) =>
-    ipcRenderer.invoke(SHELL_CHANNELS.filesClipboardSet, { op: request.op, ref: { projectKey: request.ref.projectKey, relativePath: request.ref.relativePath } }) as Promise<void>,
+    ipcRenderer.invoke(SHELL_CHANNELS.filesClipboardSet, { op: request.op, refs: { projectKey: request.refs.projectKey, relativePaths: [...request.refs.relativePaths] } }) as Promise<void>,
   clearFilesClipboard: () => ipcRenderer.invoke(SHELL_CHANNELS.filesClipboardClear, {}) as Promise<void>,
   pasteFiles: (request) => ipcRenderer.invoke(SHELL_CHANNELS.filesPaste, { toDir: { projectKey: request.toDir.projectKey, relativePath: request.toDir.relativePath } }) as Promise<FilesPasteResult>,
-  downloadFile: (file) => ipcRenderer.invoke(SHELL_CHANNELS.filesDownload, { projectKey: file.projectKey, relativePath: file.relativePath }) as Promise<FilesTransferStartResult>,
+  downloadFiles: (files) => ipcRenderer.invoke(SHELL_CHANNELS.filesDownload, { projectKey: files.projectKey, relativePaths: [...files.relativePaths] }) as Promise<FilesTransferStartResult>,
   cancelFilesTransfer: (transferId) => ipcRenderer.invoke(SHELL_CHANNELS.filesTransferCancel, { transferId }) as Promise<void>,
   onFilesTransferProgress: (listener) => subscribe<FilesTransferProgress>(SHELL_CHANNELS.filesTransferProgress, listener),
   onFilesClipboardChanged: (listener) => subscribe<FilesClipboardChanged>(SHELL_CHANNELS.filesClipboardChanged, listener),

@@ -95,6 +95,15 @@ describe('a question with a preview', () => {
     await expect(asker(undefined)({ ...PASTE, detail: 'Preview:' })).resolves.toBeUndefined();
     expect(H.showMessageBox.mock.calls[0]![0]).toMatchObject({ detail: 'Preview:\necho 1\necho 2', buttons: ['Paste', 'Cancel'] });
   });
+
+  it('reaches the overlay with wrapping preview lines only as true over a preview', async () => {
+    const requests: OverlayRequest[] = [];
+    await asker({ request: async (request) => { requests.push(request); return { kind: 'message', action: 0 }; } })({ ...PASTE, wrapPreview: true });
+    expect(requests[0]).toEqual({ kind: 'message', ...PASTE, wrapPreview: true });
+    expect(parseMessageRequest({ kind: 'message', ...PASTE, wrapPreview: false })).toBeUndefined();
+    expect(parseMessageRequest({ kind: 'message', ...PASTE, wrapPreview: 'yes' })).toBeUndefined();
+    expect(parseMessageRequest({ kind: 'message', ...PASTE, preview: undefined, wrapPreview: true })).toBeUndefined();
+  });
 });
 
 describe('a question with an address', () => {

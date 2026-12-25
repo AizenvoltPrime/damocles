@@ -298,7 +298,11 @@ onMounted(() => {
 // Every state push carries the wallpapers in a new array, so the set is compared by value. A new one is placed in the post flush
 // that rendered its regions, with no further tick, which whenDrawn relies on.
 watch(() => JSON.stringify(props.wallpapers), () => place(), { flush: 'post' });
-watch(() => props.paused, () => place());
+watch(() => props.paused, (paused) => {
+  // main reads no video while the theme folder moves, so one that failed meanwhile is asked for again
+  if (!paused) for (const { element } of videos.values()) if (element.error) element.load();
+  place();
+});
 useEventListener(window, LAYOUT_SETTLED_EVENT, place);
 onBeforeUnmount(() => {
   observer?.disconnect();

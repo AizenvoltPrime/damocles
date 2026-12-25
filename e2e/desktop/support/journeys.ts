@@ -10,7 +10,7 @@ import { moreTools, openTool, toolPane, toolTab } from './dock';
 import { writeUserSettings, type HermeticHome } from './hermetic';
 import { STUB_MODEL_ID } from './openai-stub';
 import { menuItem, overlayMenu, readyOverlay } from './overlay';
-import { settled } from './screenshots';
+import { allowDesignWidths, settled } from './screenshots';
 import { PORTABLE_CONTENT_SIZE, setContentSize } from './settings';
 import { onMainWindow, shellPage, shellState } from './shell';
 import { clickMenu } from './ui';
@@ -77,8 +77,7 @@ export async function fitPaneRun(app: ElectronApplication, run: PaneJourneyRun):
 /** Sizes the window so the chat pane is `width` CSS px beside whatever else the window shows, below main's minimum width too. */
 export async function fitChatPane(app: ElectronApplication, width: number, height: number): Promise<void> {
   const shell = await shellPage(app);
-  // main's MIN_WINDOW_WIDTH (900 DIP) is wider than the design's narrowest chat pane
-  await onMainWindow(app, ({ window: win }) => win.setMinimumSize(1, win.getMinimumSize()[1]!));
+  await allowDesignWidths(app);
   const pane = shell.getByTestId('grid-pane-chat');
   const paneWidth = async (): Promise<number> => (await pane.boundingBox())?.width ?? 0;
   let content = width;

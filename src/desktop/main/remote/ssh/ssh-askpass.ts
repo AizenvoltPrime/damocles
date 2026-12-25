@@ -5,10 +5,7 @@ import { createAskpassServer, PROMPT_CANCELLED, type AskpassPaths, type AskpassS
 import type { SshPrompt, SshPromptAnswer } from '../../../preload/overlay-channels';
 import type { HostSecrets } from './remembered-secrets';
 import type { SshHop } from './ssh-config';
-import { matchHopPrompt, type HopBinding } from './ssh-prompt-match';
-
-// OpenSSH 8.4 added the `(user@host) ` prefix to keyboard-interactive prompts; before it a server's text reaches askpass as sent
-const HOP_PREFIX_VERSION = [8, 4] as const;
+import { bindPrompt, type HopBinding, type PromptBinding } from './ssh-prompt-match';
 
 /** The helper paths ssh gets: docs/invariants.md "Remote daemon and wire", the askpass bullet. */
 export function mainAskpassPaths(paths: AskpassPaths, platform: NodeJS.Platform = process.platform): AskpassPaths {
@@ -70,8 +67,8 @@ export interface AttemptPromptState {
 // attempt ends, so each ssh the attempt runs (a detection, then stage 0) authenticates with one question; then what the
 // host's store remembers, and what the user asked to remember, stored only once ssh authenticated.
 export interface RememberedAttempt {
-  // the hop binding of a password or passphrase prompt, else undefined; undefined at once when signal aborts first
-  bind(prompt: CredentialPrompt, signal: AbortSignal): Promise<HopBinding | undefined>;
+  // the hop of a password or passphrase prompt (bindPrompt), else undefined; undefined at once when signal aborts first
+  bind(prompt: CredentialPrompt, signal: AbortSignal): Promise<PromptBinding | undefined>;
   // the latest answer typed for this prompt in the attempt, else the stored one, given once per binding until ssh
   // authenticated; a binding prompting again before that refused it, so it is dropped and undefined returned
   stored(binding: HopBinding, text: string): Promise<string | undefined>;
@@ -110,23 +107,17 @@ function untilAborted<T>(value: Promise<T>, signal: AbortSignal): Promise<T | un
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-const prefixesPrompts = (version: readonly [number, number] | undefined): boolean =>
-  version !== undefined && (version[0] > HOP_PREFIX_VERSION[0] || (version[0] === HOP_PREFIX_VERSION[0] && version[1] >= HOP_PREFIX_VERSION[1]));
-
-// Why a prompt binds to no hop, or undefined when its binding stands (docs/invariants.md "Remote daemon and wire").
-function unboundReason(binding: HopBinding | undefined, hops: readonly SshHop[], prefixed: boolean): string | undefined {
-  if (hops.some((hop) => hop.proxyCommand)) return 'a ProxyCommand connection may hold hops ssh -G does not list';
-  if (!binding) return 'no hop or more than one hop asks with this text';
-  if (prefixed) return undefined;
-  if (binding.kind === 'passphrase') return 'OpenSSH before 8.4 lets a server send this text';
-  if (hops.length !== 1) return 'OpenSSH before 8.4 lets a jump host send another hop\'s prompt';
-  return undefined;
-}
-
 export function rememberedAttempt(deps: RememberedAttemptDeps): RememberedAttempt {
   const { secrets, log } = deps;
-  const prefixed = prefixesPrompts(deps.sshVersion);
   let hops: Promise<readonly SshHop[]> | undefined;
+  // the hops, resolved once per attempt; undefined when signal aborts first
+  const resolvedHops = (signal: AbortSignal): Promise<readonly SshHop[] | undefined> => {
+    hops ??= deps.hops().catch((err: unknown) => {
+      log(`the hops could not be resolved, so every prompt is asked: ${messageOf(err)}`);
+      return [];
+    });
+    return untilAborted(hops, signal);
+  };
   const keyOf = (binding: HopBinding): string =>
     JSON.stringify([binding.hop.hostname, binding.hop.port, binding.hop.user, binding.kind, binding.kind === 'passphrase' ? binding.identityFile : '']);
   // bindings answered in the current ssh; a second prompt for one means its answer was refused
@@ -142,17 +133,11 @@ export function rememberedAttempt(deps: RememberedAttemptDeps): RememberedAttemp
     offer: deps.offer,
     async bind(prompt, signal) {
       if (prompt.kind !== 'password' && prompt.kind !== 'passphrase') return undefined;
-      hops ??= deps.hops().catch((err: unknown) => {
-        log(`the hops could not be resolved, so every prompt is asked: ${messageOf(err)}`);
-        return [];
-      });
-      const resolved = await untilAborted(hops, signal);
+      const resolved = await resolvedHops(signal);
       if (!resolved) return undefined;
-      const binding = matchHopPrompt(prompt.text, resolved, deps.home);
-      const reason = unboundReason(binding, resolved, prefixed);
-      if (reason === undefined) return binding;
-      log(`prompt ${JSON.stringify(prompt.text)} is bound to no hop (${reason}), so it is asked and never answered for the user`);
-      return undefined;
+      const bound = bindPrompt(prompt.text, resolved, deps.home, deps.sshVersion);
+      if ('unbound' in bound) log(`prompt ${JSON.stringify(prompt.text)} is bound to no hop (${bound.unbound}), so it is asked and never answered for the user`);
+      return bound;
     },
     async stored(binding, text) {
       const key = keyOf(binding);
@@ -218,13 +203,20 @@ export function rememberedAttempt(deps: RememberedAttemptDeps): RememberedAttemp
   };
 }
 
+// The target when it asks its own password; unknown for a prompt bound to no hop that may be a password: no code and no PIN.
+function passwordAsker(bound: PromptBinding, prompt: CredentialPrompt, secretKind: SecretKind): 'target' | 'unknown' | undefined {
+  if ('binding' in bound) return bound.target ? 'target' : undefined;
+  return prompt.kind === 'password' && secretKind !== 'otp' && secretKind !== 'pin' ? 'unknown' : undefined;
+}
+
 /**
  * One attempt's askpass prompt: a host key question becomes the hostKey prompt, whose Connect answers ssh's own question
  * with `yes` (ssh then records the key itself), and every other question a secret prompt. A confirmation that is not a host
  * key question and ssh's notices are never answered yes. A prompt bound to exactly one hop is answered once per ssh from
  * what the user typed for it earlier in the attempt, else from the store; any other prompt, a code included, is asked.
+ * passwordAsked hears who asks for a password (passwordAsker) before it is answered.
  */
-export function attemptPrompt(ask: (prompt: SshPrompt, signal: AbortSignal) => Promise<SshPromptAnswer | undefined>, state: AttemptPromptState, log: (line: string) => void, remembered?: RememberedAttempt): PromptCredential {
+export function attemptPrompt(ask: (prompt: SshPrompt, signal: AbortSignal) => Promise<SshPromptAnswer | undefined>, state: AttemptPromptState, log: (line: string) => void, remembered?: RememberedAttempt, passwordAsked?: (by: 'target' | 'unknown') => void): PromptCredential {
   return async (prompt, signal) => {
     if (prompt.kind === 'notice') {
       log(`ssh notice: ${JSON.stringify(prompt.text)}`);
@@ -242,15 +234,18 @@ export function attemptPrompt(ask: (prompt: SshPrompt, signal: AbortSignal) => P
       if (!signal.aborted) state.hostKeyRefused = true;
       return PROMPT_CANCELLED;
     }
-    const binding = await remembered?.bind(prompt, signal);
+    const bound = await remembered?.bind(prompt, signal);
     // ssh withdrew the prompt while its hops resolved
     if (signal.aborted) return PROMPT_CANCELLED;
+    const secretKind = secretKindOf(prompt);
+    const asker = bound && passwordAsker(bound, prompt, secretKind);
+    if (asker) passwordAsked?.(asker);
+    const binding = bound && 'binding' in bound ? bound.binding : undefined;
     if (binding) {
       const stored = await remembered!.stored(binding, prompt.text);
       if (stored !== undefined) return stored;
     }
     const offerRemember = binding !== undefined && remembered!.offer;
-    const secretKind = secretKindOf(prompt);
     log(`asking the user: ${secretKind} prompt ${JSON.stringify(prompt.text)}`);
     const answer = await ask({ kind: 'secret', secretKind, text: prompt.text, ...(offerRemember ? { offerRemember: true as const } : {}) }, signal);
     if (answer === undefined) {

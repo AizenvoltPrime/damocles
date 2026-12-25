@@ -332,6 +332,8 @@ export const MAIN_CORE_IMPORTS = [
   'config/read-contributed-configuration',
   'config/retired-secrets',
   'config/settings-file',
+  // the secret-holding entries Make private deletes when other accounts could read them, a subset of the control files' credentials
+  'damocles-secrets',
   'executable-path',
   // the bounded regular-file reader main's editor and workspaces share with core's approval diff
   'file-bytes',
@@ -359,6 +361,10 @@ export const MAIN_CORE_IMPORTS = [
   'pi-session/checkpoints/exec',
   'pi-session/usage-thresholds',
   'platform-host',
+  // the repair stages of ~/.damocles, their parameters' quoting and their outcomes, which main sends to a host and core runs here
+  'private-home',
+  'private-home/install-folder',
+  'private-home/quote',
   'process-launcher',
   // the folder identities file's reader, for the mount point a POSIX project was recorded on
   'project-relocation/identity-store',
@@ -418,6 +424,7 @@ export const MAIN_WORKSPACE_IMPORTS = [
   'MAX_NAME_PREFIX_LENGTH',
   'NONCE_ENV',
   'REPLACE_REGEX_TIMEOUT_MS',
+  'isSameEntry',
   'applyEdits',
   'createReplacer',
   'detachedString',

@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import type { ElectronApplication, Page } from '@playwright/test';
 import type { DesktopApp } from '../desktop/support/app';
 import { activeTab, filesRow, focusFilesRow } from '../desktop/support/editor';
+import { answerMessage, dropOnRow, tree, writeTree } from '../desktop/support/file-drops';
 import { CLI_SCRIPT } from '../desktop/support/cli';
 import { REPO_ROOT, type HermeticHome } from '../desktop/support/hermetic';
 import { clickMenu } from '../desktop/support/ui';
@@ -17,11 +18,12 @@ import { listChats, projectRow } from '../desktop/support/shell-ui';
 import { browserTabs, chromeEnv, PAGE_TIMEOUT } from '../desktop/support/browser';
 import { startOpenAIStub } from '../desktop/support/openai-stub';
 import { openTerminal, runInTerminal, terminalText, waitForOutputLine } from '../desktop/support/terminal';
-import { browseTo, connectDialog, connectDialogClosed, openConnect, stepRow, trustQuestion } from './support/connect-ui';
+import { browseTo, connectDialog, connectDialogClosed, failureAlert, openConnect, stepRow, trustQuestion } from './support/connect-ui';
 import { portMapping, portRow } from './support/ports-ui';
 import { reachTool } from '../desktop/support/journeys';
 import { exited, requestQuit, closeRemoteDialog } from './support/remote-runs';
-import { expect, hostLogs, lastConnectStep, openRemoteFolder, remoteHosts, remoteProjectKey, setInstallFolder, test } from './support/remote';
+import { freshAndPrivate, LIST_DAEMONS, loseRefusedHost, makePrivate, refusedConnect, repairConnectSteps, startFresh } from './support/repair-ui';
+import { cleanUpEach, expect, hostLogs, hostState, lastConnectStep, openRemoteFolder, remoteHosts, remoteProjectKey, setInstallFolder, test } from './support/remote';
 import { newRemoteChat } from './support/target-agent';
 import { ALPINE, apkAdd, clampDistroNode, distroHome, distroState, endCaseDaemon, endDistroDaemon, inDistro, missingDistro, serverProcesses, prepareDistroModel, replaceDistroFile, shutdownDistroDaemon, startDistroModelStub, terminateDistro, UBUNTU, WSL1, WSL_TAG, type DistroModel, type DistroModelStub } from './support/wsl';
 
@@ -370,9 +372,10 @@ test.describe('WSL', () => {
     await apkAdd(ALPINE, 'nodejs npm git');
     const damoclesBefore = await freshTestDistro(ALPINE);
     const folder = `${await distroHome(ALPINE)}/reopen-${process.pid}`;
-    await inDistro(ALPINE, `mkdir -p ${quote(folder)} && printf 'x\\n' > ${quote(folder)}/in-wsl.txt`);
+    await inDistro(ALPINE, `mkdir -p ${quote(folder)}/a ${quote(folder)}/c && cd ${quote(folder)} && printf 'x\\n' > in-wsl.txt && printf a > a/x && printf c > c/x && printf t > a/10:30 && printf '#!/bin/sh\\n' > a/run.sh && chmod 755 a/run.sh`);
     const unc = `\\\\wsl.localhost\\${ALPINE}${folder.replaceAll('/', '\\')}`;
     const windowsFolder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'damocles-reopen-')));
+    writeTree(windowsFolder, ['from/x', 'into/x']);
     // both as local projects, the WSL one trusted, as projects.json and trusted-folders.json keep them
     fs.writeFileSync(path.join(home.userData, 'projects.json'), JSON.stringify({ version: 1, projects: [unc, windowsFolder] }));
     fs.writeFileSync(path.join(home.userData, 'trusted-folders.json'), JSON.stringify({ version: 1, folders: [unc] }));
@@ -404,6 +407,14 @@ test.describe('WSL', () => {
       expect((await listChats(app, reopened)).chats.map((chat) => chat.id).filter((id) => localChats.includes(id))).toEqual([]);
       hostId = (await remoteHosts(app)).find((candidate) => candidate.authorityKey === `wsl+${ALPINE}`)?.hostId;
 
+      // files dropped from the distro's share are its own: neither x replaces the other, and the distro copies them, so a
+      // script keeps the mode the share does not show, and a colon, which the share spells U+F03A, stays one
+      await expect(filesRow(shell, 'c')).toBeVisible({ timeout: 60_000 });
+      expect(await dropOnRow(shell, 'c', [`${unc}\\a\\x`, `${unc}\\c\\x`, `${unc}\\a\\10\uf03a30`, `${unc}\\a\\run.sh`])).toBe(true);
+      await answerMessage(app, '\'x\' in \'c\' is taken by another item you are copying', 'Keep both');
+      await answerMessage(app, '\'x\' already exists in \'c\'', 'Skip');
+      await expect.poll(() => inDistro(ALPINE, `cd ${quote(folder)}/c && cat x 'x copy' 10:30 2>/dev/null; stat -c %a run.sh 2>/dev/null || true`), { timeout: 60_000 }).toBe('cat755\n');
+
       // a Windows folder: Reopen in WSL..., the distro, then the /mnt confirmation
       const windowsProject = state.projects.find((project) => project.fsPath === windowsFolder)!;
       const overlay = await overlayPage(app);
@@ -413,6 +424,15 @@ test.describe('WSL', () => {
       await overlay.getByTestId('overlay-confirm-accept').click();
       const mnt = (await inDistro(ALPINE, `wslpath -u ${quote(windowsFolder)}`)).trim();
       await expect.poll(async () => (await shellState(app)).projects.find((project) => project.key === `wsl+${ALPINE}|${mnt}`)?.connection, { timeout: 180_000 }).toBe('connected');
+      // the Windows folder is not trusted, so its project in the distro asks too
+      await trustQuestion(overlay, mnt, ALPINE).getByRole('button', { name: 'Trust Folder' }).click();
+      // the drive's own path and the mount's name the same files
+      await expect(filesRow(shell, 'into')).toBeVisible({ timeout: 60_000 });
+      expect(await dropOnRow(shell, 'into', ['from', 'into'].map((name) => path.join(windowsFolder, name, 'x')))).toBe(true);
+      await answerMessage(app, '\'x\' in \'into\' is taken by another item you are copying', 'Skip');
+      await answerMessage(app, '\'x\' already exists in \'into\'', 'Skip');
+      expect(tree(windowsFolder)).toEqual(['from/', 'from/x', 'into/', 'into/x']);
+      expect(fs.readFileSync(path.join(windowsFolder, 'into', 'x'), 'utf8')).toBe('into/x\n');
     } finally {
       if (hostId !== undefined) await shutdownDistroDaemon(app, hostId, ALPINE);
       await cleanDistro(ALPINE, [folder], damoclesBefore);
@@ -470,6 +490,76 @@ test.describe('WSL', () => {
       install.remove();
     }
   });
+
+  // both repairs of ~/.damocles run their stage through wsl.exe, as the distro's default user; WSL 1 has its own /proc and locks
+  for (const distro of [ALPINE, WSL1]) {
+    test(`Make private repairs a readable ~/.damocles in ${distro} keeping its daemon, and Make private and start fresh stops it, moves a changeable one aside and installs again`, { tag: WSL_TAG }, async ({ foreground: _foreground, launch }, testInfo) => {
+      test.setTimeout(900_000);
+      await needDistros(distro);
+      await apkAdd(distro, 'libstdc++');
+      const damoclesBefore = await freshTestDistro(distro);
+      const clearQuarantines = (): Promise<string> => inDistro(distro, 'rm -rf "$HOME"/.damocles-quarantine-*');
+      await clearQuarantines();
+      const home = await distroHome(distro);
+      const data = `${home}/.damocles`;
+      const project = `${home}/repair-${process.pid}`;
+      await inDistro(distro, `mkdir -p ${quote(project)}`);
+      const daemons = async (): Promise<string[]> => (await inDistro(distro, LIST_DAEMONS)).split('\n').filter(Boolean);
+      const card = (overlay: Page) => connectDialog(overlay).locator(`[data-testid="distro-card"][data-distro="${distro}"]`);
+      let hostId: string | undefined;
+      let failure: unknown;
+      const { app } = await launch({ env: WSL_ENV });
+      const appProcess = app.process();
+      try {
+        hostId = await addDistro(app, distro);
+        await openRemoteFolder(app, hostId, project);
+        const served = await daemons();
+        expect(served).toHaveLength(1);
+
+        // read: the folder opened and a token written under umask 022, as another tool leaves them
+        await inDistro(distro, `chmod 755 ${data} && (umask 022 && mkdir -p ${data}/mcp/oauth/sha256-a && printf '{}' > ${data}/mcp/oauth/sha256-a/tokens.json)`);
+        await loseRefusedHost(app, hostId);
+        let overlay = await refusedConnect(app, { card, noAuthenticating: true });
+        await expect(failureAlert(overlay).getByTestId('failure-evidence')).toHaveText(`Cause: ${data} can be read by every account.`);
+        await makePrivate(overlay, { name: distro, folder: data });
+        await expect(overlay.getByTestId('repair-done')).toHaveText(`${data} on ${distro} is private again.`, { timeout: 180_000 });
+        await expect(overlay.getByRole('list', { name: 'Deleted because other accounts could read them:', exact: true }).getByRole('listitem')).toContainText('MCP authorizations');
+        await expect(repairConnectSteps(overlay)).toHaveText([`Starting ${distro}`, 'Checking server', 'Starting']);
+        expect(await inDistro(distro, `stat -c %a ${data}; ls ${data}/mcp/oauth`)).toBe('700\n');
+        expect(await daemons()).toEqual(served);
+        await overlay.keyboard.press('Escape');
+        await connectDialogClosed(overlay);
+
+        // write: every account may change a file in it
+        await inDistro(distro, `printf '{}' > ${data}/hooks.json && chmod 666 ${data}/hooks.json && chmod 755 ${data}`);
+        await loseRefusedHost(app, hostId);
+        overlay = await refusedConnect(app, { card, noAuthenticating: true });
+        await startFresh(overlay, { name: distro, quarantine: `${data}-quarantine-<time>` });
+        const quarantine = await freshAndPrivate(overlay, distro);
+        expect(quarantine).toMatch(new RegExp(`^${data}-quarantine-\\d{8}-\\d{6}$`));
+        await expect(overlay.getByTestId('repair-evidence')).toHaveText(`Cause: ${data}/hooks.json could be changed by every account.`);
+        expect((await lastConnectStep(app, hostId))?.visited).toEqual(['connecting', 'checking', 'installing', 'starting']);
+        // only the quarantine's top is closed; what lies inside keeps its modes as evidence
+        expect(await inDistro(distro, `stat -c %a ${data} ${quarantine} ${quarantine}/hooks.json; ls ${data}/hooks.json 2>/dev/null; true`)).toBe('700\n700\n666\n');
+        // the daemon that ran the changeable folder was stopped, and one from the fresh folder serves
+        const fresh = await daemons();
+        expect(fresh).toHaveLength(1);
+        expect(fresh).not.toEqual(served);
+        await expect.poll(() => hostState(app, hostId!)).toBe('connected');
+      } catch (error) {
+        failure = error;
+        throw error;
+      } finally {
+        await cleanUpEach(testInfo, failure, [
+          async () => {
+            if (hostId !== undefined) await endCaseDaemon(app, appProcess, hostId, distro);
+          },
+          clearQuarantines,
+          () => cleanDistro(distro, [project], damoclesBefore),
+        ]);
+      }
+    });
+  }
 
   test('after a quit with Keep running and every wsl.exe client gone, the agent finishes inside WSL; the distro runs while the daemon works and idles out after it exits', { tag: WSL_TAG }, async ({ foreground: _foreground, home, launch }) => {
     test.setTimeout(900_000);

@@ -1,4 +1,5 @@
 // WSL UNC paths and the Linux paths they name. Paths from a project list are untrusted input.
+import { windowsName } from '../../../../shared/windows-links';
 import { isWslDistroName } from './distro-name';
 
 // \\wsl.localhost\<distro>\... (Windows 11) and \\wsl$\<distro>\..., either separator, any case
@@ -26,10 +27,15 @@ export function wslUncToLinux(windowsPath: string): { readonly distro: string; r
   return { distro, path: `/${parts.join('/')}` };
 }
 
-/** The UNC path File Explorer opens a distro's Linux path at; undefined for a path it cannot name. */
-export function linuxToWslUnc(distro: string, linuxPath: string): string | undefined {
+/**
+ * The Windows path File Explorer shows a distro's Linux path at: through \\wsl.localhost, but below /mnt/<letter>, where WSL mounts
+ * a drive by default, the drive's own, since Windows refuses it through the share. Undefined for a path it cannot name.
+ */
+export function linuxToWindowsPath(distro: string, linuxPath: string): string | undefined {
   if (!isWslDistroName(distro) || !linuxPath.startsWith('/') || UNSAFE.test(linuxPath) || linuxPath.includes('\\')) return undefined;
   const parts = linuxPath.split('/').filter((part) => part !== '');
   if (parts.some((part) => part === '.' || part === '..')) return undefined;
-  return `\\\\wsl.localhost\\${distro}${parts.map((part) => `\\${part}`).join('')}`;
+  const names = parts.map(windowsName);
+  if (names[0] === 'mnt' && /^[a-z]$/.test(names[1] ?? '')) return `${names[1]!.toUpperCase()}:\\${names.slice(2).join('\\')}`;
+  return `\\\\wsl.localhost\\${distro}${names.map((name) => `\\${name}`).join('')}`;
 }

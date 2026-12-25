@@ -7,7 +7,7 @@ import { kdeRoles, LIBADWAITA_SEEDS } from '../../src/shared/themes/schemes';
 import { systemTheme } from '../../src/shared/themes/system-theme';
 import type { ThemePalette } from '../../src/shared/themes/tokens';
 import { activeChat, expect, test } from './support/fixtures';
-import { appData, readSettingsFile, readUserSettings, type HermeticHome } from './support/hermetic';
+import { appData, makeDamoclesDir, readSettingsFile, readUserSettings, type HermeticHome } from './support/hermetic';
 import { shellPage } from './support/shell';
 import { cssToken, dockShown, HOOKS, openAppearance, openThemeEditor, readTheme, themeDir, themeDockView, themeEditorPage, themeHooks } from './support/themes';
 import { chatInput, clickMenu, setLook } from './support/ui';
@@ -251,7 +251,8 @@ test.describe('on a computer with ~/.damocles and no app state', () => {
   test.use({ newInstall: true });
 
   test('keeps the built-in look, writes no preferred look and decides once', async ({ home, launch }) => {
-    fs.mkdirSync(path.join(home.damoclesDir, 'sessions'), { recursive: true });
+    await makeDamoclesDir(home.damoclesDir);
+    fs.mkdirSync(path.join(home.damoclesDir, 'sessions'));
     fs.writeFileSync(path.join(home.damoclesDir, 'settings.json'), '{}\n');
     expect(fs.existsSync(path.join(home.userData, 'state'))).toBe(false);
 

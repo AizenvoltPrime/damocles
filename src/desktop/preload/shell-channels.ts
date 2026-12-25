@@ -1,6 +1,8 @@
 // Shared by the shell preload, main and (as types only) the shell app; the shell never sees panel channels.
 
-import type { CommitFlyoutClosed, CommitFlyoutLeft, CommitFlyoutMove, CommitFlyoutRequest, CommitFlyoutTarget, NameCheck, OverlayAnswer, OverlayRect, OverlayRequest, WslDistroInfo } from './overlay-channels';
+import type { ConnectFailure } from '../../shared/connect-failure';
+import type { ExposedSecret } from '../../shared/exposed-secrets';
+import type { CommitFlyoutClosed, CommitFlyoutLeft, CommitFlyoutMove, CommitFlyoutRequest, CommitFlyoutTarget, FolderRepairEvidence, FolderRepairQuarantine, NameCheck, OverlayAnswer, OverlayRect, OverlayRequest, WslDistroInfo } from './overlay-channels';
 import type { NotificationBell } from './notifications';
 import type { SettingsSectionId } from '../../shared/settings-sections';
 import type { UpdateAction, UpdateSnapshot } from './updates';
@@ -112,6 +114,8 @@ export const SHELL_CHANNELS = {
   hostsReconnect: 'damocles:shell:hosts:reconnect',
   // { hostId }: the banner's "Sign in to <name>": the Connect dialog on that host's waiting prompt
   hostsSignIn: 'damocles:shell:hosts:sign-in',
+  // {} or { hostId }: "Replace the keys on {count} hosts": the key-replacement dialog on every marked host main holds, or on one
+  hostsReplaceKeys: 'damocles:shell:hosts:replace-keys',
   // { hostId }: the failure banner's Show log: the host's ssh output and daemon log as read-only tabs
   hostsShowLog: 'damocles:shell:hosts:show-log',
   // { hostId }: the update banner's "Switch when they finish": the old daemon exits once idle, then the host connects again; a
@@ -144,6 +148,9 @@ export const SHELL_CHANNELS = {
   themeDockPeek: 'damocles:shell:theme-dock:peek',
   // renderer → main, invoke {}: the safe-start banner's Use my theme
   useMyTheme: 'damocles:shell:themes:use-mine',
+  // { action: PrivateHomeAction } -> void once the action ended, a confirmation the user cancelled included; its progress and
+  // result come with ShellState.privateHome
+  privateHome: 'damocles:shell:private-home',
   // renderer → main, invoke {}: the keep-changes banner's Keep and Revert, and the Show in window strip's Stop showing
   keepThemeChanges: 'damocles:shell:themes:keep',
   revertThemeChanges: 'damocles:shell:themes:revert',
@@ -343,19 +350,19 @@ export const SHELL_CHANNELS = {
   filesCreate: 'damocles:shell:files:create',
   // FilesRenameRequest → FilesMutationResult
   filesRename: 'damocles:shell:files:rename',
-  // FileRef → FilesDeleteResult; main confirms, then moves it to the OS trash
-  filesDelete: 'damocles:shell:files:delete',
-  // FileRef & { relative: boolean }
+  // FileRefs → FilesDeleteManyResult; main asks once, then moves the entries to the OS trash
+  filesDeleteMany: 'damocles:shell:files:delete-many',
+  // { refs: FileRefs, relative: boolean }: one path per line
   filesCopyPath: 'damocles:shell:files:copy-path',
   // FileRef
   filesReveal: 'damocles:shell:files:reveal',
-  // FileRef: Mention in chat; the same resolver as a drop on the composer
+  // FileRefs: Mention in chat, in their order; the same resolver as a drop on the composer
   filesMention: 'damocles:shell:files:mention',
   // FilesCopyInRequest → FilesTransferStartResult: a user drop or paste of OS files; main checks each path
   filesCopyIn: 'damocles:shell:files:copy-in',
   // FileRef of a folder or '' → FilesTransferStartResult: "Copy files here...", main opens the OS picker
   filesPickCopyIn: 'damocles:shell:files:pick-copy-in',
-  // FilesDropRowRequest → FilesTransferStartResult: a Files row dropped on a folder; main asks before a move
+  // FilesDropRowRequest → FilesTransferStartResult: Files rows dropped on a folder as one transfer; main asks before a move
   filesDropRow: 'damocles:shell:files:drop-row',
   // FilesClipboardSetRequest: Copy or Cut in Files, kept per window; no channel the page invokes names the clipboard, since
   // the page never runs the OS clipboard itself (shell-host.test.ts)
@@ -364,7 +371,7 @@ export const SHELL_CHANNELS = {
   filesClipboardClear: 'damocles:shell:files:hold-clear',
   // FilesPasteRequest → FilesPasteResult: the window's Files clipboard
   filesPaste: 'damocles:shell:files:paste',
-  // FileRef → FilesTransferStartResult: Download..., remote projects only
+  // FileRefs → FilesTransferStartResult: Download... as one transfer, remote projects only
   filesDownload: 'damocles:shell:files:download',
   // FilesTransferCancelRequest
   filesTransferCancel: 'damocles:shell:files:transfer-cancel',
@@ -566,11 +573,13 @@ export interface ShellRelocationNotice {
 
 // notWindowsFolder: the project is neither a WSL UNC folder nor on a Windows drive; wslpathFailed: wslpath -u failed or
 // answered something other than one absolute Linux path (message: its own text); unknownDistro: wsl.exe does not list it;
-// connectFailed: the distro did not connect
-export type ReopenInWslFailureCode = 'notWindowsFolder' | 'wslpathFailed' | 'connectFailed' | 'unknownDistro';
+// connectFailed: the attempt on the distro's saved host failed; cancelled: the user cancelled it
 export type ReopenInWslResult =
   | { readonly ok: true; readonly projectKey: string }
-  | { readonly ok: false; readonly code: ReopenInWslFailureCode; readonly message?: string };
+  | { readonly ok: false; readonly code: 'notWindowsFolder' | 'unknownDistro' }
+  | { readonly ok: false; readonly code: 'cancelled' }
+  | { readonly ok: false; readonly code: 'wslpathFailed'; readonly message: string }
+  | { readonly ok: false; readonly code: 'connectFailed'; readonly hostId: string; readonly failure: ConnectFailure };
 
 // noDevcontainerConfig: the folder has no .devcontainer/devcontainer.json or .devcontainer.json; notLocalOrSsh: the project is on
 // another authority; connectFailed: the container attempt failed (message: its failure code); cancelled: the attempt was cancelled
@@ -1955,6 +1964,12 @@ export interface FileRef {
   readonly relativePath: string;
 }
 
+// Entries of one project, none inside another and never the project itself.
+export interface FileRefs {
+  readonly projectKey: string;
+  readonly relativePaths: readonly string[];
+}
+
 export interface FilesListRequest {
   readonly projectKey: string;
   readonly relativeDir: string;
@@ -2000,7 +2015,10 @@ export type FilesDeleteResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: 'cancelled' | 'outside' | 'missing' | 'failed' | 'sessionFile'; readonly message?: string; readonly refusal?: LinkRefusal; readonly error?: LocalizedText };
 
-// Paths of one copy-in request; main refuses more.
+// cancelled: the user's answer stopped it and nothing changed; failed: main told the user why, and the disk may have changed
+export type FilesDeleteManyResult = { readonly ok: true } | { readonly ok: false; readonly reason: 'cancelled' | 'failed' };
+
+// Entries one Files action takes, a copy-in's paths included; main refuses more with a notice.
 export const MAX_COPY_IN_PATHS = 10_000;
 // A native path from pathsForFiles.
 export const MAX_COPY_IN_PATH_LENGTH = 32_767;
@@ -2017,14 +2035,14 @@ export interface FilesCopyInRequest {
 
 // copy: Ctrl (Option on macOS) was held at the drop
 export interface FilesDropRowRequest {
-  readonly from: FileRef;
+  readonly from: FileRefs;
   readonly toDir: FileRef;
   readonly copy: boolean;
 }
 
 export interface FilesClipboardSetRequest {
   readonly op: 'copy' | 'cut';
-  readonly ref: FileRef;
+  readonly refs: FileRefs;
 }
 
 export interface FilesPasteRequest {
@@ -2054,9 +2072,9 @@ export interface FilesTransferProgress {
   readonly bytesTotal: number;
 }
 
-// cut: the window's cut item, which the tree dims; absent: nothing is cut
+// cut: the window's cut entries, which the tree dims; absent: nothing is cut
 export interface FilesClipboardChanged {
-  readonly cut?: FileRef;
+  readonly cut?: FileRefs;
 }
 
 // CSS px in the shell page's coordinates; released ends the drag
@@ -2303,9 +2321,41 @@ export interface ShellHost {
   readonly update?: HostUpdate;
   // the app's updater runs, so the update strip offers Check for updates; absent in the unpackaged app
   readonly canCheckForUpdates?: true;
+  // the host still trusts a key line whose private key this computer no longer has (the marked-hosts banner)
+  readonly revokePending?: true;
 }
 
 export type HostAttention = 'offline' | 'signIn';
+
+// Why a repair of this computer's ~/.damocles failed, with the stage's own codes and params (FolderRepairFailureCode); notDeleted: the
+// folder is private, but what kept names stays in it although others could read it, since a program has it open; freshOpen: the
+// old folder is out of the way, but other accounts may still reach the new one; threw {reason}: the repair could not run at all.
+export interface ShellHomeFailure {
+  readonly code: 'notMadePrivate' | 'notDeleted' | 'stageFailed' | 'stillRunning' | 'otherMachines' | 'daemonRunning' | 'installInProgress' | 'quarantineFailed' | 'deleteFailed' | 'freshOpen' | 'threw';
+  readonly params: Readonly<Record<string, string | number>>;
+}
+// The banner about this computer's ~/.damocles. read, write: other accounts can read it, or change something in it, with the
+// first such entry, absent when no stage could look; pending: a repair of it is still needed, hosts the other machines that ran
+// Damocles from a shared home when one did not finish. checking: the fresh folder is looked at again. repaired: another app had
+// repaired it before this one's repair changed anything. A result tells what every run until then did: exposed, what they deleted
+// because others could read it, and as configTokens the config files others could read, which stay; kept, what they could not
+// delete; the move, once the folder moved. heldOpen (Windows): another account may still change the permissions of the old folder,
+// the quarantine once it moved.
+export type ShellPrivateHome = { readonly folder: string } & (
+  | { readonly phase: 'read' | 'write'; readonly evidence?: FolderRepairEvidence }
+  | { readonly phase: 'pending'; readonly hosts: readonly string[] }
+  | { readonly phase: 'readRunning' | 'writeRunning' | 'checking' }
+  | { readonly phase: 'repaired'; readonly exposed?: readonly ExposedSecret[] }
+  | { readonly phase: 'readDone'; readonly exposed: readonly ExposedSecret[] }
+  | { readonly phase: 'readFailed'; readonly failure: ShellHomeFailure; readonly exposed: readonly ExposedSecret[]; readonly kept?: readonly ExposedSecret[] }
+  | ({ readonly phase: 'writeDone' } & ShellFreshStart)
+  | ({ readonly phase: 'writeFailed'; readonly failure: ShellHomeFailure } & ShellFreshStart)
+);
+type ShellFreshStart = { readonly exposed?: readonly ExposedSecret[]; readonly kept?: readonly ExposedSecret[]; readonly heldOpen?: true } & Partial<FolderRepairQuarantine>;
+// makePrivate: the read repair; startFresh: the write repair, once the user confirmed main's question; tryAgain: the failed one
+// again, unasked, or once the folder moved only a look at the fresh one; dismiss: Not now and Close.
+export const PRIVATE_HOME_ACTIONS = ['makePrivate', 'startFresh', 'tryAgain', 'dismiss'] as const;
+export type PrivateHomeAction = (typeof PRIVATE_HOME_ACTIONS)[number];
 
 /** What a host's connection banners say: an attempt waiting for the user to sign in, else the host being away. */
 export function hostAttention(host: Pick<ShellHost, 'connection' | 'signInNeeded'>): HostAttention | undefined {
@@ -2362,6 +2412,9 @@ export interface ShellState {
   readonly dockPeek: boolean;
   // safe start for this run: the Damocles theme shows, and the banner says why
   readonly safeStart?: { readonly reason: 'launch' | 'crashLoop' | 'reset' };
+  // this computer's ~/.damocles while another account can reach it, its repair runs or its result shows; absent while private,
+  // once the user closed the result, and until the next launch once they chose Not now
+  readonly privateHome?: ShellPrivateHome;
   // the keep-changes banner of an agent's on-the-fly theme change; absent while none shows
   readonly keepChanges?: KeepChangesState;
   // a theme card's proposal paints the window (Show in window); absent while none does
@@ -2612,6 +2665,8 @@ export interface DamoclesShellApi {
   openHostFolder(hostId: string): Promise<void>;
   reconnectHost(hostId: string): Promise<void>;
   signInHost(hostId: string): Promise<void>;
+  // resolves once the key-replacement dialog on every marked host, or on hostId alone, closed
+  replaceHostKeys(hostId?: string): Promise<void>;
   showHostLog(hostId: string): Promise<void>;
   switchHostWhenIdle(hostId: string): Promise<void>;
   // false: the user cancelled main's confirmation
@@ -2652,6 +2707,7 @@ export interface DamoclesShellApi {
   endThemeDockPeek(): Promise<void>;
   // the safe-start banner's Use my theme: the theme shows again for this run
   useMyTheme(): Promise<void>;
+  privateHomeAction(action: PrivateHomeAction): Promise<void>;
   // the keep-changes banner's Keep: the change stays; Revert: the look from before the first change returns
   keepThemeChanges(): Promise<void>;
   revertThemeChanges(): Promise<void>;
@@ -2765,10 +2821,10 @@ export interface DamoclesShellApi {
   filesCollapsed(folder: FileRef): void;
   createFile(request: FilesCreateRequest): Promise<FilesMutationResult>;
   renameFile(request: FilesRenameRequest): Promise<FilesMutationResult>;
-  deleteFile(file: FileRef): Promise<FilesDeleteResult>;
-  copyFilePath(file: FileRef, relative: boolean): Promise<void>;
+  deleteFiles(files: FileRefs): Promise<FilesDeleteManyResult>;
+  copyFilePaths(files: FileRefs, relative: boolean): Promise<void>;
   revealFile(file: FileRef): Promise<void>;
-  mentionFile(file: FileRef): Promise<void>;
+  mentionFiles(files: FileRefs): Promise<void>;
   onFilesChanged(listener: (change: FilesChanged) => void): () => void;
   copyFilesIn(request: FilesCopyInRequest): Promise<FilesTransferStartResult>;
   pickFilesToCopyIn(folder: FileRef): Promise<FilesTransferStartResult>;
@@ -2776,7 +2832,7 @@ export interface DamoclesShellApi {
   setFilesClipboard(request: FilesClipboardSetRequest): Promise<void>;
   clearFilesClipboard(): Promise<void>;
   pasteFiles(request: FilesPasteRequest): Promise<FilesPasteResult>;
-  downloadFile(file: FileRef): Promise<FilesTransferStartResult>;
+  downloadFiles(files: FileRefs): Promise<FilesTransferStartResult>;
   cancelFilesTransfer(transferId: number): Promise<void>;
   onFilesTransferProgress(listener: (progress: FilesTransferProgress) => void): () => void;
   onFilesClipboardChanged(listener: (change: FilesClipboardChanged) => void): () => void;

@@ -3,9 +3,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { KillOptions, LaunchedProcess, ProcessExit } from '../../../core/process-launcher';
+import { shellQuote } from '../../../core/private-home';
+import { runProcess, type KillOptions, type LaunchedProcess, type ProcessExit } from '../../../core/process-launcher';
+import { findOnAbsolutePathAsync } from '../../../core/system-tools';
 import type { StreamChannel } from '../../../remote/mux';
-import { CONTAINER_DATA_FOLDER, copyPackageArgs, dataOwnerArgs, devcontainerReadArgs, devcontainerUpArgs } from '../container-commands';
+import { CONTAINER_DATA_FOLDER, copyPackageArgs, dataOwnerArgs, devcontainerReadArgs, devcontainerUpArgs, runInOrder } from '../container-commands';
 import { cachedPackage, configOf, pipeExec, runCliOn } from '../containers';
 import { CLIENT_TO_CONTROL } from '../control-messages';
 import { INVALID } from '../../core-protocol/schema';
@@ -174,7 +176,12 @@ describe('the daemon\'s exec stream', () => {
   });
 });
 
-describe('container commands', () => {
+describe('container commands', async () => {
+  // pinned as scripts/server-targets.ts ALPINE_TARGET_IMAGE pins it
+  const ALPINE = 'alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a';
+  const program = await findOnAbsolutePathAsync(process.platform === 'win32' ? 'docker.exe' : 'docker', process.platform, process.env);
+  const engine = program === undefined ? '' : (await runProcess({ file: program, args: ['info', '--format', '{{.OSType}}'], windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }, { timeoutMs: 30_000 })).stdout.toString('utf8').trim();
+  const docker = engine === 'linux' ? program : undefined;
   const target = { workspaceFolder: '/srv/app', configPath: '/srv/app/.devcontainer/devcontainer.json', enginePath: '/usr/bin/podman' };
 
   it('builds up with the key\'s data volume and Rebuild\'s flag, and read-configuration with the merged configuration and a fresh id label', () => {
@@ -182,8 +189,39 @@ describe('container commands', () => {
     expect(devcontainerUpArgs(target, KEY, false)).not.toContain('--remove-existing-container');
     expect(devcontainerReadArgs(target, 'f'.repeat(32))).toEqual(['read-configuration', '--workspace-folder', '/srv/app', '--config', '/srv/app/.devcontainer/devcontainer.json', '--docker-path', '/usr/bin/podman', '--log-format', 'json', '--include-merged-configuration', '--id-label', `damocles.trust-read=${'f'.repeat(32)}`]);
     // recursive, so what an earlier remote user left there is the new one's; -h never follows a link placed in the folder
-    expect(dataOwnerArgs(ID, 'node')).toEqual(['exec', '-u', '0', ID, 'chown', '-hR', 'node', CONTAINER_DATA_FOLDER]);
+    expect(dataOwnerArgs(ID, 'node')).toEqual([
+      ['exec', '-u', '0', ID, '/bin/sh', '-c', '[ -n "$(ls -A "$0")" ] || chmod 700 "$0"', CONTAINER_DATA_FOLDER],
+      ['exec', '-u', '0', ID, 'chown', '-hR', 'node', CONTAINER_DATA_FOLDER],
+    ]);
     expect(copyPackageArgs('/cache/damocles-server-3.7.0-alpine-x64.tar.gz', ID, '/tmp/damocles-cache-ab', 'damocles-server-3.7.0-alpine-x64.tar.gz')).toEqual(['cp', '/cache/damocles-server-3.7.0-alpine-x64.tar.gz', `${ID}:/tmp/damocles-cache-ab/damocles-server-3.7.0-alpine-x64.tar.gz`]);
+  });
+
+  // stage 1 judges what is in use: a mode closed here would hide who could reach it
+  it.skipIf(docker === undefined)('makes only an empty data folder private, whoever owns it, in a real sh (needs Docker with Linux containers)', { timeout: 120_000 }, async () => {
+    const command = dataOwnerArgs(ID, 'node')[0]!.slice(4, -1).map(shellQuote).join(' ');
+    const script = [
+      'cd "$(mktemp -d)" && mkdir -m 777 empty used podman && : > used/.hidden && chown 1000 podman',
+      ...['empty', 'used', 'podman'].map((name) => `${command} "$PWD/${name}" && stat -c '%n %a %u' ${name}`),
+      `if ${command} "$PWD/missing" 2>/dev/null; then echo taken; fi`,
+    ].join('\n');
+    const output = await runProcess({ file: docker!, args: ['run', '--rm', '-i', ALPINE, 'sh', '-s'], windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }, { input: script, timeoutMs: 110_000 });
+    expect(output.stdout.toString('utf8').split('\n').filter(Boolean), output.stderr.toString('utf8')).toEqual(['empty 700 0', 'used 777 0', 'podman 700 1000']);
+  });
+
+  it('runs the data volume\'s commands in order and stops at the first that fails', async () => {
+    const ran: string[][] = [];
+    const run = (codes: (number | null)[]) => async (args: readonly string[]) => {
+      ran.push([...args]);
+      return { result: 'ran' as const, code: codes[ran.length - 1] ?? 0, stdout: '', stderr: `run ${ran.length}` };
+    };
+    expect(await runInOrder(dataOwnerArgs(ID, 'node'), run([0, 0]))).toEqual({ result: 'ran', code: 0, stdout: '', stderr: 'run 2' });
+    expect(ran).toHaveLength(2);
+    ran.length = 0;
+    expect(await runInOrder(dataOwnerArgs(ID, 'node'), run([1, 0]))).toEqual({ result: 'ran', code: 1, stdout: '', stderr: 'run 1' });
+    expect(ran).toHaveLength(1);
+    ran.length = 0;
+    expect(await runInOrder(dataOwnerArgs(ID, 'node'), async (args) => (ran.push([...args]), { result: 'engineMissing' as const }))).toEqual({ result: 'engineMissing' });
+    expect(ran).toHaveLength(1);
   });
 
   it('refuses a value that could reach the CLI or the engine as an option or a second line', () => {

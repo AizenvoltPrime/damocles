@@ -42,7 +42,7 @@ function writeLocalModels(home: HermeticHome, providers: Record<string, unknown>
 }
 
 async function writeHostModels(fixture: Pick<SshdFixture, 'sh'>, providers: Record<string, unknown>): Promise<void> {
-  await fixture.sh(`mkdir -p ${HOST_AGENT_DIR} && cat > ${HOST_AGENT_DIR}/models.json`, TARGET_USER, JSON.stringify({ providers }, null, 2));
+  await fixture.sh(`umask 077 && mkdir -p ${HOST_AGENT_DIR} && cat > ${HOST_AGENT_DIR}/models.json`, TARGET_USER, JSON.stringify({ providers }, null, 2));
 }
 
 const hostModels = (fixture: Pick<SshdFixture, 'sh'>): Promise<string> => fixture.sh(`cat ${HOST_AGENT_DIR}/models.json 2>/dev/null; true`, TARGET_USER);

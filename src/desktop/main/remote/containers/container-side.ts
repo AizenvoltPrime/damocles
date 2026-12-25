@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { runProcess, type Launcher } from '../../../../core/process-launcher';
 import { findOnAbsolutePathAsync } from '../../../../core/system-tools';
 import type { StreamChannel } from '../../../../remote/mux';
-import { copyPackageArgs, dataOwnerArgs, DEVCONTAINER_CONFIGS, devcontainerReadArgs, devcontainerUpArgs, execStageArgs, inspectArgs, PS_ARGS } from '../../../daemon/container-commands';
+import { copyPackageArgs, dataOwnerArgs, DEVCONTAINER_CONFIGS, devcontainerReadArgs, devcontainerUpArgs, execStageArgs, inspectArgs, PS_ARGS, runInOrder } from '../../../daemon/container-commands';
 import type { ContainerEngine } from '../../../daemon/container-values';
 import type { ContainerCliResult, ContainerEngineResult } from '../../../daemon/control-messages';
 import { hostEnvironment } from '../../../local-services/host-environment';
@@ -108,7 +108,7 @@ export function localContainerSide(deps: LocalSideDeps): ContainerSide {
       if (enginePath === undefined) return { result: 'engineMissing' };
       return runCli(devcontainerUpArgs({ ...target, enginePath }, dataKey, removeExisting), onStderr, signal);
     },
-    prepareData: (name, containerId, user) => runEngine(name, dataOwnerArgs(containerId, user)),
+    prepareData: (name, containerId, user) => runInOrder(dataOwnerArgs(containerId, user), (args) => runEngine(name, args)),
     readConfiguration: async (target, onStderr, signal) => {
       const enginePath = await engine(target.engine);
       if (enginePath === undefined) return { result: 'engineMissing' };

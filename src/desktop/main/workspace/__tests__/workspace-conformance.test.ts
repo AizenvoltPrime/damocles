@@ -26,6 +26,7 @@ import { searchRequest } from '../../../workspace/search/rg-args';
 import { createSearchRunner, type RgEvent, type SearchRequest, type SearchRunEnd } from '../../../workspace/search/search-runner';
 import { createTerminalBackend } from '../../../workspace/terminal/terminal-backend';
 import { NONCE_ENV } from '../../../workspace/terminal/shell-integration-injection';
+import type { TransferEntry } from '../../../workspace/transfer-ops';
 import { createTreeListing } from '../../../workspace/tree-listing';
 import { REPO_ROOT, startInProcessDaemon } from '../../../daemon/__tests__/in-process-daemon';
 import { connect } from '../../remote/connection';
@@ -727,15 +728,15 @@ describe.each(ADAPTERS)('ProjectWorkspace conformance: %s', (_name, start) => {
   it('walks in pages, finds clashes, and copies, moves, makes and removes folders on the host', async () => {
     fs.mkdirSync(file('src/deep'));
     fs.writeFileSync(file('src/deep/c.txt'), 'see');
-    const walked: Array<[string, string]> = [];
-    for await (const page of workspace.files.walk(project, 'src')) walked.push(...page.map((entry): [string, string] => [entry.relativePath, entry.kind]));
-    expect(walked).toEqual([['', 'dir'], ['a.ts', 'file'], ['deep', 'dir'], ['deep/c.txt', 'file']]);
+    const walked: TransferEntry[] = [];
+    for await (const page of workspace.files.walk(project, 'src')) walked.push(...page);
+    expect(walked.map((entry) => [entry.relativePath, entry.kind])).toEqual([['', 'dir'], ['a.ts', 'file'], ['deep', 'dir'], ['deep/c.txt', 'file']]);
     for await (const page of workspace.files.walk(project, 'src')) {
       expect(page.length).toBeGreaterThan(0);
       break;
     }
     const foldsCase = process.platform === 'win32' || process.platform === 'darwin';
-    expect(await workspace.files.clashes(project, 'src', ['A.ts', 'z.ts'])).toEqual({ ok: true, clashes: [foldsCase ? { name: 'a.ts', kind: 'file' } : null, null] });
+    expect(await workspace.files.clashes(project, 'src', ['A.ts', 'z.ts'])).toEqual({ ok: true, clashes: [foldsCase ? { name: 'a.ts', kind: 'file', identity: walked[1]!.identity } : null, null], folder: walked[0]!.identity });
     expect(await workspace.files.makeFolder(project, '', 'lib')).toEqual({ ok: true });
     expect(await workspace.files.makeFolder(project, '', 'lib')).toEqual({ ok: true });
     expect(await workspace.files.copy(project, 'src/a.ts', project, 'lib', 'a copy.ts', false)).toEqual({ ok: true });
@@ -1098,6 +1099,7 @@ describe('transfers over a loopback connection', () => {
       transfers: () => true,
       local,
       platform: process.platform,
+      wslWindowsPaths: async () => new Map(),
       askChecked: async () => ({ action: undefined, checked: false }),
       notify: async () => undefined,
       showDetails: async () => undefined,

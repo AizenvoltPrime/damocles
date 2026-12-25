@@ -14,6 +14,7 @@ import Sidebar from '../components/Sidebar.vue';
 import { createEditorStore, EDITOR_STORE } from '../editor/editor-store';
 import { DEFAULT_DOCK_LAYOUT, TOOL_IDS, type ShellDockLayout, type ShellState } from '../../preload/shell-channels';
 import { hideTool } from '../../preload/sidebar-dock';
+import { FILE_DRAG_MIME } from '@shared/file-drag';
 import { FakeResizeObserver, fakeScmApi, fakeShellApi, NO_CLONE, PAGE_PROVIDE, SCM_SETTINGS, STATE, type FakeScmApi, type FakeShellApi } from './fakes';
 
 const change = (path: string, status: ScmChange['status'] = 'MODIFIED'): ScmChange => ({ path, status, letter: 'M', tone: 'modified', strike: false });
@@ -127,6 +128,16 @@ describe('the Source control tree', () => {
     expect(focusedKey()).toBe('stashes:note');
     await press('Home');
     expect(focusedKey()).toBe('group:index');
+  });
+
+  it('drags a change as a one-path list of its project-relative path, the payload a Files row drag carries', async () => {
+    const { wrapper } = await mountSection([nested], 'list');
+    const set: Record<string, string> = {};
+    const start = new Event('dragstart', { bubbles: true, cancelable: true });
+    Object.defineProperty(start, 'dataTransfer', { value: { setData: (type: string, value: string) => void (set[type] = value), effectAllowed: 'uninitialized' } });
+    wrapper.get('[data-row-key="workingTree:x.ts"]').element.dispatchEvent(start);
+    expect(start.defaultPrevented).toBe(false);
+    expect(set).toEqual({ [FILE_DRAG_MIME]: JSON.stringify({ projectKey: 'p1', relativePaths: ['r1/x.ts'] }) });
   });
 
   it("says each row's position among its siblings, which a virtualized tree must", async () => {

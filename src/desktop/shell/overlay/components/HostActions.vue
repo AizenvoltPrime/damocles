@@ -7,7 +7,10 @@ import type { DamoclesOverlayApi, HostCardInfo, PopupAnswer, RemovalInfo, Remove
 import type { ProjectConnection, ShellPlatform } from '../../../preload/shell-channels';
 import { useHostOperations } from '../host-operations';
 import { answerOf, ran } from '../popup-answer';
+import { endProcessesCommand } from '../connect-text';
 import ForgetHostDialog from './ForgetHostDialog.vue';
+import HostKeyDialog from './HostKeyDialog.vue';
+import PasswordlessRemovals from './PasswordlessRemovals.vue';
 import PasswordlessSetup from './PasswordlessSetup.vue';
 import RemoveServerDialog from './RemoveServerDialog.vue';
 import SecretPrompt from './SecretPrompt.vue';
@@ -27,9 +30,11 @@ const props = defineProps<{
   os?: ShellPlatform | undefined;
   // container records name this SSH host as the one they run on, so Forget host forgets them too
   containers: boolean;
+  // a card notice holds the passwordless setup (NoticeSetup) or the key replacement (OldKeyNotice), so it shows nowhere here
+  setupInNotice?: boolean;
 }>();
-// busy: a setup or removal runs here, whose progress the page shows
-const emit = defineEmits<{ busy: [busy: boolean] }>();
+// busy: a setup or removal runs here, whose progress the page shows; showLog: the page opens the host's log
+const emit = defineEmits<{ busy: [busy: boolean]; showLog: [] }>();
 const { t } = useI18n();
 
 const connected = computed(() => props.connection === 'connected');
@@ -37,6 +42,10 @@ const operations = useHostOperations(props.api, () => props.hostId);
 // A setup main holds stays shown, so its finished steps show after main reports the key.
 const setup = computed(() => operations.value?.passwordless);
 const setupRunning = computed(() => setup.value !== undefined && setup.value.result === undefined && setup.value.failed !== true);
+// the notice holds the setup unless this place started the run it shows
+const inNotice = computed(() => props.setupInNotice === true && (setup.value === undefined || setup.value.notice !== undefined));
+// a notice's run that worked: the notice left, and this says so in its place
+const setupDoneAgain = computed(() => !props.setupInNotice && setup.value?.notice !== undefined && setup.value.result?.ok === true);
 const removalRun = computed(() => operations.value?.removal);
 const removing = computed(() => removalRun.value !== undefined && removalRun.value.result === undefined && removalRun.value.failed !== true);
 const removed = computed(() => removalRun.value?.result);
@@ -50,20 +59,21 @@ const failedCall = ref<'removalInfo' | 'remove' | 'forget' | undefined>();
 const failed = computed(() => failedCall.value ?? (removalRun.value?.failed ? 'remove' : undefined));
 // a removal asked from Forget host forgets the host once it succeeded
 let forgetAfterRemoval = false;
-// The removal stage's own ssh may ask for a secret; main holds it in the removal's run. An answered one hides at once.
+// The removal stage's own ssh may ask for a secret or about a host key; main holds the question in the removal's run. An
+// answered one hides at once.
 const answered = ref<string | undefined>();
-const askedSecret = computed(() => {
+const asked = computed(() => {
   const prompt = removalRun.value?.prompt;
   return prompt && prompt.promptId !== answered.value ? prompt : undefined;
 });
 
 // null: Cancel, which ssh takes as no answer
-async function answerSecret(answer: string | null, remember: boolean): Promise<void> {
-  const asked = askedSecret.value;
-  if (!asked) return;
-  answered.value = asked.promptId;
+async function answerAsked(answer: string | null, remember: boolean): Promise<void> {
+  const prompt = asked.value;
+  if (!prompt) return;
+  answered.value = prompt.promptId;
   try {
-    await ran(props.api.answerConnect(asked.attemptId, asked.promptId, answer, remember));
+    await ran(props.api.answerConnect(prompt.attemptId, prompt.promptId, answer, remember));
   } catch {
     failedCall.value = 'remove';
   }
@@ -117,12 +127,6 @@ function chooseForget(choice: 'cancel' | 'removeFirst' | 'forget'): void {
   else if (choice === 'forget') void forget();
 }
 
-// A command that ends the named processes on the host. PowerShell's kill takes comma-separated IDs, so a Windows host gets
-// taskkill, which runs the same in cmd and PowerShell; /F ends a process with no window.
-function endCommand(os: string | undefined, pids: readonly string[]): string {
-  return os === 'win32' ? `taskkill /F ${pids.map((pid) => `/PID ${pid}`).join(' ')}` : `kill ${pids.join(' ')}`;
-}
-
 const removedText = computed(() => {
   const result = removed.value;
   if (!result) return undefined;
@@ -130,7 +134,7 @@ const removedText = computed(() => {
   if (!result.ok && result.code === 'terminalHostRunning') {
     const pids = String(result.params['pids']).split(' ');
     const key = result.params['os'] === 'win32' ? 'terminalHostRunningWindows' : 'terminalHostRunning';
-    return t(`remote.removeServer.failure.${key}`, pids.length, { named: { name: props.hostName, pids: pids.join(' '), command: endCommand(result.params['os'], pids) } });
+    return t(`remote.removeServer.failure.${key}`, pids.length, { named: { name: props.hostName, pids: pids.join(' '), command: endProcessesCommand(result.params['os'], pids) } });
   }
   if (!result.ok) return t(`remote.removeServer.failure.${result.code}`, { name: props.hostName, ...result.params });
   return [
@@ -142,13 +146,34 @@ const removedText = computed(() => {
 
 <template>
   <div class="flex flex-col gap-2">
+    <!-- present from the notice's run start, so its line is announced -->
+    <div
+      v-if="setup?.notice !== undefined"
+      aria-live="polite"
+      data-testid="passwordless-result"
+      class="flex flex-col gap-1 empty:-mt-2"
+    >
+      <template v-if="setupDoneAgain && setup.result?.ok">
+        <p
+          data-testid="passwordless-done"
+          class="text-12 text-(--d-success-text)"
+        >
+          {{ setup.notice === 'sharedKey' ? t('remote.passwordless.ownKey', { name: hostName }) : t('remote.passwordless.doneAgain', { name: hostName }) }}
+        </p>
+        <PasswordlessRemovals
+          :removals="setup.result.removals ?? []"
+          :host-name="hostName"
+        />
+      </template>
+    </div>
     <PasswordlessSetup
-      v-if="kind === 'ssh' && (setup || (!passwordless && connected))"
+      v-if="kind === 'ssh' && !inNotice && !setupDoneAgain && (setup || (!passwordless && connected))"
       :api="api"
       :host-id="hostId"
       :host-name="hostName"
       :os="os"
       :run="setup"
+      @show-log="emit('showLog')"
     />
     <div class="flex flex-wrap items-center gap-2">
       <!-- The removal stage runs over ssh, so a WSL or container host has none. -->
@@ -200,13 +225,18 @@ const removedText = computed(() => {
         {{ removedText }}
       </p>
     </div>
+    <HostKeyDialog
+      :unknown="removing && asked?.kind === 'hostKey' ? asked : undefined"
+      :host-name="hostName"
+      @answer="answerAsked($event, false)"
+    />
     <SecretPrompt
-      v-if="removing && askedSecret"
-      :key="askedSecret.promptId"
-      :prompt="askedSecret"
+      v-if="removing && asked?.kind === 'secret'"
+      :key="asked.promptId"
+      :prompt="asked"
       cancellable
-      @answer="answerSecret"
-      @cancel="answerSecret(null, false)"
+      @answer="answerAsked"
+      @cancel="answerAsked(null, false)"
     />
     <div
       v-if="removed && !removed.ok"
@@ -247,6 +277,7 @@ const removedText = computed(() => {
     <ForgetHostDialog
       :open="forgetting"
       :host-name="hostName"
+      :kind="kind"
       :offer-removal="connected && kind === 'ssh'"
       :containers="containers"
       @choose="chooseForget"

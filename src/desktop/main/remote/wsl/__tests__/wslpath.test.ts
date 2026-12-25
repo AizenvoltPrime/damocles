@@ -1,7 +1,33 @@
 import { describe, expect, it } from 'vitest';
-import { isWindowsDrivePath, parseWslpathOutput, wslpathInDistro, type WslpathRun } from '../reopen-in-wsl';
+import { isWindowsDrivePath, parseWslpathOutput, windowsPathsInDistro, wslpathInDistro, type WslpathRun } from '../reopen-in-wsl';
 
 const env = { SystemRoot: 'C:\\Windows' };
+
+describe('wslpath -w in a distro', () => {
+  // a distro that mounts C: at /mnt/c, D:\work at /work and a share at /net, and says nothing of /odd
+  const distro = (calls: Array<readonly string[]>): WslpathRun => async (_file, args) => {
+    calls.push(args);
+    const answers = args.slice(args.indexOf('sh', 5) + 1).map((folder) => (folder === '/odd' ? '' : folder.replace(/^\/mnt\/c/, 'C:').replace(/^\/work/, 'D:\\work').replace(/^\/net/, '\\\\nas\\docs').replace(/^\/(?=srv)/, '\\\\wsl.localhost\\Ubuntu\\').replaceAll('/', '\\')));
+    return { code: 0, stdout: `${answers.join('\n')}\n`, stderr: '' };
+  };
+
+  it('tells a folder on a mount of a drive or a share from one of the distro\'s own, all in one call', async () => {
+    const calls: Array<readonly string[]> = [];
+    expect([...(await windowsPathsInDistro('Ubuntu', ['/mnt/c/app', '/work/c', '/net/x', '/srv/app', '/odd', '/a\nb'], distro(calls), env))]).toEqual([
+      ['/mnt/c/app', 'C:\\app'], ['/work/c', 'D:\\work\\c'], ['/net/x', '\\\\nas\\docs\\x'], ['/srv/app', undefined],
+    ]);
+    expect(calls).toEqual([['-d', 'Ubuntu', '--exec', '/bin/sh', '-c', 'for p; do wslpath -w "$p" || echo; done', 'sh', '/mnt/c/app', '/work/c', '/net/x', '/srv/app', '/odd']]);
+  });
+
+  it('asks again for the rest where one command line would grow too long, and takes nothing from an answer of another length', async () => {
+    const calls: Array<readonly string[]> = [];
+    const folders = Array.from({ length: 30 }, (_, index) => `/srv/${String(index).padStart(2, '0')}${'x'.repeat(1_000)}`);
+    expect((await windowsPathsInDistro('Ubuntu', folders, distro(calls), env)).size).toBe(30);
+    expect(calls).toHaveLength(2);
+    expect((await windowsPathsInDistro('Ubuntu', ['/srv/a', '/srv/b'], async () => ({ code: 0, stdout: 'C:\\x\n', stderr: '' }), env)).size).toBe(0);
+    await expect(windowsPathsInDistro('-d', ['/srv'], distro(calls), env)).rejects.toThrow(RangeError);
+  });
+});
 
 describe('wslpath -u in a distro', () => {
   it('takes only one absolute Linux path on one line', () => {

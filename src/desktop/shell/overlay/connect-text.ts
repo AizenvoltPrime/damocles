@@ -1,13 +1,44 @@
-import { CLOCK_SKEW_WARN_MS, SHARED_HOME_SEPARATOR, type ConnectFailure, type HostCardInfo, type HostDevice, type HostNotice, type HostParseRefusal } from '../../preload/overlay-channels';
+import { isolated } from '../../../shared/bidi-isolate';
+import { failureText } from '../../../shared/connect-failure';
+import { CLOCK_SKEW_WARN_MS, CONNECT_STEPS, PASSWORDLESS_NOTICE_CODES, SHARED_HOME_SEPARATOR, type ConnectFailure, type ConnectStep, type ConnectStepEvent, type FolderRepairMode, type HostCardInfo, type HostDevice, type HostNotice, type HostParseRefusal, type PasswordlessFailure, type PasswordlessNoticeCode, type SshFailureCode } from '../../preload/overlay-channels';
 
 // plural: picks the message's plural form for that count
 type Translate = (key: string, values?: Record<string, unknown>, plural?: number) => string;
 
-// Failures the host card answers with an install folder field.
+// Failures the host card answers with an install folder field; ~/.damocles itself (homeNotWritable) is made whatever that folder is.
 const INSTALL_FOLDER_FAILURES: ReadonlySet<string> = new Set(['noexec', 'lowSpace', 'installFolderInvalid', 'installFolderUnsafe']);
 
 export function needsInstallFolder(failure: ConnectFailure | undefined): boolean {
-  return failure !== undefined && INSTALL_FOLDER_FAILURES.has(failure.code);
+  return failure !== undefined && INSTALL_FOLDER_FAILURES.has(failure.code) && failure.params['reason'] !== 'homeNotWritable';
+}
+
+type Transport = ConnectStepEvent['transport'];
+
+/** The steps an attempt over the transport may show: wsl.exe and an engine's exec need no sign-in, and only a container builds. */
+export const connectSteps = (transport: Transport): readonly ConnectStep[] => CONNECT_STEPS.filter((name) => (name !== 'authenticating' || transport === 'ssh') && (name !== 'building' || transport === 'container'));
+
+/** A step's label: a WSL attempt starts its distro and a container attempt attaches where an ssh one connects. */
+export function connectStepLabel(step: ConnectStep, transport: Transport, name: string, t: Translate): string {
+  if (step !== 'connecting' || transport === 'ssh') return t(`remote.step.${step}`);
+  return transport === 'wsl' ? t('remote.step.wslConnecting', { name }) : t('remote.step.attaching');
+}
+
+/** A card notice whose action is the passwordless setup, which then holds the host's only setup action. */
+export const isPasswordlessNotice = (code: string): code is PasswordlessNoticeCode => (PASSWORDLESS_NOTICE_CODES as readonly string[]).includes(code);
+
+/** A failed passwordless setup's message key: a code whose params change what the user should do has a text for each. */
+export function passwordlessFailureKey({ code, params }: PasswordlessFailure): string {
+  const { command, owner, hop, cause } = params;
+  const key = `remote.passwordless.failure.${code}`;
+  if (code === 'unsafeWritable') return `${key}${owner === 'root' ? 'Root' : ''}${command === undefined ? 'Manual' : ''}`;
+  if (code === 'verifyUnanswered') return `${key}${hop !== undefined ? 'Hop' : cause !== undefined ? 'Cause' : ''}`;
+  return key;
+}
+
+/** What kept the setup's check from the host's answer (verifyUnanswered's cause), as the Connect dialog words it; '' for none. */
+export function passwordlessCauseText({ params }: PasswordlessFailure, name: string, t: Translate): string {
+  const { cause } = params;
+  return cause === undefined ? '' : failureText({ code: cause as SshFailureCode, params: {} }, name, t);
 }
 
 // A product name, the same in every language.
@@ -18,7 +49,27 @@ export function distroDetail(name: string, wsl: { readonly distro: string; reado
   return [...(name === wsl.distro ? [] : [wsl.distro]), wslVersionName(wsl.version)].join(' · ');
 }
 
-export { failureMessage, failureText } from '../../../shared/connect-failure';
+export { endProcessesCommand } from '../../../shared/repair-commands';
+export { failureEvidence, failureMessage, failureText, pastEvidence } from '../../../shared/connect-failure';
+
+/** A failure whose folder and entry are marked for PathText, so failureText and failureEvidence of it isolate each path. */
+export function markedPaths(failure: ConnectFailure): ConnectFailure {
+  const marked = (['folder', 'entry'] as const).flatMap((name) => (failure.params[name] === undefined ? [] : [[name, isolated(String(failure.params[name]))] as const]));
+  return { ...failure, params: { ...failure.params, ...Object.fromEntries(marked) } };
+}
+
+/** The repair a refusal of ~/.damocles needs: read makes it private, write and pending start it fresh. */
+export function needsFolderRepair(failure: ConnectFailure | undefined): 'read' | 'write' | 'pending' | undefined {
+  if (failure?.code === 'repairPending') return 'pending';
+  if (failure?.code !== 'folderNotPrivate') return undefined;
+  return failure.params['exposure'] === 'write' ? 'write' : 'read';
+}
+
+/** The repair the refusal's button runs: a pending repair runs the write repair again. */
+export function folderRepairMode(failure: ConnectFailure | undefined): FolderRepairMode | undefined {
+  const needed = needsFolderRepair(failure);
+  return needed === undefined || needed === 'read' ? needed : 'write';
+}
 
 /** The text of a "+ New host" entry main refused, by its reason; a destination's failed part (host, user, port) has its own. */
 export function refusalText(refusal: { readonly refused: string; readonly reason: HostParseRefusal }, t: Translate): string {

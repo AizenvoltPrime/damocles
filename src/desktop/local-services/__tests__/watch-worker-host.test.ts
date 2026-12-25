@@ -197,7 +197,7 @@ describe.runIf(process.platform === 'win32')('the Windows tree on the watch work
     fs.writeFileSync(path.join(dir, 'after.txt'), 'x');
     await vi.waitFor(() => expect(kept.events).toContain('create after.txt'), WAIT);
     await quiet();
-    expect(replies.filter((reply) => (reply as { id?: unknown }).id === 1)).toEqual([]);
+    expect(replies.filter((reply) => (reply as { id?: unknown }).id === 1)).toEqual([{ kind: 'unwatched', id: 1 }]);
     expect(dropped.events).toEqual([]);
     expect(lost).not.toHaveBeenCalled();
   });
@@ -245,6 +245,21 @@ describe.runIf(process.platform === 'win32')('the Windows tree on the watch work
     expect(replies).toContainEqual({ kind: 'closed' });
     expect(host.start(dir, true, recorded.emit, () => undefined, dir)).toBeDefined();
     expect(workers).toHaveLength(1);
+  });
+
+  it('is released once the scan of a disposed watch settled, so its folder can be renamed at once', async () => {
+    const folder = path.join(dir, 'moving');
+    fs.mkdirSync(path.join(folder, 'sub'), { recursive: true });
+    holdListings = true;
+    const watch = host.start(folder, false, () => undefined, () => undefined, folder);
+    await once(gate!, 'message');
+    watch.dispose();
+    const released = host.released();
+    await sleep(100);
+    expect(await settledSoon(released)).toBe(false);
+    gate!.postMessage('open');
+    await released;
+    fs.renameSync(folder, path.join(dir, 'moved'));
   });
 
   it('watches every root again on a fresh worker when the worker exits, reporting nothing the roots already held', async () => {
@@ -416,6 +431,23 @@ describe('the watch worker host', () => {
     expect(lost).not.toHaveBeenCalled();
   });
 
+  it('is released at the worker\'s answer for every watch disposed before, and at the exit of a worker that gives none', async () => {
+    expect(await settledSoon(tree.released())).toBe(true);
+    const watches = [0, 1, 2].map(() => tree.start(existing, false, () => undefined, () => undefined, existing));
+    watches[0]!.dispose();
+    watches[1]!.dispose();
+    const released = tree.released();
+    fakes[0]!.reply({ kind: 'unwatched', id: 0 });
+    expect(await settledSoon(released)).toBe(false);
+    fakes[0]!.reply({ kind: 'unwatched', id: 1 });
+    expect(await settledSoon(released)).toBe(true);
+    watches[2]!.dispose();
+    const atExit = tree.released();
+    expect(await settledSoon(atExit)).toBe(false);
+    fakes[0]!.fire('exit', 1);
+    expect(await settledSoon(atExit)).toBe(true);
+  });
+
   it('sends the unwatch of a watch restarted on a fresh worker to that worker', () => {
     const watch = tree.start(existing, false, () => undefined, () => undefined, existing);
     fakes[0]!.fire('error', new Error('boom'));
@@ -466,9 +498,9 @@ describe('the watch worker host', () => {
 });
 
 describe('parseWatchReply', () => {
-  it('reads a ready reply only with a watch id', () => {
-    expect(parseWatchReply({ kind: 'ready', id: 3 })).toEqual({ kind: 'ready', id: 3 });
-    expect(parseWatchReply({ kind: 'ready' })).toBeUndefined();
-    expect(parseWatchReply({ kind: 'ready', id: -1 })).toBeUndefined();
+  it.each(['ready', 'unwatched'])('reads a %s reply only with a watch id', (kind) => {
+    expect(parseWatchReply({ kind, id: 3 })).toEqual({ kind, id: 3 });
+    expect(parseWatchReply({ kind })).toBeUndefined();
+    expect(parseWatchReply({ kind, id: -1 })).toBeUndefined();
   });
 });

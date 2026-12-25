@@ -36,6 +36,33 @@ describe('parseStageLine', () => {
     }
   });
 
+  it('reads a folder that is not private with its class and evidence, and a pending repair with its hosts', () => {
+    const params = { folder: '/home/ci/.damocles', exposure: 'write', entry: '/home/ci/.damocles/hooks.json', access: 'change', whoKind: 'user', whoName: 'bob', acl: 1, sshKeys: 2 };
+    const line = (code: string, values: Record<string, unknown>): string => `@@DAMOCLES ${JSON.stringify({ kind: 'fail', code, params: values })}`;
+    expect(parseStageLine(line('folderNotPrivate', params))).toEqual({ kind: 'fail', code: 'folderNotPrivate', params });
+    expect(parseStageLine(line('folderNotPrivate', { ...params, exposure: 'read', access: 'read', whoKind: 'everyone', whoName: '', acl: 0, sshKeys: 0 }))).toMatchObject({ code: 'folderNotPrivate' });
+    expect(parseStageLine(line('repairPending', { folder: '/home/ci/.damocles', hosts: 'build-02 build-03' }))).toEqual({ kind: 'fail', code: 'repairPending', params: { folder: '/home/ci/.damocles', hosts: 'build-02 build-03' } });
+    expect(parseStageLine(line('repairPending', { folder: '/home/ci/.damocles', hosts: '' }))).toMatchObject({ code: 'repairPending' });
+    // each value picks a text or a plural, so only the stage's own values pass
+    for (const bad of [{ exposure: 'pending' }, { access: 'write' }, { whoKind: 'role' }, { acl: 2 }, { acl: '1' }, { sshKeys: -1 }, { sshKeys: 1.5 }, { whoName: 3 }]) {
+      expect(() => parseStageLine(line('folderNotPrivate', { ...params, ...bad })), JSON.stringify(bad)).toThrow(StageProtocolError);
+    }
+    const { whoName: _whoName, ...missing } = params;
+    expect(() => parseStageLine(line('folderNotPrivate', missing))).toThrow(StageProtocolError);
+    // a file or account may be named with a format character, which shows as U+FFFD rather than losing the refusal
+    expect(parseStageLine(line('folderNotPrivate', { ...params, entry: '/home/ci/.damocles/a\u202eb', whoName: 'b\u200bob' })))
+      .toEqual({ kind: 'fail', code: 'folderNotPrivate', params: { ...params, entry: '/home/ci/.damocles/a\uFFFDb', whoName: 'b\uFFFDob' } });
+    for (const hosts of ['build-02  build-03', ' build-02', 'build 02 ;rm', 3]) {
+      expect(() => parseStageLine(line('repairPending', { folder: '/x', hosts })), String(hosts)).toThrow(StageProtocolError);
+    }
+  });
+
+  // the stage prints a control character of the home's path as DEL
+  it('shows a control character of a path the stage names as U+FFFD, in the probe and in every refusal', async () => {
+    const stage = "HOME=$(printf '/home/a\\001b'); say \"{\\\"kind\\\":\\\"probe\\\",\\\"target\\\":\\\"linux-x64\\\",\\\"install\\\":\\\"$(json_str \"$HOME\")\\\"}\"; fail installFolderUnsafe \"\\\"folder\\\":\\\"$(json_str \"$HOME\")\\\"\"";
+    expect(stageMessages(await runSh(withPosixDefinitions(stage)))).toEqual([{ kind: 'probe', target: 'linux-x64', install: '/home/a\uFFFDb' }, { kind: 'fail', code: 'installFolderUnsafe', params: { folder: '/home/a\uFFFDb' } }]);
+  });
+
   it('finds the marker after a login script\'s output on the same line, and ignores unmarked lines', () => {
     expect(parseStageLine('Welcome to prod!@@DAMOCLES {"kind":"step","step":"checking"}')).toEqual({ kind: 'step', step: 'checking' });
     expect(parseStageLine('Welcome to prod!')).toBeUndefined();

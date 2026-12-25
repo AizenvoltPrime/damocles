@@ -508,7 +508,7 @@ describe('the attempt timeout', () => {
   it('fails an attempt the transport refused to start and goes on with the schedule', async () => {
     const h = harness();
     h.connect();
-    h.refuseNext({ code: 'handshakeFailed', params: { reason: 'An ssh call to h1 is running; connect once it finished' } });
+    h.refuseNext({ code: 'handshakeFailed', params: { reason: 'A stage runs on h1; connect once it finished' } });
     h.drop();
     await vi.advanceTimersByTimeAsync(0);
     expect(h.reconnector.phase(KEY)?.phase).toBe('waiting');
@@ -566,7 +566,7 @@ describe('failure classification', () => {
   it('names the permanent failures and leaves the rest to the schedule', () => {
     const of = (code: ConnectFailure['code']) => permanentFailureOf({ code, params: {} });
     expect(of('hostKeyChanged')).toBe('hostKeyChanged');
-    for (const code of ['unsupportedOs', 'glibcTooOld', 'glibcxxMissing', 'kernelTooOld', 'macosTooOld', 'windowsBuildTooOld', 'nixLdMissing', 'noexec', 'lowSpace', 'installFolderInvalid', 'floorUnreadable'] as const) expect(of(code)).toBe('prerequisites');
+    for (const code of ['unsupportedOs', 'glibcTooOld', 'glibcxxMissing', 'kernelTooOld', 'macosTooOld', 'windowsBuildTooOld', 'nixLdMissing', 'noexec', 'lowSpace', 'installFolderInvalid', 'floorUnreadable', 'folderNotPrivate', 'repairPending'] as const) expect(of(code)).toBe('prerequisites');
     for (const code of ['hashMismatch', 'downloadAndUploadFailed', 'selfTestFailed'] as const) expect(of(code)).toBe('install');
     expect(of('permissionDenied')).toBe('authFailed');
     expect(of('hostKeyRefused')).toBe('authFailed');

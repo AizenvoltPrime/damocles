@@ -9,6 +9,8 @@ const props = withDefaults(defineProps<{
   tone?: 'accent' | 'warning' | 'danger';
   title: string;
   description?: string | undefined;
+  /** The description's id in place of reka's, for a dialog whose aria-describedby names more than it. */
+  descriptionId?: string;
   /** The default footer's Cancel and confirm buttons need both labels; a `footer` slot replaces those buttons. */
   confirmLabel?: string | undefined;
   cancelLabel?: string | undefined;
@@ -39,10 +41,15 @@ const toneFillVar = computed(() => `var(--d-${props.tone}-fill)`);
       />
     </span>
     <div class="min-w-0 flex-1 pt-0.5">
-      <AlertDialogTitle class="text-15 font-semibold tracking-[-.01em]">
-        <IsolatedText :text="title" />
+      <AlertDialogTitle class="text-15 font-semibold tracking-[-.01em] wrap-anywhere">
+        <slot name="title">
+          <IsolatedText :text="title" />
+        </slot>
       </AlertDialogTitle>
-      <AlertDialogDescription class="mt-1 text-12.5 text-pretty text-(--d-muted)">
+      <AlertDialogDescription
+        v-bind="descriptionId !== undefined ? { id: descriptionId } : {}"
+        class="mt-1 text-12.5 text-pretty wrap-anywhere text-(--d-muted)"
+      >
         <slot name="description">
           {{ description }}
         </slot>

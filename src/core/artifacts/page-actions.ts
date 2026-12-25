@@ -79,13 +79,15 @@ export async function openPageFile(deps: PageOpenFileDeps, artifactId: string, r
   if (!isRelativeFilePath(relPath) || (process.platform === 'win32' && hasUnsafeWindowsSegment(relPath))) return 'refused';
   const chat = await realFolder(deps.chatFolder);
   if (chat === undefined) return 'refused';
+  // the page's path, which an error names too, stays out of the log
+  const unresolved = (why: string): void => log('[PageActions] a path artifact %s named could not be resolved: %s', artifactId, why);
   let file: string | undefined;
   try {
     const resolved = await resolveMention(deps.mention, { path: path.join(chat, ...relPath.split('/')) }, deps.chatFolder);
+    if (!resolved.ok && resolved.reason === 'failed') unresolved('unreadable');
     file = resolved.ok && (await fs.stat(resolved.path)).isFile() ? resolved.path : undefined;
   } catch (err) {
-    // the error names the page's path, so only its code is logged
-    log('[PageActions] a path artifact %s named could not be resolved: %s', artifactId, (err as NodeJS.ErrnoException).code ?? 'unreadable');
+    unresolved((err as NodeJS.ErrnoException).code ?? 'unreadable');
     return 'refused';
   }
   if (file === undefined) return 'refused';

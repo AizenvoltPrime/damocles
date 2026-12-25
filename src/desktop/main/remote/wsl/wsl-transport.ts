@@ -1,6 +1,7 @@
 // The WSL transport: `wsl.exe -d <distro> --exec /bin/sh -c <stage 0>` through main's launcher with streaming stdio, stage 1 on
 // its stdin, and stage 1's status lines until the bridge hands stdout to the protocol. There is no askpass and no host key:
-// wsl.exe runs the distro's default user. The package comes from the app's cache through its wslpath (stage1-posix.sh).
+// wsl.exe runs the distro's default user. The package comes from the app's cache through its wslpath (stage1-posix.sh). A
+// fixed stage (Make private) starts the same way, so it runs as the user stage 1 does.
 import type { Duplex } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { processLauncher, type LaunchedProcess, type Launcher } from '../../../../core/process-launcher';
@@ -9,16 +10,15 @@ import type { CachedPlatform } from '../../../preload/overlay-channels';
 import type { ArtifactCache } from '../artifact-cache';
 import type { ServerManifest } from '../server-manifest-format';
 import { buildPosixStage1, isWslMappableFolder, validateInstallFolder } from '../bootstrap/stage1';
+import { STAGE_MARKER } from '../bootstrap/probe-parse';
 import { POSIX_STAGE0_SCRIPT } from '../bootstrap/stage0';
-import { createTail, runStage, SshConnectError, type Failure, type ProbeReport, type SshAttemptHooks } from '../ssh/ssh-transport';
+import { runGuardedStage, type FixedStageResult } from '../fixed-stage';
+import { createTail, followStderr, MAX_STDERR_TAIL_CHARS, runStage, SshConnectError, type Failure, type ProbeReport, type SshAttemptHooks, type StageProcess, type Tail } from '../ssh/ssh-transport';
 import { isWslDistroName } from './distro-name';
 import { decodeWslOutput, isUtf16leMessage, wslExeEnvironment } from './wsl-list';
 
 // what the distro list says of one distro now; listFailed: wsl.exe did not answer the list
 export type DistroListing = 'listed' | 'notListed' | 'listFailed';
-
-const MAX_STDERR_TAIL_CHARS = 16 * 1024;
-const MAX_LOG_LINE_CHARS = 2000;
 
 export interface WslTransportOptions {
   readonly distro: string;
@@ -81,6 +81,67 @@ export function wslStderrDecoder(): { write(chunk: Buffer): string; end(): strin
   };
 }
 
+// Fails unless the list names the distro now, so nothing starts in one that is gone.
+async function requireListed({ distro, listed, signal }: Pick<WslTransportOptions, 'distro' | 'listed' | 'signal'>, failure: Failure): Promise<void> {
+  const listing = await listed();
+  if (listing === 'listFailed') throw failure('unknown', { reason: 'wslList' });
+  if (listing === 'notListed') throw failure('distroNotListed', { distro });
+  if (signal.aborted) throw failure('cancelled');
+}
+
+/**
+ * A started wsl.exe whose own UTF-16LE messages on stdout reach the listener as UTF-8, until the first status line: past it a
+ * chunk may be the bridge's protocol bytes, which hold NULs of their own.
+ */
+function withReadableStdout(child: LaunchedProcess): StageProcess {
+  let tail = Buffer.alloc(0);
+  let marked = false;
+  const read = (chunk: Buffer): Buffer => {
+    if (marked) return chunk;
+    const seen = Buffer.concat([tail, chunk]);
+    marked = seen.includes(STAGE_MARKER);
+    // a marker may arrive in two chunks
+    tail = seen.subarray(-STAGE_MARKER.length);
+    return !marked && isUtf16leMessage(chunk) ? Buffer.from(decodeWslOutput(chunk), 'utf8') : chunk;
+  };
+  return { ...child, onData: (kind, listener) => child.onData(kind, kind === 'stdout' ? (chunk) => listener(read(chunk)) : listener) };
+}
+
+// wsl.exe prints its own failure on stdout, so a line there that is no status line joins the tail, without the NULs a UTF-16LE
+// one past the first status line still holds
+const toTail = (stderr: Tail) => (line: string): void => stderr.append(`${line.replaceAll('\0', '').replace(/\r$/, '')}\n`);
+
+/** wsl.exe on the launcher; its stderr goes to the tail and to the log line by line. */
+function launchWsl(args: readonly string[], stderr: Tail, log: (line: string) => void, failure: Failure, deps: WslTransportDeps): StageProcess {
+  let child: LaunchedProcess;
+  try {
+    // WSL_UTF8 makes wsl.exe's own messages UTF-8; the distro's bytes pass through as they are
+    child = deps.launcher().launch({ file: windowsSystemTool('wsl', deps.env), args: [...args], env: { ...wslExeEnvironment(deps.env), WSL_UTF8: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  } catch (err) {
+    log(`wsl.exe did not start: ${messageOf(err)}`);
+    throw failure('unknown', { reason: 'spawn' });
+  }
+  followStderr(child, wslStderrDecoder(), stderr.append, log);
+  return withReadableStdout(child);
+}
+
+export interface WslStageOptions extends Pick<WslTransportOptions, 'distro' | 'listed' | 'signal' | 'log'> {
+  // each status line as it arrives, before the stage ends
+  readonly onLine?: (line: string) => void;
+}
+
+/** A fixed stage in the distro, which wsl.exe starts when it is stopped: the script's status lines and exit code. */
+export async function runWslStage(options: WslStageOptions, script: string, deps: WslTransportDeps = defaultDeps): Promise<FixedStageResult> {
+  const { log, onLine, signal } = options;
+  const args = wslStageArgs(options.distro);
+  const stderr = createTail(MAX_STDERR_TAIL_CHARS);
+  const failure: Failure = (code, params = {}) => new SshConnectError(code, params, stderr.text());
+  if (signal.aborted) throw failure('cancelled');
+  await requireListed(options, failure);
+  const child = launchWsl(args, stderr, log, failure, deps);
+  return runGuardedStage(child, script, { signal, log, onLine, onOther: toTail(stderr), failure, ended: (code) => failureFor(code, false, failure) });
+}
+
 /** Starts stage 0 in the distro, runs the probe and the install, and resolves once the bridge authenticated to the daemon. */
 export async function startWslTransport(options: WslTransportOptions, deps: WslTransportDeps = defaultDeps): Promise<WslTransportResult> {
   const { hooks, log, signal } = options;
@@ -93,10 +154,7 @@ export async function startWslTransport(options: WslTransportOptions, deps: WslT
     const check = validateInstallFolder(folder);
     if (!check.ok) throw failure('installFolderInvalid', { reason: check.reason });
   }
-  const listing = await options.listed();
-  if (listing === 'listFailed') throw failure('unknown', { reason: 'wslList' });
-  if (listing === 'notListed') throw failure('distroNotListed', { distro: options.distro });
-  if (signal.aborted) throw failure('cancelled');
+  await requireListed(options, failure);
   hooks.step('connecting');
   const cacheFolder = options.artifacts.packageFolder();
   // without a cache to copy from the stage downloads, then asks for the upload, as on SSH
@@ -109,34 +167,11 @@ export async function startWslTransport(options: WslTransportOptions, deps: WslT
     ...(options.previousInstallFolder !== undefined ? { previousInstallFolder: options.previousInstallFolder } : {}),
     ...(isWslMappableFolder(cacheFolder) ? { wslCacheFolder: cacheFolder } : {}),
   });
-  let child: LaunchedProcess;
-  try {
-    // WSL_UTF8 makes wsl.exe's own messages UTF-8; the distro's bytes pass through as they are
-    child = deps.launcher().launch({ file: windowsSystemTool('wsl', deps.env), args, env: { ...wslExeEnvironment(deps.env), WSL_UTF8: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  } catch (err) {
-    log(`wsl.exe did not start: ${messageOf(err)}`);
-    throw failure('unknown', { reason: 'spawn' });
-  }
-  const decoder = wslStderrDecoder();
-  let partial = '';
-  const logLine = (line: string): void => {
-    if (line.trim() !== '') log(line.slice(0, MAX_LOG_LINE_CHARS));
-  };
-  const take = (text: string): void => {
-    stderr.append(text);
-    const lines = (partial + text).split(/\r?\n/);
-    partial = lines.pop()!.slice(0, MAX_LOG_LINE_CHARS);
-    lines.forEach(logLine);
-  };
-  child.onData('stderr', (chunk) => take(decoder.write(chunk)));
-  child.closed.then(() => {
-    take(decoder.end());
-    logLine(partial);
-  }, () => undefined);
+  const child = launchWsl(args, stderr, log, failure, deps);
   const abort = (): void => child.kill();
   signal.addEventListener('abort', abort, { once: true });
   try {
-    const result = await runStage(child, stage1, { ...options, cache: 'artifactFolder' }, failure, (code) => failureFor(code, signal.aborted, failure), () => undefined, log);
+    const result = await runStage(child, stage1, { ...options, cache: 'artifactFolder', onOther: toTail(stderr) }, failure, (code) => failureFor(code, signal.aborted, failure), () => undefined, log);
     if (signal.aborted) {
       result.stream.destroy();
       throw failure('cancelled');

@@ -6,7 +6,7 @@ import { validateInstallFolder } from './bootstrap/stage1';
 import REMOVE_POSIX from './bootstrap/remove-posix.sh';
 import REMOVE_WINDOWS from './bootstrap/remove-windows.ps1';
 import { RUN_KEY } from '../../daemon/control-messages';
-import { isHostFilePath, KEY_ENTRY } from './host-store';
+import { isHostFilePath, KEY_ENTRY, type InstalledKey } from './host-store';
 import type { RemoveServerNoticeCode, RemoveServerResult } from '../../preload/overlay-channels';
 
 const PARAMETERS = /# BEGIN PARAMETERS\r?\n[\s\S]*?# END PARAMETERS/;
@@ -18,13 +18,16 @@ const SCRIPT_STAGE_FAILED_CODES: readonly string[] = ['keyFile', 'runKey', 'user
 const PIDS = /^[1-9]\d{0,9}(?: [1-9]\d{0,9})*$/;
 const MAX_PARAM_CHARS = 500;
 
+/** A key line Damocles installed ("ssh-ed25519 <blob>") and the host file it went into, absent when the host never answered that install. */
+export type RemovedKey = Pick<InstalledKey, 'entry' | 'file'>;
+
 export interface RemovalParameters {
   readonly runKey: string;
   // the host's install folder and the one before it, when set; Damocles' entries go from <folder>/<user> in each
   readonly installFolder?: string;
   readonly previousInstallFolder?: string;
-  // the key Damocles installed ("ssh-ed25519 <blob>") and the host file it went into, only when its box is checked
-  readonly key?: { readonly entry: string; readonly file: string };
+  // the key lines to take out, only when their box is checked
+  readonly keys?: readonly RemovedKey[];
   // only when its box is checked, on a POSIX target
   readonly disableLinger: boolean;
 }
@@ -34,7 +37,9 @@ function checked(params: RemovalParameters): RemovalParameters {
   for (const folder of [params.installFolder, params.previousInstallFolder]) {
     if (folder !== undefined && !validateInstallFolder(folder).ok) throw new RangeError('an install folder that is not an absolute path on one line');
   }
-  if (params.key !== undefined && (!KEY_ENTRY.test(params.key.entry) || !isHostFilePath(params.key.file))) throw new RangeError('a key that is not an ssh-ed25519 type and blob in an absolute file');
+  for (const key of params.keys ?? []) {
+    if (!KEY_ENTRY.test(key.entry) || (key.file !== undefined && !isHostFilePath(key.file))) throw new RangeError('a key that is not an ssh-ed25519 type and blob in an absolute file');
+  }
   return params;
 }
 
@@ -43,15 +48,18 @@ function withParameters(template: string, block: string): string {
   return template.replace(PARAMETERS, () => `# BEGIN PARAMETERS\n${block}\n# END PARAMETERS`);
 }
 
+// Each key line as two words, its entry and its file, '' for a file the stage finds itself. Those go last: the stage may find a
+// file another line names, whose line would then be missing from it (keyNotFound).
+const keyWords = (keys: readonly RemovedKey[] = []): string[] => [...keys.filter((key) => key.file !== undefined), ...keys.filter((key) => key.file === undefined)].flatMap(({ entry, file }) => [entry, file ?? '']);
+
 export function buildPosixRemoval(raw: RemovalParameters, template: string = REMOVE_POSIX): string {
   const params = checked(raw);
   return withParameters(template, [
     `D_RUN_KEY=${shellQuote(params.runKey)}`,
     `D_INSTALL_FOLDER=${shellQuote(params.installFolder ?? '')}`,
     `D_PREVIOUS_FOLDER=${shellQuote(params.previousInstallFolder ?? '')}`,
-    `D_KEY=${shellQuote(params.key?.entry ?? '')}`,
-    `D_KEY_FILE=${shellQuote(params.key?.file ?? '')}`,
     `D_DISABLE_LINGER=${shellQuote(params.disableLinger ? '1' : '0')}`,
+    ['set --', ...keyWords(params.keys).map(shellQuote)].join(' '),
   ].join('\n'));
 }
 
@@ -62,8 +70,7 @@ export function buildWindowsRemoval(raw: RemovalParameters, template: string = R
     `$D_RUN_KEY = ${psQuote(params.runKey)}`,
     `$D_INSTALL_FOLDER = ${psQuote(params.installFolder ?? '')}`,
     `$D_PREVIOUS_FOLDER = ${psQuote(params.previousInstallFolder ?? '')}`,
-    `$D_KEY = ${psQuote(params.key?.entry ?? '')}`,
-    `$D_KEY_FILE = ${psQuote(params.key?.file ?? '')}`,
+    `$D_KEYS = @(${keyWords(params.keys).map(psQuote).join(', ')})`,
   ].join('\n'));
 }
 
@@ -126,8 +133,8 @@ export interface RemoveServerDeps {
   readonly os: 'posix' | 'win32';
   readonly installFolder?: string;
   readonly previousInstallFolder?: string;
-  // what Damocles installed, present only when its box is checked and the host store recorded it
-  readonly key?: { readonly entry: string; readonly file: string };
+  // the key lines the host store records, only when their box is checked
+  readonly keys?: readonly RemovedKey[];
   // the removal stage over ssh: its status lines and exit code
   readonly runStage: (script: string) => Promise<{ readonly code: number | null; readonly lines: readonly string[] }>;
   readonly log: (line: string) => void;
@@ -167,7 +174,7 @@ export async function removeServer(deps: RemoveServerDeps, options: { readonly d
     runKey,
     ...(deps.installFolder !== undefined ? { installFolder: deps.installFolder } : {}),
     ...(deps.previousInstallFolder !== undefined ? { previousInstallFolder: deps.previousInstallFolder } : {}),
-    ...(deps.key !== undefined ? { key: deps.key } : {}),
+    ...(deps.keys !== undefined ? { keys: deps.keys } : {}),
     disableLinger: options.disableLinger && deps.os === 'posix',
   };
   return runRemovalStage(deps, deps.os === 'win32' ? buildWindowsRemoval(params) : buildPosixRemoval(params));

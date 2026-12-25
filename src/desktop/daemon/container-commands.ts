@@ -1,9 +1,10 @@
 // The argv of every engine and devcontainer CLI call, built the same way on this computer and on an SSH host's daemon.
 // Repository-controlled values (folders, the configuration path) and engine output (ids, users) enter only as checked argv
-// elements, never through a shell.
+// elements, never in a shell's text.
 import * as path from 'node:path';
 import { POSIX_STAGE0_SCRIPT } from '../../remote/stage0-script';
 import { isContainerId, isContainerPath, isContainerUser } from './container-values';
+import type { ContainerEngineResult } from './control-messages';
 
 /** The devcontainer CLI's entry in a server package or a checkout; the package's own Node runs it. */
 export function devcontainersCliEntry(root: string): string {
@@ -53,13 +54,28 @@ export function devcontainerUpArgs(target: DevcontainerTarget, dataKey: string, 
 }
 
 /**
- * `<engine> exec` as root that gives the data volume's folder and everything in it to the remote user, who otherwise cannot
- * write a new volume, or what an earlier remote user (a Rebuild that changed it) left there.
+ * `<engine> exec`s as root, run in order, that give the data volume's folder and everything in it to the remote user, who
+ * otherwise cannot write a new volume, or what an earlier remote user (a Rebuild that changed it) left there. An empty folder,
+ * as a new volume's is, is made private first, since ~/.damocles links to it; one in use keeps its mode for stage 1 to judge.
  */
-export function dataOwnerArgs(containerId: string, user: string): string[] {
+export function dataOwnerArgs(containerId: string, user: string): readonly (readonly string[])[] {
   if (!isContainerId(containerId) || !isContainerUser(user)) throw new RangeError('chown takes a container id and a user name');
-  // -h: a link the user placed in the folder is given itself, never its target (busybox's -R alone follows links)
-  return ['exec', '-u', '0', containerId, 'chown', '-hR', user, CONTAINER_DATA_FOLDER];
+  return [
+    // a fixed text needing only what stage 0 does: some images hold no find
+    ['exec', '-u', '0', containerId, '/bin/sh', '-c', '[ -n "$(ls -A "$0")" ] || chmod 700 "$0"', CONTAINER_DATA_FOLDER],
+    // -h: a link the user placed in the folder is given itself, never its target (busybox's -R alone follows links)
+    ['exec', '-u', '0', containerId, 'chown', '-hR', user, CONTAINER_DATA_FOLDER],
+  ];
+}
+
+/** Runs each argv in order, stopping at the first that did not run or exited non-zero; answers the last one run. */
+export async function runInOrder(argvs: readonly (readonly string[])[], run: (args: readonly string[]) => Promise<ContainerEngineResult>): Promise<ContainerEngineResult> {
+  let last: ContainerEngineResult = { result: 'engineMissing' };
+  for (const args of argvs) {
+    last = await run(args);
+    if (last.result !== 'ran' || last.code !== 0) break;
+  }
+  return last;
 }
 
 /**

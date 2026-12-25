@@ -424,7 +424,7 @@ function onDragStart(event: DragEvent, tab: ShellEditorTab): void {
     return;
   }
   const file = fileOf(tab);
-  if (file) transfer.setData(FILE_DRAG_MIME, serializeFileDragPayload(file));
+  if (file) transfer.setData(FILE_DRAG_MIME, serializeFileDragPayload({ projectKey: file.projectKey, relativePaths: [file.relativePath] }));
   transfer.effectAllowed = file ? 'copyMove' : 'move';
 }
 

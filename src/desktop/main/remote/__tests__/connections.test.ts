@@ -24,6 +24,7 @@ class TransportError extends Error {
 // signal aborts, and resolves a stream whose close ends ssh.
 function harness(script: (request: SshStartRequest) => Promise<SshStarted>, handshake: (stream: Duplex) => Promise<void> = async () => undefined) {
   const changed = vi.fn();
+  const keyRefused = vi.fn();
   let held: 'usable' | 'suspect' | undefined;
   let authorityConnect: Promise<void> | undefined;
   const connections: RemoteConnections = new RemoteConnections({
@@ -40,11 +41,13 @@ function harness(script: (request: SshStartRequest) => Promise<SshStarted>, hand
     },
     connection: () => held,
     changed,
+    keyRefused,
     log: () => undefined,
   });
   return {
     connections,
     changed,
+    keyRefused,
     settled: () => authorityConnect?.catch(() => undefined),
     setConnected: (value: boolean) => { held = value ? 'usable' : undefined; },
     setHeld: (value: 'usable' | 'suspect' | undefined) => { held = value; },
@@ -79,6 +82,36 @@ describe('RemoteConnections', () => {
     expect(attempt).toMatchObject({ attemptId, hostId: 'h1', step: 'connected', visited: ['connecting', 'authenticating', 'checking', 'installing', 'starting'], notices: [{ code: 'noLinger', params: { user: 'deploy' } }] });
     expect(attempt.progress).toBeUndefined();
     expect(connections.notices('h1')).toEqual([{ code: 'noLinger', params: { user: 'deploy' } }]);
+  });
+
+  it('keeps one notice per code, a later one replacing it', async () => {
+    const { connections } = harness(async ({ hooks }) => {
+      hooks.notice({ code: 'noLinger', params: { user: 'deploy' } });
+      hooks.notice({ code: 'noLinger', params: { user: 'ops' } });
+      hooks.notice({ code: 'noLinger', params: { user: 'ops' } });
+      return started();
+    });
+    connections.connect('h1', false);
+    await flush();
+    expect(connections.notices('h1')).toEqual([{ code: 'noLinger', params: { user: 'ops' } }]);
+  });
+
+  it('hands the transport\'s verdict on Damocles\' key on with the attempt\'s number, and nothing once the attempt ended', async () => {
+    let hooks: SshStartRequest['hooks'] | undefined;
+    const { connections, keyRefused } = harness(async (request) => {
+      hooks = request.hooks;
+      request.hooks.keyRefused?.(true);
+      return started();
+    });
+    expect(connections.attemptsStarted()).toBe(0);
+    await connections.outcome(connections.connect('h1', false));
+    expect(keyRefused).toHaveBeenCalledWith('h1', true, 1);
+    hooks!.keyRefused?.(false);
+    expect(keyRefused).toHaveBeenCalledOnce();
+    await connections.outcome(connections.connect('h1', false));
+    expect(keyRefused).toHaveBeenLastCalledWith('h1', true, 2);
+    expect(connections.attemptsStarted()).toBe(2);
+    expect(connections.notices('h1')).toEqual([]);
   });
 
   it('shares one attempt per host between callers', async () => {
@@ -136,7 +169,7 @@ describe('RemoteConnections', () => {
     await flush();
     const waiting = connections.attempt('h1')!;
     expect(waiting).toMatchObject({ step: 'authenticating', prompt: { kind: 'secret', secretKind: 'password' } });
-    expect(() => connections.connect('h1', true)).toThrow('ssh call');
+    expect(() => connections.connect('h1', true)).toThrow('A stage runs on h1');
     connections.answer(waiting.attemptId, waiting.prompt!.promptId, 'secret', false);
     await expect(stage).resolves.toBe('done');
     expect(answered).toEqual({ answer: 'secret', remember: false });
@@ -229,6 +262,64 @@ describe('RemoteConnections', () => {
     await flush();
     expect(bridge.disposed).toHaveBeenCalled();
     expect(connections.stderrTail('h1')).toBe('debug1: tail');
+  });
+
+  it('keeps each attempt\'s own stderr: one that failed without output leaves none of the attempt before it', async () => {
+    const outcomes: Array<Error | SshStarted> = [new TransportError('refused', {}, 'connection refused'), new TransportError('glibcxxMissing', {}, ''), new TransportError('refused', {}, 'connection refused'), new Error('the package manifest is unreadable')];
+    const { connections } = harness(async () => {
+      const next = outcomes.shift()!;
+      if (next instanceof Error) throw next;
+      return next;
+    });
+    const stderr: string[] = [];
+    while (outcomes.length > 0) {
+      await connections.outcome(connections.connect('h1', false))!.catch(() => undefined);
+      stderr.push(connections.stderrTail('h1'));
+    }
+    expect(stderr).toEqual(['connection refused', '', 'connection refused', '']);
+    expect(connections.failure('h1')).toEqual({ code: 'handshakeFailed', params: { reason: 'the package manifest is unreadable' } });
+  });
+
+  it('never shows an older bridge\'s stderr, still open or closing late, once a newer attempt failed', async () => {
+    const bridge = started();
+    const outcomes = [Promise.resolve(bridge), Promise.reject(new TransportError('glibcxxMissing', {}, ''))];
+    outcomes[1]!.catch(() => undefined);
+    // the first attempt's handshake fails and leaves its stream open, as one held for a daemon of another protocol
+    const { connections } = harness(() => outcomes.shift()!, () => Promise.reject(new Error('refused protocol 1')));
+    await connections.outcome(connections.connect('h1', false))!.catch(() => undefined);
+    expect(connections.stderrTail('h1')).toBe('debug1: tail');
+    await connections.outcome(connections.connect('h1', false))!.catch(() => undefined);
+    expect(connections.failure('h1')).toEqual({ code: 'glibcxxMissing', params: {} });
+    expect(connections.stderrTail('h1')).toBe('');
+    bridge.stream.destroy();
+    await flush();
+    expect(connections.stderrTail('h1')).toBe('');
+  });
+
+  it('keeps a dropped bridge\'s stderr while the next attempt runs, whose failure stands only until another attempt starts', async () => {
+    const bridge = started();
+    const settle: Array<(outcome: SshStarted | Error) => void> = [];
+    const { connections } = harness(() => new Promise((resolve, reject) => settle.push((outcome) => (outcome instanceof Error ? reject(outcome) : resolve(outcome)))));
+    const attempt = async (outcome: SshStarted | Error): Promise<void> => {
+      const running = connections.outcome(connections.connect('h1', false))!;
+      await flush();
+      expect(connections.failure('h1')).toBeUndefined();
+      settle.shift()!(outcome);
+      await running.catch(() => undefined);
+    };
+    await attempt(bridge);
+    expect(connections.failure('h1')).toBeUndefined();
+    bridge.stream.destroy();
+    await flush();
+    connections.connect('h1', false);
+    await flush();
+    expect(connections.stderrTail('h1')).toBe('debug1: tail');
+    settle.shift()!(new TransportError('timedOut', {}, 'timed out'));
+    await flush();
+    expect(connections.failure('h1')).toEqual({ code: 'timedOut', params: {} });
+    expect(connections.stderrTail('h1')).toBe('timed out');
+    await attempt(started());
+    expect(connections.failure('h1')).toBeUndefined();
   });
 
   it('refuses a host the store does not hold, and a transport with no attempt waiting', async () => {
@@ -329,6 +420,20 @@ describe('RemoteConnections ended by the user', () => {
     failHandshake(new Error('The connection closed: the transport closed'));
     await settled();
     await expect(outcome).rejects.toMatchObject({ code: 'cancelled' });
+    expect(connections.failure('h1')).toEqual({ code: 'cancelled', params: {} });
+    expect(hostConnection('failed', connections.failure('h1'))).toBe('offline');
+  });
+
+  it('ends as cancelled, never connected, when the cancel comes while the attached host\'s old key lines still go', async () => {
+    let removed!: () => void;
+    const { connections } = harness(async () => started(), () => new Promise<void>((resolve) => (removed = resolve)));
+    const attemptId = connections.connect('h1', true);
+    const outcome = connections.outcome(attemptId)!;
+    await flush();
+    connections.cancel(attemptId);
+    removed();
+    await expect(outcome).rejects.toMatchObject({ code: 'cancelled' });
+    expect(connections.attempt('h1')).toMatchObject({ attemptId, step: 'failed' });
     expect(connections.failure('h1')).toEqual({ code: 'cancelled', params: {} });
     expect(hostConnection('failed', connections.failure('h1'))).toBe('offline');
   });

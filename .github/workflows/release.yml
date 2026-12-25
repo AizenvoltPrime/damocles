@@ -907,8 +907,6 @@ jobs:
           - target: linux-x64
             shard: 10
           - target: linux-arm64
-            shard: 6
-          - target: linux-arm64
             shard: 7
           - target: linux-arm64
             shard: 8
@@ -940,7 +938,7 @@ jobs:
           - target: linux-arm64
             runner: ubuntu-24.04-arm
             os: linux
-            shards: 5
+            shards: 6
             serverTarget: linux-arm64
     runs-on: ${{ matrix.runner }}
     # npm ci, the suite step's limit, the server package's loopback run and the report upload (docs/release.md "Time limits").

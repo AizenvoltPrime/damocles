@@ -2,10 +2,11 @@ import { useI18n } from 'vue-i18n';
 import { coreCatalog, i18n } from '@/i18n';
 import { renderLocalizedText, type LocalizedText } from '@shared/localized-text';
 
-/** A key of the view's own messages with its named arguments, which `t` renders. */
+/** A key of the view's own messages with its named arguments, which `t` renders; plural picks the message's form for that count. */
 export interface ViewMessage {
   readonly key: string;
   readonly named?: Readonly<Record<string, string | number>>;
+  readonly plural?: number;
 }
 
 /**
@@ -35,6 +36,7 @@ export function useLocalizedText(): { rt: (text: LocalizedText) => string; vt: (
   const { t } = useI18n();
   const vt = (text: ViewText): string => {
     if ('verbatim' in text) return text.verbatim;
+    if ('key' in text && text.plural !== undefined) return t(text.key, text.named ?? {}, text.plural);
     if ('key' in text) return text.named ? t(text.key, text.named) : t(text.key);
     return renderText(text);
   };

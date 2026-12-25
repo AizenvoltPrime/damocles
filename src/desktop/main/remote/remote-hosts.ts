@@ -1,3 +1,6 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import * as path from 'node:path';
 import { folderKeyOn } from '../../../core/workspace-folders/folder-key';
 import { isAbsoluteOn, pathFor, projectKeyOf } from '../../../shared/project-location';
 import { isRelativeFilePath } from '../../../shared/relative-path';
@@ -27,6 +30,10 @@ import {
   type OverlayAnswer,
   type OverlayRect,
   type OverlayRequest,
+  type PasswordlessFailureCode,
+  type PasswordlessNoticeCode,
+  type PasswordlessRemoveState,
+  type PasswordlessOldKey,
   type PasswordlessResult,
   type PasswordlessRun,
   type PasswordlessStep,
@@ -34,11 +41,13 @@ import {
   type RemoteBrowseResult,
   type RemoteHostEntry,
   type RemovalInfo,
+  MAX_SHARED_KEY_HOSTS,
   type RemoveServerOptions,
   type RemoveServerResult,
   type ServerRemovalRun,
   type HostSettingChange,
   type RemovalRun,
+  type RunPrompt,
   type WslConversionRun,
   type WslDistroInfo,
   type ContainerFolderPick,
@@ -47,10 +56,24 @@ import {
   type ContainerRebuildRun,
   type ContainerState,
   type RunningContainer,
+  type FolderRepairMode,
+  type FolderRepairResult,
+  type FolderRepairRun,
+  FOLDER_REPAIR_STEPS,
+  type KeyReplacementBatch,
+  type KeyReplacementRow,
+  type KeyReplacementState,
+  type KeyReplacementStep,
+  type OldKeyResult,
+  type PasswordlessRemoval,
 } from '../../preload/overlay-channels';
-import type { InstallKeyResult } from '../../daemon/control-messages';
-import { removeServer, runRemovalStage, type RemoveServerDeps } from './remove-server';
+import { shellQuote, StageParameterError } from './bootstrap/quote';
+import { carryRepair, type RepairHistory } from '../../../core/private-home';
+import { connectRepaired, makePrivateRead, makePrivateWrite, refusalEvidence, type ConnectRepairedDeps } from './make-private';
+import type { InstallKeyResult, RemoveKeyResult } from '../../daemon/control-messages';
+import { removeServer, runRemovalStage, type RemovedKey, type RemoveServerDeps } from './remove-server';
 import type { ProjectConnection, ReopenInContainerResult, ShellHost } from '../../preload/shell-channels';
+import type { ConnectFailure } from '../../../shared/connect-failure';
 import type { HostUpdate } from '../../../shared/host-update';
 import type { HostLatency, HostReconnect, HostRemoved } from '../../../shared/host-connection';
 import type { Project } from '../../local-services/confine';
@@ -60,9 +83,10 @@ import { NOT_RESPONDING_FEATURE, type RemoteConnection } from './connection';
 import type { ConnectActions } from './connect-channels';
 import { hostConnection, type RemoteConnections } from './connections';
 import { parseConnectDistros, parseConnectHosts, parseConnectRequest, parseConnectStep, parseHostEntries } from '../overlay';
-import { canForwardAgent, destinationLabel, devcontainerNameSource, forwardsAgent, hostOs, prefillHostName, type ContainerHostRecord, type HostRecord, type HostStore, type SshHostDestination, type SshHostRecord } from './host-store';
+import { canForwardAgent, destinationLabel, devcontainerNameSource, forwardsAgent, hostOs, KEY_ENTRY, linesOf, prefillHostName, type ContainerHostRecord, type HostRecord, type HostStore, type InstalledKey, type SshHostDestination, type SshHostRecord } from './host-store';
 import type { ContainerEngine } from '../../daemon/container-values';
 import { attachKey, devcontainerKey } from './containers/container-key';
+import { unsharedDataFolder } from './containers/container-connect';
 import type { ContainerSide } from './containers/container-side';
 import { shownMessage } from './containers/devcontainer-output';
 import { parseInspect, parsePs } from './containers/docker-ps';
@@ -71,7 +95,7 @@ import type { WslListResult } from './wsl/wsl-list';
 import type { DistroListing } from './wsl/wsl-transport';
 import { convertToWsl2, INITIAL_CONVERSION, type ConversionDeps, type ConversionResult } from './wsl/convert-to-wsl2';
 import { shutDownNow } from './app-update-flow';
-import { checkSavedAddress, HostNotConnectedError, isSafeAlias, setUpPasswordless, SshConnectError, type KeySetupDeps, type SshDestination, type SshParseResult } from './ssh';
+import { checkSavedAddress, deleteRemovedKey, deleteSharedKey, derivedPublicKey, HostNotConnectedError, hostKeyFile, isSafeAlias, isSharedKeyFile, oldLinesOf, ownKeyEntry, removeOldLine, setUpPasswordless, sharedKeyFile, SshConnectError, sshUser, type KeySetupDeps, type KeySetupOutcome, type OldLine, type PasswordlessReport, type SshDestination, type SshParseResult } from './ssh';
 
 /** A connected host's held memory queues as its core lists them, and Deliver here and Discard of one; false: no longer held. */
 export interface HeldMemoryHost {
@@ -130,7 +154,7 @@ export interface RemoteHostsDeps {
   readonly writeClipboard: (text: string) => void;
   // the Connect dialog: undefined while no window holds an overlay
   // shown: the request is on screen; an aborted signal withdraws this request alone
-  readonly overlay: () => { request(request: OverlayRequest, shown?: () => void, signal?: AbortSignal): Promise<OverlayAnswer>; send(channel: string, payload: unknown): void; isOpen(kind: 'connect' | 'settings'): boolean } | undefined;
+  readonly overlay: () => { request(request: OverlayRequest, shown?: () => void, signal?: AbortSignal): Promise<OverlayAnswer>; send(channel: string, payload: unknown): void; isOpen(kind: 'connect' | 'settings' | 'replaceKeys'): boolean } | undefined;
   // a host's name or color changed: the shell, chat pages and notifications follow
   readonly renamed: (hostId: string, previousName: string) => void;
   // the host's policy (default mode, YOLO, agent forwarding) changed: every attach of it hears its new clientPolicy
@@ -140,21 +164,27 @@ export interface RemoteHostsDeps {
   // the host's remembered ssh answers go (Remember password turned off, Forget host)
   readonly deleteRememberedSecrets: (hostId: string) => Promise<void>;
   // everything else this computer keeps of a forgotten host: its update flow, Damocles' master connection, its session mirror
-  // once its sync settled, browser profile, remote-state.json entries
-  readonly forgetLocalData: (hostId: string) => Promise<void>;
+  // once its sync settled, browser profile, remote-state.json entries, and its own key pair once setupSettled, which a setup
+  // under way could still generate
+  readonly forgetLocalData: (hostId: string, setupSettled: Promise<void>) => Promise<void>;
   // Forget host's Save, Don't Save or Cancel for the hosts' unsaved editor text, asked while they are still connected; what
   // closes their tabs once they are forgotten, or undefined when the user cancelled
   readonly confirmCloseTabs: (hostIds: readonly string[]) => Promise<(() => void) | undefined>;
   // the host connects no more until asked: its reconnect loop stops, its attempt in flight ends and its connection closes;
   // settles once the attempt it ended settled, never rejecting
   readonly disconnect: (hostId: string) => Promise<void>;
+  // a project, chat, editor tab or terminal of the authority is open, so its connection is in use
+  readonly hasOpenViews: (authorityKey: string) => boolean;
   // Settings at the Remote hosts section, on this host
   readonly openSettings: (hostId: string) => void;
   // generating, installing and verifying the passwordless key
   readonly keySetup: KeySetupDeps;
   readonly sshConfigFile?: string;
-  // the removal stage over ssh, with its prompts shown as the host's attempt
-  readonly runRemovalStage: (hostId: string, script: string) => Promise<{ readonly code: number | null; readonly lines: readonly string[] }>;
+  // a fixed stage over the host's transport (the removal, ssh only; Make private), with ssh's prompts shown as the host's
+  // attempt, each status line also to onLine as it arrives
+  readonly runFixedStage: (hostId: string, script: string, onLine?: (line: string) => void) => Promise<{ readonly code: number | null; readonly lines: readonly string[] }>;
+  // e2e only (DAMOCLES_E2E_REPAIR_STAGE): the status lines and exit Make private and start fresh reads in place of its stage
+  readonly e2eRepairStage?: { readonly code: number | null; readonly lines: readonly string[] };
   // ssh -O exit on Damocles' master connection to the host, ending every session on it; nothing when it uses none
   readonly exitControlMaster: (hostId: string) => Promise<void>;
   // this computer's WSL distros, as wsl.exe lists them now
@@ -182,6 +212,29 @@ export interface RemoteHostsDeps {
 const LINGER_FEATURE = 'linger';
 // The daemon appends Damocles' key to its user's authorized keys (control ssh.installAuthorizedKey).
 const INSTALL_KEY_FEATURE = 'ssh.installAuthorizedKey';
+// Its reply names the folder or file sshd's StrictModes refuses (InstallKeyResult.unsafePath).
+const UNSAFE_PATH_FEATURE = 'ssh.installAuthorizedKey.unsafePath';
+// The daemon removes a key line of Damocles' from its user's authorized keys (control ssh.removeAuthorizedKey).
+const REMOVE_KEY_FEATURE = 'ssh.removeAuthorizedKey';
+// the notice of a record whose ssh still signs in with the key every record shared, published from the record itself
+const SHARED_KEY: PasswordlessNoticeCode = 'sharedKey';
+// the host's notice once an attempt's target asked for its password despite Damocles' key (SshAttemptHooks.keyRefused)
+const KEY_REFUSED: PasswordlessNoticeCode = 'keyRefused';
+const KEY_REFUSED_NOTICE: HostNotice = { code: KEY_REFUSED, params: {} };
+// a marked record's notice, published from the record (D20), and the one a removal of its old key lines raises
+const OLD_KEY_TRUSTED = 'oldKeyTrusted';
+const OLD_KEY_REMOVED = 'oldKeyRemoved';
+// a connect that failed with these never signed in: the host was not reached, or its question was cancelled or its host key
+// refused, so its old key goes on its next connect (the row's Later)
+const NOT_SIGNED_IN: ReadonlySet<string> = new Set(['unresolved', 'refused', 'timedOut', 'unreachable', 'cancelled', 'hostKeyRefused']);
+/** How long a connect waits on a marked record's old key removal before it goes on; the removal itself goes on. */
+export const ATTACH_REVOKE_TIMEOUT_MS = 15_000;
+// Lines of the old key removals' log a host keeps.
+const MAX_OLD_KEY_LOG_LINES = 200;
+// a POSIX account name a command may carry unquoted
+const PLAIN_USER = /^[A-Za-z_][A-Za-z0-9._-]{0,63}$/;
+// the failure Show log records for the step a passwordless setup threw in
+const THREW_CODE: Record<PasswordlessStep, PasswordlessFailureCode> = { generate: 'keygenFailed', install: 'installFailed', verify: 'verifyFailed' };
 // a daemon that lists held memory queues (the heldMemory mirror) and takes memory.deliverHeld and memory.discardHeld
 export const HELD_MEMORY_FEATURE = 'user.memory.heldQueues';
 
@@ -191,6 +244,19 @@ const KILL_RUN_CHECK_MS = 100;
 
 // macOS privacy-protected folders under the home, whose EPERM names the folder (the sshd needs Full Disk Access).
 const MAC_PRIVACY_FOLDERS = ['Desktop', 'Documents', 'Downloads', 'Library/Mobile Documents'];
+
+// A daemon call that names a connection closed under it as HostNotConnectedError, any other failure as it is.
+async function untilClosed<T>(connection: RemoteConnection, call: () => Promise<T>): Promise<T> {
+  let closed = false;
+  const subscription = connection.onClose(() => { closed = true; });
+  try {
+    return await call();
+  } catch (err) {
+    throw closed ? new HostNotConnectedError(err instanceof Error ? err.message : String(err)) : err;
+  } finally {
+    subscription.dispose();
+  }
+}
 
 /** The privacy folder a failed listing on a macOS target lies in, or undefined. */
 export function macPrivacyFolder(home: string, folder: string): string | undefined {
@@ -229,6 +295,65 @@ function pathThrough(os: NodeJS.Platform, located: Located): string {
 interface OperationRun<S, T> {
   state: S;
   running: Promise<T> | undefined;
+  // ends a run that can be cancelled as a whole (cancelRepair)
+  controller?: AbortController;
+}
+
+// A notice main keeps for a host beyond its attempts: shown while raised; settledAt is attemptsStarted() when a user action
+// last dropped it, so no attempt started by then raises it again.
+interface HostNoticeState {
+  readonly shown?: HostNotice;
+  readonly settledAt: number;
+  // an event's notice (oldKeyRemoved): noticeSequence when it was raised, so a dialog that opened after it can see it
+  readonly raisedAt?: number;
+}
+
+// A Make private run as main keeps it; while it runs, the snapshot adds its prompt and the steps of its connect, which stay in it
+// once it ended. connectAttempt: the connect the run started after the stage.
+type RepairState = Omit<FolderRepairRun, 'prompt'> & { readonly connectAttempt?: string };
+
+// What the runs of a host's repair did until now, for its Try again. refusal: the failure the latest stage answered; settled: the
+// repair whose stage did its work, so only the connect is left.
+interface CarriedRepair {
+  readonly history: RepairHistory;
+  readonly folder: string;
+  readonly refusal: ConnectFailure | undefined;
+  readonly settled?: FolderRepairMode;
+  readonly versionsDeleted?: true;
+  readonly installFolder?: string;
+}
+
+// Lines a host keeps of the first run of a repair, and of the runs after it.
+const MAX_REPAIR_LOG_LINES = 200;
+
+// A host's run in the key-replacement batch as main keeps it; its row adds the host's name and the prompt its ssh waits on.
+type ReplacementState = Pick<KeyReplacementRow, 'step' | 'file' | 'reason' | 'failure'> & { readonly state: KeyReplacementState; readonly failed?: true };
+
+// Why a removal kept an old key line.
+type OldKeyFailure = Extract<OldKeyResult, { readonly ok: false }>;
+
+// The open key-replacement batch: its hosts in order, and stopping once Cancel after this host was pressed.
+interface KeyBatch {
+  readonly id: string;
+  readonly hostIds: readonly string[];
+  phase: KeyReplacementBatch['phase'];
+  stopping: boolean;
+  stoppedAfter?: string;
+}
+
+// Safety's "Signs in with a key": ssh is given one. A marked record may have its own new key; one whose key file is gone is given none.
+const signsInWithKey = (record: SshHostRecord | undefined): boolean => record?.identityFile !== undefined;
+
+// The host may hold a key line Damocles installed, which Remove Damocles server offers to take out.
+const namesKeyLine = (record: SshHostRecord | undefined): boolean => record?.installedKey !== undefined || record?.retiredKeys !== undefined || record?.sharedInstalledKey !== undefined;
+
+// A key's SHA256 fingerprint as ssh-keygen prints it, from its type and blob.
+const fingerprintOf = (entry: string): string => `SHA256:${createHash('sha256').update(Buffer.from(entry.split(' ')[1]!, 'base64')).digest('base64').replace(/=+$/, '')}`;
+
+// An identity file and a key path name the same file: resolved, and without letter case on Windows.
+function samePath(a: string, b: string): boolean {
+  const [left, right] = [a, b].map((name) => path.resolve(name));
+  return process.platform === 'win32' ? left!.toLowerCase() === right!.toLowerCase() : left === right;
 }
 
 // The Connect dialog openConnect shows: the host it shows now (the one it opened on, then the host of each start made in it), the
@@ -289,15 +414,42 @@ export class RemoteHosts implements ConnectActions {
   private dialog: OpenDialog | undefined;
   // per attempt, the opening of its container's folder in flight, which a second start of that attempt joins
   private readonly folderOpenings = new Map<string, Promise<string | undefined>>();
-  // per host, the removal stage that refused with daemonRunning or terminalHostRunning, which Try again runs again with its run key
-  private readonly pendingRemovals = new Map<string, { readonly script: string; readonly os: RemoveServerDeps['os']; readonly key: boolean; readonly disableLinger: boolean }>();
+  // per host, the removal stage that refused with daemonRunning or terminalHostRunning, which Try again runs again with its run
+  // key; keys: the key lines its script takes out
+  private readonly pendingRemovals = new Map<string, { readonly script: string; readonly os: RemoveServerDeps['os']; readonly keys: readonly RemovedKey[]; readonly disableLinger: boolean }>();
   // per host, its latest passwordless setup and server removal, kept once ended until no Connect dialog or Settings shows
   private readonly setups = new Map<string, OperationRun<PasswordlessRun, PasswordlessResult>>();
   private readonly removals = new Map<string, OperationRun<Omit<ServerRemovalRun, 'prompt'>, RemoveServerResult>>();
   private readonly conversions = new Map<string, OperationRun<WslConversionRun, ConversionResult>>();
   private readonly rebuilds = new Map<string, OperationRun<ContainerRebuildRun, RebuildResult>>();
+  private readonly repairs = new Map<string, OperationRun<RepairState, FolderRepairResult>>();
+  // per host, what its repair did until now, kept whether or not a view shows it, until the host connects or is forgotten
+  private readonly carriedRepairs = new Map<string, CarriedRepair>();
+  // per host, the latest repair's lines, which its Show log document lists: its first run's, then each Try again's
+  private readonly repairLogs = new Map<string, { readonly first: string[]; readonly later: string[] }>();
+  // per host, the latest passwordless setup's account, which its Show log document tells
+  private readonly setupReports = new Map<string, PasswordlessReport>();
   // each container record's state as its engine last reported it
   private readonly containerStates = new Map<string, ContainerState>();
+  // per host and code, the notices main keeps beyond any attempt (docs/invariants.md "Remote daemon and wire", keyRefused)
+  private readonly hostNotices = new Map<string, Map<HostNotice['code'], HostNoticeState>>();
+  // per host, the removal of its old key lines in flight, which an attach, Try again and the batch share
+  private readonly revokes = new Map<string, Promise<OldKeyResult>>();
+  // per host whose connect waits on that removal, what ends the wait and lets the connect finish
+  private readonly attachWaits = new Map<string, () => void>();
+  // per host, why its last removal kept an old line, which the oldKeyTrusted notice shows until one succeeds
+  private readonly oldKeyFailures = new Map<string, OldKeyFailure>();
+  // per host, the removals' lines, which its Show log document lists
+  private readonly oldKeyLogs = new Map<string, string[]>();
+  // per host, its run in the key-replacement batch
+  private readonly replacements = new Map<string, OperationRun<ReplacementState, ReplacementState>>();
+  // hosts whose connect the batch started, whose attach leaves their old lines to the batch's last step
+  private readonly batchConnects = new Set<string>();
+  // key paths, and Damocles' home, whose stat failed otherwise than missing: logged once per launch
+  private readonly unreadableKeyPaths = new Set<string>();
+  private batch: KeyBatch | undefined;
+  // counts the event notices raised (HostNoticeState.raisedAt)
+  private noticeSequence = 0;
   // the last HostOperations revision built
   private revision = 0;
   // the distros as wsl.exe listed them last; empty before the first list and after a failed one, which is logged
@@ -336,6 +488,7 @@ export class RemoteHosts implements ConnectActions {
       ...this.quality(record.id),
       ...this.update(record.id),
       ...(this.deps.canCheckForUpdates() ? { canCheckForUpdates: true as const } : {}),
+      ...(record.kind === 'ssh' && record.revokePending ? { revokePending: true as const } : {}),
     };
   }
 
@@ -399,6 +552,11 @@ export class RemoteHosts implements ConnectActions {
     return hostConnection(this.deps.state(authority), this.deps.connections.failure(hostId));
   }
 
+  /** Why the host's latest attempt failed, while its card shows it as failed: none for a cancelled attempt or a disconnected host. */
+  standingFailure(hostId: string): ConnectFailure | undefined {
+    return this.connectionOf(hostId) === 'failed' ? this.deps.connections.failure(hostId) : undefined;
+  }
+
   // a daemon of another protocol serves this app no workspace, which is no failure of the connection
   private unattached(authorityKey: string): boolean {
     return this.deps.update(authorityKey)?.source === 'otherProtocol';
@@ -450,6 +608,7 @@ export class RemoteHosts implements ConnectActions {
     if (!request) throw new Error('The Connect dialog exceeds the overlay bounds');
     const watching = new Set<string>();
     this.watching = watching;
+    const openedAt = this.noticeSequence;
     const dialog: OpenDialog = { host: hostId, ...(shown ? { attemptId: shown.attemptId } : {}), withdraw: new AbortController() };
     this.dialog = dialog;
     // the dialog waits on a devcontainer's timeline for its folder to open
@@ -483,6 +642,8 @@ export class RemoteHosts implements ConnectActions {
       if (this.watching === watching) this.watching = undefined;
       if (this.dialog === dialog) this.dialog = undefined;
       this.dropUnshownRuns();
+      // a removed line raised before this dialog opened could be seen on its card, so it goes as the card does
+      for (const [hostId, notices] of [...this.hostNotices]) if ((notices.get(OLD_KEY_REMOVED)?.raisedAt ?? Infinity) <= openedAt) this.dropHostNotice(hostId, OLD_KEY_REMOVED, false);
     }
     return { shown: onScreen, ...(dialog.opened !== undefined ? { opened: dialog.opened } : {}) };
   }
@@ -512,8 +673,12 @@ export class RemoteHosts implements ConnectActions {
 
   /** A host's attempt or state changed: the open dialog hears the step only of the attempt it is bound to, then its host list. */
   hostChanged(hostId: string): void {
-    // the removal stage's ssh asks its questions as the host's attempt
-    if (this.removals.get(hostId)?.running) this.operationsChanged(hostId);
+    // the removal and repair stages' ssh asks its questions as the host's attempt, and a repair shows its connect's steps
+    if (this.removals.get(hostId)?.running || this.repairs.get(hostId)?.running) this.operationsChanged(hostId);
+    // a connected host's folder is private and serves, so nothing of its repair is left to try again; a running one ends first
+    else if (this.carriedRepairs.has(hostId) && this.deps.connections.attempt(hostId)?.step === 'connected') this.carriedRepairs.delete(hostId);
+    // a batch row shows the question its host's connect waits on
+    if (this.batch?.hostIds.includes(hostId)) this.batchChanged();
     const overlay = this.deps.overlay();
     if (!overlay?.isOpen('connect')) return;
     if (this.dialog) this.sendStep(overlay, this.dialog, hostId);
@@ -577,8 +742,8 @@ export class RemoteHosts implements ConnectActions {
           ...(settings.installFolder !== undefined ? { installFolder: settings.installFolder } : {}),
         },
         facts: {
-          passwordless: ssh?.identityFile !== undefined,
-          keyInstalledByDamocles: ssh?.installedKeyFingerprint !== undefined,
+          passwordless: signsInWithKey(ssh),
+          keyInstalledByDamocles: namesKeyLine(ssh),
           lingerEnabledByDamocles: ssh?.lingerEnabledByDamocles === true,
           alwaysCredentialHosts: record.alwaysCredentialHosts ?? [],
           alwaysForgeAccounts: record.alwaysForgeAccounts ?? [],
@@ -654,40 +819,659 @@ export class RemoteHosts implements ConnectActions {
     const record = this.record(hostId);
     if (record.kind !== 'ssh') return { ok: false, step: 'install', code: 'unsupported', params: {} };
     const pending: PasswordlessStepState = 'pending';
-    return this.operate(
+    const notice = this.ownNotices(record).find((shown): shown is HostNotice & { readonly code: PasswordlessNoticeCode } => shown.code === KEY_REFUSED || shown.code === SHARED_KEY)?.code;
+    const unrecordedShared = this.setups.get(hostId)?.running ? undefined : await this.unrecordedShared(record);
+    // the shared key's line and an own key's earlier one differ from any new key, so they show the fourth step from the start
+    const removeKey: PasswordlessOldKey | undefined = record.sharedInstalledKey !== undefined || unrecordedShared !== undefined ? 'shared' : record.retiredKeys !== undefined ? 'own' : undefined;
+    const result = await this.operate(
       this.setups,
       hostId,
-      { steps: { generate: pending, install: pending, verify: pending } },
-      (update, run) => this.runPasswordless(hostId, record, (step, state) => update({ ...run.state, steps: { ...run.state.steps, [step]: state } })),
-      (state, result) => ({ steps: result.ok ? state.steps : { ...state.steps, [result.step]: 'failed' }, result }),
+      { steps: { generate: pending, install: pending, verify: pending }, ...(notice !== undefined ? { notice } : {}), ...(removeKey !== undefined ? { remove: { key: removeKey, state: pending } } : {}) },
+      (update, run) => this.runPasswordless(hostId, record, (step, state) => update({ ...run.state, steps: { ...run.state.steps, [step]: state } }), (remove) => {
+        const { remove: before, ...rest } = run.state;
+        if (remove !== undefined || before !== undefined) update(remove === undefined ? rest : { ...rest, remove });
+      }, run, unrecordedShared),
+      (state, result) => ({ ...state, steps: result.ok ? state.steps : { ...state.steps, [result.step]: 'failed' }, result }),
     );
+    // after the run's result reached the overlay, so the notice holding the run never leaves it unfinished
+    if (result.ok) {
+      this.dropHostNotice(hostId, KEY_REFUSED, true);
+      this.dropHostNotice(hostId, OLD_KEY_REMOVED, false);
+    }
+    if (notice === SHARED_KEY) this.hostChanged(hostId);
+    return result;
   }
 
-  private async runPasswordless(hostId: string, record: SshHostRecord, progress: (step: PasswordlessStep, state: PasswordlessStepState) => void): Promise<PasswordlessResult> {
+  /** An attempt's verdict on Damocles' key (RemoteConnectionsDeps.keyRefused): a refusal raises keyRefused, a sign-in without it drops it. */
+  keyRefused(hostId: string, refused: boolean, attempt: number): void {
+    if (!refused) {
+      this.dropHostNotice(hostId, KEY_REFUSED, false);
+      return;
+    }
+    if (!this.raiseHostNotice(hostId, KEY_REFUSED_NOTICE, attempt)) return;
+    // the notice offers its setup afresh, which a run that ended before it would replace
+    const setup = this.setups.get(hostId);
+    if (setup && !setup.running) {
+      this.setups.delete(hostId);
+      this.operationsChanged(hostId);
+    }
+  }
+
+  // Shows a host-level notice on the host's card: false when it already shows, the host is gone, or a user action dropped it
+  // after the attempt started.
+  private raiseHostNotice(hostId: string, notice: HostNotice, attempt: number): boolean {
+    if (!this.deps.store.host(hostId)) return false;
+    const notices = this.hostNotices.get(hostId) ?? new Map<HostNotice['code'], HostNoticeState>();
+    const state = notices.get(notice.code);
+    const settledAt = state?.settledAt ?? 0;
+    if (state?.shown !== undefined || attempt <= settledAt) return false;
+    notices.set(notice.code, { shown: notice, settledAt });
+    this.hostNotices.set(hostId, notices);
+    this.hostChanged(hostId);
+    return true;
+  }
+
+  // Drops a host-level notice; settled: a user action removed its cause, so no attempt started by now raises it again.
+  private dropHostNotice(hostId: string, code: HostNotice['code'], settled: boolean): void {
+    const notices = this.hostNotices.get(hostId) ?? new Map<HostNotice['code'], HostNoticeState>();
+    const state = notices.get(code);
+    if (!settled && state?.shown === undefined) return;
+    notices.set(code, { settledAt: settled ? this.deps.connections.attemptsStarted() : state!.settledAt });
+    this.hostNotices.set(hostId, notices);
+    if (state?.shown !== undefined) this.hostChanged(hostId);
+  }
+
+  // The host's notices beyond its attempts: those main raised, and those its record implies. sharedKey shows while ssh signs in
+  // with the shared key, and while the run it started is running, since that run moves the record off it before it ends; it
+  // gives way to keyRefused, whose setup does the same.
+  // A marked record's oldKeyTrusted leads, with the cause of its last failed removal, and stands in for an older oldKeyRemoved.
+  private ownNotices(record: HostRecord): HostNotice[] {
+    const marked = record.kind === 'ssh' && record.revokePending === true;
+    const raised = [...(this.hostNotices.get(record.id)?.values() ?? [])].flatMap((state) => (state.shown && !(marked && state.shown.code === OLD_KEY_REMOVED) ? [state.shown] : []));
+    const setup = this.setups.get(record.id);
+    const moving = setup?.running !== undefined && setup.state.notice === SHARED_KEY;
+    const shared = !raised.some((notice) => notice.code === KEY_REFUSED) && (moving || this.onSharedKey(record));
+    const own = shared ? [...raised, { code: SHARED_KEY, params: {} }] : raised;
+    if (!marked) return own;
+    const failure = this.oldKeyFailures.get(record.id);
+    return [{ code: OLD_KEY_TRUSTED, params: failure ? { failure: failure.code, ...failure.params } : {} }, ...own];
+  }
+
+  // The shared key's line, while the record signs in with the shared key yet holds no slot for it (its install answered
+  // present): only when the public key is Damocles' and is the one its private key gives, else undefined.
+  private async unrecordedShared(record: HostRecord): Promise<Omit<InstalledKey, 'file'> | undefined> {
+    if (record.kind !== 'ssh' || record.sharedInstalledKey !== undefined || !this.onSharedKey(record)) return undefined;
+    const file = sharedKeyFile(this.deps.keySetup.folder);
+    const unnamed = (why: string): undefined => {
+      this.deps.log(`[remote] ${record.id}: the shared key's line cannot be named, so it stays on the host: ${why}`);
+      return undefined;
+    };
+    let text: string;
+    try {
+      text = await fs.readFile(`${file}.pub`, 'utf8');
+    } catch (err) {
+      return unnamed(err instanceof Error ? err.message : String(err));
+    }
+    const [type, blob, comment] = text.trim().split(/\s+/);
+    const entry = `${type} ${blob}`;
+    if (!KEY_ENTRY.test(entry) || comment?.startsWith('damocles@') !== true) return unnamed(`${file}.pub is not a Damocles key line`);
+    const keygen = await this.deps.keySetup.resolveKeygen().catch(() => undefined);
+    if (keygen === undefined) return unnamed('no ssh-keygen on this computer');
+    try {
+      if ((await derivedPublicKey(this.deps.keySetup, keygen, file)) !== entry) return unnamed(`${file}.pub is not the public half of ${file}`);
+    } catch (err) {
+      return unnamed(err instanceof Error ? err.message : String(err));
+    }
+    return { fingerprint: fingerprintOf(entry), entry };
+  }
+
+  // Names the own key ssh is given while the record names no line of it, as an app before per-host keys leaves the record: a setup
+  // then keeps the key, Remove Damocles server offers it and a key file that goes marks it. The line has no file, since nothing
+  // says which one holds it. Throws while the key file cannot be judged.
+  private async nameOwnKey(record: SshHostRecord): Promise<SshHostRecord> {
+    const ownFile = hostKeyFile(this.deps.keySetup.folder, record.id);
+    if (record.installedKey !== undefined || record.identityFile === undefined || !samePath(record.identityFile, ownFile)) return record;
+    const entry = await ownKeyEntry(this.deps.keySetup, ownFile);
+    if (entry === undefined || record.retiredKeys?.some((line) => line.entry === entry)) return record;
+    this.deps.log(`[remote] ${record.id}: named the line of the key ssh is given, which its record did not name`);
+    await this.deps.store.recordInstalledKey(record.id, { fingerprint: fingerprintOf(entry), entry });
+    return this.sshRecord(record.id);
+  }
+
+  private onSharedKey(record: HostRecord): boolean {
+    return record.kind === 'ssh' && record.identityFile !== undefined && isSharedKeyFile(this.deps.keySetup.folder, record.identityFile);
+  }
+
+  // The record signs in with the shared key or names its line.
+  private usesSharedKey(record: HostRecord): boolean {
+    return this.onSharedKey(record) || (record.kind === 'ssh' && record.sharedInstalledKey !== undefined);
+  }
+
+  // D13: the shared key pair goes once no record's ssh signs in with it; never while the host store could not read its records. Only
+  // for a record that used the shared key (usesSharedKey) before the change, since the key folder is the user's and another
+  // profile's records may sign in with it.
+  private async pruneSharedKey(): Promise<void> {
+    const unreadable = this.deps.store.unreadable();
+    if (unreadable !== undefined || this.deps.store.hosts().some((record) => this.onSharedKey(record))) return;
+    try {
+      await deleteSharedKey(this.deps.keySetup.folder, this.deps.log);
+    } catch (err) {
+      this.deps.log(`[remote] the shared key could not be deleted: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // Damocles' home on this computer, the key folder's parent.
+  private damoclesHome(): string {
+    return path.resolve(path.dirname(this.deps.keySetup.folder));
+  }
+
+  // One stat per key path for a check: false only for a file known to be gone. Undefined while Damocles' home cannot be read
+  // (a repair moving it, an unmounted home), when no key is judged missing.
+  private async keyPresence(): Promise<((file: string) => Promise<boolean>) | undefined> {
+    const unreadable = (file: string, err: NodeJS.ErrnoException, what: string): void => {
+      if (this.unreadableKeyPaths.has(file)) return;
+      this.unreadableKeyPaths.add(file);
+      this.deps.log(`[remote] ${what} ${file} cannot be read (logged once): ${err.message}`);
+    };
+    const home = this.damoclesHome();
+    try {
+      await fs.stat(home);
+    } catch (err) {
+      unreadable(home, err as NodeJS.ErrnoException, 'Damocles\' home, so no key file is judged missing while');
+      return undefined;
+    }
+    const stats = new Map<string, Promise<boolean>>();
+    return (file) => {
+      const resolved = path.resolve(file);
+      let found = stats.get(resolved);
+      if (!found) {
+        // a stat that fails otherwise counts as present: only a file known to be gone marks a record
+        found = fs.stat(resolved).then(() => true, (err: NodeJS.ErrnoException) => {
+          if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
+          unreadable(resolved, err, 'the key file');
+          return true;
+        });
+        stats.set(resolved, found);
+      }
+      return found;
+    };
+  }
+
+  /**
+   * The check at launch. A crash between a setup's recorded new key and its shared line's removal left that line in its slot and
+   * the shared pair here, so the pair goes first and the check marks the line for the next connect. Only while a record names a
+   * shared line: the key folder is the user's, and the records of another profile may sign in with the shared key.
+   */
+  async checkKeyFilesAtLaunch(): Promise<void> {
+    if (this.deps.store.hosts().some((record) => record.kind === 'ssh' && record.sharedInstalledKey !== undefined)) await this.pruneSharedKey();
+    await this.checkKeyFiles();
+  }
+
+  /**
+   * Names the own key ssh is given where the record names none, retires the own key of each SSH record whose key file is gone,
+   * marks each record holding the line of a key given up (D20), and drops an identity file of Damocles' that is missing, so ssh
+   * is no longer given it; one stat per key path. A key file that comes back clears nothing. Main runs it at launch, after a
+   * local repair, before each connect and when the window gains focus.
+   */
+  async checkKeyFiles(hostIds?: readonly string[]): Promise<void> {
+    if (this.deps.store.unreadable() !== undefined) return;
+    const present = await this.keyPresence();
+    if (!present) return;
+    for (const record of this.deps.store.hosts()) {
+      if (record.kind !== 'ssh' || (hostIds !== undefined && !hostIds.includes(record.id))) continue;
+      // a setup or replacement under way holds a replaced line for a moment and removes it itself, so nothing is marked meanwhile;
+      // only the shared key's loss is noted, since its file may be back by the next check
+      const busy = this.setups.get(record.id)?.running || this.replacements.get(record.id)?.running || this.revokes.has(record.id);
+      try {
+        if (!busy) await this.checkKeyFile(record, present);
+        else if (await this.sharedGone(record, present)) await this.deps.store.recordKeyCheck(record.id, { orphaned: false, sharedGone: true });
+      } catch (err) {
+        this.deps.log(`[remote] ${record.id}: checking its key files failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  // Whether the record's shared line is to be given up now: the shared key's file is gone, or no record signs in with it; one that
+  // does may be on this account.
+  private async sharedGone(record: SshHostRecord, present: (file: string) => Promise<boolean>): Promise<boolean> {
+    if (record.sharedInstalledKey?.givenUp === true || !oldLinesOf(record, record.installedKey?.entry).some((old) => old.key === 'shared')) return false;
+    return !(this.deps.store.hosts().some((host) => this.onSharedKey(host)) && (await present(sharedKeyFile(this.deps.keySetup.folder))));
+  }
+
+  private async checkKeyFile(held: SshHostRecord, present: (file: string) => Promise<boolean>): Promise<void> {
+    const record = await this.nameOwnKey(held).catch((err: unknown) => {
+      this.deps.log(`[remote] ${held.id}: the key ssh is given could not be named: ${err instanceof Error ? err.message : String(err)}`);
+      return held;
+    });
+    const folder = this.deps.keySetup.folder;
+    const ownFile = hostKeyFile(folder, record.id);
+    const goneKey = record.installedKey !== undefined && !(await present(ownFile)) ? record.installedKey : undefined;
+    const sharedGone = await this.sharedGone(record, present);
+    const orphaned = goneKey !== undefined || sharedGone || this.revocable(record).length > 0;
+    const identity = record.identityFile;
+    const ours = identity !== undefined && (isSharedKeyFile(folder, identity) || samePath(identity, ownFile));
+    const dropIdentityFile = ours && !(await present(identity)) ? identity : undefined;
+    if (goneKey === undefined && !sharedGone && !(orphaned && record.revokePending !== true) && dropIdentityFile === undefined) return;
+    if (!this.deps.store.sshHost(record.id)) return;
+    this.deps.log(`[remote] ${record.id}: ${orphaned ? 'marked, since the host still trusts a key this computer gave up' : 'its key file is gone'}${goneKey !== undefined ? `; its own key ${goneKey.fingerprint} waits for removal` : ''}${dropIdentityFile !== undefined ? `; ssh is no longer given ${dropIdentityFile}` : ''}`);
+    await this.deps.store.recordKeyCheck(record.id, { orphaned, sharedGone, ...(goneKey !== undefined ? { goneKey } : {}), ...(dropIdentityFile !== undefined ? { dropIdentityFile } : {}) });
+    // the notice names a key ssh is no longer given
+    if (dropIdentityFile !== undefined) this.dropHostNotice(record.id, KEY_REFUSED, true);
+    this.hostChanged(record.id);
+  }
+
+  /**
+   * The host's daemon attached: a marked record's old key lines go before anything else this connect does (D20), waited on
+   * for ATTACH_REVOKE_TIMEOUT_MS at most, and no longer than until the user's Cancel (cancel) or cancelled. A connect the
+   * key-replacement batch started leaves them to its last step.
+   */
+  async attached(hostId: string, cancelled?: AbortSignal): Promise<void> {
+    if (!this.batchConnects.has(hostId) && this.deps.store.sshHost(hostId)?.revokePending === true) await this.revokeWithinBound(hostId, cancelled);
+    // the cancel ended the attached host's transport, so it leaves as Disconnect Host does and nothing reconnects it; not
+    // awaited, since the disconnect waits for this attempt to end
+    if (cancelled?.aborted) void this.deps.disconnect(hostId);
+  }
+
+  private revokeWithinBound(hostId: string, cancelled: AbortSignal | undefined): Promise<void> {
+    const removal = this.revokeOldKeys(hostId).then(() => undefined, (err: unknown) => {
+      this.deps.log(`[remote] ${hostId}: removing the old key lines failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<void>((resolve) => {
+      if (cancelled?.aborted) resolve();
+      cancelled?.addEventListener('abort', () => resolve(), { once: true });
+      this.attachWaits.set(hostId, resolve);
+      timer = setTimeout(() => {
+        this.deps.log(`[remote] ${hostId}: removing the old key lines takes longer than ${ATTACH_REVOKE_TIMEOUT_MS} ms; the connect goes on while it runs`);
+        resolve();
+      }, ATTACH_REVOKE_TIMEOUT_MS);
+    });
+    return Promise.race([removal, bound]).finally(() => {
+      clearTimeout(timer);
+      this.attachWaits.delete(hostId);
+    });
+  }
+
+  /** The oldKeyTrusted notice's Try again: the old key lines' removal alone (D23). */
+  retryOldKey(hostId: string): Promise<OldKeyResult> {
+    this.sshRecord(hostId);
+    return this.revokeOldKeys(hostId);
+  }
+
+  /** The removals' lines of the host, for its Show log document. */
+  oldKeyLog(hostId: string): readonly string[] {
+    return this.oldKeyLogs.get(hostId) ?? [];
+  }
+
+  private revokeOldKeys(hostId: string): Promise<OldKeyResult> {
+    const joined = this.revokes.get(hostId);
+    if (joined) return joined;
+    const run = this.runRevoke(hostId).finally(() => this.revokes.delete(hostId));
+    this.revokes.set(hostId, run);
+    return run;
+  }
+
+  // The lines of keys this computer gave up, by the record alone, never by which key files are here now: every retired one, and
+  // the shared key's once a check gave it up. The own key in use has no part in it.
+  private revocable(record: SshHostRecord): OldLine[] {
+    return oldLinesOf(record, record.installedKey?.entry).filter((old) => old.key === 'own' || record.sharedInstalledKey?.givenUp === true);
+  }
+
+  // An old line is off the host: the record drops it, and a pair here still holding that key goes, the shared one only once no
+  // record signs in with it.
+  private async lineRemoved(hostId: string, { key, line }: OldLine): Promise<void> {
+    await this.deps.store.dropOldKeyLine(hostId, key, line);
+    if (key === 'own') await deleteRemovedKey(this.deps.keySetup, hostId, [line.entry]);
+    else await this.pruneSharedKey();
+  }
+
+  // A marked record's old lines through ssh.removeAuthorizedKey; the mark goes once none is left, and a kept line keeps it with
+  // its cause. A record with no mark is left as it is.
+  private async runRevoke(hostId: string): Promise<OldKeyResult> {
+    const record = this.sshRecord(hostId);
+    if (record.revokePending !== true) return { ok: true };
+    const log = this.oldKeyLogger(hostId);
+    if (!(await this.keyPresence())) {
+      log('Damocles\' home cannot be read, so no key is judged gone and the mark stays');
+      return this.oldKeyKept(hostId, { ok: false, code: 'homeUnreadable', params: { file: this.damoclesHome() } });
+    }
+    const lines = this.revocable(record);
+    if (lines.length === 0) {
+      this.oldKeyFailures.delete(hostId);
+      await this.deps.store.clearRevokePending(hostId);
+      this.hostChanged(hostId);
+      return { ok: true };
+    }
+    const connection = this.deps.connection(this.authorityOf(hostId));
+    log(connection ? `removing ${lines.length} old key line${lines.length === 1 ? '' : 's'} from ${record.name}` : `${record.name} is not connected`);
+    const removals: PasswordlessRemoval[] = [];
+    for (const line of lines) {
+      removals.push(await removeOldLine({ clientName: this.deps.keySetup.clientName, log }, {
+        canRemove: connection?.features.includes(REMOVE_KEY_FEATURE) ?? true,
+        remove: (entry) => (connection ? untilClosed(connection, () => connection.control.request('ssh.removeAuthorizedKey', { entry })) : Promise.reject(new HostNotConnectedError(`${record.name} is not connected`))),
+        lineRemoved: (removed) => this.lineRemoved(hostId, removed),
+      }, line));
+    }
+    const kept = removals.find((removal): removal is Extract<PasswordlessRemoval, { readonly outcome: 'kept' }> => removal.outcome === 'kept');
+    if (kept) {
+      log(`the mark stays: ${kept.code}${kept.reason !== undefined ? ` (${kept.reason})` : ''}`);
+      return this.oldKeyKept(hostId, { ok: false, code: kept.code, params: await this.oldKeyParams(record, kept) });
+    }
+    this.oldKeyFailures.delete(hostId);
+    // the shared key was given up while these lines went, so its line goes too before anything says they are gone
+    if (this.revocable(this.sshRecord(hostId)).length > 0) return this.runRevoke(hostId);
+    const file = removals[0]!.file;
+    log(`the old key lines are out of ${file}`);
+    this.showHostNotice(hostId, { code: OLD_KEY_REMOVED, params: { file } });
+    return { ok: true, file };
+  }
+
+  // The cause an old line stayed for, which the oldKeyTrusted notice shows until a removal succeeds.
+  private oldKeyKept(hostId: string, failure: OldKeyFailure): OldKeyFailure {
+    this.oldKeyFailures.set(hostId, failure);
+    this.hostChanged(hostId);
+    return failure;
+  }
+
+  // D23's parameters: the file, the daemon's reason or the file it now keeps keys in, and for another account's file the chown to
+  // the user ssh signs in as, when shellQuote takes its parts.
+  private async oldKeyParams(record: SshHostRecord, kept: Extract<PasswordlessRemoval, { readonly outcome: 'kept' }>): Promise<Record<string, string>> {
+    if (kept.code === 'otherFile') return { file: kept.file, ...(kept.other !== undefined ? { other: kept.other } : {}) };
+    const params: Record<string, string> = { file: kept.file, ...(kept.reason !== undefined ? { reason: kept.reason } : {}) };
+    if (hostOs(record) === 'win32' || kept.code !== 'ownership') return params;
+    try {
+      const user = (record.destination.kind === 'address' ? record.destination.user : undefined)
+        ?? await sshUser(this.deps.keySetup, { destination: sshDestination(record.destination, this.deps.log), ...(this.deps.sshConfigFile !== undefined ? { configFile: this.deps.sshConfigFile } : {}) });
+      if (user === undefined || user === '') return params;
+      return { ...params, command: `sudo chown ${PLAIN_USER.test(user) ? user : shellQuote(user)} ${shellQuote(kept.file)}` };
+    } catch (err) {
+      if (!(err instanceof StageParameterError)) throw err;
+      this.deps.log(`[remote] ${record.id}: no command for ${JSON.stringify(kept.file)}: ${err.message}`);
+      return params;
+    }
+  }
+
+  // Each removal's lines reach main's log and the host's Show log document, the newest MAX_OLD_KEY_LOG_LINES kept.
+  private oldKeyLogger(hostId: string): (line: string) => void {
+    const lines = this.oldKeyLogs.get(hostId) ?? [];
+    this.oldKeyLogs.set(hostId, lines);
+    return (line) => {
+      this.deps.log(`[remote] ${hostId}: old key: ${line}`);
+      lines.push(`${new Date().toISOString()} ${line}`);
+      if (lines.length > MAX_OLD_KEY_LOG_LINES) lines.splice(0, lines.length - MAX_OLD_KEY_LOG_LINES);
+    };
+  }
+
+  // Shows a notice main raises for an event rather than an attempt (oldKeyRemoved), in place of one of the same code.
+  private showHostNotice(hostId: string, notice: HostNotice): void {
+    if (!this.deps.store.host(hostId)) return;
+    const notices = this.hostNotices.get(hostId) ?? new Map<HostNotice['code'], HostNoticeState>();
+    notices.set(notice.code, { shown: notice, settledAt: notices.get(notice.code)?.settledAt ?? 0, raisedAt: ++this.noticeSequence });
+    this.hostNotices.set(hostId, notices);
+    this.hostChanged(hostId);
+  }
+
+  // The marked SSH records among hostIds, or all of them in the store's order.
+  private markedHosts(hostIds?: readonly string[]): string[] {
+    const ids = hostIds === undefined ? this.deps.store.hosts().map((record) => record.id) : [...new Set(hostIds)];
+    return ids.filter((id) => this.deps.store.sshHost(id)?.revokePending === true);
+  }
+
+  /**
+   * Replace the keys on {count} hosts on every marked SSH record, or Replace the key now on hostId: the dialog opens
+   * ready, its Start runs replaceKeys. Settles once it closed; a batch still running then stops after its host.
+   */
+  async openReplaceKeys(hostId?: string): Promise<void> {
+    const overlay = this.deps.overlay();
+    if (!overlay) throw new Error('No window shows the key replacement');
+    if (overlay.isOpen('replaceKeys')) return;
+    const ids = this.markedHosts(hostId === undefined ? undefined : [hostId]);
+    if (ids.length === 0) throw new Error('No saved host trusts a key Damocles no longer has');
+    if (this.batch?.phase === 'running') throw new Error('A key replacement runs');
+    const batch: KeyBatch = { id: randomUUID(), hostIds: ids, phase: 'ready', stopping: false };
+    this.batch = batch;
+    for (const id of ids) if (!this.replacements.get(id)?.running) this.replacements.delete(id);
+    try {
+      await overlay.request({ kind: 'replaceKeys', batch: this.batchSnapshot(batch) });
+    } finally {
+      if (batch.phase === 'running') batch.stopping = true;
+      else if (this.batch === batch) this.batch = undefined;
+      // a question of a host still connecting goes to the sign-in banner, unless a Connect dialog shows that host's attempt
+      for (const id of ids) if (!this.watching?.has(id)) this.deps.connections.watch(id, false);
+    }
+  }
+
+  /** The dialog's Start: the open batch runs. */
+  startReplaceKeys(batchId: string): void {
+    const batch = this.batch;
+    if (batch?.id !== batchId || batch.phase !== 'ready') throw new Error('No key replacement waits to start');
+    void this.replaceKeys(batch.hostIds).catch((err: unknown) => this.deps.log(`[remote] the key replacement failed: ${err instanceof Error ? err.message : String(err)}`));
+  }
+
+  /**
+   * Replaces the keys on the marked hosts among hostIds one at a time (D20): each connects when it is not, gets a new key
+   * checked, has its old key lines removed, and goes back to the connection it had. A host that cannot be reached stays as it
+   * is, and its old lines go on its next connect. One whose old lines a connect removed before its turn gets its new key too,
+   * over the connection it has. Resolves the batch as it ended.
+   */
+  async replaceKeys(hostIds: readonly string[]): Promise<KeyReplacementBatch> {
+    let batch = this.batch;
+    if (batch?.phase === 'running') throw new Error('A key replacement runs');
+    const asked = [...new Set(hostIds)];
+    if (!batch || batch.phase !== 'ready' || batch.hostIds.length !== asked.length || batch.hostIds.some((id, index) => id !== asked[index])) {
+      batch = { id: randomUUID(), hostIds: this.markedHosts(asked), phase: 'ready', stopping: false };
+      this.batch = batch;
+    }
+    const ids = batch.hostIds;
+    batch.phase = 'running';
+    for (const id of ids) if (!this.replacements.get(id)?.running) this.replacements.delete(id);
+    this.batchChanged();
+    for (const [index, hostId] of ids.entries()) {
+      // a host forgotten meanwhile rejects here, and no row shows it
+      await this.replaceKey(hostId).catch(() => undefined);
+      if (batch.stopping && index < ids.length - 1) {
+        batch.stoppedAfter = hostId;
+        break;
+      }
+    }
+    batch.phase = 'ended';
+    batch.stopping = false;
+    this.batchChanged();
+    this.deps.log(`[remote] the key replacement ended: ${ids.map((id) => `${id} ${this.replacements.get(id)?.state.state ?? 'waiting'}`).join(', ')}`);
+    return this.batchSnapshot(batch);
+  }
+
+  /** Cancel after this host, or Escape while the batch runs: it stops once the running host ends. */
+  stopReplaceKeys(batchId?: string): void {
+    const batch = this.batch;
+    if (!batch || (batchId !== undefined && batch.id !== batchId) || batch.phase !== 'running' || batch.stopping) return;
+    batch.stopping = true;
+    this.batchChanged();
+  }
+
+  /** Try again in a failed row of the ended batch, while no other row runs: that host alone, marked or not. Resolves the batch after. */
+  async retryReplaceKey(hostId: string, batchId?: string): Promise<KeyReplacementBatch> {
+    const batch = this.batch;
+    if (!batch || (batchId !== undefined && batch.id !== batchId) || batch.phase !== 'ended' || !batch.hostIds.includes(hostId)) throw new Error('No ended key replacement holds this host');
+    if (batch.hostIds.some((id) => this.replacements.get(id)?.running)) throw new Error('A host of the key replacement runs');
+    if (this.replacementRow(hostId).state !== 'failed') throw new Error('Only a failed host is tried again');
+    await this.replaceKey(hostId).catch(() => undefined);
+    this.batchChanged();
+    return this.batchSnapshot(batch);
+  }
+
+  /** The batch as its dialog shows it; undefined while none is open or ran. */
+  replaceKeysState(): KeyReplacementBatch | undefined {
+    return this.batch && this.batchSnapshot(this.batch);
+  }
+
+  private replaceKey(hostId: string): Promise<ReplacementState> {
+    return this.operate(this.replacements, hostId, { state: 'running', step: 'connect' }, (update) => this.runReplacement(hostId, update), (_state, result) => result);
+  }
+
+  // A connect of the host is under way.
+  private connecting(hostId: string): boolean {
+    const step = this.deps.connections.attempt(hostId)?.step;
+    return step !== undefined && step !== 'connected' && step !== 'failed';
+  }
+
+  // Five steps: connect, only for a marked host, then the setup's create, add and check, then the old lines' removal, which runs
+  // even when the setup failed, since this computer no longer has those keys. Only a connection the batch started, and that nothing
+  // opened meanwhile, ends after.
+  private async runReplacement(hostId: string, update: (state: ReplacementState) => void): Promise<ReplacementState> {
+    const authority = this.authorityOf(hostId);
+    let ours = false;
+    try {
+      if (this.sshRecord(hostId).revokePending === true && this.connectionOf(hostId) !== 'connected') {
+        // a connect the user or a reconnect started
+        const joined = this.connecting(hostId);
+        if (!joined) this.batchConnects.add(hostId);
+        try {
+          const attemptId = this.deps.connections.connect(hostId, true, { user: true });
+          await (this.deps.connections.outcome(attemptId) ?? Promise.reject(new Error(`The attempt to reach ${hostId} was replaced`)));
+        } catch {
+          const failure = this.deps.connections.failure(hostId);
+          if (failure && NOT_SIGNED_IN.has(failure.code)) return { state: 'pending', reason: failure.code as NonNullable<ReplacementState['reason']> };
+          return { state: 'failed', failure: failure ? { kind: 'connect', failure } : { kind: 'threw' } };
+        } finally {
+          this.batchConnects.delete(hostId);
+        }
+        ours = !joined;
+      }
+      update({ state: 'running', step: 'generate' });
+      // a connect that removed the old line says so in the notice, which a setup that succeeds drops
+      const removedFile = this.hostNotices.get(hostId)?.get(OLD_KEY_REMOVED)?.shown?.params['file'];
+      let setup: PasswordlessResult | undefined;
+      try {
+        setup = await this.setUpPasswordless(hostId);
+      } catch (err) {
+        this.deps.log(`[remote] ${hostId}: the key replacement's setup failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      const keptBySetup = setup?.ok === true ? setup.removals?.find((removal): removal is Extract<PasswordlessRemoval, { readonly outcome: 'kept' }> => removal.outcome === 'kept') : undefined;
+      if (keptBySetup) {
+        // the new key works and an old line stayed: the mark stays with the cause, as a connect's removal keeps it
+        const failure = this.oldKeyKept(hostId, { ok: false, code: keptBySetup.code, params: await this.oldKeyParams(this.sshRecord(hostId), keptBySetup) });
+        return { state: 'failed', failure: { kind: 'oldKey', code: failure.code, params: failure.params } };
+      }
+      update({ state: 'running', step: 'remove' });
+      const revoked = await this.revokeOldKeys(hostId);
+      if (setup === undefined) return { state: 'failed', failure: { kind: 'threw' } };
+      if (!setup.ok) return { state: 'failed', failure: { kind: 'setup', code: setup.code, params: setup.params, oldKey: revoked } };
+      if (!revoked.ok) return { state: 'failed', failure: { kind: 'oldKey', code: revoked.code, params: revoked.params } };
+      const file = setup.removals?.[0]?.file ?? revoked.file ?? (typeof removedFile === 'string' ? removedFile : undefined);
+      // it signs in with its new key, so nothing asks to set passwordless login up again
+      this.dropHostNotice(hostId, OLD_KEY_REMOVED, false);
+      return { state: 'replaced', ...(file !== undefined ? { file } : {}) };
+    } finally {
+      if (ours && !this.deps.hasOpenViews(authority)) await this.deps.disconnect(hostId);
+    }
+  }
+
+  private batchSnapshot(batch: KeyBatch): KeyReplacementBatch {
+    this.revision += 1;
+    return {
+      batchId: batch.id,
+      revision: this.revision,
+      phase: batch.phase,
+      rows: batch.hostIds.filter((id) => this.deps.store.host(id) !== undefined).map((id) => this.replacementRow(id)),
+      ...(batch.stopping && batch.phase === 'running' ? { stopping: true as const } : {}),
+      ...(batch.stoppedAfter !== undefined ? { stoppedAfter: batch.stoppedAfter } : {}),
+    };
+  }
+
+  private replacementRow(hostId: string): KeyReplacementRow {
+    const record = this.record(hostId);
+    const os = hostOs(record);
+    const base = { hostId, name: record.name, destinationLabel: labelOf(record), ...(os !== undefined ? { os } : {}) };
+    const run = this.replacements.get(hostId);
+    if (!run) return { ...base, state: 'waiting' };
+    const { failed, ...state } = run.state;
+    if (failed && !run.running) return { ...base, state: 'failed', failure: { kind: 'threw' } };
+    if (state.state !== 'running') return { ...base, ...state };
+    const prompt = this.runPrompt(hostId);
+    const attemptId = state.step === 'connect' && this.connecting(hostId) ? this.deps.connections.attempt(hostId)?.attemptId : undefined;
+    return { ...base, state: 'running', step: state.step === 'connect' || state.step === 'remove' ? state.step : this.setupStep(hostId), ...(attemptId !== undefined ? { attemptId } : {}), ...(prompt ? { prompt } : {}) };
+  }
+
+  // The running row's step while its setup runs: the first of its steps not done, then the old key's step.
+  private setupStep(hostId: string): KeyReplacementStep {
+    const steps = this.setups.get(hostId)?.state.steps;
+    if (!steps) return 'generate';
+    return (['generate', 'install', 'verify'] as const).find((step) => steps[step] !== 'done') ?? 'remove';
+  }
+
+  private batchChanged(): void {
+    const batch = this.batch;
+    const overlay = this.deps.overlay();
+    if (batch && overlay?.isOpen('replaceKeys')) overlay.send(OVERLAY_CHANNELS.replaceKeysState, this.batchSnapshot(batch));
+  }
+
+  private async runPasswordless(hostId: string, record: SshHostRecord, report: (step: PasswordlessStep, state: PasswordlessStepState) => void, reportRemove: (remove: PasswordlessRun['remove']) => void, run: OperationRun<PasswordlessRun, PasswordlessResult>, unrecordedShared: Omit<InstalledKey, 'file'> | undefined): Promise<PasswordlessResult> {
+    const at = Date.now();
+    const steps: Record<PasswordlessStep, PasswordlessStepState> = { generate: 'pending', install: 'pending', verify: 'pending' };
+    let remove = run.state.remove;
+    const progress = (step: PasswordlessStep, state: PasswordlessStepState): void => {
+      steps[step] = state;
+      report(step, state);
+    };
+    const removal = (step: { readonly key: PasswordlessOldKey; readonly state: PasswordlessRemoveState } | undefined): void => {
+      remove = step;
+      reportRemove(step);
+    };
+    // a run Forget host dropped keeps nothing
+    const keep = (outcome: Omit<PasswordlessReport, 'at' | 'steps'>): void => {
+      if (this.setups.get(hostId) === run) this.setupReports.set(hostId, { at, steps: { ...steps }, ...(remove !== undefined ? { remove } : {}), ...outcome });
+    };
     const connection = this.deps.connection(this.authorityOf(hostId));
     if (!connection) {
       progress('install', 'failed');
-      return { ok: false, step: 'install', code: 'notConnected', params: {} };
+      const result: PasswordlessResult = { ok: false, step: 'install', code: 'notConnected', params: {} };
+      keep({ result });
+      return result;
     }
-    const outcome = await setUpPasswordless(this.deps.keySetup, {
-      destination: sshDestination(record.destination, this.deps.log),
-      ...(this.deps.sshConfigFile !== undefined ? { configFile: this.deps.sshConfigFile } : {}),
-      canInstall: connection.features.includes(INSTALL_KEY_FEATURE),
-      install: async (publicKey): Promise<InstallKeyResult> => {
-        let closed = false;
-        const subscription = connection.onClose(() => { closed = true; });
-        try {
-          return await connection.control.request('ssh.installAuthorizedKey', { publicKey });
-        } catch (err) {
-          throw closed ? new HostNotConnectedError(err instanceof Error ? err.message : String(err)) : err;
-        } finally {
-          subscription.dispose();
-        }
-      },
-      recordInstalled: (installed) => this.deps.store.recordInstalledKey(hostId, installed),
-      progress,
-    });
-    if (outcome.identityFile !== undefined) await this.deps.store.recordPasswordless(hostId, outcome.identityFile);
+    // the key lines the record holds as the run starts, the old ones of which the fourth step removes once the key signed in
+    let held = this.sshRecord(hostId);
+    const usedSharedKey = this.usesSharedKey(held);
+    try {
+      held = await this.nameOwnKey(held);
+    } catch (err) {
+      this.deps.log(`[remote] ${hostId}: the key ssh is given could not be named, so the setup leaves it alone: ${err instanceof Error ? err.message : String(err)}`);
+      progress('generate', 'failed');
+      const result: PasswordlessResult = { ok: false, step: 'generate', code: 'keygenFailed', params: {} };
+      keep({ result });
+      return result;
+    }
+    const ownFile = hostKeyFile(this.deps.keySetup.folder, hostId);
+    let outcome: KeySetupOutcome;
+    try {
+      outcome = await setUpPasswordless(this.deps.keySetup, {
+        hostId,
+        destination: sshDestination(record.destination, this.deps.log),
+        ...(this.deps.sshConfigFile !== undefined ? { configFile: this.deps.sshConfigFile } : {}),
+        canInstall: connection.features.includes(INSTALL_KEY_FEATURE),
+        // a Windows daemon lists the feature but judges no folders (Win32-OpenSSH checks only the file's ACL)
+        namesUnsafePath: connection.features.includes(UNSAFE_PATH_FEATURE) && hostOs(record) !== 'win32',
+        install: (publicKey): Promise<InstallKeyResult> => untilClosed(connection, () => connection.control.request('ssh.installAuthorizedKey', { publicKey })),
+        retire: (line) => this.deps.store.retireInstalledKey(hostId, line, held.identityFile !== undefined && samePath(held.identityFile, ownFile) ? held.identityFile : undefined),
+        recordInstalled: (installed) => this.deps.store.recordInstalledKey(hostId, installed),
+        recordPasswordless: (identityFile) => this.deps.store.recordPasswordless(hostId, identityFile),
+        progress,
+        held,
+        canRemove: connection.features.includes(REMOVE_KEY_FEATURE),
+        remove: (entry): Promise<RemoveKeyResult> => untilClosed(connection, () => connection.control.request('ssh.removeAuthorizedKey', { entry })),
+        lineRemoved: (removed) => this.lineRemoved(hostId, removed),
+        removal,
+        ...(unrecordedShared !== undefined ? { unrecordedShared, recordShared: (line: InstalledKey) => this.deps.store.recordSharedInstalledKey(hostId, line) } : {}),
+      });
+    } catch (err) {
+      // the last step the setup reached failed
+      const step = (['verify', 'install', 'generate'] as const).find((reached) => steps[reached] !== 'pending') ?? 'generate';
+      steps[step] = 'failed';
+      keep({ result: { ok: false, step, code: THREW_CODE[step], params: {} } });
+      throw err;
+    }
+    keep({ result: outcome.result, ...(outcome.installed !== undefined ? { installed: outcome.installed } : {}), ...(outcome.check !== undefined ? { check: outcome.check } : {}) });
+    if (outcome.identityFile !== undefined && usedSharedKey) await this.pruneSharedKey();
     this.deps.log(`[remote] ${hostId}: passwordless login ${outcome.result.ok ? 'set up' : `failed at ${outcome.result.step}: ${outcome.result.code}`}`);
     return outcome.result;
   }
@@ -702,10 +1486,18 @@ export class RemoteHosts implements ConnectActions {
     const attached = this.deps.connection(this.authorityOf(hostId))?.devices() ?? [];
     return {
       runs,
-      offerRemoveKey: record.kind === 'ssh' && record.installedKeyFingerprint !== undefined,
+      offerRemoveKey: record.kind === 'ssh' && namesKeyLine(record),
       offerDisableLinger: record.kind === 'ssh' && record.lingerEnabledByDamocles === true && hostOs(record) !== 'win32',
       otherDevices: attached.filter((device) => !device.self).slice(0, MAX_HOST_DEVICES).map((device) => [...device.deviceName].slice(0, MAX_DEVICE_NAME_LENGTH).join('')),
+      ...(record.kind === 'ssh' && record.sharedInstalledKey !== undefined ? this.sharedKeyHosts(hostId) : { sharedKeyHosts: [], sharedKeyHostCount: 0 }),
     };
+  }
+
+  // the other records whose ssh signs in with the shared key, by name, which removing its line makes ask for a password
+  private sharedKeyHosts(hostId: string): Pick<RemovalInfo, 'sharedKeyHosts' | 'sharedKeyHostCount'> {
+    const names = this.deps.store.hosts().filter((other) => other.id !== hostId && this.onSharedKey(other)).map((other) => other.name).sort((a, b) => a.localeCompare(b));
+    if (names.length > MAX_SHARED_KEY_HOSTS) this.deps.log(`[remote] ${hostId}: ${names.length - MAX_SHARED_KEY_HOSTS} hosts on the shared key past the ${MAX_SHARED_KEY_HOSTS} the removal lists are left out`);
+    return { sharedKeyHosts: names.slice(0, MAX_SHARED_KEY_HOSTS), sharedKeyHostCount: names.length };
   }
 
   /**
@@ -722,7 +1514,8 @@ export class RemoteHosts implements ConnectActions {
   private async runRemoval(hostId: string, record: SshHostRecord, options: RemoveServerOptions): Promise<RemoveServerResult> {
     const authority = this.authorityOf(hostId);
     const connection = this.deps.connection(authority);
-    const key = options.removeKey && record.installedKeyEntry !== undefined && record.installedKeyFile !== undefined ? { entry: record.installedKeyEntry, file: record.installedKeyFile } : undefined;
+    // the key in use goes too here, from each file that holds its line, with every line waiting for its removal
+    const keys: readonly RemovedKey[] = options.removeKey ? [...(record.installedKey ? linesOf(record.installedKey) : []), ...(record.sharedInstalledKey ? [record.sharedInstalledKey] : []), ...(record.retiredKeys ?? [])] : [];
     const disableLinger = options.disableLinger && record.lingerEnabledByDamocles === true;
     this.pendingRemovals.delete(hostId);
     let script: string | undefined;
@@ -754,14 +1547,14 @@ export class RemoteHosts implements ConnectActions {
       os,
       ...(record.settings.installFolder !== undefined ? { installFolder: record.settings.installFolder } : {}),
       ...(typeof record.previousInstallFolder === 'string' ? { previousInstallFolder: record.previousInstallFolder } : {}),
-      ...(key ? { key } : {}),
+      keys,
       runStage: (stage) => {
         script = stage;
-        return this.deps.runRemovalStage(hostId, stage);
+        return this.deps.runFixedStage(hostId, stage);
       },
       log: this.deps.log,
     }, { disableLinger });
-    return this.removalEnded(hostId, { script, os, key: key !== undefined, disableLinger }, result);
+    return this.removalEnded(hostId, { script, os, keys, disableLinger }, result);
   }
 
   // the host's running chats and terminals from its daemon's listRuns, as a confirmation lists them
@@ -1072,12 +1865,140 @@ export class RemoteHosts implements ConnectActions {
     if (!pending) throw new Error('No removal of this host waits to be tried again');
     this.pendingRemovals.delete(hostId);
     return this.operate(this.removals, hostId, {}, async () => {
-      const result = await runRemovalStage({ runStage: (stage) => this.deps.runRemovalStage(hostId, stage), log: this.deps.log, os: pending.os }, pending.script);
+      const result = await runRemovalStage({ runStage: (stage) => this.deps.runFixedStage(hostId, stage), log: this.deps.log, os: pending.os }, pending.script);
       return this.removalEnded(hostId, pending, result);
     }, (_state, result) => ({ result }));
   }
 
-  /** The host's setup and removal as the overlay shows them. */
+  /**
+   * Make private on a host whose ~/.damocles stage 1 refused, after its confirmation: the read repair (D16) or the write
+   * repair (D17) stops the host reconnecting, runs its stage over the host's transport and connects again as a connect the user
+   * started. A call while the host's repair runs joins it; one after a run that failed goes on from what the runs before it did.
+   * again: Try again of the failed run, which only connects once a stage did its work, so no fresh folder moves without its own
+   * confirmation.
+   */
+  async makePrivate(hostId: string, mode: FolderRepairMode, again = false): Promise<FolderRepairResult> {
+    const record = this.record(hostId);
+    const refusal = this.deps.connections.failure(hostId);
+    const refused = refusal?.code === 'folderNotPrivate' || refusal?.code === 'repairPending' ? refusal.params['folder'] : undefined;
+    const before = this.carriedRepairs.get(hostId);
+    // confirmed for a refusal other than the one the stage answered, which came after it, the folder needs the stage again
+    const connectOnly = before?.settled === mode && (again || refused === undefined || refusal === before.refusal);
+    const folder = typeof refused === 'string' ? refused : before?.folder ?? '~/.damocles';
+    const steps = Object.fromEntries(FOLDER_REPAIR_STEPS[mode].map((step) => [step, connectOnly && step !== 'connect' ? 'done' as const : 'pending' as const]));
+    const { installFolder } = record.settings;
+    // versionsDeleted is said of the folder the stage ran with, whatever the host's settings name by now
+    const stageFolder = connectOnly ? before.installFolder : installFolder;
+    const initial: RepairState = {
+      mode,
+      folder,
+      steps,
+      ...(mode === 'write' && stageFolder !== undefined ? { installFolder: stageFolder } : {}),
+      ...(connectOnly && before.history.quarantine !== undefined ? { quarantine: before.history.quarantine } : {}),
+      ...(connectOnly && before.versionsDeleted ? { versionsDeleted: true } : {}),
+    };
+    return this.operate(this.repairs, hostId, initial, async (update, run) => {
+      const { signal } = (run.controller = new AbortController());
+      const log = this.repairLogger(hostId, before !== undefined);
+      log(before === undefined ? `Make private (${mode}) of ${folder} on ${record.name}` : `Try again (${mode})${connectOnly ? ': only the connect is left' : ` of ${folder}`}`);
+      if (refusal !== before?.refusal && refusal?.code === 'folderNotPrivate') log(`the refusal's cause: ${String(refusal.params['entry'])} (${String(refusal.params['access'])} by ${String(refusal.params['whoKind'])} ${String(refusal.params['whoName'] ?? '')})`);
+      if (refusal !== before?.refusal && refusal?.code === 'repairPending') log(`the refusal: a repair is pending${refusal.params['hosts'] ? `, other machines named: ${String(refusal.params['hosts'])}` : ''}`);
+      const history = before?.history ?? {};
+      const connecting: ConnectRepairedDeps = {
+        signal,
+        connect: async () => {
+          const attemptId = this.deps.connections.connect(hostId, false, { user: true });
+          update({ ...run.state, connectAttempt: attemptId });
+          await (this.deps.connections.outcome(attemptId) ?? Promise.reject(new Error(`The attempt to reach ${hostId} was replaced`)));
+        },
+        progress: (step, state) => update({ ...run.state, steps: { ...run.state.steps, [step]: state } }),
+        log,
+      };
+      const e2e = this.deps.e2eRepairStage;
+      const repair = mode === 'write' ? makePrivateWrite : makePrivateRead;
+      const end = connectOnly ? await connectRepaired(connecting, history) : await repair({
+        ...connecting,
+        os: hostOs(record) === 'win32' ? 'win32' : 'posix',
+        earlier: carryRepair(history, refusalEvidence(refusal)),
+        ...(installFolder !== undefined ? { installFolder } : {}),
+        ...(typeof record.previousInstallFolder === 'string' ? { previousInstallFolder: record.previousInstallFolder } : {}),
+        disconnect: () => this.deps.disconnect(hostId),
+        runStage: (script, onLine) => {
+          if (mode === 'write' && e2e !== undefined) {
+            for (const line of e2e.lines) onLine?.(line);
+            return Promise.resolve(e2e);
+          }
+          return this.deps.runFixedStage(hostId, script, onLine);
+        },
+        ...(record.kind === 'container' ? { unsharedFolder: () => this.unsharedFolder(record, log) } : {}),
+        quarantine: (path) => update({ ...run.state, quarantine: path }),
+        versionsDeleted: () => update({ ...run.state, versionsDeleted: true }),
+      });
+      // a host forgotten meanwhile keeps nothing
+      if (this.repairs.get(hostId) !== run) return end.result;
+      if (end.result.ok) this.carriedRepairs.delete(hostId);
+      else {
+        this.carriedRepairs.set(hostId, {
+          history: end.history,
+          folder,
+          refusal: connectOnly ? before.refusal : refusal,
+          ...(end.settled ? { settled: mode } : {}),
+          ...(run.state.steps.quarantine === 'done' && run.state.versionsDeleted ? { versionsDeleted: true } : {}),
+          ...(run.state.installFolder !== undefined ? { installFolder: run.state.installFolder } : {}),
+        });
+      }
+      return end.result;
+    }, (state, result) => ({ ...state, ...this.repairConnect(hostId, state), result }));
+  }
+
+  /** Cancel of the host's Make private as a whole: it takes no further step, and the ssh of the one it is in ends. */
+  cancelRepair(hostId: string): void {
+    this.record(hostId);
+    const run = this.repairs.get(hostId);
+    if (!run?.running) return;
+    run.controller?.abort();
+    const attempt = this.deps.connections.attempt(hostId);
+    if (attempt !== undefined) this.cancel(attempt.attemptId);
+  }
+
+  // An engine that cannot be asked leaves every other machine's record counting, and its failure to the stage.
+  private async unsharedFolder(record: ContainerHostRecord, log: (line: string) => void): Promise<string | undefined> {
+    try {
+      const folder = await unsharedDataFolder(this.deps.containerSide(record.via), record);
+      if (folder !== undefined) log(`no other running container mounts ${folder}, so records of other host names in it are of containers that are gone`);
+      return folder;
+    } catch (err) {
+      log(`asking ${record.engine} which containers mount the data volume failed: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
+    }
+  }
+
+  /** The host's latest passwordless setup, for its Show log document. */
+  setupReport(hostId: string): PasswordlessReport | undefined {
+    return this.setupReports.get(hostId);
+  }
+
+  /** The latest repair's lines on the host, for its Show log document. */
+  repairLog(hostId: string): readonly string[] {
+    const log = this.repairLogs.get(hostId);
+    return log === undefined ? [] : [...log.first, ...log.later];
+  }
+
+  // A new repair starts the host's log afresh, and a Try again goes on in it without pushing out the first run's lines, which name
+  // what was deleted or moved. Each line also reaches main's log.
+  private repairLogger(hostId: string, again: boolean): (line: string) => void {
+    const kept = (again ? this.repairLogs.get(hostId) : undefined) ?? { first: [], later: [] };
+    const lines = again ? kept.later : kept.first;
+    this.repairLogs.set(hostId, kept);
+    return (line) => {
+      this.deps.log(`[remote] ${hostId}: repair: ${line}`);
+      if (this.repairLogs.get(hostId) !== kept) return;
+      lines.push(`${new Date().toISOString()} ${line}`);
+      if (lines.length > MAX_REPAIR_LOG_LINES) lines.splice(0, lines.length - MAX_REPAIR_LOG_LINES);
+    };
+  }
+
+  /** The host's operations as the overlay shows them. */
   operations(hostId: string): HostOperations {
     this.record(hostId);
     return this.snapshotOf(hostId);
@@ -1086,7 +2007,7 @@ export class RemoteHosts implements ConnectActions {
   /** A Connect dialog or Settings closed: once neither shows, every run that ended goes, and a running one stays for the next. */
   dropUnshownRuns(): void {
     if (this.showsHosts()) return;
-    for (const runs of [this.setups, this.removals, this.conversions, this.rebuilds] as const) for (const [hostId, run] of runs) if (!run.running) runs.delete(hostId);
+    for (const runs of [this.setups, this.removals, this.conversions, this.rebuilds, this.repairs] as const) for (const [hostId, run] of runs) if (!run.running) runs.delete(hostId);
   }
 
   // Starts the host's run, or joins the one running. Each change reaches the open overlay as the host's whole snapshot, the
@@ -1126,6 +2047,7 @@ export class RemoteHosts implements ConnectActions {
 
   private operationsChanged(hostId: string): void {
     if (this.showsHosts()) this.deps.overlay()?.send(OVERLAY_CHANNELS.hostsOperationsChanged, this.snapshotOf(hostId));
+    if (this.batch?.hostIds.includes(hostId)) this.batchChanged();
   }
 
   private snapshotOf(hostId: string): HostOperations {
@@ -1133,7 +2055,8 @@ export class RemoteHosts implements ConnectActions {
     const removal = this.removals.get(hostId);
     const conversion = this.conversions.get(hostId)?.state;
     const rebuild = this.rebuilds.get(hostId)?.state;
-    const prompt = removal?.running ? this.removalPrompt(hostId) : undefined;
+    const repair = this.repairs.get(hostId);
+    const prompt = removal?.running ? this.runPrompt(hostId) : undefined;
     this.revision += 1;
     return {
       hostId,
@@ -1142,38 +2065,70 @@ export class RemoteHosts implements ConnectActions {
       ...(removal ? { removal: { ...removal.state, ...(prompt ? { prompt } : {}) } } : {}),
       ...(conversion ? { conversion } : {}),
       ...(rebuild ? { rebuild } : {}),
+      ...(repair ? { repair: this.repairOf(hostId, repair) } : {}),
     };
   }
 
-  // The secret the running removal stage's ssh waits on, which the host's attempt holds, within the overlay's bounds.
-  private removalPrompt(hostId: string): ServerRemovalRun['prompt'] {
+  // A repair as the overlay shows it: while it runs, the steps of the connect it started as they stand now, and the question its ssh
+  // waits on.
+  private repairOf(hostId: string, repair: OperationRun<RepairState, FolderRepairResult>): FolderRepairRun {
+    const { connectAttempt: _connectAttempt, ...state } = repair.state;
+    if (!repair.running) return state;
+    const prompt = this.runPrompt(hostId);
+    return { ...state, ...this.repairConnect(hostId, repair.state), ...(prompt ? { prompt } : {}) };
+  }
+
+  // The steps of the connect a repair started, while that is still the host's attempt.
+  private repairConnect(hostId: string, { connectAttempt }: RepairState): Pick<FolderRepairRun, 'connect'> {
+    const attempt = this.deps.connections.attempt(hostId);
+    return attempt !== undefined && attempt.attemptId === connectAttempt ? { connect: { step: attempt.step, visited: attempt.visited } } : {};
+  }
+
+  // The question a removal, a repair or a batch row's ssh waits on, which the host's attempt holds, within the overlay's bounds.
+  private runPrompt(hostId: string): RunPrompt | undefined {
     const attempt = this.deps.connections.attempt(hostId);
     const step = attempt && parseConnectStep(attempt);
-    return step?.prompt?.kind === 'secret' ? { attemptId: step.attemptId, ...step.prompt } : undefined;
+    return step?.prompt && { attemptId: step.attemptId, ...step.prompt };
   }
 
   // Damocles' master connection ends whatever the outcome, so no session stays signed in with a key the removal took away.
   // The host store forgets what the stage undid; a stage that refused with daemonRunning or terminalHostRunning stays ready to
   // be tried again.
-  private async removalEnded(hostId: string, removal: { readonly script: string | undefined; readonly os: RemoveServerDeps['os']; readonly key: boolean; readonly disableLinger: boolean }, result: RemoveServerResult): Promise<RemoveServerResult> {
+  private async removalEnded(hostId: string, removal: { readonly script: string | undefined; readonly os: RemoveServerDeps['os']; readonly keys: readonly RemovedKey[]; readonly disableLinger: boolean }, result: RemoveServerResult): Promise<RemoveServerResult> {
     await this.deps.exitControlMaster(hostId);
     if (!result.ok && (result.code === 'daemonRunning' || result.code === 'terminalHostRunning') && removal.script !== undefined) this.pendingRemovals.set(hostId, { ...removal, script: removal.script });
     if (result.ok) {
-      if (removal.key) await this.deps.store.clearInstalledKey(hostId);
+      if (removal.keys.length > 0) {
+        await this.forgetRemovedKeys(hostId, removal.keys);
+        this.oldKeyFailures.delete(hostId);
+        this.dropHostNotice(hostId, KEY_REFUSED, true);
+      }
       if (removal.disableLinger && !result.notices.some((notice) => notice.code === 'lingerFailed')) await this.deps.store.clearLingerEnabled(hostId);
     }
     return result;
   }
 
+  // The record forgets these lines alone, since a key or a file set up between a refused stage and its Try again was not in the
+  // script; then the pair of a removed own key goes, unless a line of it is left, and the shared pair once nothing signs in with it.
+  private async forgetRemovedKeys(hostId: string, removed: readonly RemovedKey[]): Promise<void> {
+    const record = this.sshRecord(hostId);
+    const { identityFile, installedKey, sharedInstalledKey } = record;
+    const given = identityFile === undefined ? undefined : isSharedKeyFile(this.deps.keySetup.folder, identityFile) ? sharedInstalledKey : installedKey;
+    await this.deps.store.forgetKeyLines(hostId, removed, given !== undefined ? { entry: given.entry, identityFile: identityFile! } : undefined);
+    const inUse = this.sshRecord(hostId).installedKey?.entry;
+    await deleteRemovedKey(this.deps.keySetup, hostId, removed.map((line) => line.entry).filter((entry) => entry !== inUse));
+    if (this.usesSharedKey(record)) await this.pruneSharedKey();
+  }
+
   /**
    * Forget host: this computer keeps nothing of it: its record, projects and trust, its remembered answers, session mirror,
-   * browser profile and remote-state.json entries. A connected or connecting host is disconnected first; its daemon keeps
+   * browser profile, remote-state.json entries and own key pair. A connected or connecting host is disconnected first; its daemon keeps
    * running. An SSH host's containers go first, the same way, since none connects without it. Every step runs after a failed
    * one; a failure keeps the records, so the host still shows and Forget host run again removes what is left. Their editor
    * tabs close once the records are gone, after the unsaved text questions, whose Cancel leaves everything as it was.
    */
   async forget(hostId: string): Promise<void> {
-    this.record(hostId);
+    const usedSharedKey = this.usesSharedKey(this.record(hostId));
     const ids = [...this.deps.store.containersVia(hostId).map((container) => container.id), hostId];
     const closeTabs = await this.deps.confirmCloseTabs(ids);
     if (!closeTabs) {
@@ -1185,6 +2140,7 @@ export class RemoteHosts implements ConnectActions {
     if (failures.length > 0) throw failures[0];
     // one write drops the host's record and its containers'
     await this.deps.store.forgetHost(hostId);
+    if (usedSharedKey) await this.pruneSharedKey();
     closeTabs();
     this.deps.log(`[remote] forgot the host ${hostId}`);
   }
@@ -1192,14 +2148,24 @@ export class RemoteHosts implements ConnectActions {
   // Everything of the host but its store record: its runs, attempt, connection, remembered answers and local data; the
   // failures of the steps, each run whatever an earlier one did.
   private async forgetLocally(hostId: string): Promise<unknown[]> {
+    // the local data step waits for this setup and any started before the disconnect, after which a setup generates no key
+    const setupBefore = this.setups.get(hostId)?.running;
     this.pendingRemovals.delete(hostId);
     this.setups.delete(hostId);
     this.removals.delete(hostId);
     this.conversions.delete(hostId);
     this.rebuilds.delete(hostId);
+    this.repairs.get(hostId)?.controller?.abort();
+    this.repairs.delete(hostId);
+    this.carriedRepairs.delete(hostId);
+    this.repairLogs.delete(hostId);
+    this.setupReports.delete(hostId);
     this.containerStates.delete(hostId);
+    this.replacements.delete(hostId);
+    this.oldKeyFailures.delete(hostId);
+    this.oldKeyLogs.delete(hostId);
     const failures: unknown[] = [];
-    for (const step of [() => this.deps.disconnect(hostId), () => this.deps.connections.forget(hostId), () => this.deps.deleteRememberedSecrets(hostId), () => this.deps.forgetLocalData(hostId)]) {
+    for (const step of [() => this.deps.disconnect(hostId), () => this.deps.connections.forget(hostId), () => this.deps.deleteRememberedSecrets(hostId), () => this.deps.forgetLocalData(hostId, Promise.allSettled([setupBefore, this.setups.get(hostId)?.running]).then(() => undefined))]) {
       try {
         await step();
       } catch (err) {
@@ -1207,6 +2173,8 @@ export class RemoteHosts implements ConnectActions {
         failures.push(err);
       }
     }
+    // once its attempts were forgotten, so none raises a notice again
+    this.hostNotices.delete(hostId);
     return failures;
   }
 
@@ -1294,8 +2262,12 @@ export class RemoteHosts implements ConnectActions {
     this.deps.connections.answer(attemptId, promptId, answer, remember);
   }
 
+  // A Cancel while the attached host's old key lines go lets the connect finish when chats or projects of the host are open
+  // again, since cancelling the attempt would end their connection.
   cancel(attemptId: string): void {
-    this.deps.connections.cancel(attemptId);
+    const waiting = [...this.attachWaits.keys()].find((hostId) => this.deps.connections.attempt(hostId)?.attemptId === attemptId);
+    if (waiting !== undefined && this.deps.hasOpenViews(this.authorityOf(waiting))) this.attachWaits.get(waiting)!();
+    else this.deps.connections.cancel(attemptId);
   }
 
   /**
@@ -1506,9 +2478,12 @@ export class RemoteHosts implements ConnectActions {
     this.hostChanged(hostId);
   }
 
-  showLog(hostId: string): Promise<void> {
+  /** Opens the host's logs as editor tabs. An ended batch's dialog closes for them itself, so the Connect dialog under it goes too. */
+  async showLog(hostId: string): Promise<void> {
     this.record(hostId);
-    return this.deps.showLogs(hostId);
+    await this.deps.showLogs(hostId);
+    const batch = this.batch;
+    if (batch?.phase === 'ended' && !batch.hostIds.some((id) => this.replacements.get(id)?.running) && this.deps.overlay()?.isOpen('replaceKeys')) this.dialog?.withdraw.abort();
   }
 
   async updateAction(hostId: string, action: HostUpdateAction): Promise<void> {
@@ -1652,7 +2627,7 @@ export class RemoteHosts implements ConnectActions {
     const os = hostOs(record);
     const skew = this.skew(record.id);
     const connection = this.connectionOf(record.id);
-    const failure = connection === 'failed' ? this.deps.connections.failure(record.id) : undefined;
+    const failure = this.standingFailure(record.id);
     const authority = this.authorityOf(record.id);
     const connectionNotices = [this.deps.watchLimit(authority), this.deps.sharedHome(authority), this.deps.serverInUse(authority)].filter((notice) => notice !== undefined);
     const ssh = record.kind === 'ssh' ? record : undefined;
@@ -1672,7 +2647,7 @@ export class RemoteHosts implements ConnectActions {
       ...(record.lastUsed !== undefined ? { lastUsed: record.lastUsed } : {}),
       recentFolders: record.recentFolders,
       projectFolders: this.deps.projects(record.id).map((project) => project.fsPath),
-      notices: [...this.deps.connections.notices(record.id), ...connectionNotices],
+      notices: [...this.ownNotices(record), ...this.deps.connections.notices(record.id), ...connectionNotices],
       ...(failure ? { failure } : {}),
       ...this.removed(record.id),
       ...(skew !== undefined ? { clockSkewMs: skew } : {}),
@@ -1685,8 +2660,8 @@ export class RemoteHosts implements ConnectActions {
       ...(record.settings.defaultPermissionMode !== undefined ? { defaultPermissionMode: record.settings.defaultPermissionMode } : {}),
       allowBypass: record.settings.allowBypass === true,
       ...(canForwardAgent(record) ? { agentForwarding: forwardsAgent(record) } : {}),
-      passwordless: ssh?.identityFile !== undefined,
-      keyInstalledByDamocles: ssh?.installedKeyFingerprint !== undefined,
+      passwordless: signsInWithKey(ssh),
+      keyInstalledByDamocles: namesKeyLine(ssh),
       lingerEnabledByDamocles: ssh?.lingerEnabledByDamocles === true,
     };
   }

@@ -1,27 +1,36 @@
+import { EOL } from 'node:os';
 import type { Disposable } from '../../../platform/disposable';
-import { LocalizedError } from '../../../shared/localized-text';
+import { eachLimited } from '../../../shared/each-limited';
+import { LocalizedError, type LocalizedText } from '../../../shared/localized-text';
 import { isRelativeFilePath } from '../../../shared/relative-path';
 import { visibleText } from '../../../shared/visible-text';
 import { pathFor } from '../../../shared/project-location';
 import { isValidFileName } from '../../preload/file-names';
-import type {
-  FileEntry,
-  FilesChanged,
-  FilesDeleteResult,
-  FilesListResult,
-  FilesMutationResult,
+import { MAX_OVERLAY_LABEL_LENGTH } from '../../preload/overlay-channels';
+import {
+  MAX_COPY_IN_PATHS,
+  type FileEntry,
+  type FilesChanged,
+  type FilesDeleteManyResult,
+  type FilesDeleteResult,
+  type FilesListResult,
+  type FilesMutationResult,
 } from '../../preload/shell-channels';
-import type { AskMessage } from '../message-dialog';
+import type { AskMessage, MessageQuestion } from '../message-dialog';
+import { previewLines } from '../message-preview';
+import { copyPathsFailureMessage, deleteSummary, filesFailureMessage, filesFailureReason, reasonLine, settleFilesAction, type FilesFailure } from './files-failure';
 import { isRelativeOrRoot, type LinkRoot, type Project } from '../../local-services/confine';
-import { WriteRefusedError, type EntryIdentity, type EntryResult, type WorkspaceFileSystem } from '../../workspace/file-system';
+import { isSameEntry, WriteRefusedError, type EntryIdentity, type EntryResult, type WorkspaceFileSystem } from '../../workspace/file-system';
 import type { ProjectWorkspace } from '../../workspace/project-workspace';
-import { linuxToWslUnc } from '../remote/wsl/wsl-paths';
+import { linuxToWindowsPath } from '../remote/wsl/wsl-paths';
 import { literalGlob } from '../../../core/watch-root';
 import { excludeTest, type ExcludeTest, type FolderListing } from '../../workspace/tree-listing';
 import { NotConnectedError, type Workspaces } from '../workspace/workspaces';
 
 // Bursts of watcher events (a checkout, a build) reach the shell as one change per this window.
 const CHANGE_BATCH_MS = 100;
+// entries a delete checks at once before its question, each one request to a host
+const ENTRY_CHECKS = 32;
 
 export interface FileTreeDeps {
   readonly projects: () => readonly Project[];
@@ -29,6 +38,10 @@ export interface FileTreeDeps {
   readonly exclude: () => Readonly<Record<string, unknown>>;
   readonly workspaces: Workspaces;
   readonly ask: AskMessage;
+  // a toast, resolved with the index of the action the user chose
+  readonly notify: (severity: 'warning' | 'error', message: string, actions: readonly string[]) => Promise<number | undefined>;
+  // a failure's own words in the user's language
+  readonly render: (text: LocalizedText) => string;
   readonly t: (message: string, ...args: Array<string | number>) => string;
   readonly log: (line: string) => void;
   readonly reveal: (absolutePath: string) => Promise<void>;
@@ -47,7 +60,7 @@ export interface FilesTarget {
   readonly wslDistro?: string;
 }
 
-// Copy path and Reveal: a cancel never happens, every other failure is reported as a delete's is.
+// Reveal: a cancel never happens, every other failure is reported as a delete's is.
 export type FilesActionResult = FilesDeleteResult;
 
 const fileNameCollator = new Intl.Collator(undefined, { numeric: true });
@@ -74,8 +87,40 @@ function failed(result: Exclude<EntryResult, { readonly ok: true }>, log: (line:
   return { ok: false, reason: 'failed', message: result.message };
 }
 
+// An entry the delete question names; identity: the entry a permanent delete may still delete.
+interface DeleteTarget {
+  readonly relativePath: string;
+  readonly path: string;
+  readonly folder: boolean;
+  readonly identity: EntryIdentity;
+}
+
+interface TrashRefused {
+  readonly entry: DeleteTarget;
+  readonly message: string;
+}
+
+// An entry a delete left where it was, and why.
+interface Stayed {
+  readonly relativePath: string;
+  readonly folder: boolean;
+  readonly failure: FilesFailure;
+}
+
+const OUTSIDE: FilesFailure = { ok: false, reason: 'outside' };
+const SESSION_FILE: FilesFailure = { ok: false, reason: 'sessionFile' };
+
+// A path as the delete dialogs list it: a folder ends in '/'.
+function shownPath(entry: { readonly relativePath: string; readonly folder: boolean }): string {
+  return `${visibleText(entry.relativePath)}${entry.folder ? '/' : ''}`;
+}
+
 function joinRelative(dir: string, name: string): string {
   return dir === '' ? name : `${dir}/${name}`;
+}
+
+function baseName(relativePath: string): string {
+  return relativePath.slice(relativePath.lastIndexOf('/') + 1);
 }
 
 function parentOf(relativePath: string): string {
@@ -110,6 +155,8 @@ export class FileTree implements Disposable {
   private readonly deps: FileTreeDeps;
   private readonly watched = new Map<string, Watched>();
   private readonly structureListeners = new Set<(projectKey: string) => void>();
+  // the projects with a delete whose first question is not answered yet, which take no other delete until it is
+  private readonly confirming = new Set<string>();
   private excludeKey = '';
   private excludeMatcher: ExcludeTest = () => false;
 
@@ -179,112 +226,233 @@ export class FileTree implements Disposable {
   }
 
   /**
-   * Asks first, then moves the entry itself (a link, never what it points to) to the OS trash. When the trash fails, the
-   * user may delete it permanently instead, after a second confirmation (fileActions.ts deleteFiles).
+   * Deletes entries of one project after one question (docs/invariants.md "Files failures"): refusals first, then the question,
+   * the trash, one follow-up for what the trash refused, and one toast for what stayed. Each entry is deleted itself, a link
+   * never through it; one entry keeps the single-entry wording throughout.
    */
-  async delete(projectKey: string, relativePath: string): Promise<FilesDeleteResult> {
+  async deleteMany(projectKey: string, relativePaths: readonly string[]): Promise<FilesDeleteManyResult> {
+    const { t } = this.deps;
+    if (relativePaths.length > MAX_COPY_IN_PATHS) {
+      this.notify('warning', t('Damocles deletes at most {0} items at a time. Delete their folder instead, or fewer at once.', MAX_COPY_IN_PATHS), []);
+      return { ok: false, reason: 'failed' };
+    }
+    if (this.confirming.has(projectKey)) return { ok: false, reason: 'cancelled' };
     const project = this.project(projectKey);
-    if (!project || !isRelativeFilePath(relativePath)) return { ok: false, reason: 'outside' };
-    const files = this.files(projectKey);
-    const entry = await files.entry(project, relativePath);
-    if (!entry.ok) return entry;
-    // refused before the question; trash and deleteEntry refuse again when they run
-    if (entry.sessionStore) return { ok: false, reason: 'sessionFile' };
-    const { identity, folder } = entry;
-    const target = this.deps.target(projectKey);
-    const name = visibleText(pathFor(target).basename(entry.path));
-    const question = folder ? this.deps.t('Are you sure you want to delete the folder \'{0}\' and its contents?', name) : this.deps.t('Are you sure you want to delete \'{0}\'?', name);
-    // a remote host has no trash Damocles can reach, so its delete is permanent and says so
-    if (target.host !== undefined) {
-      const permanently = await this.deps.ask({
-        severity: 'danger',
-        message: question,
-        detail: this.deps.t('It is deleted permanently on {0}, which has no trash. This action is irreversible.', target.host),
-        actions: [this.deps.t('Delete Permanently')],
-        cancelLabel: this.deps.t('Cancel'),
-      });
-      return permanently === 0 ? this.deletePermanently(project, relativePath, identity) : { ok: false, reason: 'cancelled' };
-    }
-    const choice = await this.deps.ask({
-      severity: 'danger',
-      message: question,
-      detail: this.deps.t('You can restore it from the trash.'),
-      actions: [this.deps.t('Move to Trash')],
-      cancelLabel: this.deps.t('Cancel'),
-    });
-    if (choice !== 0) return { ok: false, reason: 'cancelled' };
+    const stayed: Stayed[] = [];
+    const accepted: DeleteTarget[] = [];
+    const report = (trashed: number, removed: number): FilesDeleteManyResult => this.reportDelete(projectKey, relativePaths.length, stayed, trashed, removed);
+    let permanent = false;
+    this.confirming.add(projectKey);
     try {
-      await files.trash(entry.path);
-      return { ok: true };
-    } catch (err) {
-      // a permanent delete would be refused too, so none is offered
-      if (err instanceof WriteRefusedError && err.refusal === 'sessionFile') {
-        this.deps.log(`[files] refused to move ${relativePath} to the trash: ${errorText(err)}`);
-        return { ok: false, reason: 'sessionFile' };
+      // refused before the question; trash and deleteEntry refuse again when they run
+      const entries = await eachLimited(relativePaths, ENTRY_CHECKS, async (relativePath) => (project && isRelativeFilePath(relativePath) ? this.settle(relativePath, () => this.files(projectKey).entry(project, relativePath)) : OUTSIDE));
+      for (const [index, entry] of entries.entries()) {
+        const relativePath = relativePaths[index]!;
+        if (!entry.ok) stayed.push({ relativePath, folder: false, failure: entry });
+        else if (entry.sessionStore) stayed.push({ relativePath, folder: entry.folder, failure: SESSION_FILE });
+        else accepted.push({ relativePath, path: entry.path, folder: entry.folder, identity: entry.identity });
       }
-      this.deps.log(`[files] moving ${relativePath} to the trash failed: ${errorText(err)}`);
-      const permanently = await this.deps.ask({
-        severity: 'danger',
-        message: this.deps.t('\'{0}\' could not be moved to the trash. Do you want to delete it permanently instead?', name),
-        detail: `${visibleText(errorText(err))}\n\n${this.deps.t('This action is irreversible.')}`,
-        actions: [this.deps.t('Delete Permanently')],
-        cancelLabel: this.deps.t('Cancel'),
-      });
-      if (permanently !== 0) return { ok: false, reason: 'cancelled' };
+      if (!project || accepted.length === 0) return report(0, 0);
+      const target = this.deps.target(projectKey);
+      // a remote host has no trash Damocles can reach, so its question says the delete is permanent
+      permanent = target.host !== undefined;
+      if (await this.deps.ask(this.deleteQuestion(accepted, target)) !== 0) return { ok: false, reason: 'cancelled' };
+    } finally {
+      this.confirming.delete(projectKey);
     }
-    return this.deletePermanently(project, relativePath, identity);
+    if (permanent) return report(0, await this.deletePermanently(project, accepted, stayed));
+    let trashed = 0;
+    const refused: TrashRefused[] = [];
+    for (const entry of accepted) {
+      const { relativePath, folder } = entry;
+      // the trash takes a path, so whatever is there now goes
+      const confirmed = await this.stillConfirmed(project, entry);
+      if (!confirmed.ok) {
+        stayed.push({ relativePath, folder, failure: confirmed });
+        continue;
+      }
+      try {
+        await this.files(projectKey).trash(confirmed.path);
+        trashed++;
+      } catch (err) {
+        this.deps.log(`[files] moving ${relativePath} to the trash failed: ${errorText(err)}`);
+        // a permanent delete would be refused too, so none is offered
+        if (err instanceof WriteRefusedError && err.refusal === 'sessionFile') {
+          stayed.push({ relativePath, folder, failure: SESSION_FILE });
+          continue;
+        }
+        const now = await this.stillConfirmed(project, entry);
+        if (now.ok) refused.push({ entry, message: errorText(err) });
+        else stayed.push({ relativePath, folder, failure: now });
+      }
+    }
+    if (refused.length === 0) return report(trashed, 0);
+    if (await this.deps.ask(this.trashRefusedQuestion(refused, trashed)) === 0) return report(trashed, await this.deletePermanently(project, refused.map(({ entry }) => entry), stayed));
+    if (relativePaths.length === 1) return { ok: false, reason: 'cancelled' };
+    for (const { entry, message } of refused) stayed.push({ relativePath: entry.relativePath, folder: entry.folder, failure: { ok: false, reason: 'failed', message } });
+    return report(trashed, 0);
   }
 
-  // Only the entry the user confirmed: one that another replaced while the questions showed is left alone.
-  private async deletePermanently(project: Project, relativePath: string, confirmed: EntryIdentity): Promise<FilesDeleteResult> {
-    const deleted = await this.files(project.key).deleteEntry(project, relativePath, confirmed);
-    if (deleted.ok) return deleted;
-    if (deleted.reason === 'changed') return { ok: false, reason: 'failed', message: this.deps.t('It changed while Damocles was asking.') };
-    if (deleted.reason === 'failed' && deleted.message !== undefined) this.deps.log(`[files] deleting ${relativePath} failed: ${deleted.message}`);
+  // The question before anything is deleted; one entry keeps the single-entry one.
+  private deleteQuestion(accepted: readonly DeleteTarget[], target: FilesTarget): MessageQuestion {
+    const { t } = this.deps;
+    const host = target.host;
+    const actions = [host !== undefined ? t('Delete Permanently') : t('Move to Trash')];
+    const only = accepted.length === 1 ? accepted[0] : undefined;
+    if (only) {
+      const name = visibleText(pathFor(target).basename(only.path));
+      return {
+        severity: 'danger',
+        message: only.folder ? t('Are you sure you want to delete the folder \'{0}\' and its contents?', name) : t('Are you sure you want to delete \'{0}\'?', name),
+        detail: host !== undefined ? t('It is deleted permanently on {0}, which has no trash. This action is irreversible.', host) : t('You can restore it from the trash.'),
+        actions,
+        cancelLabel: t('Cancel'),
+      };
+    }
+    const folders = accepted.filter((entry) => entry.folder).length;
+    const count = String(accepted.length);
     return {
-      ok: false,
-      reason: deleted.reason,
-      ...(deleted.message !== undefined ? { message: deleted.message } : {}),
-      ...(deleted.refusal !== undefined ? { refusal: deleted.refusal } : {}),
-      ...(deleted.error !== undefined ? { error: deleted.error } : {}),
+      severity: 'danger',
+      message: folders === 0 ? t('Are you sure you want to delete the following {0} files?', count)
+        : folders === accepted.length ? t('Are you sure you want to delete the following {0} folders and their contents?', count)
+          : t('Are you sure you want to delete the following {0} files and folders and their contents?', count),
+      detail: host !== undefined ? t('They are deleted permanently on {0}, which has no trash. This action is irreversible.', host) : t('You can restore them from the trash.'),
+      preview: previewLines(accepted.map(shownPath), t),
+      actions,
+      cancelLabel: t('Cancel'),
     };
   }
 
-  async copyPath(projectKey: string, relativePath: string, relative: boolean): Promise<FilesActionResult> {
+  // The follow-up for what the trash refused; one entry refused with none trashed keeps the single-entry one.
+  private trashRefusedQuestion(refused: readonly TrashRefused[], trashed: number): MessageQuestion {
+    const { t } = this.deps;
+    const base = { severity: 'danger' as const, actions: [t('Delete Permanently')], cancelLabel: t('Cancel') };
+    const only = refused.length === 1 && trashed === 0 ? refused[0] : undefined;
+    if (only) {
+      const name = visibleText(baseName(only.entry.relativePath));
+      return { ...base, message: t('\'{0}\' could not be moved to the trash. Do you want to delete it permanently instead?', name), detail: `${visibleText(only.message)}\n\n${t('This action is irreversible.')}` };
+    }
+    const count = String(refused.length);
+    const of = String(refused.length + trashed);
+    const message = trashed === 0 ? t('{0} items could not be moved to the trash. Do you want to delete them permanently instead?', count)
+      : refused.length === 1 ? t('{0} of {1} items could not be moved to the trash. Do you want to delete it permanently instead?', count, of)
+        : t('{0} of {1} items could not be moved to the trash. Do you want to delete them permanently instead?', count, of);
+    const detail = trashed === 0 ? t('This action is irreversible.')
+      : trashed === 1 ? t('The other item is in the trash. This action is irreversible.')
+        : t('The other {0} are in the trash. This action is irreversible.', String(trashed));
+    return { ...base, message, detail, preview: previewLines(refused.map(({ entry, message: reason }) => reasonLine(shownPath(entry), visibleText(reason), MAX_OVERLAY_LABEL_LENGTH)), t) };
+  }
+
+  private changedFailure(): FilesFailure {
+    return { ok: false, reason: 'failed', message: this.deps.t('It changed while Damocles was asking.') };
+  }
+
+  // Where the entry the user confirmed is now, or why it is not there: it went, or another replaced it while the question showed.
+  private async stillConfirmed(project: Project, entry: DeleteTarget): Promise<{ readonly ok: true; readonly path: string } | FilesFailure> {
+    const now = await this.settle(entry.relativePath, () => this.files(project.key).entry(project, entry.relativePath));
+    return !now.ok || isSameEntry(now.identity, entry.identity) ? now : this.changedFailure();
+  }
+
+  // Deletes each entry, in order, only while it is the entry the user confirmed: one another replaced while the questions showed
+  // is left alone. Answers how many were deleted; each one that stayed joins stayed.
+  private async deletePermanently(project: Project, entries: readonly DeleteTarget[], stayed: Stayed[]): Promise<number> {
+    let removed = 0;
+    for (const entry of entries) {
+      const deleted = await this.settle(entry.relativePath, async () => {
+        const result = await this.files(project.key).deleteEntry(project, entry.relativePath, entry.identity);
+        if (!result.ok && result.reason === 'failed' && result.message !== undefined) this.deps.log(`[files] deleting ${entry.relativePath} failed: ${result.message}`);
+        return result;
+      });
+      if (deleted.ok) {
+        removed++;
+        continue;
+      }
+      const failure: FilesFailure = deleted.reason === 'changed' ? this.changedFailure() : { ...deleted, reason: deleted.reason };
+      stayed.push({ relativePath: entry.relativePath, folder: entry.folder, failure });
+    }
+    return removed;
+  }
+
+  // One toast for what stayed: the single-entry one when one entry was asked for, else the summary notice with Show details.
+  private reportDelete(projectKey: string, total: number, stayed: readonly Stayed[], trashed: number, removed: number): FilesDeleteManyResult {
+    if (stayed.length === 0) return { ok: true };
+    const { t } = this.deps;
+    const hostName = (): string => this.deps.target(projectKey).host ?? '';
+    const reason = (item: Stayed): string => filesFailureReason(t, this.deps.render, hostName, item.failure);
+    const only = total === 1 ? stayed[0] : undefined;
+    if (only) {
+      const name = only.relativePath === '' ? this.project(projectKey)?.name ?? '' : baseName(only.relativePath);
+      const message = filesFailureMessage(t, this.deps.render, 'delete', name, hostName, only.failure);
+      if (message !== undefined) this.notify('error', message, []);
+      return { ok: false, reason: 'failed' };
+    }
+    const summary = deleteSummary(t, { total, trashed, removed, lines: stayed.map((item) => reasonLine(shownPath(item), reason(item))) });
+    void this.deps.notify(summary.severity, summary.message, [summary.action])
+      .then((answer) => (answer === 0 ? this.deps.ask(summary.details) : undefined))
+      .catch((err: unknown) => this.deps.log(`[files] the delete summary could not show: ${errorText(err)}`));
+    return { ok: false, reason: 'failed' };
+  }
+
+  private notify(severity: 'warning' | 'error', message: string, actions: readonly string[]): void {
+    void this.deps.notify(severity, message, actions).catch((err: unknown) => this.deps.log(`[files] a notice could not show: ${errorText(err)}`));
+  }
+
+  // A workspace call that throws (its host's connection ended, a LocalizedError) fails that entry only.
+  private async settle<T>(relativePath: string, run: () => Promise<T>): Promise<T | FilesFailure> {
+    try {
+      return await run();
+    } catch (err) {
+      this.deps.log(`[files] deleting ${relativePath} failed: ${errorText(err)}`);
+      return err instanceof LocalizedError ? { ok: false, reason: 'failed', error: err.text } : { ok: false, reason: 'failed', message: errorText(err) };
+    }
+  }
+
+  /** Copies the entries' paths in their order, one per line; a refusal or a failure copies nothing and is one toast. */
+  async copyPaths(projectKey: string, relativePaths: readonly string[], relative: boolean): Promise<void> {
+    const { t, log, render } = this.deps;
+    if (relativePaths.length > MAX_COPY_IN_PATHS) {
+      this.notify('warning', t('Damocles copies the paths of at most {0} items at a time. Select fewer items.', MAX_COPY_IN_PATHS), []);
+      return;
+    }
     const project = this.project(projectKey);
-    if (!project) return { ok: false, reason: 'missing' };
-    if (!isRelativeOrRoot(relativePath)) return { ok: false, reason: 'outside' };
-    const segments = relativePath === '' ? [] : relativePath.split('/');
-    const flavor = pathFor(this.deps.target(projectKey));
-    return this.attempt('copying the path of', relativePath, () => this.deps.copy(relative ? segments.join(flavor.sep) : flavor.join(project.fsPath, ...segments)));
+    const copied = await settleFilesAction(async (): Promise<FilesDeleteResult> => {
+      if (!project) return { ok: false, reason: 'missing' };
+      if (!relativePaths.every(isRelativeFilePath)) return { ok: false, reason: 'outside' };
+      const flavor = pathFor(this.deps.target(projectKey));
+      const lines = relativePaths.map((relativePath) => (relative ? relativePath.split('/').join(flavor.sep) : flavor.join(project.fsPath, ...relativePath.split('/'))));
+      // the clipboard is this computer's, whichever computer holds the entries
+      await this.deps.copy(lines.join(EOL));
+      return { ok: true };
+    }, log, render);
+    if (!copied.ok) this.notify('error', copyPathsFailureMessage(t, render, relativePaths, () => this.deps.target(projectKey).host ?? '', copied), []);
   }
 
   async reveal(projectKey: string, relativePath: string): Promise<FilesActionResult> {
     const project = this.project(projectKey);
     if (!project) return { ok: false, reason: 'missing' };
-    // a path a daemon names is never handed to this computer's file manager, except a WSL distro's through \\wsl.localhost
+    // a path a daemon names is never handed to this computer's file manager, except a WSL distro's (linuxToWindowsPath)
     const target = this.deps.target(projectKey);
     const notHere: FilesActionResult = { ok: false, reason: 'failed', message: this.deps.t('The folder is not on this computer.') };
     if (target.host !== undefined && target.wslDistro === undefined) return notHere;
-    const shown = (targetPath: string): string | undefined => (target.wslDistro === undefined ? targetPath : linuxToWslUnc(target.wslDistro, targetPath));
+    const shown = (targetPath: string): string | undefined => (target.wslDistro === undefined ? targetPath : linuxToWindowsPath(target.wslDistro, targetPath));
     if (relativePath === '') {
       const root = shown(project.fsPath);
-      return root === undefined ? notHere : this.attempt('revealing', relativePath, () => this.deps.reveal(root));
+      return root === undefined ? notHere : this.revealAt(relativePath, root);
     }
     const entry = await this.files(projectKey).entry(project, relativePath).catch((): { ok: false; reason: 'failed' } => ({ ok: false, reason: 'failed' }));
     if (!entry.ok) return entry;
     const at = shown(entry.path);
-    return at === undefined ? notHere : this.attempt('revealing', relativePath, () => this.deps.reveal(at));
+    return at === undefined ? notHere : this.revealAt(relativePath, at);
   }
 
-  private async attempt(action: string, relativePath: string, run: () => Promise<void>): Promise<FilesActionResult> {
+  private async revealAt(relativePath: string, absolutePath: string): Promise<FilesActionResult> {
     try {
-      await run();
+      await this.deps.reveal(absolutePath);
       return { ok: true };
     } catch (err) {
       // thrown on whole, so its text renders in the user's language, which a message string here would not
       if (err instanceof LocalizedError) throw err;
-      this.deps.log(`[files] ${action} ${relativePath} failed: ${errorText(err)}`);
+      this.deps.log(`[files] revealing ${relativePath} failed: ${errorText(err)}`);
       return { ok: false, reason: 'failed', message: errorText(err) };
     }
   }

@@ -4,11 +4,15 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakePlatform } from '../../../__mocks__/fake-platform';
 import type { FileConfinement, LinkRule } from '../../../platform/file-confinement';
+import { englishText } from '../../../shared/localized-text';
 import type { ExtensionToWebviewMessage } from '../../../shared/types/messages';
+import { log } from '../../logger';
 import { folderKey } from '../../workspace-folders/folder-key';
 import type { FolderTarget } from '../../workspace-folders/folder-registry';
-import { mentionInChat, resolveMention } from '../mention-resolver';
+import { mentionInChat, mentionRefusalText, resolveMention } from '../mention-resolver';
 import { installWorktreeProjectLookup } from '../../worktrees/personal-config';
+
+vi.mock('../../logger', () => ({ log: vi.fn() }));
 
 let root: string;
 let project: string;
@@ -53,7 +57,7 @@ describe('the wrong-copy guard of a worktree chat (AD12)', () => {
       expect(await resolveMention(deps, { projectKey: folderKey(project), relativePath: 'src/deep/a.ts' }, worktree)).toEqual({ ok: false, reason: 'projectCopy' });
       const warn = vi.fn(async () => undefined);
       await mentionInChat({ ...deps, notifications: { warn } as never, post: () => undefined }, { projectKey: folderKey(project), relativePath: 'src/deep/a.ts' }, worktree);
-      expect(warn).toHaveBeenCalledWith({ message: 'This file is in the project folder. This chat works in its worktree.' });
+      expect(warn).toHaveBeenCalledWith({ message: '\'{0}\' is in the project folder. This chat works in its worktree.', args: ['src/deep/a.ts'] });
     } finally {
       installed.dispose();
     }
@@ -118,6 +122,12 @@ describe('resolveMention', () => {
 
   it('reports a missing file', async () => {
     expect(await resolveMention(deps, { projectKey: folderKey(project), relativePath: 'none.ts' }, project)).toEqual({ ok: false, reason: 'missing' });
+  });
+
+  it('reports a file the confinement could not read as failed, named by project or by path', async () => {
+    const unreadable: FileConfinement = { confineExisting: async () => ({ ok: false, reason: 'failed' }) };
+    expect(await resolveMention({ ...deps, confinement: unreadable }, { projectKey: folderKey(project), relativePath: 'src/deep/a.ts' }, project)).toEqual({ ok: false, reason: 'failed' });
+    expect(await resolveMention({ ...deps, confinement: unreadable }, { path: path.join(project, 'src', 'deep', 'a.ts') }, project)).toEqual({ ok: false, reason: 'failed' });
   });
 
   it('resolves the file only through the host\'s confinement, never with a realpath of its own', async () => {
@@ -194,6 +204,39 @@ describe('mentionInChat', () => {
     expect(await mentionInChat(deps, { projectKey: folderKey(other), relativePath: 'b.ts' }, project)).toBe(false);
 
     expect(posted).toEqual([{ type: 'insertMention', path: path.join(project, 'src', 'deep', 'a.ts'), display: 'src/deep/a.ts' }]);
-    expect(platform.notifications.calls).toEqual([{ level: 'warn', message: "This file is outside this chat's project", text: { message: "This file is outside this chat's project" }, actions: [] }]);
+    expect(platform.notifications.calls).toEqual([{ level: 'warn', message: "'b.ts' is outside this chat's project", text: { message: "'{0}' is outside this chat's project", args: ['b.ts'] }, actions: [] }]);
+  });
+
+  it('warns about a file that cannot be read, a path by its file name, and logs it instead of rejecting', async () => {
+    const platform = createFakePlatform();
+    vi.mocked(log).mockClear();
+    const unreadable: FileConfinement = { confineExisting: async () => ({ ok: false, reason: 'failed' }) };
+    const deps = { folders, confinement: unreadable, trust: platform.trust, notifications: platform.notifications, post: () => undefined };
+
+    expect(await mentionInChat(deps, { projectKey: folderKey(project), relativePath: 'src/deep/a\u202E.ts' }, project)).toBe(false);
+    expect(await mentionInChat(deps, { path: path.join(project, 'src', 'deep', 'a.ts') }, project)).toBe(false);
+
+    expect(platform.notifications.calls.map((call) => call.message)).toEqual(["'src/deep/a\\u{202E}.ts' could not be read.", "'a.ts' could not be read."]);
+    expect(vi.mocked(log).mock.calls.map((args) => args.at(-1))).toEqual(['src/deep/a\u202E.ts', path.join(project, 'src', 'deep', 'a.ts')]);
+  });
+});
+
+describe('mentionRefusalText', () => {
+  it('names one refused file and counts several, for every reason', () => {
+    const texts = (files: readonly string[]) => (['missing', 'projectCopy', 'outsideChat', 'outsideProject', 'failed'] as const).map((reason) => englishText(mentionRefusalText(reason, files)));
+    expect(texts(['src/a.ts'])).toEqual([
+      "'src/a.ts' no longer exists.",
+      "'src/a.ts' is in the project folder. This chat works in its worktree.",
+      "'src/a.ts' is outside this chat's project",
+      "'src/a.ts' is outside this chat's project",
+      "'src/a.ts' could not be read.",
+    ]);
+    expect(texts(['src/a.ts', 'b.ts', 'c.ts'])).toEqual([
+      '3 files no longer exist.',
+      '3 files are in the project folder. This chat works in its worktree.',
+      "3 files are outside this chat's project",
+      "3 files are outside this chat's project",
+      '3 files could not be read.',
+    ]);
   });
 });

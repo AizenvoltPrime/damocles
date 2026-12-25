@@ -2396,7 +2396,11 @@
     },
     "empty": "{project} has no files to show.",
     "treeLabel": "Files of {project}",
-    "keyboardHelp": "Arrow keys move and open folders, Enter opens, F2 renames, Delete deletes, Shift+F10 opens the menu. Ctrl+X, Ctrl+C and Ctrl+V cut, copy and paste. Drag a file into the chat to mention it, or onto a folder to move it.",
+    "keyboardHelp": "Arrow keys move and open folders, Enter opens, {toggle} adds the focused row to the selection or takes it out. Shift with an arrow key, Home, End, Page Up or Page Down selects a range, {mod}+A selects every row, Escape clears the selection. F2 renames, {delete} deletes the selection, Shift+F10 opens its menu. {mod}+X, {mod}+C and {mod}+V cut, copy and paste. Drag files into the chat to mention them, or onto a folder to move them.",
+    "selection": {
+      "count": "{count} item selected | {count} items selected",
+      "cleared": "Selection cleared"
+    },
     "inputLabel": {
       "newFile": "New file name",
       "newFolder": "New folder name",
@@ -2412,12 +2416,16 @@
     },
     "menu": {
       "label": "Actions for {name}",
+      "labelMany": "Actions for {count} item | Actions for {count} items",
+      "captionIn": "{count} item in {folder} | {count} items in {folder}",
+      "captionMany": "{count} item | {count} items",
       "open": "Open",
       "openPreview": "Open preview",
       "openSource": "Open source",
       "click": "Click",
       "focusOverlay": "Open in focus overlay",
       "mention": "Mention in chat",
+      "mentionMany": "Mention {count} file in chat | Mention {count} files in chat",
       "drag": "Drag",
       "rename": "Rename",
       "delete": "Delete",
@@ -2439,6 +2447,12 @@
     "drop": {
       "copy": "Copy to {folder}",
       "move": "Move to {folder}"
+    },
+    "drag": {
+      "files": "{count} file | {count} files",
+      "folders": "{count} folder | {count} folders",
+      "mixed": "{files} · {folders}",
+      "tooMany": "{count} item is too many to drag at once. Drag up to {max}. | {count} items are too many to drag at once. Drag up to {max}."
     },
     "decoration": {
       "submodule": "Submodule"
@@ -3782,7 +3796,18 @@
       "serverInUse": "This host runs Damocles {version} because {devices} other device uses it. | This host runs Damocles {version} because {devices} other devices use it.",
       "clockAhead": "{name}'s clock is {minutes} minutes ahead of this computer's. Sign-ins and file times may be wrong.",
       "clockBehind": "{name}'s clock is {minutes} minutes behind this computer's. Sign-ins and file times may be wrong.",
-      "agentNotRunning": "Forward my SSH agent is on, but no SSH agent answers on this computer, so git on {name} cannot use your local keys. Start the agent, then connect again."
+      "agentNotRunning": "Forward my SSH agent is on, but no SSH agent answers on this computer, so git on {name} cannot use your local keys. Start the agent, then connect again.",
+      "keyRefused": "{name} asked for a password instead of taking Damocles' key, so passwordless login no longer works there.",
+      "keyRefusedOffline": "Connect, then set it up again.",
+      "setUpAgain": "Set up again",
+      "sharedKey": "{name} signs in with a key that every host shared in older Damocles versions. Move it to a key of its own; Damocles then removes the shared key from this host.",
+      "sharedKeyOffline": "Connect, then move it to its own key.",
+      "sharedKeyOthers": "Another saved host signs in with this key too. If it signs in to the same account as {name}, it asks for a password after this until you move it to its own key.",
+      "moveToOwnKey": "Move to its own key",
+      "oldKeyTrusted": "{name} still trusts a key Damocles no longer has. Damocles removes it the next time you connect to {name}.",
+      "oldKeyRemoved": "Removed the old key from {file}.",
+      "oldKeyRemovedNext": "Set up passwordless login to sign in without a password again.",
+      "replaceKeyNow": "Replace the key now"
     },
     "hostKey": {
       "unknownTitle": "First connection to {name}",
@@ -3945,20 +3970,42 @@
         "generate": "Create a key just for Damocles (ed25519)",
         "install": "Add it to ~/.ssh/authorized_keys on {name}",
         "installWindows": "Add it to the authorized keys on {name}",
-        "verify": "Sign in again with the key"
+        "verify": "Sign in again with the key",
+        "removeShared": "Remove the shared key from ~/.ssh/authorized_keys",
+        "removeSharedWindows": "Remove the shared key from the authorized keys on {name}",
+        "removeOld": "Remove the old key from ~/.ssh/authorized_keys",
+        "removeOldWindows": "Remove the old key from the authorized keys on {name}"
       },
       "state": {
         "pending": "waiting",
         "running": "in progress",
         "done": "done",
-        "failed": "failed"
+        "failed": "failed",
+        "unfinished": "not finished"
       },
       "done": "Passwordless login works on {name}.",
+      "doneAgain": "Passwordless login works on {name} again.",
+      "ownKey": "{name} now signs in with its own key.",
+      "removedShared": "Removed the old key from {file}.",
+      "sharedKept": "The shared key is still in {file} on {name}: {reason}. Remove Damocles server removes it later.",
+      "oldKept": "The old key is still in {file} on {name}: {reason}. Remove Damocles server removes it later.",
+      "sharedUntouched": "Nothing was removed: {name} still signs in with the shared key.",
+      "keptReason": {
+        "ownership": "the file belongs to another account",
+        "writeFailed": "the file could not be rewritten",
+        "aclFailed": "its permissions could not be reset",
+        "accountFailed": "Damocles could not name your Windows account there",
+        "unsupported": "the Damocles server there is too old to remove keys",
+        "notConnected": "the connection closed first",
+        "removeFailed": "the Damocles server could not remove it",
+        "otherFile": "the Damocles server now keeps keys in another file"
+      },
       "callFailed": "Passwordless login could not be set up on {name}. Show log has the details.",
+      "retry": "Try again",
       "failure": {
         "notConnected": "{name} is not connected. Connect, then try again.",
         "keygenFailed": "ssh-keygen could not create the key on this computer. Show log has the details.",
-        "keyPairIncomplete": "Damocles' key on this computer is incomplete: only {path} is left. Delete that file, then try again.",
+        "oldKeysFull": "{name} still holds as many older Damocles keys as Damocles keeps track of, so it makes no new one. Remove Damocles server with “Remove the key Damocles installed” ticked takes them out; then set up passwordless login again.",
         "unsupported": "The Damocles server on {name} is too old to install a key. Reconnect to update it, then try again.",
         "ownership": "{path} on {name} belongs to another user, so ssh would ignore it. Nothing was changed.",
         "notFile": "{path} on {name} is not a regular file. Nothing was changed.",
@@ -3969,7 +4016,17 @@
         "verifyFailed": "{name} did not accept the key. Your password still works, and Show log has the details.",
         "publickeyNotPreferred": "PreferredAuthentications for {name}, saved with the host or set in your ssh config, asks for a password before publickey or leaves publickey out, so Damocles' key would not log in on its own. Change that setting, then try again.",
         "configUnreadable": "Damocles could not read the ssh configuration for {name} on this computer. Nothing was changed, and Show log has the details.",
-        "installFailed": "The Damocles server on {name} could not add the key. Show log has the details."
+        "installFailed": "The Damocles server on {name} could not add the key. Show log has the details.",
+        "recordFailed": "Damocles could not save its record of {name} on this computer: {reason}. The shared key was not removed from {path} there. Try again to finish the setup.",
+        "unsafeWritable": "sshd on {name} refuses the key because other users can write to {path}. Damocles changed nothing there, and your password still works. Run this on {name}, then try again:",
+        "unsafeWritableManual": "sshd on {name} refuses the key because other users can write to {path}. Damocles changed nothing there, and your password still works. Take write access to {path} away from other users on {name}, then try again.",
+        "unsafeOwner": "{path} on {name} belongs to another user, and sshd takes a key only when authorized_keys and each folder above it up to your home belong to you or root. Damocles changed nothing there, and your password still works. Ask the host's admin to give {path} to your account, then try again.",
+        "unsafeWritableRoot": "sshd on {name} refuses the key because other users can write to {path}, which belongs to root. Damocles changed nothing there, and your password still works. Ask the host's admin to run this, then try again:",
+        "unsafeWritableRootManual": "sshd on {name} refuses the key because other users can write to {path}, which belongs to root. Damocles changed nothing there, and your password still works. Ask the host's admin to take write access to {path} away from other users, then try again.",
+        "verifyRefused": "Damocles found nothing wrong with the folders on {name}, yet sshd there refused the key. Your password still works, and Show log has ssh's account of the check.",
+        "verifyUnanswered": "Damocles could not check whether {name} takes the key. Show log has the details.",
+        "verifyUnansweredCause": "Damocles could not check whether {name} takes the key. {cause} Show log has the details.",
+        "verifyUnansweredHop": "Damocles could not check whether {name} takes the key, because {hop}, a jump host on the way to it, refused the sign-in. The check asks you nothing, so a jump host that needs a password or a code always refuses it. Show log has the details."
       }
     },
     "removeServer": {
@@ -3984,6 +4041,9 @@
       "stays": "Your project files and git history stay.",
       "devices": "{devices} is connected to {name}. It disconnects and stays disconnected until you connect it again. | {devices} are connected to {name}. They disconnect and stay disconnected until you connect them again.",
       "removeKey": "Remove the key Damocles installed",
+      "sharedKeyHosts": "{hosts} also signs in with the key Damocles used to share between hosts. If it signs in to the same account as {name}, it asks for a password after this until you set up passwordless login for it again. | {hosts} also sign in with the key Damocles used to share between hosts. If they sign in to the same account as {name}, they ask for a password after this until you set up passwordless login for them again.",
+      "sharedKeyHostsMany": "{count} other hosts also sign in with the key Damocles used to share between hosts. Those that sign in to the same account as {name} ask for a password after this until you set up passwordless login for them again:",
+      "sharedKeyHostsList": "Hosts that use the shared key",
       "disableLinger": "Disable linger",
       "cancel": "Cancel",
       "confirm": "Remove server",
@@ -4024,8 +4084,9 @@
     "forget": {
       "open": "Forget host",
       "title": "Forget {name}?",
-      "body": "Damocles removes this host, its saved password, the copy of its chats, its browser profile and its forwarded-port settings from this computer. Nothing changes on {name}.",
-      "bodyContainers": "Damocles removes this host, its saved password, the copy of its chats, its browser profile and its forwarded-port settings from this computer, and so too for every container opened through it. Nothing changes on {name}.",
+      "body": "Damocles removes this host, its saved password, the SSH key Damocles made for it, the copy of its chats, its browser profile and its forwarded-port settings from this computer. Nothing changes on {name}: a key Damocles added to its authorized keys stays there unless you remove the server first.",
+      "bodyNoSsh": "Damocles removes this host, the copy of its chats, its browser profile and its forwarded-port settings from this computer. Nothing changes on {name}.",
+      "bodyContainers": "Damocles removes this host, its saved password, the SSH key Damocles made for it, the copy of its chats, its browser profile and its forwarded-port settings from this computer, and so too for every container opened through it. Nothing changes on {name}: a key Damocles added to its authorized keys stays there unless you remove the server first.",
       "cancel": "Cancel",
       "removeFirst": "Remove the server first...",
       "confirm": "Forget host"
@@ -4149,6 +4210,159 @@
       "nothingLocal": "This configuration runs nothing on this computer and adds no mounts or permissions.",
       "listLabel": "What this configuration runs and mounts"
     },
+    "repair": {
+      "makePrivate": "Make private...",
+      "startFresh": "Make private and start fresh...",
+      "confirm": {
+        "cancel": "Cancel",
+        "readTitle": "Make {folder} private?",
+        "readDescription": "Damocles keeps running on {name}. This:",
+        "readPrivate": "Makes {folder} and everything in it readable only by you.",
+        "readNothingStops": "Stops and restarts nothing.",
+        "readDeletes": "Deletes any sign-in, key or authorization stored there that other accounts could read, so you sign in again. The result lists them.",
+        "readAction": "Make private",
+        "keys": "These keys belong to the Damocles app on {name}. When it next opens, it lists the hosts that trust them and replaces the keys there.",
+        "writeTitle": "Make private and start fresh on {name}?",
+        "writeDescription": "Another account could change files in {folder}, so Damocles does not trust what is in it. This:",
+        "writeAction": "Stop and start fresh",
+        "writeStops": "Stops Damocles on {name}: its terminals and running chats end.",
+        "writePrivate": "Makes {folder} private.",
+        "writeMoves": "Moves it aside to {quarantine}, kept private for your review. Chats' git worktrees move too, with their unsaved work: Damocles reconnects them to their projects, and the result lists each.",
+        "quarantineTime": "{'<'}time{'>'}",
+        "writeInstalls": "Installs a fresh, checked server. Chats, memories and settings on {name} no longer appear in Damocles; they stay in the moved folder.",
+        "writeRevoke": "Sign-ins and keys left in the moved folder may have been copied: revoke them. The result lists them."
+      },
+      "title": "Repair {name}",
+      "label": "Repairing {name}",
+      "repaired": "Repaired",
+      "step": {
+        "stop": "Stop Damocles on {name}",
+        "private": "Make {folder} private",
+        "replace": "Replace exposed sign-ins and keys",
+        "quarantine": "Move the old folder aside",
+        "connect": "Connect",
+        "connectFresh": "Connect and install a checked copy"
+      },
+      "said": {
+        "stop": "Stopping Damocles on {name}",
+        "private": "Making {folder} private",
+        "replace": "Replacing exposed sign-ins and keys",
+        "quarantine": "Moving the old folder aside",
+        "connect": "Connecting to {name}"
+      },
+      "done": "{folder} on {name} is private again.",
+      "doneNothing": "{folder} on {name} is private again. No sign-ins or keys were readable.",
+      "deleted": "Deleted because other accounts could read them:",
+      "item": {
+        "sshKey": "SSH key",
+        "signIn": "{provider} sign-in",
+        "apiKey": "{provider} API key",
+        "piAuth": "The agent's sign-ins and API keys",
+        "mcp": "MCP authorizations",
+        "browserProfile": "The agent's browser profile",
+        "browserProfileFor": "The agent's browser profile for {profile}",
+        "configTokens": "Config file"
+      },
+      "configRead": "Config files other accounts could read:",
+      "configMoved": "Config files in the old folder:",
+      "keptSshKey": "Once it is deleted, open Damocles on {name}: it lists the hosts that trust this key and replaces it there.",
+      "next": {
+        "configTokens": "If you typed tokens or keys into this file, revoke them where they were issued and put new ones in. Damocles kept the file.",
+        "sshKey": "Open Damocles on {name}: it lists the hosts that trust this key and replaces it there.",
+        "signIn": "Sign in to {provider} again and revoke the old sign-in there.",
+        "apiKey": "Revoke it at {provider}, then add a new one in Damocles.",
+        "apiKeyConsole": "Revoke it in the {console}, then add a new one in Damocles.",
+        "piAuth": "Sign in again to each provider the agent used, and revoke the old sign-ins and keys there.",
+        "mcp": "Authorize each MCP server again.",
+        "browserProfile": "Sign in again on sites the agent's browser used, and sign out other sessions there."
+      },
+      "failure": {
+        "needsFullRepair": "Another account on {name} can now change files in {folder}, not only read them, so making it private is not enough.",
+        "notMadePrivate": "{folder} on {name} could not be made private: {reason}.",
+        "runThis": "Run this on {name}, then try again:",
+        "notDeleted": "{folder} on {name} is private now, but Damocles could not delete everything other accounts could read. Close the agent's browser and other programs there that have it open, then try again.",
+        "cancelled": "The repair was cancelled before it finished.",
+        "call": "Damocles could not run the repair on {name}. Show log has the details.",
+        "stageFailed": {
+          "exit": "The repair on {name} stopped: its script exited with code {exitCode}. Show log has the details.",
+          "protocol": "The repair on {name} stopped: its script answered in a way Damocles does not read. Show log has the details.",
+          "killed": "The repair on {name} stopped before its script ended. Show log has the details.",
+          "runKey": "The repair on {name} could not read the machine's id, so nothing was changed. Show log has the details.",
+          "userName": "The account on {name} reported no user name, so nothing was changed."
+        },
+        "notMadePrivateWrite": "{folder} on {name} could not be made private: {reason}. Nothing was moved. Show log has the details.",
+        "stillRunning": "This Damocles process still runs on {name}: {pids}. End it, then try again; if it stays, restart {name}: | These Damocles processes still run on {name}: {pids}. End them, then try again; if one stays, restart {name}:",
+        "otherMachines": "The folder is private now, but {hosts} still runs Damocles from it. Finish the repair from {hosts}; until then no host starts Damocles there. | The folder is private now, but {hosts} still run Damocles from it. Finish the repair from {hosts}; until then no host starts Damocles there.",
+        "anotherMachine": "another machine",
+        "daemonRunning": "Damocles started again on {name} while the repair ran, so nothing was moved. Try again.",
+        "installInProgress": "Another device is installing the Damocles server on {name}, so nothing was moved. Try again once it finishes.",
+        "quarantineFailed": "{folder} is private now, but it could not be moved to {quarantine}: {reason}. Nothing else changed. Show log has the details.",
+        "deleteFailed": "The old folder is in {quarantine}, but the server versions in {installFolder} could not be deleted. Show log has the details.",
+        "otherMachinesHeld": "{hosts} still runs Damocles from the folder. Finish the repair from {hosts}. | {hosts} still run Damocles from the folder. Finish the repair from {hosts}.",
+        "quarantineFailedHeld": "{folder} could not be moved to {quarantine}: {reason}. Show log has the details.",
+        "heldOpen": "Another account on {name} may still change the permissions of {folder} until it signs out or Windows restarts; then try again."
+      },
+      "cause": {
+        "leadsToHome": "the folder leads to {reason}, which holds your home folder",
+        "notEntered": "the folder belongs to {reason}, and you cannot open it",
+        "stillOpen": "the folder is still open to other accounts, as on a drive that keeps no permissions",
+        "toolMissing": "the program {reason} is not installed",
+        "script": "a step of the repair's script failed; the log has the details"
+      },
+      "fix": {
+        "leadsToHome": "Make it a folder of its own, then try again.",
+        "notEntered": "Ask an administrator to make you its owner, then try again.",
+        "toolMissing": "Install the findutils package, then try again."
+      },
+      "tryAgain": "Try again",
+      "cancelling": "Cancelling...",
+      "stepFailed": "failed",
+      "sub": {
+        "to": "To {quarantine}.",
+        "versionsDeleted": "Server versions in {installFolder} are deleted."
+      },
+      "doneAlready": "{folder} on {name} was private already, so the repair stopped and moved nothing.",
+      "doneFresh": "{name} is private again and runs a fresh, checked server.",
+      "doneFreshHeld": "{name} runs a fresh, checked server in a new private folder.",
+      "quarantine": "The old folder, kept private for your review:",
+      "quarantineHeld": "The old folder, kept for your review:",
+      "oldHeldOpen": "Another account on {name} may still change the old folder's permissions until it signs out or Windows restarts. Restart Windows there, then check them before you use anything in that folder.",
+      "worktrees": {
+        "heading": "Git worktrees that moved with the old folder:",
+        "check": "Another account could have changed their files: check them before you run, build or merge anything.",
+        "unnamed": "Git worktree",
+        "reconnected": "Reconnected to its project, with its branch and unsaved work.",
+        "onHost": "on {name}",
+        "onHostPowerShell": "in PowerShell on {name}",
+        "review": {
+          "changed": "Locked for review: its .git file names another record. Damocles pointed the project's record at the new place and changed nothing in the folder. Check its files, then run this {where}, which first gives it a .git file that names its own record:",
+          "foreign": "Locked for review: the folder, a folder above it or an entry in it belongs to another account or can be changed by one, so the project's record still names the old place. Run no git command in it; copy only what you checked.",
+          "ambiguous": "Locked for review: more than one record in your projects names it. Check which project it belongs to and its files, then run this {where} for that project:",
+          "failed": "Locked for review: the repair ended before it pointed the project's record at the new place. Check its files, then run this {where}:",
+          "unlocked": "Another account owns the record of it in its project, so Damocles changed nothing there, and git may drop that record. Copy only what you checked.",
+          "gone": "Damocles found no record of it in your projects on {name}: the project was deleted or is on another machine. Its files are in the moved folder: copy what you need."
+        },
+        "more": "{count} more worktree moved too. Run git worktree list in your projects: one marked locked waits for your review. | {count} more worktrees moved too. Run git worktree list in your projects: those marked locked wait for your review."
+      },
+      "revoke": "Revoke these sign-ins and keys left in the old folder:",
+      "revokeNext": {
+        "sshKey": "Open Damocles on {name}: it lists the hosts that trust this key and replaces it there.",
+        "signIn": "Revoke it at {provider}, then sign in again.",
+        "signInGitHub": "Revoke it in GitHub under Settings, Applications, then sign in again.",
+        "apiKey": "Revoke it at {provider}, then add a new one in Damocles.",
+        "apiKeyConsole": "Revoke it in the {console}, then add a new one in Damocles.",
+        "piAuth": "Revoke them at each provider the agent used, then sign in again.",
+        "mcp": "Revoke them in each MCP server's settings, then authorize each MCP server again.",
+        "browserProfile": "Sign out the sessions of sites the agent's browser used, then sign in again.",
+        "configTokens": "If you typed tokens or keys into this file, revoke them where they were issued. It moved with the old folder, so set up what it held again with new ones."
+      }
+    },
+    "command": {
+      "copy": "Copy",
+      "copied": "Copied",
+      "announced": "Command copied",
+      "announcedPath": "Path copied"
+    },
     "rebuild": {
       "title": "Rebuild {name}?",
       "body": "Damocles stops its server in {name}, removes the container and builds it again from its configuration.",
@@ -4245,6 +4459,190 @@
         "root": "root"
       },
       "onThisComputer": "on this computer"
+    },
+    "oldKey": {
+      "failure": {
+        "ownership": "{file} on {name} belongs to another account, so Damocles could not remove the old key. Ask the host's admin to run this, then try again:",
+        "ownershipManual": "{file} on {name} belongs to another account, so Damocles could not remove the old key. Ask the host's admin to give it back to your account, then try again.",
+        "writeFailed": "Damocles could not change {file} on {name}: {reason}. Fix that on {name}, then try again.",
+        "aclFailed": "Damocles could not reset the permissions of {file} on {name}: {reason}.",
+        "accountFailed": "Damocles could not name your Windows account on {name}: {reason}.",
+        "unsupported": "The Damocles server on {name} is too old to remove keys.",
+        "notConnected": "The connection to {name} closed before Damocles could remove the old key.",
+        "removeFailed": "The Damocles server on {name} could not remove the old key. Show log has the details.",
+        "otherFile": "The Damocles server on {name} now keeps keys in {other}, so it could not remove the old key from {file}. Remove Damocles server with “Remove the key Damocles installed” ticked removes it from {file}.",
+        "homeUnreadable": "Damocles could not read {file} on this computer, so it left the old key on {name}. Make that folder readable, then try again."
+      },
+      "noReason": "no reason was given",
+      "update": "Update the Damocles server on {name}"
+    },
+    "replaceKeys": {
+      "title": "Replace the key on {count} host | Replace the keys on {count} hosts",
+      "description": "One host at a time: each gets a new key, then Damocles removes the old one. Hosts stay connected or not, as they were.",
+      "hosts": "Hosts",
+      "count": "{count} host | {count} hosts",
+      "progress": "{done} of {count} done",
+      "start": "Start",
+      "cancel": "Cancel",
+      "stop": "Cancel after this host",
+      "stopping": "Stopping after {name}...",
+      "close": "Close",
+      "steps": "Steps on {name}",
+      "step": {
+        "connect": "Connect to {name}",
+        "install": "Add it to ~/.ssh/authorized_keys",
+        "installWindows": "Add it to the authorized keys on {name}"
+      },
+      "word": {
+        "connect": "Connecting",
+        "generate": "Creating a key",
+        "install": "Adding the key",
+        "verify": "Checking the key",
+        "remove": "Removing the old key"
+      },
+      "state": {
+        "waiting": "Waiting",
+        "notStarted": "Not started",
+        "replaced": "Replaced",
+        "pending": "Later",
+        "failed": "Failed"
+      },
+      "pending": "{name} is not reachable: {reason}. Damocles removes the old key the next time you connect to {name}.",
+      "pendingCancelled": "{name} was not connected: the connection was cancelled. Damocles removes the old key the next time you connect to {name}.",
+      "pendingHostKey": "{name} was not connected: its host key was not accepted. Damocles removes the old key the next time you connect to {name}.",
+      "reason": {
+        "timedOut": "Connection timed out",
+        "refused": "Connection refused",
+        "unresolved": "Host name not found",
+        "unreachable": "Network is unreachable"
+      },
+      "threw": "Damocles could not replace the key on {name}. Show log has the details.",
+      "tryAgainOn": "Try again on {name}",
+      "cancelOn": "Cancel on {name}",
+      "showLogFor": "Show log for {name}",
+      "summary": "{replaced} of {count} hosts now sign in with new keys.",
+      "summaryAll": "{name} now signs in with a new key. | All {count} hosts now sign in with new keys.",
+      "summaryPending": "1 host is not reachable: Damocles removes its old key the next time you connect to it. | {count} hosts are not reachable: Damocles removes their old keys the next time you connect to them.",
+      "summaryNotConnected": "1 host was not connected: Damocles removes its old key the next time you connect to it. | {count} hosts were not connected: Damocles removes their old keys the next time you connect to them.",
+      "summaryFailed": "1 host failed: Try again in its row, or Show log for the details. | {count} hosts failed: Try again in their rows, or Show log for the details.",
+      "summaryNoNewKey": "1 host does not sign in with a new key yet, and its old key is gone: set up passwordless login from its card, or Show log for the details. | {count} hosts do not sign in with new keys yet, and their old keys are gone: set up passwordless login from their cards, or Show log for the details.",
+      "summaryCancelled": "Stopped after {name}. {replaced} of {count} hosts now sign in with new keys; the hosts it did not reach still trust their old keys, and the banner stays.",
+      "said": {
+        "replaced": "{name}: replaced.",
+        "pending": "{name}: not reachable; Damocles removes the old key the next time you connect.",
+        "notConnected": "{name}: not connected; Damocles removes the old key the next time you connect.",
+        "failed": "{name}: failed."
+      }
+    },
+    "marked": {
+      "title": "1 host still trusts a key Damocles no longer has. | {count} hosts still trust keys Damocles no longer has.",
+      "body": "Anyone with a copy of that key can sign in there: {names}. | Anyone with a copy of those keys can sign in there: {names}.",
+      "more": "{count} more",
+      "replace": "Replace the key on {count} host | Replace the keys on {count} hosts",
+      "notNow": "Not now"
+    }
+  },
+  "local": {
+    "private": {
+      "read": "Other accounts on this computer can read {folder}.",
+      "write": "Another account on this computer can change files in {folder}",
+      "writeRest": ", so Damocles' settings, extensions and keys may have been changed.",
+      "pending": "A repair of {folder} is still needed.",
+      "pendingRest": "Make private and start fresh does it.",
+      "pendingHosts": "A repair of {folder} is not finished: {hosts} still ran Damocles from it. | A repair of {folder} is not finished: {hosts} still ran Damocles from it.",
+      "pendingHostsRest": "Stop Damocles on {hosts}, then run it again here.",
+      "evidence": {
+        "read": "Cause: {entry} can be read by {who}.",
+        "change": "Cause: {entry} can be changed by {who}.",
+        "readPast": "Cause: {entry} could be read by {who}.",
+        "changePast": "Cause: {entry} could be changed by {who}."
+      },
+      "who": {
+        "user": "user {account}",
+        "userAcl": "user {account} (ACL)",
+        "group": "group {account}",
+        "groupAcl": "group {account} (ACL)",
+        "everyone": "every account"
+      },
+      "makePrivate": "Make private",
+      "startFresh": "Make private and start fresh...",
+      "notNow": "Not now",
+      "tryAgain": "Try again",
+      "close": "Close",
+      "readRunning": "Making {folder} private...",
+      "readDone": "{folder} is private now.",
+      "readNothing": "No sign-ins or keys were readable.",
+      "repaired": "{folder} is private already: another Damocles window repaired it.",
+      "nextSshKey": "Replace it on the hosts below.",
+      "nextSshKeyNoHost": "No saved host still trusts it.",
+      "keptSshKey": "Damocles lists the hosts that trust it once it is deleted.",
+      "hostsTrustDeleted": "This host still trusts the deleted key: | These hosts still trust the deleted keys:",
+      "hostsTrustOld": "This host still trusts the old key: | These hosts still trust the old keys:",
+      "readFailed": "Damocles could not make {folder} private: {reason}.",
+      "notDeleted": "{folder} is private now, but Damocles could not delete everything other accounts could read.",
+      "notDeletedRest": "Close the agent's browser and other programs that have it open, then try again.",
+      "keptHeading": "Not deleted yet:",
+      "runThis": "Run this in a terminal, then try again:",
+      "tryAgainCloses": "Try again closes each entry of it that another account can reach.",
+      "freshOpenRestart": "Restart Damocles: this banner then offers to make it private.",
+      "checking": "Checking {folder}...",
+      "writeRunning": "Starting fresh: Damocles Core restarts...",
+      "writeDone": "{folder} is private and Damocles started fresh.",
+      "freshOpen": "Damocles started fresh, but the new {folder} is not private: other accounts may reach it.",
+      "writeFailed": "Damocles could not start fresh: {reason}.",
+      "nothingMoved": "Nothing was moved.",
+      "movedAnyway": "The old folder had already moved, so Damocles runs from a fresh one.",
+      "nowPrivate": "The folder is private now.",
+      "heldOpen": "Another account may still change the folder's permissions until it signs out or Windows restarts; then try again.",
+      "oldHeldOpen": "Another account may still change the old folder's permissions until it signs out or Windows restarts. Restart Windows, then check them before you use anything in that folder.",
+      "blocked": "An open terminal, editor or program in the folder stops the move: close them and other Damocles and VS Code windows, then try again.",
+      "endThem": "End it, then try again; if it stays, restart this computer: | End them, then try again; if one stays, restart this computer:",
+      "stopThere": "Stop Damocles on {hosts}, then try again.",
+      "reason": {
+        "unknown": "the operating system gave no reason",
+        "stillRunning": "a Damocles server still runs here ({pids}) | Damocles servers still run here ({pids})",
+        "otherMachines": "{hosts} still runs Damocles from this folder | {hosts} still run Damocles from this folder",
+        "anotherMachine": "another machine",
+        "daemonRunning": "a Damocles server started again meanwhile",
+        "installInProgress": "a Damocles server is being installed here",
+        "deleteFailed": "the server versions in {installFolder} could not be deleted",
+        "exit": "its script exited with code {exitCode}",
+        "protocol": "its script answered in a way Damocles does not read",
+        "killed": "it ended before its script did",
+        "runKey": "its script could not read this computer's id",
+        "userName": "your account reported no user name"
+      },
+      "said": {
+        "readRunning": "Making {folder} private",
+        "checking": "Checking {folder}",
+        "deleted": "1 sign-in or key was deleted. | {count} sign-ins and keys were deleted.",
+        "configRead": "Other accounts could read 1 config file. | Other accounts could read {count} config files.",
+        "trustDeleted": "1 host still trusts the deleted key. | {count} hosts still trust the deleted keys.",
+        "trustOld": "1 host still trusts the old key. | {count} hosts still trust the old keys.",
+        "writeRunning": "Starting fresh: Damocles Core restarts"
+      },
+      "confirm": {
+        "title": "Make {folder} private and start fresh?",
+        "restarts": "Restarts Damocles Core: running chats stop.",
+        "terminals": "Ends the terminal that works in {folder}. | Ends the {count} terminals that work in {folder}.",
+        "moves": "Moves {folder} aside to {quarantine}, kept private for your review. Chats' git worktrees move too, with their unsaved work: Damocles reconnects them to their projects, and the result lists each.",
+        "startsOver": "Starts over with new SSH keys, sign-ins, MCP authorizations, settings, chats and memories.",
+        "keys": "Afterwards you can replace the keys on the hosts that trust them. Damocles also removes each old key the next time you connect.",
+        "closeOthers": "Close other Damocles windows first.",
+        "cancel": "Cancel",
+        "action": "Restart and start fresh"
+      },
+      "worktrees": {
+        "projects": "If you opened one of them as a project, use the project's Locate… to point it at its new place.",
+        "inTerminal": "in a terminal",
+        "inPowerShell": "in PowerShell",
+        "changed": "Locked for review: its .git file names another record. Damocles pointed the project's record at the new place and changed nothing in the folder. Check its files, then run this {where}, which first gives it a .git file that names its own record:",
+        "foreign": "Locked for review: the folder, a folder above it or an entry in it belongs to another account or can be changed by one, so the project's record still names the old place. Run no git command in it; copy only what you checked.",
+        "ambiguous": "Locked for review: more than one record in your projects names it. Check which project it belongs to and its files, then run this {where} for that project:",
+        "failed": "Locked for review: the repair ended before it pointed the project's record at the new place. Check its files, then run this {where}:",
+        "unlocked": "Another account owns the record of it in its project, so Damocles changed nothing there, and git may drop that record. Copy only what you checked.",
+        "gone": "Damocles found no record of it in your projects on this computer: the project was deleted. Its files are in the moved folder: copy what you need."
+      }
     }
   },
   "closeRemote": {
@@ -4462,7 +4860,7 @@
       "notWindowsFolder": "{name} is neither on a Windows drive nor in WSL, so it cannot be reopened in WSL.",
       "wslpathFailed": "{distro} could not map {name} to a Linux path.",
       "unknownDistro": "wsl.exe no longer lists {distro}.",
-      "connectFailed": "Damocles could not connect to {distro}."
+      "connectFailed": "{name} could not be reopened in WSL. {reason}"
     }
   },
   "design": {

@@ -154,9 +154,10 @@ describe('a remote core\'s services', () => {
     expect(revealPath).toHaveBeenCalledWith('\\\\wsl.localhost\\Ubuntu-24.04\\srv\\app\\src\\a.ts');
     await expect(deps.platform.shell.openFolder('/etc')).resolves.toBe(false);
     await deps.platform.shell.revealPath('/srv/app/../../etc/passwd');
-    // a quote would end the verbatim argument
-    await expect(deps.platform.shell.openFolder('/srv/app/x" /root,"C:')).resolves.toBe(false);
-    expect(runs).toHaveLength(1);
+    // a quote would end the verbatim argument; the share spells it as a character of its own
+    await expect(deps.platform.shell.openFolder('/srv/app/x" /root,"C:')).resolves.toBe(true);
+    expect(runs[1]!.args).toEqual(['/select,"\\\\wsl.localhost\\Ubuntu-24.04\\srv\\app\\x\uf022 \\root,\uf022C\uf03a"']);
+    expect(runs).toHaveLength(2);
     expect(openFolder).not.toHaveBeenCalled();
     expect(revealPath).toHaveBeenCalledTimes(1);
   });

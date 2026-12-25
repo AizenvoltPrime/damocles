@@ -66,8 +66,8 @@ import type { MessageSeverity } from '../../../preload/overlay-channels';
 
 export interface DialogButton {
   readonly label: string;
-  // fill: the dialog's main action; plain: Cancel and the other actions
-  readonly variant: 'fill' | 'plain';
+  // fill: the dialog's main action; plain: Cancel and the other actions; outline: one of those with a border, where it can stand alone
+  readonly variant: 'fill' | 'plain' | 'outline';
   readonly icon?: Component;
   readonly testId?: string;
   // a button waiting on the dialog's input, such as a commit message
@@ -102,6 +102,8 @@ const props = defineProps<{
   scrimInert?: boolean;
   // a dialog listing rows with several parts each
   wide?: boolean;
+  // a dialog whose rows each run a flow of their own: max width 36rem, the rows under the badge too
+  widest?: boolean;
   // dialog: a form or a running flow rather than a question that interrupts
   role?: 'dialog' | 'alertdialog';
   // an element of the scroll slot that describes the dialog too (a message dialog's address)
@@ -214,7 +216,7 @@ const FILL: Readonly<Record<DialogSeverity, string>> = {
         :data-severity="severity"
         :aria-labelledby="named ? `${severityId} ${titleId}` : titleId"
         :aria-describedby="[message || $slots.default ? messageId : undefined, scrollDescriptionId].filter(Boolean).join(' ') || undefined"
-        :class="[wide ? 'w-[min(31rem,100%)]' : 'w-[min(27.5rem,100%)]', $slots.scroll ? 'max-h-full' : '']"
+        :class="[widest ? 'w-[min(36rem,100%)]' : wide ? 'w-[min(31rem,100%)]' : 'w-[min(27.5rem,100%)]', $slots.scroll ? 'max-h-full' : '']"
         class="overlay-dialog-panel flex flex-col gap-3.5 rounded-14 border border-(--d-border2) bg-(--d-card) px-4.5 pt-4.5 pb-4 text-(--d-text) shadow-(--d-shadow) focus-visible:outline-hidden"
         @open-auto-focus="onOpenAutoFocus"
         @close-auto-focus.prevent
@@ -241,7 +243,9 @@ const FILL: Readonly<Record<DialogSeverity, string>> = {
               :id="titleId"
               class="text-[0.90625rem] leading-snug font-semibold wrap-break-word whitespace-pre-line"
             >
-              {{ title }}
+              <slot name="title">
+                {{ title }}
+              </slot>
             </h2>
             <div
               v-if="message || $slots.default"
@@ -267,8 +271,8 @@ const FILL: Readonly<Record<DialogSeverity, string>> = {
           ref="scroller"
           data-testid="overlay-dialog-scroll"
           :data-scrolls="scrolls ? '' : undefined"
-          class="@container/scroll -mx-1 -mt-2 -mb-1 min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-contain border-(--d-border) py-1 ps-11.5 pe-1"
-          :class="scrolls ? 'border-y' : ''"
+          class="@container/scroll -mx-1 -mt-2 -mb-1 min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-contain border-(--d-border) py-1 pe-1"
+          :class="[widest ? 'ps-1' : 'ps-11.5', scrolls ? 'border-y' : '']"
           @scroll.passive="measureScroll"
         >
           <div
@@ -280,8 +284,15 @@ const FILL: Readonly<Record<DialogSeverity, string>> = {
         </div>
         <div
           v-if="buttons.length > 0"
-          class="flex shrink-0 flex-wrap justify-end gap-2"
+          class="flex shrink-0 flex-wrap items-center justify-end gap-2"
         >
+          <!-- a muted line at the start of the button row, such as a count -->
+          <span
+            v-if="$slots.footnote"
+            class="me-auto text-12 text-(--d-muted)"
+          >
+            <slot name="footnote" />
+          </span>
           <button
             v-for="(button, index) in buttons"
             :key="index"
@@ -292,7 +303,7 @@ const FILL: Readonly<Record<DialogSeverity, string>> = {
             :aria-disabled="button.ariaDisabled ? 'true' : undefined"
             :aria-describedby="button.describedBy"
             class="d-press flex h-8 items-center gap-1.5 rounded-9 px-3.5 text-12.5 disabled:cursor-default disabled:opacity-50 aria-disabled:cursor-default aria-disabled:opacity-50"
-            :class="button.variant === 'fill' ? [FILL[severity], 'font-semibold enabled:not-aria-disabled:hover:brightness-110'] : 'enabled:not-aria-disabled:hover:bg-(--d-hover)'"
+            :class="button.variant === 'fill' ? [FILL[severity], 'font-semibold enabled:not-aria-disabled:hover:brightness-110'] : ['enabled:not-aria-disabled:hover:bg-(--d-hover)', button.variant === 'outline' ? 'border border-(--d-border2)' : '']"
             @click="onButton(button, index)"
           >
             <component

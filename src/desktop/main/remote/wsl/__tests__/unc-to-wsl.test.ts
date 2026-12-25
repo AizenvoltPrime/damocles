@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { reopenInWsl, type ReopenDeps } from '../reopen-in-wsl';
-import { linuxToWslUnc, wslUncAlias, wslUncToLinux } from '../wsl-paths';
+import { linuxToWindowsPath, wslUncAlias, wslUncToLinux } from '../wsl-paths';
 
 describe('WSL UNC paths', () => {
   it('maps \\\\wsl.localhost and \\\\wsl$ paths to the distro and the Linux path, in any case and with either separator', () => {
@@ -45,10 +45,15 @@ describe('WSL UNC paths', () => {
   });
 
   it('names a Linux folder for File Explorer, refusing a path it cannot name', () => {
-    expect(linuxToWslUnc('Ubuntu-24.04', '/home/me/app')).toBe('\\\\wsl.localhost\\Ubuntu-24.04\\home\\me\\app');
-    expect(linuxToWslUnc('Ubuntu', '/')).toBe('\\\\wsl.localhost\\Ubuntu');
+    expect(linuxToWindowsPath('Ubuntu-24.04', '/home/me/app')).toBe('\\\\wsl.localhost\\Ubuntu-24.04\\home\\me\\app');
+    expect(linuxToWindowsPath('Ubuntu', '/')).toBe('\\\\wsl.localhost\\Ubuntu');
+    // the share refuses a drive the distro mounts, and spells a character no Windows name holds as the drive mount does
+    expect(linuxToWindowsPath('Ubuntu', '/mnt/c/Users/me/app')).toBe('C:\\Users\\me\\app');
+    expect(linuxToWindowsPath('Ubuntu', '/mnt/d')).toBe('D:\\');
+    expect(linuxToWindowsPath('Ubuntu', '/mnt/wsl/x')).toBe('\\\\wsl.localhost\\Ubuntu\\mnt\\wsl\\x');
+    expect(linuxToWindowsPath('Ubuntu', '/srv/10:30 "x"')).toBe('\\\\wsl.localhost\\Ubuntu\\srv\\10\uf03a30 \uf022x\uf022');
     for (const [distro, linuxPath] of [['Ubuntu', 'home/me'], ['Ubuntu', '/home/../etc'], ['Ubuntu', '/a\\b'], ['Ubuntu', '/a\nb'], ['-x', '/home'], ['..', '/home'], ['.', '/home']] as const) {
-      expect(linuxToWslUnc(distro, linuxPath)).toBeUndefined();
+      expect(linuxToWindowsPath(distro, linuxPath)).toBeUndefined();
     }
   });
 });
@@ -63,12 +68,14 @@ describe('Reopen in WSL', () => {
         calls.push(`host ${distro}`);
         return distro === 'Missing' ? undefined : { hostId: 'h1', authorityKey: `wsl+${distro}` };
       },
-      connect: async (hostId) => void calls.push(`connect ${hostId}`),
+      connect: async (hostId) => {
+        calls.push(`connect ${hostId}`);
+        return undefined;
+      },
       open: async (authorityKey, folder, trusted) => {
         calls.push(`open ${authorityKey} ${folder} ${String(trusted)}`);
         return `${authorityKey}|${folder}`;
       },
-      failureCode: () => 'unknown',
       log: () => undefined,
       ...overrides,
     };
@@ -98,9 +105,15 @@ describe('Reopen in WSL', () => {
     expect(await reopenInWsl(deps({ fsPath: 'C:\\work\\app', trusted: true }).made, 'key', 'Missing')).toEqual({ ok: false, code: 'unknownDistro' });
     const failing = deps({ fsPath: 'C:\\work\\app', trusted: true }, { wslpath: async () => ({ ok: false, message: 'wslpath: C:\\work\\app: Invalid argument' }) });
     expect(await reopenInWsl(failing.made, 'key', 'Ubuntu')).toEqual({ ok: false, code: 'wslpathFailed', message: 'wslpath: C:\\work\\app: Invalid argument' });
-    const offline = deps({ fsPath: '\\\\wsl$\\Ubuntu\\srv', trusted: true }, { connect: async () => { throw new Error('down'); }, failureCode: () => 'timedOut' });
-    expect(await reopenInWsl(offline.made, 'key')).toEqual({ ok: false, code: 'connectFailed', message: 'timedOut' });
-    expect(offline.calls.some((call) => call.startsWith('open'))).toBe(false);
     await expect(reopenInWsl(deps(undefined).made, 'key')).rejects.toThrow('Not a local project');
+  });
+
+  it('answers a failed connection with its whole failure and host, and one the user cancelled as cancelled, opening nothing', async () => {
+    const failure = { code: 'glibcTooOld', params: { found: '2.17', needed: '2.28' } } as const;
+    const offline = deps({ fsPath: '\\\\wsl$\\Ubuntu\\srv', trusted: true }, { connect: async () => failure });
+    expect(await reopenInWsl(offline.made, 'key')).toEqual({ ok: false, code: 'connectFailed', hostId: 'h1', failure });
+    const cancelled = deps({ fsPath: 'C:\\work\\app', trusted: true }, { connect: async () => ({ code: 'cancelled', params: {} }) });
+    expect(await reopenInWsl(cancelled.made, 'key', 'Ubuntu')).toEqual({ ok: false, code: 'cancelled' });
+    expect([...offline.calls, ...cancelled.calls].filter((call) => call.startsWith('open'))).toEqual([]);
   });
 });

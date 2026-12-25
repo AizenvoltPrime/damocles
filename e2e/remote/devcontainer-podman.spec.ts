@@ -23,6 +23,8 @@ test.describe('Dev Containers with Podman', () => {
     const folder = copyFixture(home.root);
     // Podman's own name for the host, which needs no --add-host
     editConfig(folder, (config) => ({ ...config, runArgs: ['--label', 'damocles.e2e=devcontainer'] }));
+    // an image whose own user is not root, to whom Podman gives a new volume
+    fs.appendFileSync(path.join(folder, '.devcontainer', 'Dockerfile'), 'USER node\n');
     fs.writeFileSync(path.join(home.userData, 'projects.json'), JSON.stringify({ version: 1, projects: [folder] }));
     fs.writeFileSync(path.join(home.userData, 'trusted-folders.json'), JSON.stringify({ version: 1, folders: [folder] }));
     writeUserSettings(home, { 'damocles.desktop.remote.containerEngine': 'podman' });
@@ -52,7 +54,7 @@ test.describe('Dev Containers with Podman', () => {
       expect(await containerServerProcesses(containerId, podman)).not.toEqual([]);
       // the container's own data volume, which ~/.damocles links to
       expect((await leftovers(keys, podman)).volumes).toEqual([dataVolume(record!.container)]);
-      expect(await inContainer(containerId, 'readlink ~/.damocles', 'node', podman)).toBe('/var/lib/damocles-data\n');
+      expect(await inContainer(containerId, 'readlink ~/.damocles && stat -c %a /var/lib/damocles-data', 'node', podman)).toBe('/var/lib/damocles-data\n700\n');
       await shutdownContainerDaemon(app, record!.hostId, containerId, podman);
     } finally {
       await removeLeftovers(keys, podman);

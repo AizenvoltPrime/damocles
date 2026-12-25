@@ -10,6 +10,7 @@ import type { StampEntry, WalkHost } from '../../core/search-walk';
 import { settlePending } from '../../shared/settle-pending';
 import {
   errorText,
+  handlesReturned,
   isRecursiveIgnored,
   linkOffBase,
   lstatLater,
@@ -18,12 +19,12 @@ import {
   RECURSIVE_IGNORE,
   SHALLOW_COALESCE_MS,
   toGlobPath,
+  trackIn,
   type FsWatchTreeHost,
   type Log,
   type RawEventType,
   type RawListener,
   type StartedWatch,
-  type TrackWork,
 } from '../watch-worker/fs-watch-tree';
 import { Emitter } from './emitter';
 import { PARCEL_QUIET_MS, sharedFsEventsHub, sharedFsEventsIdle, type FsEvent, type FsEventsHub, type FsEventsScope } from '../../core/fsevents-hub';
@@ -906,9 +907,29 @@ export function startInotifyTree(root: string, emit: RawListener, lost: () => vo
 }
 
 interface RootEntry {
+  readonly root: string;
   readonly listeners: Set<RawListener>;
-  readonly source: StartedWatch;
+  // the watch, a HeldWatch while pauseBelow holds its root
+  source: StartedWatch;
+  readonly start: () => StartedWatch;
+  // the root's polling snapshots and listings still running
+  readonly work: Set<Promise<unknown>>;
 }
+
+// A watch pauseBelow holds: nothing is reported until the resume starts one in its place, so nothing is ready before that.
+class HeldWatch implements StartedWatch {
+  readonly ready: Promise<void>;
+  readonly dispose: () => void;
+
+  constructor() {
+    let settle = (): void => undefined;
+    this.ready = new Promise((resolve) => (settle = resolve));
+    this.dispose = () => settle();
+  }
+}
+
+// how long pauseBelow waits for the stopped watches: past it a hung drive or a stuck scan no longer holds up what moves the folder
+const PAUSE_WAIT_MS = 5000;
 
 class EventFan implements FileWatcher {
   readonly ready: Promise<void>;
@@ -981,14 +1002,8 @@ export class DesktopFileWatcherFactory implements FileWatcherFactory {
   // polling snapshots and listings still running
   private readonly work = new Set<Promise<unknown>>();
   private closed = false;
-  private readonly track: TrackWork = (work) => {
-    this.work.add(work);
-    const settled = (): void => {
-      this.work.delete(work);
-    };
-    work.then(settled, settled);
-    return work;
-  };
+  // the folders pauseBelow holds
+  private readonly paused = new Set<string>();
 
   // windowsTree runs every recursive watch on Windows; walks, the host's walk processes, list a macOS recursive watch's tree.
   constructor(folders: WorkspaceFolders, log: Log, windowsTree: FsWatchTreeHost, walks: WalkHost, modeSources?: WatchModeSources) {
@@ -1068,6 +1083,56 @@ export class DesktopFileWatcherFactory implements FileWatcherFactory {
   }
 
   /**
+   * Stops every watch of folder and below, so this process holds no handle there while folder is renamed (Windows refuses the
+   * rename otherwise), until the returned resume starts them again, those made meanwhile included. What changed in between is
+   * not reported, and no watch of the folder is ready until the resumed one is. Waits at most PAUSE_WAIT_MS for the handles.
+   */
+  async pauseBelow(folder: string): Promise<() => void> {
+    const base = path.resolve(folder);
+    this.paused.add(base);
+    const held = [...this.roots.values()].filter((entry) => !(entry.source instanceof HeldWatch) && this.isPaused(entry.root));
+    for (const entry of held) {
+      const { source } = entry;
+      entry.source = new HeldWatch();
+      source.dispose();
+    }
+    const stopped = Promise.all([settlePending(() => held.flatMap((entry) => [...entry.work])), this.windowsTree.released()]).then(handlesReturned);
+    let timer: NodeJS.Timeout | undefined;
+    const waited = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        this.log(`[watcher] the watches below ${base} did not stop within ${PAUSE_WAIT_MS} ms`);
+        resolve();
+      }, PAUSE_WAIT_MS);
+    });
+    await Promise.race([stopped, waited]).finally(() => clearTimeout(timer));
+    return () => {
+      if (!this.paused.delete(base) || this.closed) return;
+      for (const entry of this.roots.values()) {
+        const { source } = entry;
+        if (!(source instanceof HeldWatch) || this.isPaused(entry.root)) continue;
+        entry.source = entry.start();
+        source.dispose();
+      }
+    };
+  }
+
+  // Once the entry's watch reports every change: a watch that pauseBelow stopped settles too, and the one in its place counts.
+  private async readyOf(entry: RootEntry): Promise<void> {
+    for (;;) {
+      const { source } = entry;
+      await source.ready;
+      if (entry.source === source) return;
+    }
+  }
+
+  private isPaused(root: string): boolean {
+    return [...this.paused].some((folder) => {
+      const relative = path.relative(folder, root);
+      return relative === '' || isStrictlyInside(relative);
+    });
+  }
+
+  /**
    * Stops every watch and settles once the process's FSEvents hub runs no @parcel/watcher subscribe or unsubscribe, no polling
    * work or Windows tree scan is running, and the Windows tree host has stopped; a watch made after it began fires nothing. The
    * quit awaits it: a parcel completion while Node frees its environment aborts the process.
@@ -1090,10 +1155,12 @@ export class DesktopFileWatcherFactory implements FileWatcherFactory {
       const emit: RawListener = (type, fsPath) => {
         for (const each of [...listeners]) each(type, fsPath);
       };
-      const { log, track, windowsTree, walks } = this;
+      const { log, windowsTree, walks } = this;
+      const work = new Set<Promise<unknown>>();
+      const track = trackIn(this.work, work);
       const poll = this.modeSources !== undefined && watchModeOf(root, this.modeSources) === 'poll';
       if (poll) log(`[watcher] ${root} is polled every ${POLL_INTERVAL_MS} ms`);
-      const source = watchWhileExists(root, base, (appeared, lost, failed) => {
+      const start = (): StartedWatch => watchWhileExists(root, base, (appeared, lost, failed) => {
         // Its first scan reports what a root that appeared holds, and the events after it are diffed against that scan.
         if (recursive && USE_FS_WATCH_TREE) return windowsTree.start(root, appeared, emit, lost, base);
         let started: StartedWatch;
@@ -1113,7 +1180,7 @@ export class DesktopFileWatcherFactory implements FileWatcherFactory {
           },
         };
       }, log, sharedFsEventsHub, poll);
-      entry = { listeners, source };
+      entry = { root, listeners, source: this.isPaused(root) ? new HeldWatch() : start(), start, work };
       this.roots.set(key, entry);
     }
     const current = entry;
@@ -1125,7 +1192,7 @@ export class DesktopFileWatcherFactory implements FileWatcherFactory {
       this.roots.delete(key);
       if (recursive) this.limited.delete(root);
     };
-    return { release, ready: current.source.ready };
+    return { release, ready: this.readyOf(current) };
   }
 
   private reachedLimit(root: string): void {

@@ -175,6 +175,9 @@ export interface ControlRequests {
   // appends Damocles' public key to the daemon user's authorized keys unless it is there (authorized-keys.ts); called only
   // when welcome.features lists ssh.installAuthorizedKey
   'ssh.installAuthorizedKey': Call<{ readonly publicKey: string }, InstallKeyResult>;
+  // takes every line holding entry's type and blob out of the file install uses (authorized-keys.ts); called only when
+  // welcome.features lists ssh.removeAuthorizedKey
+  'ssh.removeAuthorizedKey': Call<{ readonly entry: string }, RemoveKeyResult>;
   // Remove Damocles server: answers this machine's run key, then shuts down as shutdownNow does, ending this connection only
   // once the daemon released its lock; called only when welcome.features lists control.shutdownForRemoval
   shutdownForRemoval: Call<object, { readonly runKey: string }>;
@@ -239,13 +242,39 @@ const MAX_CONTAINER_IDS = 256;
 /**
  * installed: the key was appended; present: it was there already; failed: code names why, path the file it concerns (empty
  * for accountFailed). restricted: the first line holding the key carries options that keep it from logging Damocles in.
+ * unsafePath (POSIX, feature ssh.installAuthorizedKey.unsafePath): the first element sshd's StrictModes refuses.
  */
 export type InstallKeyResult =
-  | { readonly result: 'installed' | 'present'; readonly path: string }
+  | { readonly result: 'installed' | 'present'; readonly path: string; readonly unsafePath?: UnsafePath }
   | { readonly result: 'failed'; readonly code: InstallKeyFailure; readonly path: string };
+
+/**
+ * An element openssh's safe_path refuses: its realpath, why, and its permission bits (st_mode & 0o7777). rootOwned: root owns a
+ * writable one, so the daemon's user, who is not root, cannot change its mode; an older daemon never says so.
+ */
+export interface UnsafePath {
+  readonly path: string;
+  readonly problem: 'owner' | 'writable';
+  readonly mode: number;
+  readonly rootOwned?: boolean;
+}
 
 export const INSTALL_KEY_FAILURES = ['ownership', 'notFile', 'writeFailed', 'aclFailed', 'accountFailed', 'restricted'] as const;
 export type InstallKeyFailure = (typeof INSTALL_KEY_FAILURES)[number];
+
+/**
+ * removed: every line holding the key is gone; absent: no line held it, so nothing was written; failed: code names why, and
+ * the file is as it was. path: the file install uses, a link's own path (empty for accountFailed); reason: the OS's or
+ * icacls' error on writeFailed and aclFailed.
+ */
+export type RemoveKeyResult =
+  | { readonly result: 'removed' | 'absent'; readonly path: string }
+  | { readonly result: 'failed'; readonly code: RemoveKeyFailure; readonly path: string; readonly reason?: string };
+
+export const REMOVE_KEY_FAILURES = ['ownership', 'writeFailed', 'aclFailed', 'accountFailed'] as const;
+export type RemoveKeyFailure = (typeof REMOVE_KEY_FAILURES)[number];
+// the longest reason a removal failure carries
+export const MAX_REMOVE_REASON_CHARS = 512;
 
 /**
  * enabled: loginctl turned linger on; alreadyEnabled: logind recorded it before, so nothing ran; refused: polkit refused it,
@@ -375,11 +404,21 @@ const lingerResult: Parser<LingerResult> = either(
   ),
 );
 
+const unsafePath: Parser<UnsafePath> = obj({
+  path: (raw) => (typeof raw === 'string' && raw.startsWith('/') && raw.length <= MAX_PATH_CHARS ? raw : INVALID),
+  problem: oneOf(['owner', 'writable'] as const),
+  mode: int(0, 0o7777),
+  rootOwned: opt(bool),
+});
 const installKeyResult: Parser<InstallKeyResult> = either(
-  obj({ result: oneOf(['installed', 'present'] as const), path: nonEmpty(MAX_PATH_CHARS) }),
+  obj({ result: oneOf(['installed', 'present'] as const), path: nonEmpty(MAX_PATH_CHARS), unsafePath: opt(unsafePath) }),
   obj({ result: oneOf(['failed'] as const), code: oneOf(INSTALL_KEY_FAILURES), path: str(MAX_PATH_CHARS) }),
 );
 const publicKey: Parser<string> = (raw) => (typeof raw === 'string' && DAMOCLES_PUBLIC_KEY.test(raw) ? raw : INVALID);
+const removeKeyResult: Parser<RemoveKeyResult> = either(
+  obj({ result: oneOf(['removed', 'absent'] as const), path: nonEmpty(MAX_PATH_CHARS) }),
+  obj({ result: oneOf(['failed'] as const), code: oneOf(REMOVE_KEY_FAILURES), path: str(MAX_PATH_CHARS), reason: opt(displayText(MAX_REMOVE_REASON_CHARS)) }),
+);
 
 const engine = oneOf(CONTAINER_ENGINES);
 const checked = <T extends string>(test: (raw: unknown) => raw is T): Parser<T> => (raw) => (test(raw) ? raw : INVALID);
@@ -429,6 +468,7 @@ export const CLIENT_TO_CONTROL: Tables<ClientToControl> = {
     linger: method(nothing, lingerResult),
     disconnect: method(nothing, none),
     'ssh.installAuthorizedKey': method(obj({ publicKey }), installKeyResult),
+    'ssh.removeAuthorizedKey': method(obj({ entry: publicKey }), removeKeyResult),
     shutdownForRemoval: method(nothing, obj({ runKey: (raw) => (typeof raw === 'string' && RUN_KEY.test(raw) ? raw : INVALID) })),
     sharedHome: method(nothing, obj({ hosts: arr((raw) => (typeof raw === 'string' && OTHER_HOSTNAME.test(raw) ? raw : INVALID), MAX_SHARED_HOME_HOSTS) })),
     listOwnRuns: method(nothing, obj({ runs: arr(ownRun, MAX_ITEMS) })),

@@ -1,4 +1,4 @@
-import { parseFileDragTarget, type FileDragPayload } from '../../shared/file-drag';
+import { parseFileDragList, type FileDragPayload } from '../../shared/file-drag';
 import { authorityKeyOfProject } from '../../shared/project-location';
 
 /**
@@ -19,28 +19,30 @@ export function crossedByMention(chatAuthority: string, target: AuthorityMention
   return target.authority === chatAuthority ? undefined : target.authority;
 }
 
-// A chat page's file drop (mentionDropped), as the shell names it; core's mention resolver refuses one without a project key.
-function droppedFile(message: unknown): { readonly projectKey: string; readonly relativePath: unknown } | undefined {
-  const dropped = message as { readonly type?: unknown; readonly projectKey?: unknown; readonly relativePath?: unknown } | null;
+// A chat page's file drop (mentionDropped), as the shell names it; core's handler refuses one without a project key.
+function droppedFiles(message: unknown): { readonly projectKey: string; readonly relativePaths: unknown } | undefined {
+  const dropped = message as { readonly type?: unknown; readonly projectKey?: unknown; readonly relativePaths?: unknown } | null;
   if (typeof dropped !== 'object' || dropped === null || dropped.type !== 'mentionDropped' || typeof dropped.projectKey !== 'string') return undefined;
-  return { projectKey: dropped.projectKey, relativePath: dropped.relativePath };
+  return { projectKey: dropped.projectKey, relativePaths: dropped.relativePaths };
 }
 
 /**
- * The authority of a file a chat page's message names from another authority (a file dropped into the composer); undefined for
- * any other message, content attachments (pasted images, attached text) included, which carry no path.
+ * The authority of the files a chat page's message names from another authority (files dropped into the composer, all of one
+ * project, so one authority per message); undefined for any other message, content attachments (pasted images, attached text)
+ * included, which carry no path.
  */
 export function crossedByViewMessage(chatAuthority: string, message: unknown): string | undefined {
-  const dropped = droppedFile(message);
+  const dropped = droppedFiles(message);
   return dropped && crossedAuthority(chatAuthority, dropped.projectKey);
 }
 
 /**
- * A file of a remote chat's own host dropped into its composer: the page names it by the shell's key, which a remote core
- * knows only without its authority prefix, so main mentions it through that core's client. Undefined for any other message.
+ * Files of a remote chat's own host dropped into its composer: the page names them by the shell's key, which a remote core
+ * knows only without its authority prefix, so main mentions each through that core's client, in order. Undefined for any other
+ * message, and for a list with any path parseFileDragList refuses.
  */
 export function ownRemoteDrop(chatAuthority: string, message: unknown): FileDragPayload | undefined {
-  const dropped = droppedFile(message);
+  const dropped = droppedFiles(message);
   if (chatAuthority === 'local' || !dropped || crossedAuthority(chatAuthority, dropped.projectKey) !== undefined) return undefined;
-  return parseFileDragTarget(dropped.projectKey, dropped.relativePath);
+  return parseFileDragList(dropped.projectKey, dropped.relativePaths);
 }

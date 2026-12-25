@@ -25,7 +25,7 @@ import type { TerminalProfile } from './terminal/profiles';
 import type { LiveTerminal } from './terminal/terminal-backend';
 import type { FolderListing } from './tree-listing';
 import { WALK_BATCH_FILES } from '../../core/search-walk/walk-protocol';
-import { MOVE_LEFT_LISTED, WALK_PAGE_ENTRIES, type Clash, type ClashesResult, type FileStamp, type MoveResult, type PreviewRead, type TransferFailure, type TransferKind, type TransferResult } from './transfer-ops';
+import { MOVE_LEFT_LISTED, WALK_PAGE_ENTRIES, type ClashesResult, type FileStamp, type MoveResult, type PreviewRead, type TransferFailure, type TransferKind, type TransferResult } from './transfer-ops';
 
 // The largest message: a terminal screen of MAX_TERMINAL_SCREEN_CHARS UTF-16 units and its kept shell sequences'
 // MAX_KEPT_SHELL_SEQUENCE_CHARS, at most 3 UTF-8 bytes each, plus its envelope.
@@ -92,6 +92,11 @@ export interface WireTransferEntry {
   readonly unreadable?: string;
   readonly error?: string;
 }
+
+// ClashesResult with its identities as decimal strings
+export type WireClashesResult =
+  | { readonly ok: true; readonly clashes: ReadonlyArray<{ readonly name: string; readonly kind: TransferKind; readonly identity?: WireIdentity } | null>; readonly folder?: WireIdentity }
+  | Exclude<ClashesResult<HostLinkRefusal>, { readonly ok: true }>;
 
 export interface WalkPage {
   readonly entries: readonly WireTransferEntry[];
@@ -161,7 +166,7 @@ export interface WorkspaceRequests {
   'files.walk': Call<{ readonly walkId: number; readonly project: Project; readonly relativePath: string } & Links, WalkPage>;
   'files.walkNext': Call<{ readonly walkId: number }, WalkPage>;
   'files.walkEnd': Call<{ readonly walkId: number }, void>;
-  'files.clashes': Call<{ readonly project: Project; readonly relativeDir: string; readonly names: readonly string[] } & Links, ClashesResult<HostLinkRefusal>>;
+  'files.clashes': Call<{ readonly project: Project; readonly relativeDir: string; readonly names: readonly string[] } & Links, WireClashesResult>;
   // the bytes arrive on stream, a stream the client opened; an end before size bytes leaves no file
   'files.receiveFile': Call<{ readonly project: Project; readonly relativeDir: string; readonly name: string; readonly stream: number; readonly mode: number; readonly mtimeMs: number; readonly replace: boolean; readonly size: number } & Links, TransferResult<HostLinkRefusal>>;
   // answered before the bytes, which follow on stream, a stream the client opened; the client ending its side stops them
@@ -375,9 +380,9 @@ const transferEntry: Parser<WireTransferEntry> = obj({
   error: opt(errno),
 });
 const walkPage: Parser<WalkPage> = obj({ entries: arr(transferEntry, WALK_PAGE_ENTRIES), done: bool });
-const clash: Parser<Clash | null> = either(obj({ name: nonEmpty(MAX_PATH_CHARS), kind: transferKind }), nul);
-const clashesResult: Parser<ClashesResult<HostLinkRefusal>> = either(
-  obj({ ok: okTrue, clashes: arr(clash, MAX_ITEMS) }),
+const clash = either(obj({ name: nonEmpty(MAX_PATH_CHARS), kind: transferKind, identity: opt(identity) }), nul);
+const clashesResult: Parser<WireClashesResult> = either(
+  obj({ ok: okTrue, clashes: arr(clash, MAX_ITEMS), folder: opt(identity) }),
   obj({ ok: okFalse, reason: oneOf(['outside', 'missing', 'failed', 'notFolder'] as const), code: opt(errno), message: opt(message), refusal: linkRefusal, error: failureText }),
 );
 const readFailed = obj({ ok: okFalse, reason: oneOf(['outside', 'missing', 'failed', 'notAFile'] as const), code: opt(errno), refusal: linkRefusal, error: failureText });

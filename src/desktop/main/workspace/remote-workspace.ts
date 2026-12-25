@@ -7,8 +7,8 @@ import { abandonStream, streamBytes, writeBytes } from '../../../remote/tunnel-p
 import { exactBytes } from '../../../core/served-pages/preview-reader';
 import type { Confined, LinkRefusal, LinkRule, Project } from '../../local-services/confine';
 import type { PtyHostExit, PtyHostProcess } from '../../workspace/host-starters';
-import type { ClientToWorkspace, Links, WireFileBytes, WireIdentity, WireTransferEntry, WorkspaceToClient } from '../../workspace/messages';
-import type { FileStamp, TransferEntry } from '../../workspace/transfer-ops';
+import type { ClientToWorkspace, Links, WireClashesResult, WireFileBytes, WireIdentity, WireTransferEntry, WorkspaceToClient } from '../../workspace/messages';
+import type { ClashesResult, FileStamp, TransferEntry } from '../../workspace/transfer-ops';
 import type { FileBytes } from '../../../core/file-bytes';
 import type { EntryIdentity, WatchEvent } from '../../workspace/file-system';
 import type { ProjectWorkspace } from '../../workspace/project-workspace';
@@ -172,6 +172,11 @@ const asBuffer = (bytes: Uint8Array): Buffer => Buffer.from(bytes.buffer, bytes.
 const toWireIdentity = (identity: EntryIdentity): WireIdentity => ({ dev: identity.dev.toString(), ino: identity.ino.toString(), birthtimeNs: identity.birthtimeNs.toString() });
 const fromWireIdentity = (identity: WireIdentity): EntryIdentity => ({ dev: BigInt(identity.dev), ino: BigInt(identity.ino), birthtimeNs: BigInt(identity.birthtimeNs) });
 const fromWireEntry = (entry: WireTransferEntry): TransferEntry => ({ ...entry, identity: fromWireIdentity(entry.identity) });
+const fromWireClashes = (found: WireClashesResult): ClashesResult => (found.ok ? {
+  ok: true,
+  clashes: found.clashes.map((clash) => clash && { name: clash.name, kind: clash.kind, ...(clash.identity ? { identity: fromWireIdentity(clash.identity) } : {}) }),
+  ...(found.folder ? { folder: fromWireIdentity(found.folder) } : {}),
+} : found);
 
 // More bytes than the read asked for are refused as the local read refuses a file over the limit.
 function fromWireBytes(read: WireFileBytes, limitBytes: number): FileBytes {
@@ -360,7 +365,7 @@ export function createRemoteWorkspace(deps: RemoteWorkspaceDeps): ProjectWorkspa
       }),
       clashes: async (project, relativeDir, names) => {
         requireTransfers();
-        return linked(call('files.clashes', { project: toWire(project), relativeDir, names, ...FOLLOW }));
+        return linked(call('files.clashes', { project: toWire(project), relativeDir, names, ...FOLLOW }).then(fromWireClashes));
       },
       // the bytes go out on their own stream within its credit while the host writes them; a source that throws or a signal that
       // aborts (a cancel) ends the stream short, which the host answers by removing its part

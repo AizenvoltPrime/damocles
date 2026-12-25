@@ -179,12 +179,13 @@ export function markClosed(element: Element): void {
 /**
  * A reka modal dialog's layer of the stack (`ui/alert-dialog`, `ui/dialog` content), held while the dialog is open, so an
  * overlay opened over it paints above it and takes Escape. `content` is the reka content component; `paint` is what the
- * dialog draws behind its content.
+ * dialog draws behind its content. A dialog rendered inside a modal layer is one too, or it would open under it.
  */
 export function useDialogLayer(content: Readonly<ShallowRef<ComponentPublicInstance | null>>, paint: MaybeRefOrGetter<OverlayPaint> = 'scrim'): ComputedRef<number> {
   const dialog = injectDialogRootContext();
   // The stack reads the root only while the dialog is open, when reka renders its content element.
   const root = (): HTMLElement | null => (content.value?.$el as HTMLElement | undefined) ?? null;
+  const modal = inject(OVERLAY_Z_INDEX, null)?.value === MODAL_Z_INDEX;
   // reka's own dismissable layer takes Escape, which the stack leaves to an open dialog.
-  return useOverlayEscape(() => undefined, { active: () => dialog.open.value, root, paint }).zIndex;
+  return useOverlayEscape(() => undefined, { active: () => dialog.open.value, root, paint, modal }).zIndex;
 }

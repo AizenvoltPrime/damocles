@@ -41,7 +41,7 @@ import { useHostNames, type HostName } from '@/composables/useHostNames';
 import { IsolatedText } from '@/components/isolated-text';
 import { inRouterOrder, routerKindTag } from './router-model-order';
 
-const { t, te } = useI18n();
+const { t, te, locale } = useI18n();
 const { postMessage, onMessage } = usePlatformBridge();
 const settingsStore = useSettingsStore();
 const { availableModels, activeModel, defaultModel, panelThinking, panelThinkingModel } = storeToRefs(settingsStore);
@@ -274,7 +274,7 @@ async function connectEndpointHost(hostId: string): Promise<void> {
   const failure = result?.failure;
   const error = result?.error;
   if (result === undefined) failAction(key, () => (name === undefined ? t('composer.connectFailedUnnamed') : t('composer.connectFailed', { host: isolated(name) })));
-  else if (failure) failAction(key, () => (name === undefined ? t('composer.connectAttemptFailedUnnamed') : failureText(failure, isolated(name), (message, named) => t(message, named ?? {}))));
+  else if (failure) failAction(key, () => (name === undefined ? t('composer.connectAttemptFailedUnnamed') : failureText(failure, isolated(name), (message, named, plural) => (plural === undefined ? t(message, named ?? {}) : t(message, named ?? {}, plural)), locale.value)));
   else if (error) failAction(key, () => rt(error));
   // connected, or handed to the Connect dialog, which shows how it ends
   else setActions((next) => next.delete(key));

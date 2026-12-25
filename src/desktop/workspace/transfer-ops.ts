@@ -8,6 +8,7 @@ import { linkedPreviewRefused } from '../../core/served-pages/host-data-stores';
 import { confineEntry, confineExisting, confineResolved, isInsideRealRoot, type ConfineFailure, type ConfineRefusal, type HostLinkRefusal, type LinkRefusal, type LinkRule, type Project } from '../local-services/confine';
 import { isValidFileName } from '../preload/file-names';
 import type { LocalizedText } from '../../shared/localized-text';
+import { foldNameOn } from '../../shared/name-fold';
 import type { EntryIdentity } from './file-system';
 import { reachesSessions, SESSION_FILE_REFUSAL } from './session-guard';
 
@@ -55,13 +56,16 @@ export interface ReceiveOptions {
   readonly size: number;
 }
 
+// identity: the entry's own, a link never followed; an older host answers none
 export interface Clash {
   readonly name: string;
   readonly kind: TransferKind;
+  readonly identity?: EntryIdentity;
 }
 
+// folder: the listed folder's own identity, every link to it followed; an older host answers none
 export type ClashesResult<R extends LinkRefusal = LinkRefusal> =
-  | { readonly ok: true; readonly clashes: ReadonlyArray<Clash | null> }
+  | { readonly ok: true; readonly clashes: ReadonlyArray<Clash | null>; readonly folder?: EntryIdentity }
   | { readonly ok: false; readonly reason: ConfineFailure | 'notFolder'; readonly code?: string; readonly message?: string; readonly refusal?: R; readonly error?: LocalizedText };
 
 export type ReadResult<R extends LinkRefusal = LinkRefusal> =
@@ -408,8 +412,7 @@ export type LinkedTransferOps<R extends LinkRefusal = LinkRefusal> = Omit<Transf
 export function createTransferOps(deps: TransferOpsDeps): TransferOps<HostLinkRefusal> & { under(rule: LinkRule): LinkedTransferOps<HostLinkRefusal> } {
   const { platform } = deps;
   const now = deps.now ?? Date.now;
-  const foldsCase = platform === 'win32' || platform === 'darwin';
-  const fold = (name: string): string => (foldsCase ? name.toLowerCase() : name);
+  const fold = (name: string): string => foldNameOn(platform, name);
   // folder key to when it was last swept, oldest first
   const swept = new Map<string, number>();
   // open's and mkdir's mode is masked by the host's umask, as scp and rsync without -p create them; a Windows host sets none
@@ -444,11 +447,12 @@ export function createTransferOps(deps: TransferOpsDeps): TransferOps<HostLinkRe
   };
 
   // the confined folder at relativeDir, which must be a folder
-  const folderAt = async (project: Project, relativeDir: string, rule: LinkRule): Promise<{ readonly ok: true; readonly path: string } | ConfineRefusal<HostLinkRefusal> | { readonly ok: false; readonly reason: 'notFolder' }> => {
+  const folderAt = async (project: Project, relativeDir: string, rule: LinkRule): Promise<{ readonly ok: true; readonly path: string; readonly identity: EntryIdentity } | ConfineRefusal<HostLinkRefusal> | { readonly ok: false; readonly reason: 'notFolder' }> => {
     const confined = await confineExisting(project, relativeDir, rule);
     if (!confined.ok) return confined;
     try {
-      return (await fs.stat(confined.path)).isDirectory() ? confined : { ok: false, reason: 'notFolder' };
+      const stat = await fs.stat(confined.path, { bigint: true });
+      return stat.isDirectory() ? { ok: true, path: confined.path, identity: identityOf(stat) } : { ok: false, reason: 'notFolder' };
     } catch (err) {
       return { ok: false, reason: errnoCode(err) === 'ENOENT' ? 'missing' : 'failed' };
     }
@@ -675,14 +679,16 @@ export function createTransferOps(deps: TransferOpsDeps): TransferOps<HostLinkRe
         const { code, message } = failure(err);
         return { ok: false, reason: 'failed', ...(code !== undefined ? { code } : {}), ...(message !== undefined ? { message } : {}) };
       }
+      const exact = new Set(present);
       const byName = new Map(present.map((name) => [fold(name), name] as const));
       const clashes: Array<Clash | null> = [];
       for (const name of names) {
-        const found = byName.get(fold(name));
+        // a folder made case-sensitive on Windows may hold both spellings
+        const found = exact.has(name) ? name : byName.get(fold(name));
         const stat = found === undefined ? undefined : await lstatOrUndefined(path.join(folder.path, found));
-        clashes.push(found !== undefined && stat ? { name: found, kind: kindOf(stat) } : null);
+        clashes.push(found !== undefined && stat ? { name: found, kind: kindOf(stat), identity: identityOf(stat) } : null);
       }
-      return { ok: true, clashes };
+      return { ok: true, clashes, folder: folder.identity };
     },
     async receiveFile(project, relativeDir, name, source, options, signal) {
       const chunks = source[Symbol.asyncIterator]();

@@ -1,10 +1,12 @@
+import { once } from 'node:events';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { LaunchedProcess, Launcher, ProcessExit } from '../../../../../core/process-launcher';
 import type { SpawnSpec } from '../../../../../core/process-launcher/protocol';
+import { POSIX_STAGE0_SCRIPT } from '../../../../../remote/stage0-script';
 import { SshConnectError } from '../../ssh/ssh-transport';
 import type { ServerManifest } from '../../server-manifest-format';
-import { startWslTransport, wslStageArgs, type WslTransportOptions } from '../wsl-transport';
+import { runWslStage, startWslTransport, wslStageArgs, type WslStageOptions, type WslTransportOptions } from '../wsl-transport';
 
 const CACHE = 'C:\\Users\\me\\AppData\\Roaming\\Damocles\\server-cache\\3.7.0';
 const manifest: ServerManifest = {
@@ -13,7 +15,7 @@ const manifest: ServerManifest = {
 } as unknown as ServerManifest;
 
 // wsl.exe as the launcher starts it: what it was given on stdin, stage 1's status lines it answers with, its stderr and kills.
-function fakeWsl(answer: (stdin: string, emit: (line: string) => void, exit: (code: number) => void, stderr: (chunk: Buffer) => void) => void): { readonly launcher: () => Launcher; readonly started: SpawnSpec[]; readonly stdin: () => string; readonly kills: () => number } {
+function fakeWsl(answer: (stdin: string, emit: (line: string) => void, exit: (code: number) => void, stderr: (chunk: Buffer) => void, stdout: (chunk: Buffer) => void) => void): { readonly launcher: () => Launcher; readonly started: SpawnSpec[]; readonly stdin: () => string; readonly kills: () => number } {
   const started: SpawnSpec[] = [];
   let written = '';
   let kills = 0;
@@ -24,9 +26,10 @@ function fakeWsl(answer: (stdin: string, emit: (line: string) => void, exit: (co
     const exited = new Promise<ProcessExit>((resolve) => {
       finish = resolve;
     });
-    const emit = (line: string): void => {
-      for (const listener of listeners.stdout) listener(Buffer.from(`${line}\n`));
+    const stdout = (chunk: Buffer): void => {
+      for (const listener of listeners.stdout) listener(chunk);
     };
+    const emit = (line: string): void => stdout(Buffer.from(`${line}\n`));
     const stderr = (chunk: Buffer): void => {
       for (const listener of listeners.stderr) listener(chunk);
     };
@@ -39,7 +42,7 @@ function fakeWsl(answer: (stdin: string, emit: (line: string) => void, exit: (co
       },
       write: async (chunk) => {
         written += Buffer.from(chunk).toString('utf8');
-        answer(written, emit, (code) => finish({ code, signal: null } as ProcessExit), stderr);
+        answer(written, emit, (code) => finish({ code, signal: null } as ProcessExit), stderr, stdout);
       },
       end: () => undefined,
       exited,
@@ -84,7 +87,7 @@ function options(packagePath: () => Promise<string>, overrides: Partial<WslTrans
 
 describe('the WSL transport', () => {
   it('runs stage 0 with /bin/sh in the distro, in its home, with no login shell', () => {
-    expect(wslStageArgs('Ubuntu-24.04')).toEqual(['-d', 'Ubuntu-24.04', '--cd', '~', '--exec', '/bin/sh', '-c', 'IFS= read -r n; s=$(dd bs=1 count="$n" 2>/dev/null); eval "$s"']);
+    expect(wslStageArgs('Ubuntu-24.04')).toEqual(['-d', 'Ubuntu-24.04', '--cd', '~', '--exec', '/bin/sh', '-c', POSIX_STAGE0_SCRIPT]);
     expect(() => wslStageArgs('--shutdown')).toThrow(RangeError);
   });
 
@@ -126,8 +129,10 @@ describe('the WSL transport', () => {
   });
 
   it('answers none when the package cannot be cached, so the stage reports its failure', async () => {
+    let asked = false;
     const wsl = fakeWsl((stdin, emit) => {
-      if (stdin.includes('BEGIN MAIN') && !stdin.endsWith('none\n') && !stdin.includes('asked')) {
+      if (stdin.includes('BEGIN MAIN') && !asked) {
+        asked = true;
         emit('@@DAMOCLES {"kind":"probe","target":"linux-x64","install":"/root/.damocles/server"}');
         emit('@@DAMOCLES {"kind":"cache"}');
       }
@@ -190,6 +195,34 @@ describe('the WSL transport', () => {
     expect((failure as SshConnectError).stderrTail).toBe(`sh: αρχείο: not found\n${message}`);
   });
 
+  it('keeps the failure wsl.exe prints on stdout for Show log, as UTF-8 or as an inbox wsl.exe\'s UTF-16LE', async () => {
+    const message = 'Δεν υπάρχει διανομή με το όνομα που δόθηκε.\r\nError code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\r\n';
+    for (const encoding of ['utf8', 'utf16le'] as const) {
+      const wsl = fakeWsl((_stdin, _emit, exit, _stderr, stdout) => {
+        stdout(Buffer.from(message, encoding));
+        exit(4294967295);
+      });
+      const failure = await startWslTransport(options(async () => ''), { launcher: wsl.launcher, env: {} }).catch((err: unknown) => err);
+      expect(failure, encoding).toMatchObject({ code: 'unknown', params: { reason: 'wslExited' }, stderrTail: message.replaceAll('\r\n', '\n') });
+    }
+  });
+
+  it('hands the bridge\'s bytes over as they are, however much they look like UTF-16LE, also after a marker split across chunks', async () => {
+    const protocol = Buffer.from('A\0B\0C\0', 'latin1');
+    let done = false;
+    const wsl = fakeWsl((stdin, _emit, _exit, _stderr, stdout) => {
+      if (done || !stdin.includes('BEGIN MAIN')) return;
+      done = true;
+      stdout(Buffer.from('@@DAMO'));
+      stdout(Buffer.from('CLES {"kind":"probe","target":"linux-x64","install":"/root/.damocles/server"}\n@@DAMOCLES {"kind":"bridge"}\n'));
+      stdout(protocol);
+    });
+    const result = await startWslTransport(options(async () => ''), { launcher: wsl.launcher, env: {} });
+    const [first] = await once(result.stream, 'data');
+    expect(first).toEqual(protocol);
+    result.dispose();
+  });
+
   it('kills wsl.exe and rejects with cancelled on an abort before or during the stage, and dispose kills it once connected', async () => {
     const before = new AbortController();
     const listing = fakeWsl(() => undefined);
@@ -215,5 +248,70 @@ describe('the WSL transport', () => {
     expect(connected.kills()).toBe(0);
     result.dispose();
     expect(connected.kills()).toBe(1);
+  });
+});
+
+describe('a fixed stage in a distro', () => {
+  const SCRIPT = 'echo repair';
+  const stage = (overrides: Partial<WslStageOptions> = {}): WslStageOptions => ({ distro: 'damocles-e2e-alpine', listed: async () => 'listed', signal: new AbortController().signal, log: () => undefined, ...overrides });
+
+  it('starts the distro as a connect does, writes the script on stage 0\'s stdin, and resolves the script\'s lines and its own exit code', async () => {
+    let answered = false;
+    const wsl = fakeWsl((stdin, emit, exit) => {
+      if (answered || !stdin.includes(SCRIPT)) return;
+      answered = true;
+      emit('motd');
+      emit('@@DAMOCLES {"kind":"step","step":"stop"}');
+      emit('@@DAMOCLES {"kind":"exit","code":3}');
+      exit(3);
+    });
+    const seen: string[] = [];
+    const result = await runWslStage(stage({ onLine: (line) => seen.push(line) }), SCRIPT, { launcher: wsl.launcher, env: { SystemRoot: 'C:\\Windows', wsl_utf8: '0' } });
+    expect(result).toEqual({ code: 3, lines: ['{"kind":"step","step":"stop"}'] });
+    expect(seen).toEqual(result.lines);
+    expect(wsl.started).toHaveLength(1);
+    expect(wsl.started[0]).toMatchObject({ file: 'C:\\Windows\\System32\\wsl.exe', args: wslStageArgs('damocles-e2e-alpine'), env: { SystemRoot: 'C:\\Windows', WSL_UTF8: '1' } });
+  });
+
+  it('starts nothing in a distro wsl.exe does not list, when the list failed, or for a name that is no distro\'s', async () => {
+    const wsl = fakeWsl(() => undefined);
+    await expect(runWslStage(stage({ listed: async () => 'notListed' }), SCRIPT, { launcher: wsl.launcher, env: {} })).rejects.toMatchObject({ code: 'distroNotListed', params: { distro: 'damocles-e2e-alpine' } });
+    await expect(runWslStage(stage({ listed: async () => 'listFailed' }), SCRIPT, { launcher: wsl.launcher, env: {} })).rejects.toMatchObject({ code: 'unknown', params: { reason: 'wslList' } });
+    await expect(runWslStage(stage({ distro: '--shutdown' }), SCRIPT, { launcher: wsl.launcher, env: {} })).rejects.toThrow(RangeError);
+    expect(wsl.started).toEqual([]);
+  });
+
+  it('fails as wslExited, with what wsl.exe wrote, when it ends before the script does', async () => {
+    const wsl = fakeWsl((_stdin, emit, exit, stderr, stdout) => {
+      stderr(Buffer.from('sh: warning\n'));
+      // wsl.exe's own failure comes on stdout
+      stdout(Buffer.from('Η διανομή τερματίστηκε.\r\n', 'utf16le'));
+      emit('@@DAMOCLES {"kind":"step","step":"stop"}');
+      stdout(Buffer.from('The distro was terminated.\r\n', 'utf16le'));
+      exit(4294967295);
+    });
+    const failure = await runWslStage(stage(), SCRIPT, { launcher: wsl.launcher, env: {} }).catch((err: unknown) => err);
+    expect(failure).toMatchObject({ code: 'unknown', params: { reason: 'wslExited', exitCode: -1 } });
+    expect((failure as SshConnectError).stderrTail.split(/\r?\n/)).toEqual(['sh: warning', 'Η διανομή τερματίστηκε.', 'The distro was terminated.', '']);
+  });
+
+  it('kills wsl.exe and rejects with cancelled on an abort, starting none for one during the list', async () => {
+    const early = new AbortController();
+    const unstarted = fakeWsl(() => undefined);
+    const abortWhileListing = async (): Promise<'listed'> => {
+      early.abort();
+      return 'listed';
+    };
+    await expect(runWslStage(stage({ signal: early.signal, listed: abortWhileListing }), SCRIPT, { launcher: unstarted.launcher, env: {} })).rejects.toMatchObject({ code: 'cancelled' });
+    expect(unstarted.started).toEqual([]);
+
+    const controller = new AbortController();
+    const running = fakeWsl((_stdin, emit) => {
+      if (controller.signal.aborted) return;
+      emit('@@DAMOCLES {"kind":"step","step":"stop"}');
+      controller.abort();
+    });
+    await expect(runWslStage(stage({ signal: controller.signal }), SCRIPT, { launcher: running.launcher, env: {} })).rejects.toMatchObject({ code: 'cancelled' });
+    expect(running.kills()).toBe(1);
   });
 });

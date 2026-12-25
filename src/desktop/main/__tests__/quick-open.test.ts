@@ -601,7 +601,7 @@ describe('walk listings main runs for the worker', () => {
     remote.disconnect('network');
     const away: Project = { key: projectKeyOf({ kind: 'loopback' }, folderKey(beta.fsPath)), fsPath: beta.fsPath, name: 'beta' };
     const workspaces = testWorkspaces({ watchers: createFakePlatform().fileWatchers, remote: () => remote.workspace() });
-    const fileTree = new FileTree({ projects: () => [alpha, away], exclude: () => ({}), workspaces, ask: async () => undefined, t: (message) => message, log: (line) => logged.push(line), reveal: async () => undefined, copy: async () => undefined, changed: () => undefined, ignored: async () => new Set(), target: () => ({ os: process.platform }) });
+    const fileTree = new FileTree({ projects: () => [alpha, away], exclude: () => ({}), workspaces, ask: async () => undefined, notify: async () => undefined, render: (text) => text.message, t: (message) => message, log: (line) => logged.push(line), reveal: async () => undefined, copy: async () => undefined, changed: () => undefined, ignored: async () => new Set(), target: () => ({ os: process.platform }) });
     const worker = new InProcessWorker();
     const quickOpen = new QuickOpenIndex({ projects: () => [alpha, away], workspaces, walk: walkPort(() => ({ ignore: ALL_IGNORE_FILES, followLinks: false })), excludes: () => [], watch: (owner) => fileTree.watch(owner), startWorker: () => worker, log: (line) => logged.push(line), ...TYPED_PATHS });
     const search = quickOpen.open();
