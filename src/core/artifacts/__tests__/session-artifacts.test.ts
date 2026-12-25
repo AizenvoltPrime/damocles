@@ -359,6 +359,16 @@ describe('versions at run end', () => {
 
   const manifestOf = (name: string, version: number): Record<string, unknown> => JSON.parse(fs.readFileSync(path.join(artifactFolderOf(`${CHAT}.${name}`), 'versions', `v${version}.json`), 'utf8')) as Record<string, unknown>;
 
+  // Stops a run of CHAT that wrote nothing and waits until its end has read the chat's folder: a file written before that read
+  // counts as the run's.
+  const stoppedWithNothingWritten = async (session: ReturnType<typeof fakeSession>): Promise<void> => {
+    const reads = vi.spyOn(fs.promises, 'readdir');
+    session.emit({ type: 'agent_settled', aborted: true });
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledWith(chatArtifactsFolderOf(CHAT), { withFileTypes: true }));
+    await Promise.allSettled(reads.mock.results.map(({ value }) => value as Promise<unknown>));
+    reads.mockRestore();
+  };
+
   it.each([
     ['a resume switch', OTHER],
     ['/clear', '0190a0b1-0000-7000-8000-000000000103'],
@@ -370,7 +380,7 @@ describe('versions at run end', () => {
     h.artifacts.trackNested(nested);
     prompt(first, 'user-1');
     first.emit({ type: 'agent_start' });
-    first.emit({ type: 'agent_settled', aborted: true });
+    await stoppedWithNothingWritten(first);
     untrack();
     h.chat = next;
     const second = fakeSession();
@@ -399,7 +409,7 @@ describe('versions at run end', () => {
     h.artifacts.trackNested(nested);
     prompt(session, 'user-1');
     session.emit({ type: 'agent_start' });
-    session.emit({ type: 'agent_settled', aborted: true });
+    await stoppedWithNothingWritten(session);
     await runTool(nested, 'after-stop', 'write', own('stopped'), '<title>Stopped</title>');
     await vi.waitFor(() => expect(versionsOf('stopped')).toEqual(['v1.json']));
     expect(manifestOf('stopped', 1)).toMatchObject({ chatId: CHAT, chatTitle: 'Release planning' });
