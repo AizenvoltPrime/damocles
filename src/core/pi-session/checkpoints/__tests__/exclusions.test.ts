@@ -34,8 +34,10 @@ const DESKTOP_IN_HOME = process.platform === 'win32'
     : ['.config/damocles', '.config/damocles-dev'];
 // VS Code's stable and Insiders workspaceStorage, which lie beside the desktop builds' userData folders
 const VS_CODE_STORES = ['Code/User/workspaceStorage', 'Code - Insiders/User/workspaceStorage'];
-// macOS places them below the home folder whatever the environment says.
-const FIXED_DESKTOP_IN_HOME = process.platform === 'darwin' ? DESKTOP_IN_HOME : [];
+const APP_DATA_IN_HOME = path.posix.dirname(DESKTOP_IN_HOME[0]!);
+const STORES_IN_HOME = [...DESKTOP_IN_HOME, ...VS_CODE_STORES.map((store) => `${APP_DATA_IN_HOME}/${store}`)];
+// macOS places them below the home folder whatever APPDATA and XDG_CONFIG_HOME say.
+const FIXED_STORES_IN_HOME = process.platform === 'darwin' ? STORES_IN_HOME : [];
 // pi's bin folder, a state entry of the control-file registry below the home folder
 const PI_BIN = '.pi/agent/bin';
 
@@ -64,13 +66,13 @@ describe('exclusions', () => {
 
   it('places the data root in a work tree spelled in another case or reached through a link, and nothing again below it', async () => {
     const home = os.homedir();
-    expect(await placed(home)).toEqual(['.damocles', PI_BIN, ...FIXED_DESKTOP_IN_HOME].sort());
+    expect(await placed(home)).toEqual(['.damocles', PI_BIN, ...FIXED_STORES_IN_HOME].sort());
     expect(await ownFilesIn(DAMOCLES_HOME_DIR)).toEqual([{ path: '', siblings: false }]);
     if (process.platform === 'win32') expect(await placed(home.toUpperCase())).toContain('.damocles');
     const link = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'data-root-link-')), 'home');
     fs.symlinkSync(home, link, 'junction');
     onTestFinished(() => fs.rmSync(link, { force: true }));
-    expect(await placed(link)).toEqual(['.damocles', PI_BIN, ...FIXED_DESKTOP_IN_HOME].sort());
+    expect(await placed(link)).toEqual(['.damocles', PI_BIN, ...FIXED_STORES_IN_HOME].sort());
   });
 
   it('covers a whole work tree inside the data root, other than a chat worktree and a design folder', async () => {
@@ -89,7 +91,7 @@ describe('exclusions', () => {
     const userData = path.join(home, 'AppData', 'Roaming', 'Damocles');
     const crashDumps = path.join(os.tmpdir(), 'crashes-parent', 'elsewhere-crashes');
     installFakePlatform({ privateData: { folder: userData, logs: path.join(userData, 'logs'), crashDumps } });
-    expect(await placed(home)).toEqual(['.damocles', 'AppData/Roaming/Damocles', PI_BIN, ...FIXED_DESKTOP_IN_HOME].sort());
+    expect(await placed(home)).toEqual(['.damocles', 'AppData/Roaming/Damocles', PI_BIN, ...FIXED_STORES_IN_HOME].sort());
     expect(await placed(path.join(home, 'AppData'))).toEqual(['Roaming/Damocles']);
     expect(await ownFilesIn(userData)).toEqual([{ path: '', siblings: false }]);
     expect(await placed(path.dirname(crashDumps))).toEqual(['elsewhere-crashes']);
@@ -97,7 +99,7 @@ describe('exclusions', () => {
     const link = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'state-root-link-')), 'home');
     fs.symlinkSync(home, link, 'junction');
     onTestFinished(() => fs.rmSync(link, { force: true }));
-    expect(await placed(link)).toEqual(['.damocles', 'AppData/Roaming/Damocles', PI_BIN, ...FIXED_DESKTOP_IN_HOME].sort());
+    expect(await placed(link)).toEqual(['.damocles', 'AppData/Roaming/Damocles', PI_BIN, ...FIXED_STORES_IN_HOME].sort());
   });
 
   it('calls a folder home-wide when it is the home folder, holds it, or is a filesystem root, spelled in another case or reached through a link', () => {
@@ -123,9 +125,8 @@ describe('exclusions', () => {
     vi.stubEnv('APPDATA', '');
     vi.stubEnv('XDG_CONFIG_HOME', '');
     const home = os.homedir();
-    const appData = path.posix.dirname(DESKTOP_IN_HOME[0]!);
-    expect(await placed(home)).toEqual(['.damocles', PI_BIN, ...DESKTOP_IN_HOME, ...VS_CODE_STORES.map((store) => `${appData}/${store}`)].sort());
-    const parent = path.join(home, ...appData.split('/'));
+    expect(await placed(home)).toEqual(['.damocles', PI_BIN, ...STORES_IN_HOME].sort());
+    const parent = path.join(home, ...APP_DATA_IN_HOME.split('/'));
     expect(await placed(parent)).toEqual([...VS_CODE_STORES, 'damocles', 'damocles-dev'].sort());
     const config = path.join(os.tmpdir(), 'desktop-config');
     vi.stubEnv(process.platform === 'win32' ? 'APPDATA' : 'XDG_CONFIG_HOME', config);
