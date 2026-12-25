@@ -88,7 +88,12 @@ describe('the checkpoint blob reader', { timeout: SPAWN_TEST_TIMEOUT_MS * 2 }, (
   it('fails the reads waiting on a killed git as unavailable, and starts another git for the next read', async () => {
     const { repoDir, commit } = repoWith({ 'a.txt': 'a\n' });
     const { launcher, started } = recording();
-    const reader = openBlobReader(repoDir, launcher);
+    // the first git never answers, as a real one could before the kill reaches it
+    const silentFirst: Launcher = {
+      ...launcher,
+      launch: (spec, options) => launcher.launch(started.length === 0 ? { ...spec, file: process.execPath, args: ['-e', 'process.stdin.resume()'] } : spec, options),
+    };
+    const reader = openBlobReader(repoDir, silentFirst);
     const waiting = reader.read(commit, 'a.txt');
     started[0]!.process.kill({ signal: 'SIGKILL' });
     expect(await waiting).toEqual({ kind: 'unavailable' });
