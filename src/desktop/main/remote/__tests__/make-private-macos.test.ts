@@ -353,7 +353,7 @@ describe.runIf(process.platform === 'darwin')('the write repair on macOS', { tim
     const home = scratchDir('repair-twice-');
     await inHome(home, openHome);
     const { outcome, lines, said } = await repair(home, { edit: (stage) => insertAfter(stage, PRIVATE_STEP, 'mv "$top" "$HOME/first"; mkdir -m 700 "$top"') });
-    expect(outcome, said).toEqual({ ok: true, left: [] });
+    expect(outcome, said).toEqual({ ok: true, already: true, left: [] });
     expect(lines).toContain('{"kind":"already"}');
     expect([readdirSync(path.join(home, '.damocles')), readdirSync(path.join(home, 'first/server')), quarantinesIn(home)]).toEqual([[], [], []]);
   });

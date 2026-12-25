@@ -8,13 +8,14 @@ import { runSh, scratchDir, shellPath, withPosixDefinitions } from './shells';
 const WSL1 = '4.4.0-26100-Microsoft';
 
 // The move of dir's folder `from` to `to` by a stage's function, on a kernel of that release whose mv refuses the first `refusals`
-// renames as WSL 1 does; sleep only counts, so a full wait takes no time.
+// renames as WSL 1 does; sleep only counts, so a full wait takes no time. The kernel's name stays this machine's, by which the
+// stage picks the options its mv takes: -T, which macOS' lacks, or -h.
 async function moved(stage: 'stage1' | 'repair', release: string, refusals: number): Promise<{ readonly dir: string; readonly code: number | undefined; readonly sleeps: number }> {
   const dir = scratchDir('folder-move-');
   mkdirSync(path.join(dir, 'from'));
   writeFileSync(path.join(dir, 'from', 'file'), 'kept');
   const body = `cd '${shellPath(dir)}' || exit 9
-uname() { case "$1" in -r) echo '${release}' ;; *) echo Linux ;; esac; }
+uname() { case "$1" in -r) echo '${release}' ;; *) command uname "$@" ;; esac; }
 sleep() { echo x >> sleeps; }
 mv() {
   echo x >> tries
