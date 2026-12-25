@@ -116,7 +116,10 @@ function mountReorder(setup: Setup = {}) {
       ]);
     },
   });
+  // Vue drops an event of the millisecond its handler was attached in, which a press right after the mount can share
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 1);
   const wrapper = mount(List, { attachTo: document.body });
+  clock.mockRestore();
   mounted.push(wrapper);
   const element = wrapper.element as HTMLElement;
   const scrollKey = axis === 'x' ? 'scrollLeft' : 'scrollTop';
