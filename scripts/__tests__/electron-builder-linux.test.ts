@@ -19,7 +19,7 @@ const GENERATED = [
   'Type=Application',
   'Icon=damocles',
   'StartupWMClass=Damocles',
-  'Comment=An agentic development environment (ADE) for Windows, macOS and Linux, also available as a VS Code extension. Chat with Claude, GPT and other models, approve diffs, rewind checkpoints, and use persistent memory, subagents, teams and MCP, powered by the Pi agent runtime.',
+  'Comment=An agentic development environment (ADE) for Windows, macOS and Linux, also available as a VS Code extension. Chat with Claude, GPT and other models, approve diffs, rewind checkpoints, and use persistent memory, subagents, teams and MCP, powered by Pi.',
   'MimeType=application/x-damocles-artifact;application/x-damocles-design;x-scheme-handler/damocles;',
   'Categories=Development;',
   '',

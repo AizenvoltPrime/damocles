@@ -448,6 +448,14 @@ describe('bundle file associations', () => {
   });
 });
 
+describe('the Windows shortcuts', () => {
+  // Windows cuts a longer .lnk description to 260 characters and then misreads the icon path after it, and build/win/installer.nsh takes 260 as the sign of such a link
+  it('get a description under 260 characters', () => {
+    const { description } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { description: string };
+    expect(description.length).toBeLessThan(260);
+  });
+});
+
 describe('damocles:// scheme', () => {
   it('is what electron-builder.yml declares, for the macOS Info.plist and the Linux .desktop file', () => {
     const config = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8')) as { protocols?: Array<{ schemes?: string[] }> };
