@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { runProcess, type RunOutput } from '../../../../core/process-launcher';
 import { findOnAbsolutePathAsync } from '../../../../core/system-tools';
 import { buildPosixRemoval, buildWindowsRemoval, removalOutcome, removeServer, REMOVAL_CLOSE_WAIT_MS, REMOVAL_FEATURE, type RemovalParameters } from '../remove-server';
-import { absentDrive, powerShell, runPowerShell, runSh, scratchDir, shellPath } from '../bootstrap/__tests__/shells';
+import { absentDrive, powerShell, runPowerShell, runSh, scratchDir, shellPath, windowsStagePath } from '../bootstrap/__tests__/shells';
 import { LOCK_STALE_MS, REMOVAL_SHUTDOWN_MAX_MS } from '../../../daemon/lock-timing';
 import REMOVE_POSIX from '../bootstrap/remove-posix.sh';
 import REMOVE_WINDOWS from '../bootstrap/remove-windows.ps1';
@@ -641,7 +641,7 @@ describe('the Windows removal stage in a real PowerShell', { timeout: 120_000 },
     expect(lines(output)).toEqual([
       { kind: 'notice', code: 'versionKept', params: { version: '3.6.0', machine: 'lab-2' } },
       { kind: 'notice', code: 'floorKept', params: { folder: server, files: 'marker' } },
-      { kind: 'notice', code: 'floorKept', params: { folder: path.join(folder, 'dev'), files: 'marker' } },
+      { kind: 'notice', code: 'floorKept', params: { folder: windowsStagePath(path.join(folder, 'dev')), files: 'marker' } },
       { kind: 'notice', code: 'serverFolderKept', params: {} },
       { kind: 'removed' },
     ]);
@@ -872,7 +872,7 @@ describe('the Windows removal stage in a real PowerShell', { timeout: 120_000 },
       buildWindowsRemoval({ runKey: RUN_KEY, installFolder: path.join(home, 'tools'), disableLinger: false }),
       '',
     ].join('\n'));
-    expect(lines(output)).toContainEqual({ kind: 'notice', code: 'installInProgress', params: { folder: install } });
+    expect(lines(output)).toContainEqual({ kind: 'notice', code: 'installInProgress', params: { folder: windowsStagePath(install) } });
     expect(readdirSync(install)).toEqual(expect.arrayContaining(['3.7.0-win32-x64', '.staging-abc', 'install.lock']));
     expect(readdirSync(install)).not.toContain('.staging-old');
   });
@@ -884,7 +884,7 @@ describe('the Windows removal stage in a real PowerShell', { timeout: 120_000 },
     const output = await run(home, path.join(home, 'ProgramData'), { runKey: RUN_KEY, installFolder: folder, disableLinger: false });
     expect(lines(output), output.stderr.toString('utf8')).toEqual([
       { kind: 'notice', code: 'floorKept', params: { folder: server, files: 'floor' } },
-      { kind: 'notice', code: 'floorKept', params: { folder: install, files: 'both' } },
+      { kind: 'notice', code: 'floorKept', params: { folder: windowsStagePath(install), files: 'both' } },
       { kind: 'notice', code: 'serverFolderKept', params: {} },
       { kind: 'removed' },
     ]);

@@ -49,6 +49,9 @@ export async function powerShell(): Promise<string | undefined> {
 /** A path as both shells read it: forward slashes, which Git for Windows' sh and PowerShell accept. */
 export const shellPath = (file: string): string => file.split(path.sep).join('/');
 
+/** An install folder as the Windows stages spell it, with backslashes, also under pwsh off Windows, which reads both. */
+export const windowsStagePath = (file: string): string => file.split(path.sep).join('\\');
+
 // every folder a test file made, removed once its tests ran
 const scratch: string[] = [];
 afterAll(() => {

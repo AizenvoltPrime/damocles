@@ -227,31 +227,37 @@ describe('the Windows removal stage\'s key lines in a real PowerShell', { timeou
     expect(lines(gone)).toEqual([KEY_NOT_FOUND, REMOVED]);
   });
 
-  it.skipIf(shell === undefined)('takes a line whose install never answered from the file the daemon picks by whoami\'s groups', async () => {
-    const asked = "& (Join-Path $env:SystemRoot 'System32\\whoami.exe') /groups /fo csv /nh";
+  const asked = "& (Join-Path $env:SystemRoot 'System32\\whoami.exe') /groups /fo csv /nh";
+
+  // Runs the stage with `groups` in place of its whoami call, for a key both files hold, and expects it gone from one alone.
+  const expectTakenByGroups = async (groups: string, admin: boolean): Promise<void> => {
+    const home = scratchDir('remove-keys-');
+    const content = Buffer.from(`${OWN} damocles@laptop\r\n${NEIGHBOUR} x\r\n`);
+    const user = keysFile(home, 'authorized_keys', content);
+    const admins = path.join(home, 'ProgramData', 'ssh', 'administrators_authorized_keys');
+    mkdirSync(path.dirname(admins), { recursive: true });
+    writeFileSync(admins, content);
+    const script = buildWindowsRemoval({ runKey: RUN_KEY, keys: [{ entry: OWN }], disableLinger: false });
+    expect(script).toContain(asked);
+    const output = await runPowerShell(shell!, ['$DamoclesOut = [Console]::OpenStandardOutput()', `$env:USERPROFILE = '${home}'`, `$env:ProgramData = '${path.join(home, 'ProgramData')}'`, "$env:USERNAME = 'dev'", script.replace(asked, () => groups), ''].join('\n'));
+    expect(lines(output), output.stderr.toString('utf8')).toEqual([REMOVED]);
+    expect([user, admins].map((file) => readFileSync(file, 'utf8').includes(OWN)), groups).toEqual([admin, !admin]);
+  };
+
+  it.skipIf(shell === undefined || process.platform !== 'win32')('takes a line whose install never answered from the file the daemon picks by the real whoami\'s groups', async () => {
     const real = await runProcess({ file: windowsSystemTool('whoami', process.env), args: ['/groups', '/fo', 'csv', '/nh'], windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }, { timeoutMs: 30_000 });
+    await expectTakenByGroups(asked, csvSids(real.stdout.toString('utf8')).includes(ADMINISTRATORS_SID));
+  });
+
+  it.skipIf(shell === undefined)('takes a line whose install never answered from the administrators\' file when whoami names their group, else from the user\'s own', async () => {
     const cases: ReadonlyArray<readonly [groups: string, admin: boolean]> = [
-      [asked, csvSids(real.stdout.toString('utf8')).includes(ADMINISTRATORS_SID)],
       [`'"BUILTIN\\Administrators","Alias","${ADMINISTRATORS_SID}","Enabled group"'`, true],
       ['\'"Everyone","Well-known group","S-1-1-0","Enabled group"\'', false],
     ];
-    for (const [groups, admin] of cases) {
-      const home = scratchDir('remove-keys-');
-      const content = Buffer.from(`${OWN} damocles@laptop\r\n${NEIGHBOUR} x\r\n`);
-      const user = keysFile(home, 'authorized_keys', content);
-      const admins = path.join(home, 'ProgramData', 'ssh', 'administrators_authorized_keys');
-      mkdirSync(path.dirname(admins), { recursive: true });
-      writeFileSync(admins, content);
-      const script = buildWindowsRemoval({ runKey: RUN_KEY, keys: [{ entry: OWN }], disableLinger: false });
-      expect(script).toContain(asked);
-      const output = await runPowerShell(shell!, ['$DamoclesOut = [Console]::OpenStandardOutput()', `$env:USERPROFILE = '${home}'`, `$env:ProgramData = '${path.join(home, 'ProgramData')}'`, "$env:USERNAME = 'dev'", script.replace(asked, () => groups), ''].join('\n'));
-      expect(lines(output), output.stderr.toString('utf8')).toEqual([REMOVED]);
-      expect([user, admins].map((file) => readFileSync(file, 'utf8').includes(OWN)), groups).toEqual([admin, !admin]);
-    }
+    for (const [groups, admin] of cases) await expectTakenByGroups(groups, admin);
   });
 
   it.skipIf(shell === undefined)('fails with keyFile, editing neither file, when whoami names no groups', async () => {
-    const asked = "& (Join-Path $env:SystemRoot 'System32\\whoami.exe') /groups /fo csv /nh";
     const everyone = '"Everyone","Well-known group","S-1-1-0","Enabled group"';
     for (const groups of ['@()', '& $env:ComSpec /d /c exit 1', `& $env:ComSpec /d /c 'echo ${everyone}& exit 1'`, "& (Join-Path $env:SystemRoot 'System32\\no-such-tool.exe')"]) {
       const home = scratchDir('remove-keys-');
