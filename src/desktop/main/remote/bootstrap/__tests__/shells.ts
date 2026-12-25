@@ -139,13 +139,29 @@ export const protectedStaleAce = (target: string): string =>
 
 /**
  * PowerShell taking this user's right to read and change the permissions of the empty folder or the file `target`, as another
- * account's entry refuses them: an OWNER RIGHTS entry takes the owner's own. What is left lets the test remove it.
+ * account's entry refuses them: an OWNER RIGHTS entry takes the owner's own. The rights `kept` let the test remove it.
  */
-export const permissionsDenied = (target: string): string => [
+export const permissionsDenied = (target: string, kept = 'RD,RA,D,S'): string => [
+  // /inheritance:r keeps every explicit entry and /grant:r one of other inheritance flags; one for Administrators, which an
+  // elevated token gives what it makes where nothing is handed down, would let an elevated user in
   '/reset',
-  // /grant:r keeps an entry of other inheritance flags, which the reset drops
-  "/inheritance:r /grant:r \"*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(RD,RA,D,S)\" '*S-1-3-4:(RD,RA,D,S)'",
+  `/inheritance:r /grant:r "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(${kept})" '*S-1-3-4:(${kept})'`,
 ].map((args) => `[void](& (Join-Path $env:SystemRoot 'System32\\icacls.exe') '${target}' ${args})`).join('\n');
+
+/** PowerShell writing to stderr who owns the file `target`, for `ownerSaid`. */
+export const sayOwner = (target: string): string => [
+  `$ownerSid = (New-Object Security.AccessControl.FileSecurity('${target}', [Security.AccessControl.AccessControlSections]::Owner)).GetOwner([Security.Principal.SecurityIdentifier])`,
+  "$ownerKind = @{ [Security.Principal.WindowsIdentity]::GetCurrent().User.Value = 'user'; 'S-1-5-32-544' = 'group' }[$ownerSid.Value]",
+  '[Console]::Error.WriteLine("owner $ownerKind $($ownerSid.Translate([Security.Principal.NTAccount]).Value).")',
+].join('\n');
+
+/** The owner `sayOwner` wrote as a refusal's evidence names it: this user or, for a file an elevated token made, Administrators. */
+export function ownerSaid(output: RunOutput): { readonly whoKind: string; readonly whoName: string } {
+  const stderr = output.stderr.toString('utf8');
+  const [, whoKind, whoName] = /^owner (user|group) (.+)\.\r?$/m.exec(stderr) ?? [];
+  if (whoKind === undefined || whoName === undefined) throw new Error(`the file belongs to neither this user nor Administrators: ${stderr}`);
+  return { whoKind, whoName };
+}
 
 /**
  * Accounts as Windows' permissions name them: `deleted` of this machine's own numbering and held by none, as a deleted account

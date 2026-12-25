@@ -7,7 +7,7 @@ import { processLauncher, runProcess } from '../../../../../core/process-launche
 import { buildPosixStage1, buildWindowsStage1 } from '../stage1';
 import POSIX_STAGE1 from '../stage1-posix.sh';
 import WINDOWS_STAGE1 from '../stage1-windows.ps1';
-import { absentDrive, codexRanIn, grantSid, joinedAt, MADE_UP, permissionsDenied, powerShell, protectedAcl, protectedStaleAce, revokeSid, runPowerShell, runSh, scratchDir, shellPath, SHORT_PATHS, stageMessages, windowsAccounts, withPosixDefinitions, withWindowsDefinitions } from './shells';
+import { absentDrive, codexRanIn, grantSid, joinedAt, MADE_UP, ownerSaid, permissionsDenied, powerShell, protectedAcl, protectedStaleAce, revokeSid, runPowerShell, runSh, sayOwner, scratchDir, shellPath, SHORT_PATHS, stageMessages, windowsAccounts, withPosixDefinitions, withWindowsDefinitions } from './shells';
 
 // pinned as scripts/server-targets.ts ALPINE_TARGET_IMAGE pins it
 const ALPINE = 'alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a';
@@ -1425,10 +1425,11 @@ describe('the install folder in a real PowerShell', { timeout: 120_000 }, async 
       const script = [
         'Initialize-DamoclesDataFolder',
         `[IO.File]::WriteAllText('${marker}', 'build-02')`,
-        `[Console]::Out.Write((ConvertTo-Json -Compress -InputObject (Get-DamoclesExposure '${data}')) + '|' + (Get-DamoclesAccountName (Get-DamoclesUserSid)))`,
+        sayOwner(marker),
+        `[Console]::Out.Write((ConvertTo-Json -Compress -InputObject (Get-DamoclesExposure '${data}')))`,
       ].join('\n');
-      const [json, user] = (await ps(script, home)).stdout.toString('utf8').split('|');
-      expect(JSON.parse(json!)).toEqual({ folder: data, exposure: 'write', entry: marker, access: 'change', whoKind: 'user', whoName: user, acl: 0, sshKeys: 0 });
+      const output = await ps(script, home);
+      expect(JSON.parse(output.stdout.toString('utf8'))).toEqual({ folder: data, exposure: 'write', entry: marker, access: 'change', ...ownerSaid(output), acl: 0, sshKeys: 0 });
     });
 
     it.skipIf(windowsOnly)('refuses a folder whose permissions cannot be read as open', async () => {
@@ -1521,9 +1522,8 @@ describe('the install folder in a real PowerShell', { timeout: 120_000 }, async 
         const home = scratchDir('home-');
         const data = path.join(home, '.damocles');
         const server = path.join(data, 'server');
-        const output = await ps(`Initialize-DamoclesDataFolder\n[IO.Directory]::Delete('${server}')\n[IO.File]::WriteAllText('${server}', '')\n[Console]::Error.WriteLine("owner $(Get-DamoclesAccountName (Get-DamoclesUserSid)).")\nInitialize-DamoclesDataFolder`, home, undefined, edition);
-        const [, owner] = /owner (.+)\.\r?\n/.exec(output.stderr.toString('utf8')) ?? [];
-        expect(stageMessages(output), edition).toEqual([notPrivate(data, { exposure: 'write', entry: server, access: 'change', whoKind: 'user', whoName: owner! })]);
+        const output = await ps(`Initialize-DamoclesDataFolder\n[IO.Directory]::Delete('${server}')\n[IO.File]::WriteAllText('${server}', '')\n${sayOwner(server)}\nInitialize-DamoclesDataFolder`, home, undefined, edition);
+        expect(stageMessages(output), edition).toEqual([notPrivate(data, { exposure: 'write', entry: server, access: 'change', ...ownerSaid(output) })]);
         const plain = scratchDir('home-');
         const file = path.join(plain, '.damocles');
         const refused = await ps(`[IO.File]::WriteAllText('${file}', '')\n${icacls(file, "'/inheritance:r', '/grant:r', \"*$(Get-DamoclesUserSid):F\"")}\nInitialize-DamoclesDataFolder`, plain, undefined, edition);

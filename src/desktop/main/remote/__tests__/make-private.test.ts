@@ -14,7 +14,7 @@ import REPAIR_WINDOWS from '../../../../core/private-home/repair-windows.ps1';
 import { machineRunKey, runKeyOf } from '../../../daemon/machine-id';
 import { reconnectWorktreeCommand } from '../../../../shared/repair-commands';
 import { WINDOWS_STDIO_SETUP } from '../bootstrap/stage0';
-import { absentDrive, codexRanIn, grantSid, insertAfter, joinedAt, MADE_UP, permissionsDenied, powerShell, protectedStaleAce, runPowerShell, runSh, scratchDir, SHORT_PATHS, windowsAccounts } from '../bootstrap/__tests__/shells';
+import { absentDrive, codexRanIn, grantSid, insertAfter, joinedAt, MADE_UP, ownerSaid, permissionsDenied, powerShell, protectedStaleAce, runPowerShell, runSh, sayOwner, scratchDir, SHORT_PATHS, windowsAccounts } from '../bootstrap/__tests__/shells';
 
 // pinned as scripts/server-targets.ts ALPINE_TARGET_IMAGE pins it
 const ALPINE = 'alpine:3.24@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a';
@@ -3420,8 +3420,9 @@ describe('the write repair in a real PowerShell', { timeout: 120_000 }, async ()
       rmSync(server, { recursive: true });
       if (kind === 'denied') mkdirSync(server);
       else writeFileSync(server, '');
-      const { output, lines } = await run(home, `${clean(data)}\n${kind === 'denied' ? permissionsDenied(server) : ''}`);
-      expect(repairOutcome(lines, output.exit?.code ?? null, 'win32'), output.stderr.toString('utf8')).toMatchObject({ ok: true, quarantine: expect.any(String), evidence: { entry: server, access: 'change', whoKind: 'user', whoName: kind === 'denied' ? '?' : expect.stringContaining(`\\${user}`) } });
+      const { output, lines } = await run(home, `${clean(data)}\n${kind === 'denied' ? permissionsDenied(server) : sayOwner(server)}`);
+      const who = kind === 'denied' ? { whoKind: 'user', whoName: '?' } : ownerSaid(output);
+      expect(repairOutcome(lines, output.exit?.code ?? null, 'win32'), output.stderr.toString('utf8')).toMatchObject({ ok: true, quarantine: expect.any(String), evidence: { entry: server, access: 'change', ...who } });
       expect(readdirSync(path.join(home, quarantinesIn(home)[0]!)).filter((name) => name.startsWith('.server-aside-')), kind).toHaveLength(1);
     }
     const other = writeHome();
@@ -3538,9 +3539,7 @@ describe('the write repair in a real PowerShell', { timeout: 120_000 }, async ()
     expect(repairOutcome(nowhere.lines, nowhere.output.exit?.code ?? null, 'win32'), nowhere.output.stderr.toString('utf8')).toEqual({ ok: true, left: [] });
     rmSync(data);
     mkdirSync(data);
-    // an OWNER RIGHTS entry takes the owner's own right to read and change the permissions, as another account's folder does; the
-    // delete right lets the test remove it
-    const shut = await run(home, icacls(data, `/inheritance:r /grant:r "${me}:(RA,D,S)" "*S-1-3-4:(RA,D,S)"`));
+    const shut = await run(home, permissionsDenied(data, 'RA,D,S'));
     expect(shut.lines.map((line) => JSON.parse(line)), shut.output.stderr.toString('utf8')).toEqual([{ kind: 'fail', code: 'notMadePrivate', params: { folder: data, reason: '?', cause: 'notEntered' } }]);
     rmdirSync(data);
     const { home: marked, setup } = writeHome();
@@ -3555,7 +3554,7 @@ describe('the write repair in a real PowerShell', { timeout: 120_000 }, async ()
     const shut = path.join(home, 'theirs', 'shut');
     mkdirSync(shut, { recursive: true });
     symlinkSync(shut, data, 'junction');
-    const refused = await run(home, [icacls(shut, `/inheritance:r /grant:r "${me}:(D)" "*S-1-3-4:(D)"`), icacls(path.dirname(shut), `/deny "${me}:(RD)"`)].join('\n'));
+    const refused = await run(home, [permissionsDenied(shut, 'D'), icacls(path.dirname(shut), `/deny "${me}:(RD)"`)].join('\n'));
     // so the test's folder can be removed
     await runPowerShell(shell!, icacls(path.dirname(shut), '/reset'));
     rmdirSync(shut);
