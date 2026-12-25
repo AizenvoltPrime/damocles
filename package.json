@@ -1335,7 +1335,7 @@
     "css-tree": "3.2.1",
     "diff": "^8.0.2",
     "dompurify": "~3.5.1",
-    "electron": "45.7.0",
+    "electron": "45.8.2",
     "electron-builder": "26.15.7",
     "es-module-lexer": "3.0.6",
     "esbuild": "^0.24.0",
